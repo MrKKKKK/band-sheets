@@ -134,6 +134,46 @@ describe('useDeviceSync', () => {
     );
   });
 
+  it('imports a .bandsheet written outside device sync (no syncHash), not one it exported', async () => {
+    const drive = createFakeDriveClient();
+    // An older project (e.g. #142's shadow sync) holds SONG.
+    const a = device(drive, {}, fresh(SONG));
+    act(() => a.hook.result.current.noteEdit(SONG));
+    await waitFor(() =>
+      expect(a.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(songFiles(drive)).toHaveLength(1));
+    a.hook.unmount();
+    const fileId = songFiles(drive)[0].meta.id;
+    const exported = songFiles(drive)[0].meta.appProperties?.syncHash;
+    expect(exported).toMatch(/^[0-9a-f]{8}$/);
+
+    // Then saved the M7 way: newer text, the hash no longer matches.
+    const newer = SONG.replace('[C]a', '[C]saved by M7');
+    drive.externalUpdate(fileId, newer);
+    const b = device(
+      drive,
+      {},
+      {
+        text: newer,
+        draft: false,
+        driveText: newer,
+        fileId,
+        driveHash: exported,
+      },
+    );
+    await waitFor(() =>
+      expect(b.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => b.hook.result.current.flush());
+    // b is not registered yet, so its import stays in its layer; the
+    // editor keeps the newer text instead of being given the old view.
+    await new Promise((r) => setTimeout(r, 100));
+    expect(b.incoming).toEqual([]);
+    b.hook.unmount();
+  });
+
   it("gives the editor another device's change", async () => {
     const drive = createFakeDriveClient();
     const a = device(drive, {}, fresh(SONG));
