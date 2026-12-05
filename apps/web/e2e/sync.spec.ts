@@ -38,7 +38,7 @@ async function device(page: Page, shareWith?: FakeDrive): Promise<FakeDrive> {
   return drive;
 }
 
-test('two devices: an edit reaches the other open editor; 案A/案B shows a notice', async ({
+test('two devices: an edit reaches the other open editor; 案A/案B shows a notice and is chosen in the picker', async ({
   browser,
 }) => {
   test.setTimeout(90_000);
@@ -101,4 +101,22 @@ test('two devices: an edit reaches the other open editor; 案A/案B shows a noti
       { timeout: 15_000 },
     );
   }
+
+  // a compares them and takes b's chorus: both editors end up with it.
+  const chosen = fromA.replace('[F]い', '[F]い by b');
+  await expect(a.getByText('別のバージョンあり')).toBeVisible();
+  await a.getByRole('button', { name: '見比べて選ぶ（1 か所）' }).click();
+  const dialog = a.getByRole('dialog', {
+    name: '別の端末で更新されたバージョンを見比べる',
+  });
+  const card = dialog.getByRole('region').filter({ hasText: 'い by b' });
+  await card.getByRole('button').click();
+  await expect(dialog.getByText('すべて選びました')).toBeVisible();
+  await dialog.getByRole('button', { name: '閉じる' }).click();
+  await expect(songTextarea(a)).toHaveValue(chosen);
+  await expect(a.getByTestId('sync-conflict-notice')).toHaveCount(0);
+  await saveNow(a);
+  await pull(b);
+  await expect(songTextarea(b)).toHaveValue(chosen, { timeout: 15_000 });
+  await expect(b.getByTestId('sync-conflict-notice')).toHaveCount(0);
 });

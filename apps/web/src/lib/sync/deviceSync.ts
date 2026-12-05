@@ -345,6 +345,22 @@ export class DeviceSync {
     return this.run(() => this.need().conflicts());
   }
 
+  /**
+   * Settles block `id`'s 案A/案B to `text` (one of its candidates, issue
+   * #149) after importing `current`, the editor's text. Returns the view,
+   * which becomes the base of the next edit: the editor shows it at once.
+   */
+  choose(id: string, text: string, current: string): Promise<string> {
+    return this.run(async () => {
+      await this.applyText(current);
+      const project = this.need();
+      await project.choose(id, text);
+      const view = await project.viewText();
+      this.imported = view;
+      return view;
+    });
+  }
+
   /** Waits for queued work, then frees the project. */
   dispose(): Promise<void> {
     const p = this.queue.then(async () => {

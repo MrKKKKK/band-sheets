@@ -67,6 +67,11 @@ export interface DeviceSyncView {
   noteEdit(text: string): void;
   /** Ctrl+S / the save button: write now. */
   flush(): void;
+  /**
+   * Settles conflict `id` to `text`, one of its candidates (the picker,
+   * #149): the editor gets the new view through `onIncoming` at once.
+   */
+  choose(id: string, text: string): Promise<void>;
 }
 
 export interface DeviceSyncOptions {
@@ -128,6 +133,9 @@ export function useDeviceSync(
   const cadenceRef = useRef<SaveCadence | null>(null);
   /** Ctrl+S / the save button: save now even without a pending edit. */
   const flushNow = useRef<() => void>(() => {});
+  const chooseNow = useRef<(id: string, text: string) => Promise<void>>(
+    async () => {},
+  );
 
   useEffect(() => {
     if (active && !wanted) log('waiting for the first edit', songId);
@@ -322,6 +330,20 @@ export function useDeviceSync(
       cadence.touch();
       cadence.flush();
     };
+    chooseNow.current = async (id, text) => {
+      if (!sync || stopped) return;
+      const current = textRef.current;
+      const view = await sync.choose(id, text, current);
+      if (stopped) return;
+      // The dialog is modal: nothing was typed meanwhile.
+      if (view !== current && textRef.current === current) {
+        textRef.current = view;
+        live.current.o.onIncoming(view);
+      }
+      log('chose a version', songId, id);
+      await refreshConflicts();
+      cadence.touch();
+    };
     const onHidden = () => {
       if (document.visibilityState === 'hidden') flush();
     };
@@ -348,6 +370,7 @@ export function useDeviceSync(
       syncRef.current = null;
       cadenceRef.current = null;
       flushNow.current = () => {};
+      chooseNow.current = async () => {};
     };
   }, [wanted, client, storage, songId, loadCore]);
 
@@ -371,6 +394,10 @@ export function useDeviceSync(
   );
 
   const flush = useCallback(() => flushNow.current(), []);
+  const choose = useCallback(
+    (id: string, text: string) => chooseNow.current(id, text),
+    [],
+  );
 
   return {
     active,
@@ -378,5 +405,6 @@ export function useDeviceSync(
     conflicts: state.conflicts,
     noteEdit,
     flush,
+    choose,
   };
 }

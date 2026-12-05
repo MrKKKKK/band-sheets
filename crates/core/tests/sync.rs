@@ -244,9 +244,59 @@ fn two_mainline_devices_adopting_one_block_show_both_values() {
     assert_eq!(a.view().conflicts().len(), 1, "a sees both");
     assert_eq!(b.view().conflicts().len(), 1, "b sees both");
 
-    // Both views show the same value first (the mainline's winner); choosing
-    // between them on the mainline is the picker's issue.
+    // Both views show the same value first (the mainline's winner).
     assert_eq!(a.view().text(), b.view().text());
+
+    // b picks a's value (issue #149): the mainline is resolved by b's
+    // mainline writer, and both views settle once a reads it.
+    let conflict = b.view().conflicts().remove(0);
+    let by_a = conflict
+        .candidates
+        .iter()
+        .find(|t| t.contains("[C]a by a"))
+        .unwrap()
+        .clone();
+    b.choose(&conflict.id, &by_a).unwrap();
+    assert!(b.mainline().conflicts().is_empty());
+    assert!(
+        b.view().conflicts().is_empty(),
+        "{:?}",
+        b.view().conflicts()
+    );
+    b.save().unwrap();
+    a.pull().unwrap();
+    assert!(a.mainline().conflicts().is_empty());
+    assert!(
+        a.view().conflicts().is_empty(),
+        "{:?}",
+        a.view().conflicts()
+    );
+    assert!(a.view().text().contains("[C]a by a"));
+    assert_eq!(a.view().text(), b.view().text());
+    assert!(matches!(
+        a.choose(&conflict.id, &by_a),
+        Err(Error::NotACandidate(_))
+    ));
+    assert_eq!(a.view().text(), b.view().text());
+}
+
+#[test]
+fn a_member_chooses_the_mainline_value() {
+    let (_f, mut a, mut b) = shared("member-choose");
+    edit(&mut a, "[F]b", "[F]b-from-a");
+    adopt_all(&mut a, "pc-a");
+    edit(&mut b, "[F]b", "[F]b-from-b");
+    a.save().unwrap();
+    b.pull().unwrap();
+    let conflict = b.view().conflicts().remove(0);
+
+    // b (a member) picks the mainline's value (issue #149): settled in its
+    // layer, and nothing is left to propose.
+    let from_a = "{start_of_chorus: B}\n[F]b-from-a\n{end_of_chorus}\n";
+    b.choose(&conflict.id, from_a).unwrap();
+    assert!(b.view().conflicts().is_empty());
+    assert!(b.view().text().contains("[F]b-from-a"));
+    assert!(b.proposal_changes("tab-b").unwrap().is_empty());
 }
 
 #[test]

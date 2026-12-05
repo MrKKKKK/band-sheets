@@ -580,6 +580,36 @@ impl<S: ProjectStore> Project<S> {
         self.adopt(&device, &ids)
     }
 
+    /// Settles a block with 案A/案B in my view to `text`, one of its
+    /// candidates (issue #149, the picker). On a mainline device a block
+    /// the mainline itself has 案A/案B for is resolved there by my mainline
+    /// writer (adopting the winner's text would change nothing); what my
+    /// layer still differs on is resolved in my layer, and adopted on a
+    /// mainline device (else it is my proposal).
+    pub fn choose(&mut self, id: &str, text: &str) -> Result<(), Error> {
+        let in_view = |doc: &SongDoc| {
+            doc.conflicts()
+                .into_iter()
+                .find(|c| c.id == id)
+                .and_then(|c| c.candidates.iter().position(|t| t == text))
+        };
+        if in_view(&self.view).is_none() {
+            return Err(Error::NotACandidate(id.to_string()));
+        }
+        if self.is_mainline()
+            && let Some(i) = in_view(&self.mainline)
+        {
+            self.edit_mainline(|m| m.resolve(id, i))?;
+        }
+        if let Some(i) = in_view(&self.view) {
+            self.edit(|v| v.resolve(id, i))?;
+            if self.is_mainline() {
+                self.adopt_own()?;
+            }
+        }
+        Ok(())
+    }
+
     /// Whether the pool has changes this device's file lacks.
     pub fn needs_save(&mut self) -> bool {
         self.pool.get_heads().into_iter().collect::<BTreeSet<_>>() != self.written

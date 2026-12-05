@@ -25,7 +25,7 @@ export type DialogProps = {
   footer?: ReactNode;
   /** Element to focus on open; default = first focusable inside. */
   initialFocusRef?: RefObject<HTMLElement | null>;
-  size?: 'sm' | 'md';
+  size?: 'sm' | 'md' | 'lg';
 };
 
 /**

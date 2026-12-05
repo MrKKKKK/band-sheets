@@ -220,4 +220,52 @@ describe('useDeviceSync', () => {
     b.hook.unmount();
     a.hook.unmount();
   });
+
+  it('chooses a version: the editor shows it at once and the conflict goes', async () => {
+    const drive = createFakeDriveClient();
+    const a = device(drive, {}, fresh(SONG));
+    act(() => a.hook.result.current.noteEdit(SONG));
+    await waitFor(() =>
+      expect(a.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(songFiles(drive)).toHaveLength(1));
+    const fileId = songFiles(drive)[0].meta.id;
+    const b = device(
+      drive,
+      {},
+      { text: SONG, draft: false, driveText: SONG, fileId },
+    );
+    await waitFor(() =>
+      expect(b.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => b.hook.result.current.flush());
+    await waitFor(() => expect(deviceFiles(drive)).toHaveLength(2));
+    act(() => window.dispatchEvent(new Event('focus'))); // a registers b
+    await new Promise((r) => setTimeout(r, 50));
+    act(() => a.hook.result.current.flush());
+    await new Promise((r) => setTimeout(r, 50));
+    act(() => window.dispatchEvent(new Event('focus'))); // b reads that
+
+    // Both mainline devices change one section at once.
+    const fromA = SONG.replace('[C]a', '[C]from a');
+    const fromB = SONG.replace('[C]a', '[C]from b');
+    act(() => a.hook.result.current.noteEdit(fromA));
+    act(() => b.hook.result.current.noteEdit(fromB));
+    act(() => a.hook.result.current.flush());
+    act(() => b.hook.result.current.flush());
+    await new Promise((r) => setTimeout(r, 100));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() =>
+      expect(a.hook.result.current.conflicts).toHaveLength(1),
+    );
+
+    const [c] = a.hook.result.current.conflicts;
+    const theirs = c.candidates.find((t) => t.includes('from b'))!;
+    await act(() => a.hook.result.current.choose(c.id, theirs));
+    expect(a.incoming.at(-1)).toBe(fromB);
+    expect(a.hook.result.current.conflicts).toEqual([]);
+    b.hook.unmount();
+    a.hook.unmount();
+  });
 });

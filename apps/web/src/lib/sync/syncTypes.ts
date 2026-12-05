@@ -61,6 +61,8 @@ export interface SyncProjectApi {
   mainlineText(): Promise<string>;
   /** My view's 案A/案B blocks, in song order. */
   conflicts(): Promise<SyncConflict[]>;
+  /** Settles block `id`'s 案A/案B to `text`, one of its candidates. */
+  choose(id: string, text: string): Promise<void>;
   status(): Promise<SyncStatus>;
   dispose(): Promise<void>;
 }

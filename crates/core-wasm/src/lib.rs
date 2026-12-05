@@ -234,6 +234,12 @@ impl SyncProject {
         self.inner.adopt_own().map_err(js_error)
     }
 
+    /// Settles block `id`'s 案A/案B to `text`, one of its candidates
+    /// ([`Project::choose`]).
+    pub fn choose(&mut self, id: &str, text: &str) -> Result<(), JsError> {
+        self.inner.choose(id, text).map_err(js_error)
+    }
+
     pub fn register(&mut self, writer: &str, person: &str) -> Result<(), JsError> {
         self.inner.register(writer, person).map_err(js_error)
     }

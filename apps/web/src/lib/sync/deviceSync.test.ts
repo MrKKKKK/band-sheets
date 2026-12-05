@@ -262,4 +262,37 @@ describe('DeviceSync', () => {
     expect(conflicts[0]).toMatchObject({ place: 'chart', label: 'A' });
     expect(conflicts[0].candidates).toHaveLength(2);
   });
+
+  it('chooses a version: both devices settle on it', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(copy(SONG));
+    await a.save();
+    const b = sync(drive, folderId, 'wb');
+    await b.start(copy(SONG));
+    await b.save();
+    await a.pull();
+    await a.save();
+    await b.pull();
+
+    const fromA = SONG.replace('[C]a', '[C]from a');
+    await a.edit(fromA);
+    await b.edit(SONG.replace('[C]a', '[C]from b'));
+    await a.save();
+    await b.save();
+    await a.pull();
+    const [c] = await a.conflicts();
+    const mine = c.candidates.find((t) => t.includes('from a'))!;
+    const shown = await a.viewText();
+
+    const view = await a.choose(c.id, mine, shown);
+    expect(view).toBe(fromA);
+    expect(await a.conflicts()).toEqual([]);
+    expect(await a.viewFor(view)).toBeNull(); // the base of the next edit
+    await a.save();
+    await b.pull();
+    expect(await b.conflicts()).toEqual([]);
+    expect(await b.viewText()).toBe(fromA);
+    await expect(a.choose(c.id, mine, view)).rejects.toThrow();
+  });
 });

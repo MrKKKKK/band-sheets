@@ -37,6 +37,10 @@
   max-width: 720px;
 }
 
+.lg {
+  max-width: 1040px;
+}
+
 .head {
   display: flex;
   align-items: center;

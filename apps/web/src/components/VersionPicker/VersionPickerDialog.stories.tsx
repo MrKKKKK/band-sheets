@@ -1,0 +1,99 @@
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { expect, fn, userEvent, within } from 'storybook/test';
+import type { SyncConflict } from '../../lib/sync/syncTypes';
+import { VersionPickerDialog } from './VersionPickerDialog';
+
+const CHART: SyncConflict = {
+  id: 'chorus',
+  place: 'chart',
+  label: 'サビ',
+  candidates: [
+    '{start_of_chorus: サビ}\n[F]いつまでも [G]歌って [C]いよう\n[Am]この [Dm]道の [G]先で\n{end_of_chorus}\n',
+    '{start_of_chorus: サビ}\n[F]いつまでも [G7]歌って [C]いよう\n[Am]この [Dm]道の [G]先へ\n{end_of_chorus}\n',
+  ],
+};
+
+const META: SyncConflict = {
+  id: 'tempo',
+  place: 'meta',
+  candidates: ['{tempo: 120}\n', '{tempo: 126}\n'],
+};
+
+const PART: SyncConflict = {
+  id: 'melody-a',
+  place: 'section',
+  part: 'メロディ',
+  label: 'Aメロ',
+  candidates: [
+    '\\section "Aメロ"\n:4 C4 D4 E4 F4 |\nG4 A4 G4 r |\n',
+    '\\section "Aメロ"\n:4 C4 D4 E4 F4 |\nG4 A4 B4 r |\n',
+  ],
+};
+
+const meta = {
+  title: 'Dialog/VersionPickerDialog',
+  component: VersionPickerDialog,
+  parameters: { a11y: { test: 'error' }, layout: 'fullscreen' },
+  args: {
+    conflicts: [CHART, META],
+    onChoose: fn(() => Promise.resolve()),
+    onClose: fn(),
+  },
+} satisfies Meta<typeof VersionPickerDialog>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+const open = async (el: HTMLElement) =>
+  within(await within(el.ownerDocument.body).findByRole('dialog'));
+
+export const Chart: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    expect(d.getByRole('heading', { level: 3, name: 'サビ' })).toBeVisible();
+    const other = within(
+      d.getByRole('region', { name: 'もう一方のバージョン' }),
+    );
+    expect(other.getByText('G7')).toBeVisible();
+    expect(other.getByText('先へ')).toBeVisible();
+  },
+};
+
+export const SongInfo: Story = {
+  args: { conflicts: [META] },
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    expect(
+      d.getByRole('heading', { level: 3, name: '曲の情報' }),
+    ).toBeVisible();
+    expect(d.getByText('126')).toBeVisible();
+  },
+};
+
+export const PartText: Story = {
+  args: { conflicts: [PART] },
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    expect(
+      d.getByRole('heading', { level: 3, name: 'Aメロ（メロディ）' }),
+    ).toBeVisible();
+    expect(d.getByText('G4 A4 B4 r |')).toBeVisible();
+  },
+};
+
+/** The last place chosen: everything is settled, 「閉じる」. */
+export const LastPlace: Story = {
+  play: async ({ canvasElement, args }) => {
+    const d = await open(canvasElement);
+    await userEvent.click(
+      d.getByRole('button', { name: 'もう一方のバージョンにする' }),
+    );
+    await userEvent.click(
+      d.getByRole('button', { name: 'もう一方のバージョンにする' }),
+    );
+    expect(args.onChoose).toHaveBeenCalledTimes(2);
+    expect(d.getByText('すべて選びました')).toBeVisible();
+    await userEvent.click(d.getByRole('button', { name: '閉じる' }));
+    expect(args.onClose).toHaveBeenCalled();
+  },
+};
