@@ -14,7 +14,7 @@ describe('SyncConflictNotice', () => {
       />,
     );
     expect(screen.getByRole('status')).toHaveTextContent(
-      '別の端末と食い違っている箇所があります（A、曲の情報）',
+      '別の端末で更新された版があります（A、曲の情報）',
     );
     rerender(<SyncConflictNotice conflicts={[]} />);
     expect(screen.queryByTestId('sync-conflict-notice')).toBeNull();

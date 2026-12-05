@@ -1,5 +1,5 @@
 /**
- * 「別の端末と食い違っている箇所があります」 (issue #144, option A): shown
+ * 「別の端末で更新された版があります」 (issue #144, option A): shown
  * above the editor while my view has 案A/案B blocks. Only tells where; the
  * screen to choose between them comes in a later issue.
  */
@@ -16,7 +16,7 @@ export function SyncConflictNotice({ conflicts }: SyncConflictNoticeProps) {
   return (
     <div className={styles.notice} data-testid="sync-conflict-notice">
       <p className={styles.text} role="status">
-        別の端末と食い違っている箇所があります（{places.join('、')}）。
+        別の端末で更新された版があります（{places.join('、')}）。
         いまはどちらか一方を表示しています。もう一方も消えずに残っています。
       </p>
     </div>
