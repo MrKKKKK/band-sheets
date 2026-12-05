@@ -44,3 +44,6 @@ out/
 # Cargo workspace build output and Tauri's generated files (Prettier reads only this file)
 /target/
 /apps/desktop/gen/
+
+# The Rust core built for the browser (apps/web/scripts/build-core.mjs)
+/apps/web/src/core/pkg/

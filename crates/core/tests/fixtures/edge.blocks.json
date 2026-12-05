@@ -1,0 +1,114 @@
+[
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "# leading comment line\n{title:}\n"
+  },
+  {
+    "kind": "meta Title",
+    "text": "{t: 端のケース}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{title: 二つ目のタイトルはコード譜の行}\n{tempo: fast}\n"
+  },
+  {
+    "kind": "meta Tempo",
+    "text": "{tempo: 92.5}\n"
+  },
+  {
+    "kind": "meta Key",
+    "text": "{key: D}\n"
+  },
+  {
+    "kind": "meta Time",
+    "text": "{time: 6/8}\n"
+  },
+  {
+    "kind": "meta Palette",
+    "text": "{x_palette: D  A/C#   Bm7(9)}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{artist: 不明}\n[D]top level line\n{k: E}\ncontinues the run [A]after meta\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n  \n"
+  },
+  {
+    "kind": "chart \"chorus\" \"\"",
+    "text": "{soc}\n[D]サビ  [A]の\n   \n{c: comment in chorus}\n{eoc}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{end_of_chorus}\n"
+  },
+  {
+    "kind": "chart \"verse\" \"1番\"",
+    "text": "{start_of_Verse: 1番}\nunclosed verse\n"
+  },
+  {
+    "kind": "chart \"bridge\" \"B\"",
+    "text": "{start_of_bridge: B}\n[G]bridge closed by another end\n{end_of_verse}\n"
+  },
+  {
+    "kind": "chart \"verse\" \"空の verse\"",
+    "text": "{sov: 空の verse}\n{eov}\n"
+  },
+  {
+    "kind": "chart \"verse\" \"\"",
+    "text": "{start_of_verse}\n"
+  },
+  {
+    "kind": "part \"Vocal\"",
+    "text": "{start_of_part: Vocal}\n\\ts 3 4\n\\ks D\n// \\section \"Commented\"\n:4 D4 E4 F#4 |\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"A\"",
+    "text": "\\section \"A\" \"Verse 1\"\n:4 D4 E4 F#4 | G4 A4 B4 |\n\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"B\"",
+    "text": "\\section 'B'\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"Intro\"",
+    "text": "\\section Intro\n:4 r r r |\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"Late\"",
+    "text": "  C4 D4 \\section \"Late\"\n:4 r r r |\n{start_of_verse: inside part}\n{title: inside part}\n"
+  },
+  {
+    "kind": "end \"Vocal\"",
+    "text": "{end_of_part}\n"
+  },
+  {
+    "kind": "part \"Bass\"",
+    "text": "{start_of_part: Bass}\n"
+  },
+  {
+    "kind": "section \"Bass\" \"A\"",
+    "text": "\\section \"A\"\n:4 D2 D4 |\n"
+  },
+  {
+    "kind": "part \"\"",
+    "text": "{start_of_part}\n\\instrument percussion\n"
+  },
+  {
+    "kind": "section \"\" \"A\"",
+    "text": "\\section \"A\"\n:8 SD SD SD SD SD SD |\n"
+  },
+  {
+    "kind": "end \"\"",
+    "text": "{end_of_part: anything}\n"
+  },
+  {
+    "kind": "part \"閉じない\"",
+    "text": "{start_of_part: 閉じない}\n"
+  },
+  {
+    "kind": "section \"閉じない\" \"A\"",
+    "text": "\\section \"A\"\n:4 C4 C4 C4 C4 |\n"
+  }
+]

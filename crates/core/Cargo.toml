@@ -9,9 +9,13 @@ publish = false
 [lib]
 name = "band_sheets_core"
 
+[features]
+# Browser build (crates/core-wasm): JS clock and randomness for Automerge.
+wasm = ["automerge/wasm"]
+
 [dependencies]
 automerge = "0.12"
-regex = "1"
+regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "perf"] }
 
 [dev-dependencies]
 serde = { version = "1", features = ["derive"] }

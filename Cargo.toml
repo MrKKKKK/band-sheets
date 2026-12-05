@@ -1,3 +1,12 @@
 [workspace]
-members = ["apps/desktop", "crates/core"]
+members = ["apps/desktop", "crates/core", "crates/core-wasm"]
 resolver = "3"
+
+# The browser build of crates/core-wasm (apps/web/scripts/build-core.mjs):
+# small rather than fastest, the Worker downloads it.
+[profile.wasm]
+inherits = "release"
+opt-level = "s"
+lto = true
+codegen-units = 1
+# no `strip`: wasm-bindgen reads the target_features section (it drops names itself)

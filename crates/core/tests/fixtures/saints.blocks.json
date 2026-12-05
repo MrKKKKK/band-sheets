@@ -1,0 +1,74 @@
+[
+  {
+    "kind": "meta Title",
+    "text": "{title: 聖者の行進}\n"
+  },
+  {
+    "kind": "meta Key",
+    "text": "{key: C}\n"
+  },
+  {
+    "kind": "meta Tempo",
+    "text": "{tempo: 116}\n"
+  },
+  {
+    "kind": "meta Time",
+    "text": "{time: 4/4}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"chorus\" \"A\"",
+    "text": "{start_of_chorus: A}\nOh when the [C]saints go march-ing in\nOh when the saints go march-ing [G7]in\nOh Lord I [C]want to [C7]be in that [F]num-ber\nOh when the [C]saints go march-[G7]ing [C]in\n{end_of_chorus}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"verse\" \"B\"",
+    "text": "{start_of_verse: B}\nOh when the [C]sun re-fuse to shine\nOh when the sun re-fuse to [G7]shine\nOh Lord I [C]want to [C7]be in that [F]num-ber\nOh when the [C]sun re-fuse [G7]to [C]shine\n{end_of_verse}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"Vocal\"",
+    "text": "{start_of_part: Vocal}\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"A\"",
+    "text": "\\section \"A\"\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:1 G4{lyrics \"saints\"} |\n:4 r C4{lyrics \"go\"} E4{lyrics \"march-\"} F4{lyrics \"ing\"} |\n:1 G4{lyrics \"in\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"saints\"} E4{lyrics \"go\"} |\nC4{lyrics \"march-\"} E4{lyrics \"ing\"} |\n:1 D4{lyrics \"in\"} |\n:4 r E4{lyrics \"Oh\"} E4{lyrics \"Lord\"} D4{lyrics \"I\"} |\n:2 C4{d lyrics \"want\"} :4 C4{lyrics \"to\"} |\n:2 E4{lyrics \"be\"} :4 G4{lyrics \"in\"} G4{lyrics \"that\"} |\nG4{lyrics \"num-\"} :2 F4{d lyrics \"ber\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"saints\"} E4{lyrics \"go\"} |\nC4{lyrics \"march-\"} D4{lyrics \"ing\"} |\n:1 C4{lyrics \"in\"} |\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"B\"",
+    "text": "\\section \"B\"\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:1 G4{lyrics \"sun\"} |\n:4 r C4{lyrics \"re-\"} E4{lyrics \"fuse\"} F4{lyrics \"to\"} |\n:1 G4{lyrics \"shine\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"sun\"} E4{lyrics \"re-\"} |\nC4{lyrics \"fuse\"} E4{lyrics \"to\"} |\n:1 D4{lyrics \"shine\"} |\n:4 r E4{lyrics \"Oh\"} E4{lyrics \"Lord\"} D4{lyrics \"I\"} |\n:2 C4{d lyrics \"want\"} :4 C4{lyrics \"to\"} |\n:2 E4{lyrics \"be\"} :4 G4{lyrics \"in\"} G4{lyrics \"that\"} |\nG4{lyrics \"num-\"} :2 F4{d lyrics \"ber\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"sun\"} E4{lyrics \"re-\"} |\nC4{lyrics \"fuse\"} D4{lyrics \"to\"} |\n:1 C4{lyrics \"shine\"} |\n"
+  },
+  {
+    "kind": "end \"Vocal\"",
+    "text": "{end_of_part}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"Drums\"",
+    "text": "{start_of_part: Drums}\n\\instrument percussion\n"
+  },
+  {
+    "kind": "section \"Drums\" \"A\"",
+    "text": "\\section \"A\"\n\\tf triplet8th\n:4 HH HH HH HH |\n:8 (CR BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n"
+  },
+  {
+    "kind": "section \"Drums\" \"B\"",
+    "text": "\\section \"B\"\n\\tf triplet8th\n:8 (HH BD) HH (HH SD) HH SD SD SD SD |\n(CR BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n:2 (CR BD) r |\n"
+  },
+  {
+    "kind": "end \"Drums\"",
+    "text": "{end_of_part}\n"
+  }
+]

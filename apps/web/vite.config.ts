@@ -65,6 +65,7 @@ const CSP_PAGES = new Set([
   '/index.html',
   '/e2e/harness/analysis.html',
   '/e2e/harness/mic.html',
+  '/e2e/harness/core.html',
 ]);
 
 /**

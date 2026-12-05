@@ -23,18 +23,29 @@
 | `connect-src`  | `'self' https://www.googleapis.com/drive/v3/ https://www.googleapis.com/upload/drive/v3/ https://accounts.google.com/gsi/ https://oauth2.googleapis.com/revoke` | Drive v3（メタデータ・`alt=media`・アップロード）、GIS のエンドポイント（Google の指示どおり親 URL）、ログアウト時のトークン取り消し（GIS の `oauth2.revoke` が送る先。Google の CSP ガイドには載っていない）           |
 | `frame-src`    | `https://accounts.google.com/gsi/`                                                                                                                              | Google の指示。トークンモデルのログインはポップアップ（`window.open`、CSP の対象外）なので今は使っていないが、GIS が iframe を使う場合に備える                                                                          |
 | `media-src`    | `'self' blob:`                                                                                                                                                  | 「録音から新しい曲」で、選んだ音声ファイルの長さを読み、確かめの画面で再生する `<audio>` が `URL.createObjectURL(file)` の blob: URL を使う（端末の中のファイルだけ。送信なし）。blob: を許すのはこのディレクティブだけ |
-| `worker-src`   | `'self'`                                                                                                                                                        | 解析 Worker は同じオリジンの別チャンク（`assets/*.worker-*.js`）。alphaTab は `core.useWorkers = false` かつプレイヤー無効なので blob: Worker を作らない                                                                |
+| `worker-src`   | `'self'`                                                                                                                                                        | 解析 Worker と Rust コアの Worker（`assets/coreWorker-*.js`）は同じオリジンの別チャンク。alphaTab は `core.useWorkers = false` かつプレイヤー無効なので blob: Worker を作らない                                         |
 | `object-src`   | `'none'`                                                                                                                                                        | プラグイン不使用                                                                                                                                                                                                        |
 | `base-uri`     | `'none'`                                                                                                                                                        | `<base>` を使わない                                                                                                                                                                                                     |
 | `form-action`  | `'none'`                                                                                                                                                        | フォームはすべて `onSubmit` で処理し、URL へ送信しない                                                                                                                                                                  |
 
 確認に使った資料（2026-10-24）: Google の GIS CSP ガイド（developers.google.com/identity/gsi/web/guides/get-google-api-clientid の「Content Security Policy」）、GIS スクリプト本体（`accounts.google.com/gsi/client`）、`src/lib/drive/fetchDriveClient.ts`、`PartScore` / `SectionScore` の alphaTab 設定、ビルド結果の `dist/`。
 
+## WebAssembly（Rust コア）と `'wasm-unsafe-eval'`
+
+決定（2026-12-05、issue #132）: ページのポリシーに `'wasm-unsafe-eval'` を**足さない**。Rust のコア（`crates/core-wasm`）は専用の Worker（`src/core/coreWorker.ts`）の中だけで WebAssembly にコンパイルする。
+
+- 同じオリジンの URL から作った Worker は、文書の `<meta>` の CSP を受け継がない（Worker のポリシーはスクリプトのレスポンスヘッダーから決まり、GitHub Pages はヘッダーを付けない）。そのため Worker の中では `WebAssembly.instantiate` が通る。
+- これはポリシーが厳しくなったのではなく、**Worker が CSP の外にある**ということ。Worker には計算だけをさせる（fetch しない、トークンや Drive に触れない）。Drive との通信とトークンはページ側（CSP の内側）に残す。
+- ページ自身は WebAssembly をコンパイルできない。`e2e:csp` の対照テストが、ページでの `WebAssembly.compile` が拒否され `script-src` の違反が 1 件出ることを確かめる。
+- 将来ヘッダーで CSP を配信する場所に移す場合は、Worker のスクリプトにもヘッダーの CSP がかかるので、`'wasm-unsafe-eval'` をそのとき検討し直す。
+- `.wasm`（`assets/core_bg-*.wasm`）は同じオリジンの資産で、`connect-src 'self'` で取得する。最初の読み込みには入らない（`check-bundle` の 7）。
+
 ## テスト
 
 - `src/lib/csp.test.ts`（`npm test`）: ポリシーの形（`'unsafe-eval'`・`*`・data: がない、blob: は `media-src` だけ、meta で効かないディレクティブがない など）と meta の挿入位置。
 - `npm run check-bundle`: `dist/index.html` の meta が `src/lib/csp.ts` と一致し、どの script / link / style よりも前にあり、インライン `<script>` がないこと。
 - `npm run e2e:csp`（`playwright.csp.config.ts`、ポート 5175）: 本番ビルド（base `/band-sheets/`、解析ハーネスのページも含む）を `vite preview` で配信し、偽の GIS / Drive（`e2e/support/fakeDrive.ts`、本物と同じ URL で応答）でログイン・一覧・新規・保存・開く・編集・保存・エディタの譜面（メロディ・ドラム）・閲覧モードの譜面・フォント読み込み・解析 Worker・録音からの取り込み（S1 → 解析 → S3 → 新しい曲）を通し、`securitypolicyviolation` と CSP のコンソールエラーが 0 件であることを確かめる。インラインスクリプトを差し込むと 1 件検出されることも確認する（検出の仕組みが動いている証拠）。
+- Rust コアのハーネス（`e2e/harness/core.html`）: Worker の中で WebAssembly がコンパイルでき、共有の曲データすべてで `splitBlocks` がネイティブ版（`crates/core-wasm/tests/blocks.rs` が書く `<name>.blocks.json`）と一致し、Automerge が動き、違反が 0 件であること。ページ側で WebAssembly をコンパイルすると拒否されること（対照）。
 - マイク録音の worklet は同じオリジンのモジュール（`?worker&url`）として読むので、`script-src 'self'` で足りる（`blob:` は使わない）。`e2e:csp` のマイクのテストが違反 0 件を確かめる。
 
 ## デプロイ後の手動確認（本物の Google）

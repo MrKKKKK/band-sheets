@@ -1,0 +1,70 @@
+[
+  {
+    "kind": "meta Title",
+    "text": "{title: きらきら星}\n"
+  },
+  {
+    "kind": "meta Key",
+    "text": "{key: C}\n"
+  },
+  {
+    "kind": "meta Tempo",
+    "text": "{tempo: 100}\n"
+  },
+  {
+    "kind": "meta Time",
+    "text": "{time: 4/4}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"verse\" \"A\"",
+    "text": "{start_of_verse: A}\n[C]きらきら[F]ひか[C]る\n[F]おそら[C]の[G]ほし[C]よ\n{end_of_verse}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"chorus\" \"B\"",
+    "text": "{start_of_chorus: B}\n[C]みんなの[G]うたが\n[C]とどくと[G]いいな\n{end_of_chorus}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"Vocal\"",
+    "text": "{start_of_part: Vocal}\n\\lyrics \"き ら き ら ひ か る お そ ら の ほ し よ\"\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"A\"",
+    "text": "\\section \"A\"\n:4 C4 C4 G4 G4 | A4 A4 G4.2 | :4 F4 F4 E4 E4 | D4 D4 C4.2 |\n"
+  },
+  {
+    "kind": "section \"Vocal\" \"B\"",
+    "text": "\\section \"B\"\n:4 G4 G4 F4 F4 | E4 E4 D4.2 | :4 G4 G4 F4 F4 | E4 E4 D4.2 |\n"
+  },
+  {
+    "kind": "end \"Vocal\"",
+    "text": "{end_of_part}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"Drums\"",
+    "text": "{start_of_part: Drums}\n\\instrument percussion\n"
+  },
+  {
+    "kind": "section \"Drums\" \"A\"",
+    "text": "\\section \"A\"\n:8 (HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH :16 SD SD SD SD SD SD (SD BD) (SD BD) |\n"
+  },
+  {
+    "kind": "end \"Drums\"",
+    "text": "{end_of_part}\n"
+  }
+]
