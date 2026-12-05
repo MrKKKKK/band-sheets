@@ -26,6 +26,7 @@
 ## 3. 絶対に守るべき制約（違反があれば高重要度で指摘）
 
 ### セキュリティ・CSP・プライバシー
+
 - **CSP（`apps/web/src/lib/csp.ts`）**:
   - ページの CSP に `'wasm-unsafe-eval'` や `script-src` の `blob:`、`'unsafe-eval'`、`*` を追加しない。
   - WebAssembly（`crates/core-wasm`）は専用の core Worker 内だけでコンパイル・実行し、その Worker から `fetch` や認証トークンにアクセスしない。
@@ -35,18 +36,21 @@
 - **ライセンス**: 解析コードに GPL / LGPL / AGPL を持ち込まない。`THIRD_PARTY.md` のバナー維持。
 
 ### alphaTab・譜面描画
+
 - **帰属表示（alphaTab 1.9.0+）**: alphaTab が描画する `♪ alphaTab.net` を消す・隠す・重ねる・切り取る設定や CSS / オーバーレイを入れない。
 - `AlphaTabApi` 生成時は必ず `player.scrollMode = Off` にする。
 - `PartScore` / `SectionScore` で大文字小文字だけ異なるコード名（`C#m7` / `C#M7`）の衝突回避や、打楽器の符尾上向き（描画時のみ、テキスト不変）を壊さない。
 - `Viewer` は閲覧中のみマウントし、閉じたら必ずアンマウントする（`document` キーイベント漏れ防止）。閲覧画面からテキストを書き換えない。
 
 ### Rust コア・TS 整合性
+
 - `.bandsheet` のブロック分割は `join(split(t)) == t` をバイト単位で満たし、TS 側の `parseSong` + `partSections` の解釈と一致する（共有フィクスチャで検証）。
 - `SongDoc` の genesis change は固定アクター・時刻 0 の共通手順で作る。
 - `crates/core-wasm/Cargo.toml` の `wasm-bindgen` 固定バージョンを変える場合は CI・devcontainer・README の一致を確認する。
 - 端末ファイル（`ProjectStore`）の読み込みは途中で切れたファイルを黙ってスキップせず、次回再読み込みできるようにする。
 
 ### テスト・ビルド・CI
+
 - `apps/web/vite.config.ts` の `test.maxWorkers: 2` を変えない（WSL 安定性のため意図的）。テスト削除で回避しない。
 - `.github/workflows/` の外部 Action はコミット SHA で固定する。
 - 初回ロードチャンクに解析コードや Rust コア（`.wasm` / `coreWorker`）を混入させない。
