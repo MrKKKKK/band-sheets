@@ -42,6 +42,17 @@ npm run dev
 - Storybook のテストと E2E（Playwright）は、Dev Container の中で実行します。
 - 要件と設計のメモは [docs/](docs/) にあります（[docs/requirements.md](docs/requirements.md) から読むのがおすすめです）。開発の約束事は [CLAUDE.md](CLAUDE.md) にあります。
 
+### Windows デスクトップ版（Tauri、試作）
+
+同じフロントエンドを [Tauri 2](https://tauri.app/) で包んで Windows アプリとして起動できます。Windows 上で直接実行します（Rust の MSVC ツールチェーン、Visual Studio Build Tools の C++、WebView2 が必要です）。
+
+```sh
+npm run tauri dev            # Vite の開発サーバー（5173）を立ち上げ、アプリのウィンドウで開く
+npm run tauri build          # dist/ を埋め込んだ exe と NSIS インストーラーを src-tauri/target/release/ に作る
+```
+
+いまはフロントエンドを表示するだけで、ネイティブの機能はまだありません。Google Drive への保存はデスクトップ版では未対応です（ログインせず、この端末だけで使えます）。
+
 ## ライセンス
 
 MIT（[LICENSE](LICENSE)）。依存ライブラリはそれぞれのライセンスに従います（alphaTab は MPL-2.0、楽譜フォント Bravura は SIL Open Font License 1.1）。
