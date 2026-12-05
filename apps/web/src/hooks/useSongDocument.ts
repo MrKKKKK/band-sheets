@@ -988,6 +988,10 @@ export function useSongDocument(
             // '' = a provisional base whose text was never downloaded.
             driveText: st.base?.text || null,
             fileId: st.base?.fileId ?? null,
+            // Checked against Drive when opening (null: not checked).
+            driveHash: st.remote
+              ? (st.remote.appProperties?.syncHash ?? '')
+              : null,
           }
         : null,
   };
