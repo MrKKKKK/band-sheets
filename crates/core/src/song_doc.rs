@@ -2,10 +2,16 @@
 //!
 //! ```text
 //! ROOT
-//! ├─ format: "bandsheet-blocks-1"
-//! ├─ order:  List<str>        block ids, in file order (the timeline)
-//! └─ blocks: Map<id, str>     "<kind key>\0<block text>"
+//! ├─ format:  "bandsheet-blocks-2"
+//! ├─ order:   List<str>        block ids, in file order (the timeline)
+//! ├─ blocks:  Map<id, str>     "<kind key>\0<block text>"
+//! ├─ writers: Map<writer, str> mainline registry: writer id → person (issue #136)
+//! └─ removed: Map<writer, u64> writers taken off the mainline: how many of
+//!                              their changes (by seq) still count
 //! ```
+//!
+//! The registry only means something in the MAINLINE document, which is
+//! built from the mainline writers' changes alone ([`crate::Project`]).
 //!
 //! A block's kind and text are ONE scalar value, never a text CRDT: two
 //! writers changing the same block concurrently leave Automerge with both
@@ -38,11 +44,13 @@
 use std::collections::{HashMap, HashSet};
 
 use automerge::transaction::{CommitOptions, Transactable};
-use automerge::{ActorId, AutoCommit, ObjId, ObjType, ROOT, ReadDoc, Value};
+use std::collections::BTreeMap;
+
+use automerge::{ActorId, AutoCommit, Change, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value};
 
 use crate::{Block, BlockKind, Error, join, split};
 
-const FORMAT: &str = "bandsheet-blocks-1";
+const FORMAT: &str = "bandsheet-blocks-2";
 const GENESIS_ACTOR: &[u8] = b"band-sheets genesis";
 const SEP: char = '\0';
 
@@ -97,17 +105,36 @@ fn as_str(value: &Value<'_>) -> Option<String> {
     value.as_str().map(str::to_string)
 }
 
-/// Writer ids name change folders: 1–64 of `A-Z a-z 0-9 _ -`.
+/// Writer ids name change folders: 1–64 of `A-Z a-z 0-9 _ - .`, starting
+/// with a letter or digit. A device's personal writer is its device id
+/// ([`validate_device`], no `.`); its mainline writer is `<device>.main`.
 pub fn validate_writer(writer: &str) -> Result<(), Error> {
-    let ok = !writer.is_empty()
-        && writer.len() <= 64
+    let ok = writer.len() <= 64
         && writer
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphanumeric())
+        && writer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b == b'.');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidWriter(writer.to_string()))
+    }
+}
+
+/// Device ids: 1–59 of `A-Z a-z 0-9 _ -` (room for the `.main` suffix).
+pub fn validate_device(device: &str) -> Result<(), Error> {
+    let ok = !device.is_empty()
+        && device.len() <= 59
+        && device
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
     if ok {
         Ok(())
     } else {
-        Err(Error::InvalidWriter(writer.to_string()))
+        Err(Error::InvalidWriter(device.to_string()))
     }
 }
 
@@ -119,6 +146,17 @@ pub struct SongDoc {
     pub(crate) doc: AutoCommit,
     order: ObjId,
     blocks: ObjId,
+    writers: ObjId,
+    removed: ObjId,
+}
+
+/// The mainline registry as one document shows it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Registry {
+    /// writer → person
+    pub writers: BTreeMap<String, String>,
+    /// writer → how many of its changes count (seq cap)
+    pub removed: BTreeMap<String, u64>,
 }
 
 struct Current {
@@ -135,9 +173,95 @@ impl SongDoc {
         doc.put(ROOT, "format", FORMAT)?;
         let order = doc.put_object(ROOT, "order", ObjType::List)?;
         let blocks = doc.put_object(ROOT, "blocks", ObjType::Map)?;
+        let writers = doc.put_object(ROOT, "writers", ObjType::Map)?;
+        let removed = doc.put_object(ROOT, "removed", ObjType::Map)?;
         doc.commit_with(CommitOptions::default().with_time(0));
         doc.set_actor(writer_actor(writer));
-        Ok(Self { doc, order, blocks })
+        Ok(Self {
+            doc,
+            order,
+            blocks,
+            writers,
+            removed,
+        })
+    }
+
+    /// An empty song for `writer` with `changes` applied on top of the
+    /// genesis (changes whose dependencies are missing wait inside).
+    pub(crate) fn from_changes(writer: &str, changes: Vec<Change>) -> Result<Self, Error> {
+        let mut song = Self::new(writer)?;
+        song.doc.apply_changes(changes)?;
+        Ok(song)
+    }
+
+    /// The registry (meaningful in the mainline document only).
+    pub(crate) fn registry(&self) -> Registry {
+        let mut registry = Registry::default();
+        for writer in self.doc.keys(&self.writers) {
+            if let Ok(Some((value, _))) = self.doc.get(&self.writers, &writer)
+                && let Some(person) = as_str(&value)
+            {
+                registry.writers.insert(writer, person);
+            }
+        }
+        for writer in self.doc.keys(&self.removed) {
+            if let Ok(Some((Value::Scalar(s), _))) = self.doc.get(&self.removed, &writer)
+                && let ScalarValue::Uint(cap) = s.as_ref()
+            {
+                registry.removed.insert(writer, *cap);
+            }
+        }
+        registry
+    }
+
+    /// Puts `writer` on the mainline as `person` (lifts an earlier removal).
+    pub(crate) fn register(&mut self, writer: &str, person: &str) -> Result<(), Error> {
+        self.doc.put(&self.writers, writer, person)?;
+        if self.doc.get(&self.removed, writer)?.is_some() {
+            self.doc.delete(&self.removed, writer)?;
+        }
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Takes `writer` off the mainline: only its first `cap` changes count.
+    pub(crate) fn unregister(&mut self, writer: &str, cap: u64) -> Result<(), Error> {
+        self.doc.put(&self.removed, writer, cap)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// `(id, kind key, text)` of the blocks in order (each id once).
+    pub(crate) fn entries(&self) -> Vec<(String, String, String)> {
+        self.current()
+            .into_iter()
+            .map(|c| (c.id, c.key, c.text))
+            .collect()
+    }
+
+    /// Distinct `(kind key, text)` values of a block, winner first.
+    pub(crate) fn values(&self, id: &str) -> Vec<(String, String)> {
+        self.candidates(id)
+    }
+
+    /// Writes one block and the block order in one change (adoption).
+    pub(crate) fn write_blocks(
+        &mut self,
+        put: &[(String, String, String)],
+        delete: &[String],
+        order: &[String],
+    ) -> Result<(), Error> {
+        for (id, key, text) in put {
+            self.doc.put(&self.blocks, id.as_str(), encode(key, text))?;
+        }
+        for id in delete {
+            if self.doc.get(&self.blocks, id.as_str())?.is_some() {
+                self.doc.delete(&self.blocks, id.as_str())?;
+            }
+        }
+        self.set_order(order)?;
+        self.doc.commit();
+        Ok(())
     }
 
     fn order_ids(&self) -> Vec<String> {

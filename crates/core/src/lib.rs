@@ -4,17 +4,22 @@
 //! - Step 1 (issue #127): [`split`] cuts a `.bandsheet` text into
 //!   [`Block`]s and [`join`] puts them back byte for byte.
 //! - Step 2 (issue #130): [`SongDoc`] keeps the blocks in an Automerge
-//!   document (concurrent edits of one block = [`Conflict`], 案A/案B), and
-//!   [`Replica`] reads and writes it through one-writer change folders.
+//!   document (concurrent edits of one block = [`Conflict`], 案A/案B), kept
+//!   in one-writer change folders ([`ChangeStore`], [`DirStore`]).
+//! - Issue #136: [`Project`] builds the mainline and each personal layer
+//!   from those folders (adoption, registry, pinned base).
 
 mod blocks;
 mod changes;
+mod project;
 mod song_doc;
 mod syntax;
 
+pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
-pub use changes::{ChangeStore, DirStore, Replica};
-pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_writer};
+pub use changes::{ChangeStore, DirStore};
+pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, main_writer};
+pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use syntax::{Directive, end_kind, parse_directive, section_header_label, start_kind};
 
 /// Errors of the sync layer.
@@ -24,6 +29,18 @@ pub enum Error {
     InvalidWriter(String),
     /// `resolve` was given a candidate index the block does not have.
     NoSuchCandidate(String, usize),
+    /// Person names are 1–100 characters without control characters.
+    InvalidPerson(String),
+    /// The store has no `project.json`.
+    NoProject,
+    /// `project.json` cannot be read as a project of this version.
+    InvalidProject(String),
+    /// This device's mainline writer is not on the mainline.
+    NotMainline,
+    /// The founder can never be taken off the mainline.
+    FounderStays,
+    /// My own changes were made on a newer mainline than the base asked for.
+    BaseTooOld,
     Automerge(automerge::AutomergeError),
     Io(std::io::Error),
 }
@@ -33,6 +50,12 @@ impl std::fmt::Display for Error {
         match self {
             Self::InvalidWriter(w) => write!(f, "invalid writer id {w:?}"),
             Self::NoSuchCandidate(id, i) => write!(f, "block {id:?} has no candidate {i}"),
+            Self::InvalidPerson(p) => write!(f, "invalid person name {p:?}"),
+            Self::NoProject => write!(f, "no project.json"),
+            Self::InvalidProject(why) => write!(f, "invalid project.json: {why}"),
+            Self::NotMainline => write!(f, "this device is not on the mainline"),
+            Self::FounderStays => write!(f, "the founder cannot be taken off the mainline"),
+            Self::BaseTooOld => write!(f, "own changes are newer than that mainline version"),
             Self::Automerge(e) => write!(f, "automerge: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
         }
