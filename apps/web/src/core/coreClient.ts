@@ -106,6 +106,8 @@ export function createCoreClient(
     viewText: () => call<string>({ method: 'syncViewText', project }),
     mainlineText: () => call<string>({ method: 'syncMainlineText', project }),
     conflicts: () => call<SyncConflict[]>({ method: 'syncConflicts', project }),
+    choose: (id, text) =>
+      call<void>({ method: 'syncChoose', project, id, text }),
     status: () => call<SyncStatus>({ method: 'syncStatus', project }),
     dispose: () => call<void>({ method: 'syncDispose', project }),
   });

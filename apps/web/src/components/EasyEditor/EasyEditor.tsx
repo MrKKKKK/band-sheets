@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties } from 'react';
+import { OtherVersionChip } from '../OtherVersionMark/OtherVersionMark';
+import otherVersion from '../OtherVersionMark/OtherVersionMark.module.css';
 import {
   graphemes,
   lineLyrics,
@@ -38,6 +40,8 @@ export type EasyEditorProps = {
   onResetDraft: () => void;
   /** 「この下書きを使う」: keeps the draft, acknowledging the change. */
   onKeepDraft: () => void;
+  /** Section labels with another version (案A/案B, #149): marked. */
+  otherVersions?: readonly string[];
 };
 
 export type Step = 'lyrics' | 'chords';
@@ -117,6 +121,7 @@ export function EasyEditor({
   lyricsChangedNotice,
   onResetDraft,
   onKeepDraft,
+  otherVersions = [],
 }: EasyEditorProps) {
   const [draftError, setDraftError] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
@@ -305,10 +310,12 @@ export function EasyEditor({
           <div className={styles.chart}>
             {song.chart.map((section, si) => {
               const hasHeading = section.kind !== '';
+              const other =
+                section.label !== '' && otherVersions.includes(section.label);
               return (
                 <section
                   key={si}
-                  className={styles.section}
+                  className={`${styles.section} ${other ? otherVersion.frame : ''}`}
                   aria-label={
                     hasHeading ? section.label || section.kind : undefined
                   }
@@ -317,6 +324,7 @@ export function EasyEditor({
                     <h3 className={styles.heading}>
                       {section.label && <span>{section.label}</span>}
                       <span className={styles.kind}>{section.kind}</span>
+                      {other && <OtherVersionChip />}
                     </h3>
                   )}
                   {section.lines.map((line, li) => {

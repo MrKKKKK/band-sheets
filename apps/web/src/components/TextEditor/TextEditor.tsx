@@ -26,6 +26,8 @@ export type TextEditorProps = {
   /** ChordPro text; the single source of truth (docs/m3-plan.md, 1). */
   text: string;
   onTextChange: (text: string) => void;
+  /** Section labels with another version (案A/案B, #149): marked in the preview. */
+  otherVersions?: readonly string[];
 };
 
 /** Keeps the textarea focused when a helper is clicked with the mouse. */
@@ -61,7 +63,11 @@ function insertedSlice(
  * reformatted while typing) with a live preview, plus helpers that edit the
  * text at the caret (section block, palette chord) and the palette editor.
  */
-export function TextEditor({ text, onTextChange }: TextEditorProps) {
+export function TextEditor({
+  text,
+  onTextChange,
+  otherVersions,
+}: TextEditorProps) {
   const song = useMemo(() => parseSong(text), [text]);
   const { all } = paletteGroups(song);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -212,7 +218,11 @@ export function TextEditor({ text, onTextChange }: TextEditorProps) {
             プレビュー
           </h2>
           <div className={styles.preview}>
-            <ChartPreview song={song} onFixFullWidth={fixFullWidth} />
+            <ChartPreview
+              song={song}
+              onFixFullWidth={fixFullWidth}
+              otherVersions={otherVersions}
+            />
           </div>
         </section>
       </div>

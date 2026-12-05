@@ -30,6 +30,8 @@ pub enum Error {
     InvalidWriter(String),
     /// `resolve` was given a candidate index the block does not have.
     NoSuchCandidate(String, usize),
+    /// `choose` was given a text that is not one of the block's 案A/案B in my view.
+    NotACandidate(String),
     /// Person names are 1–100 characters without control characters.
     InvalidPerson(String),
     /// The store has no `project.json`.
@@ -51,6 +53,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::InvalidWriter(w) => write!(f, "invalid writer id {w:?}"),
             Self::NoSuchCandidate(id, i) => write!(f, "block {id:?} has no candidate {i}"),
+            Self::NotACandidate(id) => write!(f, "block {id:?} has no such candidate text"),
             Self::InvalidPerson(p) => write!(f, "invalid person name {p:?}"),
             Self::NoProject => write!(f, "no project.json"),
             Self::InvalidProject(why) => write!(f, "invalid project.json: {why}"),

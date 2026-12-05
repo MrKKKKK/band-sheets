@@ -5,6 +5,8 @@ import {
   toHalfWidthDashLine,
   validateDashLine,
 } from '../../lib/dashChart';
+import { OtherVersionChip } from '../OtherVersionMark/OtherVersionMark';
+import otherVersion from '../OtherVersionMark/OtherVersionMark.module.css';
 import { serializeLine } from '../../lib/serializeSong';
 import { isRawLine, type Song } from '../../lib/song';
 import { Button } from '../Button/Button';
@@ -19,20 +21,28 @@ export type ChartPreviewProps = {
    * text it is, so the caller can replace just that text line.
    */
   onFixFullWidth: (from: string, to: string, occurrence: number) => void;
+  /** Section labels with another version (案A/案B, #149): marked. */
+  otherVersions?: readonly string[];
 };
 
 /** Read-only chord chart (editor preview): headings, chord/lyric lines, raw lines; dash lines that fail validation get a warning list. */
-export function ChartPreview({ song, onFixFullWidth }: ChartPreviewProps) {
+export function ChartPreview({
+  song,
+  onFixFullWidth,
+  otherVersions = [],
+}: ChartPreviewProps) {
   const meter = meterOf(song.meta.time);
   const seen = new Map<string, number>();
   return (
     <div className={styles.preview}>
       {song.chart.map((section, si) => {
         const hasHeading = section.kind !== '';
+        const other =
+          section.label !== '' && otherVersions.includes(section.label);
         return (
           <section
             key={si}
-            className={styles.section}
+            className={`${styles.section} ${other ? otherVersion.frame : ''}`}
             aria-label={hasHeading ? section.label || section.kind : undefined}
           >
             {hasHeading && (
@@ -41,6 +51,7 @@ export function ChartPreview({ song, onFixFullWidth }: ChartPreviewProps) {
                   <span className={styles.label}>{section.label}</span>
                 )}
                 <span className={styles.kind}>{section.kind}</span>
+                {other && <OtherVersionChip />}
               </h3>
             )}
             {section.lines.map((line, li) => {

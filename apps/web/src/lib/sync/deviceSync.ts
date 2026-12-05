@@ -29,6 +29,8 @@ import type {
   SyncStatus,
 } from './syncTypes';
 
+/** `DeviceSync.choose`: settled, or the place had changed meanwhile. */
+export type ChooseResult = 'chosen' | 'stale';
 export const SYNC_FOLDER_NAME = 'sync';
 export const KIND_PROJECT = 'project';
 export const KIND_DEVICE = 'device';
@@ -343,6 +345,31 @@ export class DeviceSync {
 
   conflicts(): Promise<SyncConflict[]> {
     return this.run(() => this.need().conflicts());
+  }
+
+  /**
+   * Settles block `id`'s 案A/案B to `text` (one of its candidates, issue
+   * #149) after importing `current`, the editor's text. Returns the view,
+   * which becomes the base of the next edit (the editor shows it at once),
+   * and whether it chose: `stale` when `text` is no longer a candidate of
+   * `id` (an edit or another device settled or changed it meanwhile).
+   */
+  choose(
+    id: string,
+    text: string,
+    current: string,
+  ): Promise<{ view: string; result: ChooseResult }> {
+    return this.run(async () => {
+      await this.applyText(current);
+      const project = this.need();
+      const still = (await project.conflicts()).some(
+        (c) => c.id === id && c.candidates.includes(text),
+      );
+      if (still) await project.choose(id, text);
+      const view = await project.viewText();
+      this.imported = view;
+      return { view, result: still ? 'chosen' : 'stale' };
+    });
   }
 
   /** Waits for queued work, then frees the project. */

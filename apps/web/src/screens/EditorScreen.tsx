@@ -12,7 +12,8 @@
  * file (`useDeviceSync`) instead of the M7 `.bandsheet` flow — no open
  * dialog (a draft is merged as an edit), no conflict dialog, no leave
  * confirm; other devices' changes arrive as App's `incoming`, and 案A/案B
- * blocks show `SyncConflictNotice`.
+ * blocks show `SyncConflictNotice`, whose 「見比べて選ぶ」 opens
+ * `VersionPickerDialog` (#149).
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -23,6 +24,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { ConflictDialog } from '../components/ConflictDialog/ConflictDialog';
 import { OpenDraftDialog } from '../components/OpenDraftDialog/OpenDraftDialog';
 import { SaveStatus } from '../components/SaveStatus/SaveStatus';
+import { VersionPickerDialog } from '../components/VersionPicker/VersionPickerDialog';
 import type { DriveSession, FailReason } from '../hooks/useDriveSession';
 import { useDeviceSync } from '../hooks/useDeviceSync';
 import { useSongDocument } from '../hooks/useSongDocument';
@@ -96,6 +98,12 @@ export function EditorScreen({
     },
   });
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const otherVersions = sync.active
+    ? sync.conflicts.flatMap((c) =>
+        c.place === 'chart' && c.label ? [c.label] : [],
+      )
+    : undefined;
   const { storage } = session;
   const syncOn = deviceSyncEnabled(storage) && session.status === 'signedIn';
 
@@ -253,7 +261,10 @@ export function EditorScreen({
         />
       )}
       {sync.active && !viewing && (
-        <SyncConflictNotice conflicts={sync.conflicts} />
+        <SyncConflictNotice
+          conflicts={sync.conflicts}
+          onPick={() => setPicking(true)}
+        />
       )}
       <App
         key={doc.editorKey}
@@ -263,6 +274,7 @@ export function EditorScreen({
         baseVersion={doc.baseVersion}
         onTextChange={onTextChange}
         incoming={incoming}
+        otherVersions={otherVersions}
         viewing={viewing}
         touchOnly={touchOnly}
         analysisClient={analysisClient}
@@ -271,6 +283,13 @@ export function EditorScreen({
         headerStart={back}
         headerEnd={saveUi}
       />
+      {picking && sync.active && !viewing && (
+        <VersionPickerDialog
+          conflicts={sync.conflicts}
+          onChoose={sync.choose}
+          onClose={() => setPicking(false)}
+        />
+      )}
       {doc.conflict && (
         <ConflictDialog
           open

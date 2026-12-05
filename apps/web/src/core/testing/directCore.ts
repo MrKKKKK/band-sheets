@@ -37,6 +37,7 @@ function wrap(p: SyncProject): SyncProjectApi {
     viewText: async () => p.viewText(),
     mainlineText: async () => p.mainlineText(),
     conflicts: async () => JSON.parse(p.conflictsJson()) as SyncConflict[],
+    choose: async (id, text) => p.choose(id, text),
     status: async () => JSON.parse(p.statusJson()) as SyncStatus,
     dispose: async () => p.free(),
   };

@@ -82,6 +82,11 @@ export type AppProps = {
    */
   incoming?: { text: string };
   /**
+   * Chart section labels another device changed at the same time (案A/案B,
+   * issue #149): marked in the chart editors.
+   */
+  otherVersions?: readonly string[];
+  /**
    * Viewer mode, controlled by the caller (which owns the URL hash). When
    * `viewing` is undefined App keeps it in local state (no URL involved).
    * The editors stay mounted (hidden) while viewing.
@@ -136,6 +141,7 @@ function App({
   headerEnd,
   onTextChange,
   incoming,
+  otherVersions,
   viewing: viewingProp,
   onEnterView,
   onExitView,
@@ -355,10 +361,15 @@ function App({
           lyricsChangedNotice={lyricsChangedNotice}
           onResetDraft={resetEasyDraft}
           onKeepDraft={keepEasyDraft}
+          otherVersions={otherVersions}
         />
       ) : (
         <div className={styles.textEditor}>
-          <TextEditor text={text} onTextChange={setText} />
+          <TextEditor
+            text={text}
+            onTextChange={setText}
+            otherVersions={otherVersions}
+          />
         </div>
       )}
     </div>
