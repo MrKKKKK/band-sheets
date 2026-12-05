@@ -10,6 +10,7 @@ publish = false
 name = "band_sheets_core"
 
 [dependencies]
+automerge = "0.12"
 regex = "1"
 
 [dev-dependencies]

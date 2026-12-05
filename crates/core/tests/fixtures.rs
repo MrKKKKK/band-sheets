@@ -179,3 +179,26 @@ fn fixtures_match_the_web_reader() {
     }
     assert!(count >= 6, "found only {count} fixtures");
 }
+
+#[test]
+fn song_doc_round_trips_every_fixture_in_turn() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut texts: Vec<String> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bandsheet"))
+        .map(|p| fs::read_to_string(p).unwrap())
+        .collect();
+    texts.sort();
+    // Every fixture turns into every other one, in both directions.
+    let mut song = band_sheets_core::SongDoc::new("fixtures").unwrap();
+    for from in &texts {
+        for to in &texts {
+            song.import_text(from).unwrap();
+            assert_eq!(&song.text(), from);
+            song.import_text(to).unwrap();
+            assert_eq!(&song.text(), to);
+        }
+    }
+    assert!(song.conflicts().is_empty() && song.orphans().is_empty());
+}
