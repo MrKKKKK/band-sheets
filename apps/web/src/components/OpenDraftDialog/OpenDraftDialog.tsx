@@ -53,12 +53,12 @@ export function OpenDraftDialog({
       title={
         isB
           ? '保存していない下書きが残っています'
-          : 'Drive の版が新しくなっています'
+          : 'Drive のバージョンが新しくなっています'
       }
       description={
         isB
-          ? `「${songTitle}」の下書き（${draftWhen}）は、Drive の版（${driveWhen}）より新しいです。`
-          : `「${songTitle}」は、下書き（${draftWhen}）のあとに別の端末で保存されました（Drive の版: ${driveWhen}）。Drive の版だけを開くと、この端末の下書きは消えます。`
+          ? `「${songTitle}」の下書き（${draftWhen}）は、Drive のバージョン（${driveWhen}）より新しいです。`
+          : `「${songTitle}」は、下書き（${draftWhen}）のあとに別の端末で保存されました（Drive のバージョン: ${driveWhen}）。Drive のバージョンだけを開くと、この端末の下書きは消えます。`
       }
       footer={
         <>
@@ -70,7 +70,7 @@ export function OpenDraftDialog({
           {isB ? (
             <>
               <Button disabled={busy} onClick={() => onChoose('openDrive')}>
-                Drive の版を開く（下書きは破棄）
+                Drive のバージョンを開く（下書きは破棄）
               </Button>
               <Button
                 ref={primaryRef}
@@ -84,7 +84,7 @@ export function OpenDraftDialog({
           ) : (
             <>
               <Button disabled={busy} onClick={() => onChoose('openDrive')}>
-                Drive の版を開く（下書きは破棄）
+                Drive のバージョンを開く（下書きは破棄）
               </Button>
               <Button
                 ref={primaryRef}

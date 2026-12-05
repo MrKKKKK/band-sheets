@@ -139,7 +139,7 @@ export interface SongDocument {
   cancelMissing(): void;
   /**
    * The text is this device's cached copy and Drive was not checked (sign-in
-   * expired, or offline) — 「前回読み込んだ版です」 (R2).
+   * expired, or offline) — 「前回読み込んだバージョンです」 (R2).
    */
   unconfirmed: boolean;
   /** 「Drive に再接続」: token (popup) → check Drive → newer: A/B/C again. */
@@ -1007,7 +1007,7 @@ export interface SongView {
   /**
    * 'draft': showing unsaved changes (「未保存の変更を含む表示です」);
    * 'updated': Drive had a newer version, now shown
-   * (「Drive の新しい版を表示しています」).
+   * (「Drive の新しいバージョンを表示しています」).
    */
   notice: 'draft' | 'updated' | null;
   /**

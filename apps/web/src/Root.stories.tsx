@@ -242,7 +242,7 @@ export const Tablet: Story = {
 
 /**
  * Sign-in expired, a cached song opened (m7-review.md R2): 「前回読み込んだ
- * 版です」 + 「Drive に再接続」, the header says 「未確認」 instead of 保存済み.
+ * バージョンです」 + 「Drive に再接続」, the header says 「未確認」 instead of 保存済み.
  */
 export const ExpiredEditorUnconfirmed: Story = {
   args: {
@@ -276,7 +276,7 @@ export const ExpiredEditorUnconfirmed: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     const notice = await c.findByTestId('stale-notice');
-    await expect(notice).toHaveTextContent('前回読み込んだ版です');
+    await expect(notice).toHaveTextContent('前回読み込んだバージョンです');
     await expect(c.getByTestId('save-status')).toHaveAttribute(
       'data-state',
       'unconfirmed',

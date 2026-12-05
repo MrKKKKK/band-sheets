@@ -95,7 +95,7 @@ fn validate_person(person: &str) -> Result<(), Error> {
 pub enum Base {
     /// 「最新に追従」
     Latest,
-    /// 「この版に固定」: these mainline heads.
+    /// 「このバージョンに固定」: these mainline heads.
     Pinned(Vec<ChangeHash>),
 }
 
@@ -410,7 +410,7 @@ impl<S: ProjectStore> Project<S> {
         Ok(view)
     }
 
-    /// 「最新に追従」 or 「この版に固定」. Refused (and nothing changes) when
+    /// 「最新に追従」 or 「このバージョンに固定」. Refused (and nothing changes) when
     /// my own changes were made on a newer mainline than `base`.
     pub fn set_base(&mut self, base: Base) -> Result<(), Error> {
         let all = self.pool.get_changes(&[]);
@@ -424,7 +424,7 @@ impl<S: ProjectStore> Project<S> {
     }
 
     /// Whether my view is pinned to a mainline version older than the latest
-    /// (the UI's 「新しい版あり」).
+    /// (the UI's 「新しいバージョンあり」).
     pub fn has_newer_mainline(&mut self) -> bool {
         match &self.base {
             Base::Latest => false,

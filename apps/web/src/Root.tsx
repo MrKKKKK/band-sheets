@@ -123,7 +123,7 @@ function actionError(
   if (r.reason === 'notAllowed')
     return '未保存の変更があるときは、編集画面で曲名を変えてください。';
   if (r.reason === 'conflict')
-    return 'Drive の版が新しくなっていたため、名前を変えられませんでした。もう一度お試しください。';
+    return 'Drive のバージョンが新しくなっていたため、名前を変えられませんでした。もう一度お試しください。';
   return `${what}ができませんでした。${FAIL[r.reason]}`;
 }
 

@@ -3,7 +3,7 @@
  * T16). The editor is never mounted here, so no draft is ever written.
  * `useSongView` shows the cached text at once and checks Drive once on
  * open; a newer version replaces it with a one-line notice. Without a
- * check (sign-in expired / offline) it says 「前回読み込んだ版です」 with
+ * check (sign-in expired / offline) it says 「前回読み込んだバージョンです」 with
  * 「Drive に再接続」 (m7-review.md R2).
  */
 
@@ -30,7 +30,7 @@ const BACK = '‹ 曲の一覧';
 
 const NOTICE = {
   draft: '未保存の変更を含む表示です（この端末の下書き）。',
-  updated: 'Drive の新しい版を表示しています。',
+  updated: 'Drive の新しいバージョンを表示しています。',
 } as const;
 
 export function ViewerScreen({

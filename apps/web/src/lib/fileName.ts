@@ -24,10 +24,10 @@ export function copyTitle(title: string): string {
 
 const pad2 = (n: number) => String(n).padStart(2, '0');
 
-/** 「<曲名>（手元の版 10/6 15:12）」。時刻は端末のローカル時刻 */
+/** 「<曲名>（手元のバージョン 10/6 15:12）」。時刻は端末のローカル時刻 */
 export function localCopyTitle(title: string, at: Date): string {
   const stamp = `${at.getMonth() + 1}/${at.getDate()} ${pad2(at.getHours())}:${pad2(at.getMinutes())}`;
-  return `${title}（手元の版 ${stamp}）`;
+  return `${title}（手元のバージョン ${stamp}）`;
 }
 
 /**

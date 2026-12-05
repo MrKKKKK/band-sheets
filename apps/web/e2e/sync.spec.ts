@@ -97,7 +97,7 @@ test('two devices: an edit reaches the other open editor; 案A/案B shows a noti
   await pull(b);
   for (const p of [a, b]) {
     await expect(p.getByTestId('sync-conflict-notice')).toContainText(
-      '別の端末で更新された版があります（サビ）',
+      '別の端末で更新されたバージョンがあります（サビ）',
       { timeout: 15_000 },
     );
   }

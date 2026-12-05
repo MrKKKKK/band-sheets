@@ -44,7 +44,9 @@ export const Unconfirmed: Story = {
     );
     expect(c.getByText('未確認')).toBeVisible();
     expect(c.queryByText('保存済み')).not.toBeInTheDocument();
-    expect(c.getByText('14:32 保存の版（Drive の最新か未確認）')).toBeVisible();
+    expect(
+      c.getByText('14:32 保存のバージョン（Drive の最新か未確認）'),
+    ).toBeVisible();
     await userEvent.click(c.getByRole('button', { name: /^保存/ }));
     expect(args.onSave).toHaveBeenCalledTimes(1);
   },

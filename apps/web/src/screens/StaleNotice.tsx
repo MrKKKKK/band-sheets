@@ -1,5 +1,5 @@
 /**
- * 「前回読み込んだ版です」 + 「Drive に再接続」 (docs/m7-review.md R2): shown
+ * 「前回読み込んだバージョンです」 + 「Drive に再接続」 (docs/m7-review.md R2): shown
  * on the editor and the viewer while the song is this device's cached copy
  * and Drive could not be checked (sign-in expired, or offline).
  * `onReconnect` must call `ensureToken()` synchronously (it is the click).
@@ -34,7 +34,7 @@ export function StaleNotice({
       <p className={styles.text} role="status">
         {nothingCached
           ? 'Drive に再接続すると開けます。'
-          : '前回読み込んだ版です（Drive の最新かどうか確認できていません）。'}
+          : '前回読み込んだバージョンです（Drive の最新かどうか確認できていません）。'}
         {error && <span className={styles.error}> {ERROR[error]}</span>}
       </p>
       <Button disabled={busy} onClick={onReconnect}>

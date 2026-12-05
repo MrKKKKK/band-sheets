@@ -36,7 +36,7 @@ export const DraftNewer: Story = {
     ).toBeVisible();
     expect(
       d.getByText(
-        /下書き（今日 15:12・この PC）は、Drive の版（今日 14:32）より新しい/,
+        /下書き（今日 15:12・この PC）は、Drive のバージョン（今日 14:32）より新しい/,
       ),
     ).toBeVisible();
     await waitFor(() =>
@@ -45,7 +45,9 @@ export const DraftNewer: Story = {
     await userEvent.click(d.getByRole('button', { name: '下書きから続ける' }));
     expect(args.onChoose).toHaveBeenCalledWith('resumeDraft');
     await userEvent.click(
-      d.getByRole('button', { name: 'Drive の版を開く（下書きは破棄）' }),
+      d.getByRole('button', {
+        name: 'Drive のバージョンを開く（下書きは破棄）',
+      }),
     );
     expect(args.onChoose).toHaveBeenLastCalledWith('openDrive');
   },
@@ -61,7 +63,7 @@ export const DriveNewer: Story = {
     const d = await open(canvasElement);
     expect(
       within(canvasElement.ownerDocument.body).getByRole('dialog', {
-        name: 'Drive の版が新しくなっています',
+        name: 'Drive のバージョンが新しくなっています',
       }),
     ).toBeVisible();
     // R1: nothing is lost by default — Enter keeps the draft as a copy.
@@ -71,7 +73,9 @@ export const DriveNewer: Story = {
     await userEvent.click(keep);
     expect(args.onChoose).toHaveBeenCalledWith('keepDraftCopy');
     await userEvent.click(
-      d.getByRole('button', { name: 'Drive の版を開く（下書きは破棄）' }),
+      d.getByRole('button', {
+        name: 'Drive のバージョンを開く（下書きは破棄）',
+      }),
     );
     expect(args.onChoose).toHaveBeenLastCalledWith('openDrive');
     await userEvent.keyboard('{Escape}');

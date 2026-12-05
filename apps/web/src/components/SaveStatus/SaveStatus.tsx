@@ -47,7 +47,7 @@ function view(state: SaveState, signedIn: boolean): View {
         tone: 'unconfirmed',
         label: '未確認',
         sub: t
-          ? `${t} 保存の版（Drive の最新か未確認）`
+          ? `${t} 保存のバージョン（Drive の最新か未確認）`
           : 'Drive の最新か未確認',
         button: '保存',
         variant: 'quiet',

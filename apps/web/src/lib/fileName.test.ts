@@ -56,10 +56,10 @@ describe('copyTitle / localCopyTitle', () => {
   });
   it('localCopyTitle formats local time without zero-padding month/day', () => {
     expect(localCopyTitle('Song', new Date(2026, 9, 6, 15, 12))).toBe(
-      'Song（手元の版 10/6 15:12）',
+      'Song（手元のバージョン 10/6 15:12）',
     );
     expect(localCopyTitle('S', new Date(2026, 0, 12, 3, 4))).toBe(
-      'S（手元の版 1/12 03:04）',
+      'S（手元のバージョン 1/12 03:04）',
     );
   });
 });
