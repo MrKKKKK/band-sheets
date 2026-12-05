@@ -400,6 +400,35 @@ test('Rust core (harness page of the build): WebAssembly compiles in its Worker,
     conflicts: [],
   });
 
+  // A sync project's files cross the Worker boundary as bytes (issue #142):
+  // a second device opens the first one's project.json + device file.
+  const synced = await page.evaluate(async (t) => {
+    const core = window.__core!;
+    const a = await core.createProject('wa', 'acct', 'song-1');
+    const projectJson = (await a.takeCreatedProject())!;
+    await a.importText(t);
+    await a.adoptOwn();
+    const fileA = (await a.save())!;
+    const b = await core.openProject('wb', projectJson);
+    await b.putFile('wa', fileA);
+    const pulled = await b.pull();
+    const out = {
+      bytes: fileA instanceof Uint8Array && fileA.byteLength > 0,
+      pulled,
+      text: await b.viewText(),
+      again: await a.save(),
+    };
+    await a.dispose();
+    await b.dispose();
+    return out;
+  }, song);
+  expect(synced).toEqual({
+    bytes: true,
+    pulled: { read: 1, unreadable: [] },
+    text: song,
+    again: undefined,
+  });
+
   // one same-origin Worker chunk and one same-origin .wasm asset
   expect(workers).toHaveLength(1);
   expect(workers[0]).toMatch(

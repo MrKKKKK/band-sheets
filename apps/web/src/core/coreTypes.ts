@@ -19,7 +19,31 @@ export type CoreRequest =
   | { method: 'songImportText'; song: number; text: string }
   | { method: 'songText'; song: number }
   | { method: 'songConflicts'; song: number }
-  | { method: 'songDispose'; song: number };
+  | { method: 'songDispose'; song: number }
+  | { method: 'syncCreate'; device: string; person: string; projectId: string }
+  | {
+      method: 'syncOpen';
+      device: string;
+      projectJson: Uint8Array;
+      ownFile?: Uint8Array;
+    }
+  | { method: 'syncTakeCreatedProject'; project: number }
+  | {
+      method: 'syncPutFile';
+      project: number;
+      device: string;
+      bytes: Uint8Array;
+    }
+  | { method: 'syncPull'; project: number }
+  | { method: 'syncImportText'; project: number; text: string }
+  | { method: 'syncImportEdit'; project: number; base: string; text: string }
+  | { method: 'syncAdoptOwn'; project: number }
+  | { method: 'syncRegister'; project: number; writer: string; person: string }
+  | { method: 'syncSave'; project: number }
+  | { method: 'syncViewText'; project: number }
+  | { method: 'syncMainlineText'; project: number }
+  | { method: 'syncStatus'; project: number }
+  | { method: 'syncDispose'; project: number };
 
 export type CoreResponse =
   | { id: number; ok: true; value: unknown }

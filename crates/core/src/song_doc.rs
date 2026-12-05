@@ -244,6 +244,52 @@ impl SongDoc {
         self.candidates(id)
     }
 
+    /// Settles blocks whose only disagreement with `mainline` is values the
+    /// mainline already had once (`history`: `(block id, raw value)` pairs):
+    /// such a value was adopted (or reached the mainline otherwise) and the
+    /// mainline moved on, so this document takes the mainline's current
+    /// value. A value the mainline never had stays as 案A/案B. Commits one
+    /// change if anything was settled; returns how many blocks.
+    pub(crate) fn settle_absorbed(
+        &mut self,
+        mainline: &SongDoc,
+        history: &HashSet<(String, String)>,
+    ) -> Result<usize, Error> {
+        let mut settled = 0;
+        for id in self.order_ids() {
+            let values = self.candidates(&id);
+            if values.len() < 2 {
+                continue;
+            }
+            let Some((mk, mt)) = mainline.candidates(&id).into_iter().next() else {
+                continue;
+            };
+            let has_main = values.iter().any(|(k, t)| *k == mk && *t == mt);
+            let others_absorbed = values
+                .iter()
+                .filter(|(k, t)| !(*k == mk && *t == mt))
+                .all(|(k, t)| history.contains(&(id.clone(), encode(k, t))));
+            if has_main && others_absorbed {
+                self.doc.put(&self.blocks, id.as_str(), encode(&mk, &mt))?;
+                settled += 1;
+            }
+        }
+        if settled > 0 {
+            self.doc.commit();
+        }
+        Ok(settled)
+    }
+
+    /// Whether `raw` (an encoded block value) is in `history` for `id`.
+    pub(crate) fn absorbed(
+        history: &HashSet<(String, String)>,
+        id: &str,
+        key: &str,
+        text: &str,
+    ) -> bool {
+        history.contains(&(id.to_string(), encode(key, text)))
+    }
+
     /// Writes one block and the block order in one change (adoption).
     pub(crate) fn write_blocks(
         &mut self,
@@ -312,6 +358,20 @@ impl SongDoc {
     /// Block ids in order (each once), for tests and diagnostics.
     pub fn block_ids(&self) -> Vec<String> {
         self.current().into_iter().map(|c| c.id).collect()
+    }
+
+    /// Takes an editor edit from `base` (the text the editor last had in sync
+    /// with this document) to `new`, keeping what others changed since:
+    /// blocks the editor did not touch keep their current text, blocks it
+    /// changed take the editor's (it wins where both changed). With nothing
+    /// changed by others this is [`Self::import_text`] of `new`.
+    pub fn import_edit(&mut self, base: &str, new: &str) -> Result<(), Error> {
+        let current = self.text();
+        if current == base {
+            return self.import_text(new);
+        }
+        let merged = merge3(base, new, &current);
+        self.import_text(&merged)
     }
 
     /// Takes the editor's whole text as the new state of the song (see the
@@ -505,6 +565,37 @@ impl SongDoc {
 }
 
 /// Longest common subsequence of two key sequences, as index pairs.
+/// Block-level three-way merge of song texts: `mine` and `theirs` both
+/// derived from `base`. Between blocks unchanged on both sides, a region only
+/// one side changed takes that side; a region both changed takes `mine`.
+pub(crate) fn merge3(base: &str, mine: &str, theirs: &str) -> String {
+    let texts = |t: &str| -> Vec<String> { split(t).into_iter().map(|b| b.text).collect() };
+    let (b, m, t) = (texts(base), texts(mine), texts(theirs));
+    fn refs(v: &[String]) -> Vec<&str> {
+        v.iter().map(String::as_str).collect()
+    }
+    let (br, mr, tr) = (refs(&b), refs(&m), refs(&t));
+    let in_mine: HashMap<usize, usize> = lcs(&br, &mr).into_iter().collect();
+    let in_theirs: HashMap<usize, usize> = lcs(&br, &tr).into_iter().collect();
+    // Base blocks kept by both sides, in order; then an end sentinel.
+    let mut anchors: Vec<(usize, usize, usize)> = (0..b.len())
+        .filter_map(|i| Some((i, *in_mine.get(&i)?, *in_theirs.get(&i)?)))
+        .collect();
+    anchors.push((b.len(), m.len(), t.len()));
+    let (mut bi, mut mi, mut ti) = (0, 0, 0);
+    let mut out: Vec<&str> = Vec::new();
+    for (ab, am, at) in anchors {
+        let (bc, mc, tc) = (&br[bi..ab], &mr[mi..am], &tr[ti..at]);
+        let chunk = if mc == bc { tc } else { mc };
+        out.extend_from_slice(chunk);
+        if ab < b.len() {
+            out.push(br[ab]);
+        }
+        (bi, mi, ti) = (ab + 1, am + 1, at + 1);
+    }
+    out.concat()
+}
+
 fn lcs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
     let (n, m) = (a.len(), b.len());
     let mut table = vec![vec![0u32; m + 1]; n + 1];
@@ -606,6 +697,44 @@ mod tests {
         for bad in ["", "a/b", "日本", &"x".repeat(65)] {
             assert!(SongDoc::new(bad).is_err(), "{bad:?}");
         }
+    }
+
+    const BASE3: &str = "{title: t}\n\n{sov: A}\na\n{eov}\n\n{soc: B}\nb\n{eoc}\n";
+
+    #[test]
+    fn merge3_keeps_both_sides() {
+        let mine = BASE3.replace("\na\n", "\na mine\n");
+        let theirs = BASE3.replace("\nb\n", "\nb theirs\n");
+        let merged = merge3(BASE3, &mine, &theirs);
+        assert!(merged.contains("a mine") && merged.contains("b theirs"));
+        // Both changed one block: mine wins.
+        let theirs2 = BASE3.replace("\na\n", "\na theirs\n");
+        assert!(merge3(BASE3, &mine, &theirs2).contains("a mine"));
+        // Theirs added a block, mine edited another.
+        let added = format!("{BASE3}\n{{sob: C}}\nc\n{{eob}}\n");
+        let merged = merge3(BASE3, &mine, &added);
+        assert!(merged.contains("a mine") && merged.ends_with("{sob: C}\nc\n{eob}\n"));
+        // Theirs removed a block mine left alone.
+        let removed = BASE3.replace("{soc: B}\nb\n{eoc}\n", "");
+        assert!(!merge3(BASE3, &mine, &removed).contains("{soc: B}"));
+        assert_eq!(merge3(BASE3, BASE3, BASE3), BASE3);
+    }
+
+    #[test]
+    fn import_edit_does_not_revert_others() {
+        let mut doc = SongDoc::new("w").unwrap();
+        doc.import_text(BASE3).unwrap();
+        // Someone else's change arrives in the document.
+        doc.import_text(&BASE3.replace("\nb\n", "\nb other\n"))
+            .unwrap();
+        // The editor, still on BASE3, edits block A.
+        doc.import_edit(BASE3, &BASE3.replace("\na\n", "\na mine\n"))
+            .unwrap();
+        let text = doc.text();
+        assert!(
+            text.contains("a mine") && text.contains("b other"),
+            "{text}"
+        );
     }
 
     #[test]

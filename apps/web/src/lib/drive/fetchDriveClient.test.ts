@@ -411,3 +411,70 @@ describe('createFetchDriveClient', () => {
     });
   });
 });
+
+describe('device files (issue #142)', () => {
+  it('findFiles queries the folder by every appProperty, oldest first, with ownedByMe', async () => {
+    const { client, calls } = setup([
+      json({ files: [{ ...META, ownedByMe: false }] }),
+    ]);
+    const files = await client.findFiles('fold', {
+      songId: "s'1",
+      kind: 'device',
+    });
+    expect(files).toEqual([{ ...META, ownedByMe: false }]);
+    const q = calls[0].url.searchParams.get('q');
+    expect(q).toBe(
+      "'fold' in parents and trashed = false and " +
+        "mimeType != 'application/vnd.google-apps.folder' and " +
+        "appProperties has { key='songId' and value='s\\'1' } and " +
+        "appProperties has { key='kind' and value='device' }",
+    );
+    expect(calls[0].url.searchParams.get('orderBy')).toBe('createdTime');
+    expect(calls[0].url.searchParams.get('fields')).toContain('ownedByMe');
+  });
+
+  it('updateBytes replaces the content with a media upload on the same id', async () => {
+    const { client, calls } = setup([json(META)]);
+    await client.updateBytes('f 1', new Uint8Array([1, 2, 3]));
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].url.pathname).toBe('/upload/drive/v3/files/f%201');
+    expect(calls[0].url.searchParams.get('uploadType')).toBe('media');
+    expect(calls[0].headers.get('Content-Type')).toBe(
+      'application/octet-stream',
+    );
+  });
+
+  it('createBytes is a multipart upload and is not retried on 5xx', async () => {
+    const { client, calls } = setup([json({}, 503)]);
+    await expect(
+      client.createBytes({
+        folderId: 'fold',
+        name: 's1.wa.bin',
+        bytes: new Uint8Array([0, 255]),
+        appProperties: { songId: 's1' },
+      }),
+    ).rejects.toMatchObject({ kind: 'server' });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].headers.get('Content-Type')).toMatch(
+      /^multipart\/related; boundary=/,
+    );
+  });
+
+  it('downloadBytes returns the raw bytes', async () => {
+    const { client } = setup([new Response(new Uint8Array([0, 1, 254]))]);
+    expect(await client.downloadBytes('f1')).toEqual(
+      new Uint8Array([0, 1, 254]),
+    );
+  });
+
+  it('whoAmI reads about.user.permissionId', async () => {
+    const { client, calls } = setup([
+      json({ user: { permissionId: 'p123' } }),
+      json({ user: {} }),
+    ]);
+    expect(await client.whoAmI()).toBe('p123');
+    expect(calls[0].url.pathname).toBe('/drive/v3/about');
+    expect(calls[0].url.searchParams.get('fields')).toBe('user(permissionId)');
+    await expect(client.whoAmI()).rejects.toBeInstanceOf(DriveError);
+  });
+});

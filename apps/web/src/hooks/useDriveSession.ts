@@ -121,6 +121,13 @@ export function withAuthInvalidation(
     create: wrap((a) => client.create(a)),
     update: wrap((id, a) => client.update(id, a)),
     trash: wrap((id) => client.trash(id)),
+    findChildFolder: wrap((p, n) => client.findChildFolder(p, n)),
+    createChildFolder: wrap((p, n) => client.createChildFolder(p, n)),
+    findFiles: wrap((id, ap) => client.findFiles(id, ap)),
+    downloadBytes: wrap((id) => client.downloadBytes(id)),
+    createBytes: wrap((a) => client.createBytes(a)),
+    updateBytes: wrap((id, b) => client.updateBytes(id, b)),
+    whoAmI: wrap(() => client.whoAmI()),
   };
 }
 

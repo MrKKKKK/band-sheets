@@ -60,7 +60,40 @@ export interface DriveClient {
   ): Promise<DriveFileMeta>;
   /** Moves the file to the Drive trash (restorable for 30 days). */
   trash(fileId: string): Promise<void>;
+
+  // Device files of the sync layer (issue #142): binary, found by appProperties.
+  /**
+   * The non-trashed folder with this name directly in `parentId` (oldest
+   * first when several), or null.
+   */
+  findChildFolder(
+    parentId: string,
+    name: string,
+  ): Promise<DriveFileMeta | null>;
+  /** Creates a folder in `parentId`. */
+  createChildFolder(parentId: string, name: string): Promise<DriveFileMeta>;
+  /**
+   * Non-trashed files in the folder whose appProperties include every given
+   * pair, oldest first, with `ownedByMe`.
+   */
+  findFiles(
+    folderId: string,
+    appProperties: Record<string, string>,
+  ): Promise<DriveFileMeta[]>;
+  downloadBytes(fileId: string): Promise<Uint8Array>;
+  /** New `application/octet-stream` file in the folder. */
+  createBytes(a: {
+    folderId: string;
+    name: string;
+    bytes: Uint8Array;
+    appProperties: Record<string, string>;
+  }): Promise<DriveFileMeta>;
+  /** Replaces the content only (same file id). */
+  updateBytes(fileId: string, bytes: Uint8Array): Promise<DriveFileMeta>;
+  /** The signed-in user's Drive permission id (stable, not an address). */
+  whoAmI(): Promise<string>;
 }
 
 export const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 export const SONG_MIME_TYPE = 'text/plain';
+export const BYTES_MIME_TYPE = 'application/octet-stream';

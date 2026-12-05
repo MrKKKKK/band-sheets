@@ -11,6 +11,7 @@
 
 import type { DriveFileMeta, DriveErrorKind } from '../syncTypes';
 import {
+  BYTES_MIME_TYPE,
   DriveError,
   FOLDER_MIME_TYPE,
   SONG_MIME_TYPE,
@@ -21,6 +22,8 @@ export const DRIVE_API = 'https://www.googleapis.com/drive/v3/files';
 export const DRIVE_UPLOAD_API =
   'https://www.googleapis.com/upload/drive/v3/files';
 export const META_FIELDS = 'id,name,version,modifiedTime,appProperties';
+export const OWNED_FIELDS = `${META_FIELDS},ownedByMe`;
+export const ABOUT_API = 'https://www.googleapis.com/drive/v3/about';
 export const RETRY_DELAY_MS = 1000;
 
 const RATE_LIMIT_REASONS = new Set([
@@ -82,6 +85,7 @@ function toMeta(raw: unknown): DriveFileMeta {
   if (r.appProperties && typeof r.appProperties === 'object') {
     meta.appProperties = { ...(r.appProperties as Record<string, string>) };
   }
+  if (typeof r.ownedByMe === 'boolean') meta.ownedByMe = r.ownedByMe;
   return meta;
 }
 
@@ -109,6 +113,25 @@ export function multipartBody(
     `--${boundary}--`,
     '',
   ].join('\r\n');
+}
+
+/** `multipart/related` body for a binary file: metadata JSON, then the bytes. */
+export function multipartBytes(
+  metadata: object,
+  bytes: Uint8Array,
+  boundary: string,
+): Blob {
+  const head = [
+    `--${boundary}`,
+    'Content-Type: application/json; charset=UTF-8',
+    '',
+    JSON.stringify(metadata),
+    `--${boundary}`,
+    `Content-Type: ${BYTES_MIME_TYPE}`,
+    '',
+    '',
+  ].join('\r\n');
+  return new Blob([head, bytes as BlobPart, `\r\n--${boundary}--\r\n`]);
 }
 
 export function createFetchDriveClient(o: {
@@ -169,13 +192,14 @@ export function createFetchDriveClient(o: {
   async function listAll(
     q: string,
     orderBy?: string,
+    fields: string = META_FIELDS,
   ): Promise<DriveFileMeta[]> {
     const out: DriveFileMeta[] = [];
     let pageToken: string | undefined;
     do {
       const params: Record<string, string> = {
         q,
-        fields: `nextPageToken,files(${META_FIELDS})`,
+        fields: `nextPageToken,files(${fields})`,
         pageSize: '1000',
         spaces: 'drive',
       };
@@ -299,6 +323,111 @@ export function createFetchDriveClient(o: {
           ),
         ),
       );
+    },
+
+    async findChildFolder(parentId, name) {
+      const q = [
+        `name = ${quoteQ(name)}`,
+        `mimeType = ${quoteQ(FOLDER_MIME_TYPE)}`,
+        `${quoteQ(parentId)} in parents`,
+        'trashed = false',
+      ].join(' and ');
+      const found = await listAll(q, 'createdTime');
+      return found[0] ?? null;
+    },
+
+    async createChildFolder(parentId, name) {
+      return toMeta(
+        await json(
+          url(DRIVE_API, { fields: META_FIELDS }),
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+            body: JSON.stringify({
+              name,
+              mimeType: FOLDER_MIME_TYPE,
+              parents: [parentId],
+            }),
+          },
+          { retryServer: false },
+        ),
+      );
+    },
+
+    findFiles(folderId, appProperties) {
+      const q = [
+        `${quoteQ(folderId)} in parents`,
+        'trashed = false',
+        `mimeType != ${quoteQ(FOLDER_MIME_TYPE)}`,
+        ...Object.entries(appProperties).map(
+          ([key, value]) =>
+            `appProperties has { key=${quoteQ(key)} and value=${quoteQ(value)} }`,
+        ),
+      ].join(' and ');
+      return listAll(q, 'createdTime', OWNED_FIELDS);
+    },
+
+    async downloadBytes(fileId) {
+      const res = await request(
+        url(`${DRIVE_API}/${encodeURIComponent(fileId)}`, { alt: 'media' }),
+      );
+      return new Uint8Array(await res.arrayBuffer());
+    },
+
+    async createBytes(a) {
+      const boundary = randomBoundary();
+      return toMeta(
+        await json(
+          url(DRIVE_UPLOAD_API, {
+            uploadType: 'multipart',
+            fields: OWNED_FIELDS,
+          }),
+          {
+            method: 'POST',
+            headers: {
+              'Content-Type': `multipart/related; boundary=${boundary}`,
+            },
+            body: multipartBytes(
+              {
+                name: a.name,
+                mimeType: BYTES_MIME_TYPE,
+                parents: [a.folderId],
+                appProperties: a.appProperties,
+              },
+              a.bytes,
+              boundary,
+            ),
+          },
+          { retryServer: false },
+        ),
+      );
+    },
+
+    async updateBytes(fileId, bytes) {
+      return toMeta(
+        await json(
+          url(`${DRIVE_UPLOAD_API}/${encodeURIComponent(fileId)}`, {
+            uploadType: 'media',
+            fields: OWNED_FIELDS,
+          }),
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': BYTES_MIME_TYPE },
+            body: bytes as BodyInit,
+          },
+        ),
+      );
+    },
+
+    async whoAmI() {
+      const body = (await json(
+        url(ABOUT_API, { fields: 'user(permissionId)' }),
+      )) as { user?: { permissionId?: unknown } };
+      const id = body.user?.permissionId;
+      if (typeof id !== 'string' || !id) {
+        throw new DriveError('other', undefined, 'No permissionId from Drive');
+      }
+      return id;
     },
 
     async trash(fileId) {

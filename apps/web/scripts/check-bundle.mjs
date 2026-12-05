@@ -39,8 +39,11 @@ const DIST = path.join(ROOT, 'dist');
 const PROBE = path.join(ROOT, 'node_modules/.tmp/analysis-probe');
 const THIRD_PARTY = path.join(ROOT, 'src/lib/analysis/THIRD_PARTY.md');
 const BUDGET_GZIP = 60_000;
-/** The core's .wasm (Automerge + regex, loaded only by the core Worker): about 460 KB gzip at 0.1.0. */
-const CORE_WASM_BUDGET_GZIP = 600_000;
+/**
+ * The core's .wasm (Automerge + regex, loaded only by the core Worker, never in the first load): about 460 KB gzip
+ * at 0.1.0; about 720 KB since the web app links the sync project (#142: Automerge save / load / merge).
+ */
+const CORE_WASM_BUDGET_GZIP = 800_000;
 
 /** Strings that survive minification and only occur in analysis code. */
 const WORKER_MARKERS = [

@@ -20,7 +20,7 @@ pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
 pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer};
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
-pub use store::{DirStore, ProjectStore};
+pub use store::{DirStore, MemStore, ProjectStore};
 pub use syntax::{Directive, end_kind, parse_directive, section_header_label, start_kind};
 
 /// Errors of the sync layer.

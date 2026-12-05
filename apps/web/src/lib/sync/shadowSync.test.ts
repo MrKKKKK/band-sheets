@@ -1,0 +1,183 @@
+// @vitest-environment node
+import { beforeAll, describe, expect, it } from 'vitest';
+import { directCore } from '../../core/testing/directCore';
+import {
+  createFakeDriveClient,
+  type FakeDriveClient,
+} from '../drive/fakeDriveClient';
+import type { DriveClient } from '../drive/driveClient';
+import {
+  ShadowSync,
+  ensureSyncFolder,
+  newDeviceId,
+  KIND_DEVICE,
+} from './shadowSync';
+import type { SyncCore } from './syncTypes';
+
+const SONG =
+  '{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n' +
+  '{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n';
+
+let core: SyncCore;
+beforeAll(async () => {
+  core = await directCore();
+});
+
+async function setup(me = 'acct-1') {
+  const drive = createFakeDriveClient({ me });
+  const app = await drive.createFolder('band-sheets', {});
+  const folderId = await ensureSyncFolder(drive, app.id);
+  return { drive, folderId };
+}
+
+function sync(
+  client: DriveClient,
+  folderId: string,
+  device: string,
+  songId = 'song-1',
+) {
+  return new ShadowSync({ client, core, folderId, songId, device });
+}
+
+function deviceFiles(drive: FakeDriveClient) {
+  return drive
+    .files()
+    .filter((f) => f.meta.appProperties?.kind === KIND_DEVICE && !f.trashed);
+}
+
+describe('ensureSyncFolder / newDeviceId', () => {
+  it('reuses the sync folder', async () => {
+    const { drive, folderId } = await setup();
+    const app = drive.folders()[0].meta.id;
+    expect(await ensureSyncFolder(drive, app)).toBe(folderId);
+    expect(drive.folders()).toHaveLength(2);
+  });
+
+  it('makes a valid device id', () => {
+    expect(newDeviceId()).toMatch(/^w[a-z0-9]{12}$/);
+  });
+});
+
+describe('ShadowSync', () => {
+  it('founds the project and writes the device file only when needed', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(SONG);
+    expect((await a.status()).isMainline).toBe(true);
+    expect(await a.mainlineText()).toBe(SONG);
+    expect(await a.save()).toBe(true);
+    expect(await a.save()).toBe(false);
+    expect(deviceFiles(drive).map((f) => f.meta.name)).toEqual([
+      'song-1.wa.bin',
+    ]);
+    await a.edit(SONG.replace('[C]a', '[C]a2'));
+    expect(await a.save()).toBe(true);
+    expect(deviceFiles(drive)).toHaveLength(1);
+    expect(a.stats.writes).toBe(2);
+  });
+
+  it('registers another device of the same account, and keeps both edits', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(SONG);
+    await a.save();
+
+    const b = sync(drive, folderId, 'wb');
+    await b.start(SONG);
+    expect((await b.status()).isMainline).toBe(false);
+    await b.edit(SONG.replace('[F]b', '[F]b on b'));
+    await b.save();
+
+    await a.pull();
+    expect(a.stats.registered).toEqual(['wb.main']);
+    await a.save();
+    await b.pull();
+    expect((await b.status()).isMainline).toBe(true);
+    // b's own edit reaches the mainline once b may adopt.
+    await b.edit(SONG.replace('[F]b', '[F]b on b2'));
+    await b.save();
+    await a.pull();
+    expect(await a.mainlineText()).toContain('[F]b on b2');
+
+    // a's editor still shows its old text and edits another block:
+    // b's change is not reverted.
+    await a.edit(SONG.replace('[C]a', '[C]a on a'));
+    const mainline = await a.mainlineText();
+    expect(mainline).toContain('[C]a on a');
+    expect(mainline).toContain('[F]b on b2');
+  });
+
+  it('does not register a device file of another account', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(SONG);
+    await a.save();
+    const b = sync(drive, folderId, 'wb');
+    await b.start(SONG);
+    await b.save();
+    const bytes = drive.bytesOf(deviceFiles(drive)[1].meta.id)!;
+    drive.externalCreateBytes({
+      folderId,
+      name: 'song-1.wx.bin',
+      bytes,
+      appProperties: { songId: 'song-1', kind: KIND_DEVICE, device: 'wx' },
+      owner: 'acct-2',
+    });
+    await a.pull();
+    expect(a.stats.registered).toEqual(['wb.main']);
+  });
+
+  it('downloads only changed files and retries one cut short', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(SONG);
+    await a.save();
+    const b = sync(drive, folderId, 'wb');
+    await b.start(SONG);
+    await b.edit(SONG.replace('[F]b', '[F]b2'));
+    await b.save();
+
+    await a.pull();
+    const downloads = a.stats.downloads;
+    await a.pull();
+    expect(a.stats.downloads).toBe(downloads);
+
+    const bFile = deviceFiles(drive).find(
+      (f) => f.meta.appProperties?.device === 'wb',
+    )!;
+    const whole = drive.bytesOf(bFile.meta.id)!;
+    drive.externalUpdateBytes(bFile.meta.id, whole.slice(0, whole.length / 2));
+    await a.pull();
+    expect(a.stats.unreadable).toEqual(['wb']);
+    await a.pull();
+    expect(a.stats.downloads).toBe(downloads + 2);
+    drive.externalUpdateBytes(bFile.meta.id, whole);
+    await a.pull();
+    expect(a.stats.unreadable).toEqual([]);
+  });
+
+  it('two devices founding at once end up on the oldest project', async () => {
+    const { drive, folderId } = await setup();
+    // b founds first; a's first listing ran before b's file existed.
+    let first = true;
+    const racing: DriveClient = {
+      ...drive,
+      findFiles: async (id, ap) => {
+        if (first) {
+          first = false;
+          return [];
+        }
+        return drive.findFiles(id, ap);
+      },
+    };
+    const b = sync(drive, folderId, 'wb');
+    await b.start(SONG);
+    const a = sync(racing, folderId, 'wa');
+    await a.start(SONG);
+    const projects = drive
+      .files()
+      .filter((f) => f.meta.appProperties?.kind === 'project' && !f.trashed);
+    expect(projects).toHaveLength(1);
+    expect((await a.status()).isMainline).toBe(false);
+  });
+});
