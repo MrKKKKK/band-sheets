@@ -1,17 +1,19 @@
 /**
  * The PRODUCTION build under its Content-Security-Policy (src/lib/csp.ts, playwright.csp.config.ts): the whole
  * Drive flow with the fake GIS/Drive (served at the real Google URLs the policy allows), the editor's and the
- * viewer's alphaTab scores (melody + drums), the analysis Worker and the mic capture AudioWorklet (harness pages) —
- * with ZERO CSP violations.
- * A positive control proves the collector would see one.
+ * viewer's alphaTab scores (melody + drums), the analysis Worker, the mic capture AudioWorklet and the Rust core's
+ * WebAssembly Worker (harness pages) — with ZERO CSP violations.
+ * Positive controls prove the collector would see one, and that the page itself may not compile WebAssembly.
  */
 import { expect, test, type Page } from '@playwright/test';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type {
   Harness,
   HarnessOutcome,
 } from '../../src/analysis/testing/harness';
 import type { MicHarness } from '../../src/audio/testing/micHarness';
+import type { CoreBlock, CoreClient } from '../../src/core/coreClient';
 import { parseCsp, CSP_DIRECTIVES } from '../../src/lib/csp';
 import { FIXTURES } from '../support/analysisAudio';
 import { installFakeDrive } from '../support/fakeDrive';
@@ -332,4 +334,100 @@ test('positive control: an injected inline script is blocked and reported', asyn
   expect(
     await page.evaluate(() => (window as { __injected?: boolean }).__injected),
   ).toBeUndefined();
+});
+
+declare global {
+  interface Window {
+    /** src/core/testing/coreHarness.ts */
+    __core?: CoreClient;
+  }
+}
+
+/** The fixtures shared with the Rust core (crates/core/tests/fixtures). */
+const CORE_FIXTURES = join(
+  import.meta.dirname,
+  '../../../../crates/core/tests/fixtures',
+);
+
+test('Rust core (harness page of the build): WebAssembly compiles in its Worker, split matches the native build, no CSP violation', async ({
+  page,
+}) => {
+  const w = await watchCsp(page);
+  const workers: string[] = [];
+  const wasm: string[] = [];
+  page.on('worker', (wk) => workers.push(wk.url()));
+  page.on('request', (r) => {
+    if (r.url().endsWith('.wasm')) wasm.push(r.url());
+  });
+  await page.goto('e2e/harness/core.html');
+  await expectPolicy(page);
+  await page.waitForFunction(() => '__core' in window);
+  expect(await page.evaluate(() => window.__core!.version())).toBe('0.1.0');
+
+  // splitBlocks (WASM) = crates/core-wasm/tests/blocks.rs (native) on every shared fixture.
+  const names = readdirSync(CORE_FIXTURES).filter((f) =>
+    f.endsWith('.bandsheet'),
+  );
+  expect(names.length).toBeGreaterThanOrEqual(6);
+  for (const name of names) {
+    const text = readFileSync(join(CORE_FIXTURES, name), 'utf8');
+    const expected = JSON.parse(
+      readFileSync(
+        join(CORE_FIXTURES, name.replace(/\.bandsheet$/, '.blocks.json')),
+        'utf8',
+      ),
+    ) as CoreBlock[];
+    const blocks = await page.evaluate(
+      (t) => window.__core!.splitBlocks(t),
+      text,
+    );
+    expect(blocks, name).toEqual(expected);
+    expect(blocks.map((b) => b.text).join(''), name).toBe(text);
+  }
+
+  // Automerge runs in the browser build (JS clock / randomness).
+  const song = readFileSync(join(CORE_FIXTURES, 'kirakira.bandsheet'), 'utf8');
+  const back = await page.evaluate(async (t) => {
+    const s = await window.__core!.createSong('e2e-writer');
+    await s.importText(t);
+    await s.importText(t.replace('きらきら星', 'きらきら星 2'));
+    const out = { text: await s.text(), conflicts: await s.conflicts() };
+    await s.dispose();
+    return out;
+  }, song);
+  expect(back).toEqual({
+    text: song.replace('きらきら星', 'きらきら星 2'),
+    conflicts: [],
+  });
+
+  // one same-origin Worker chunk and one same-origin .wasm asset
+  expect(workers).toHaveLength(1);
+  expect(workers[0]).toMatch(
+    /^http:\/\/localhost:5175\/band-sheets\/assets\/coreWorker-[\w-]+\.js$/,
+  );
+  expect(wasm).toHaveLength(1);
+  expect(wasm[0]).toMatch(
+    /^http:\/\/localhost:5175\/band-sheets\/assets\/core_bg-[\w-]+\.wasm$/,
+  );
+  await expectNoViolations(page, w);
+});
+
+test('positive control: the page itself may not compile WebAssembly (no wasm-unsafe-eval)', async ({
+  page,
+}) => {
+  const w = await watchCsp(page);
+  await page.goto('e2e/harness/core.html');
+  await expectPolicy(page);
+  const result = await page.evaluate(async () => {
+    try {
+      // the smallest valid module: magic + version
+      await WebAssembly.compile(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+      return 'compiled';
+    } catch (e) {
+      return String(e);
+    }
+  });
+  expect(result).not.toBe('compiled');
+  await expect.poll(async () => (await w.events()).length).toBe(1);
+  expect((await w.events())[0].directive).toBe('script-src');
 });

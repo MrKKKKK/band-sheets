@@ -27,6 +27,10 @@
  *   SVG markup with `style` attributes.
  * - The analysis Workers (src/analysis/kinds.ts) are emitted as separate
  *   same-origin chunks (`assets/*.worker-*.js`), not blob:/data: URLs.
+ * - The Rust core (src/core/coreWorker.ts, issue #132) compiles its WebAssembly
+ *   ONLY inside its same-origin Worker (`assets/coreWorker-*.js`), which does
+ *   not inherit this meta policy: no 'wasm-unsafe-eval' here on purpose
+ *   (docs/csp.md). The .wasm is a same-origin asset (connect-src 'self').
  * - The microphone recording (src/audio/micSession.ts): the capture AudioWorklet is loaded with
  *   `audioWorklet.addModule(url)`, which script-src governs; the URL is Vite's `?worker&url` chunk
  *   (`assets/capture.worklet-*.js`, same origin), never a blob: URL, so 'self' is enough. getUserMedia,

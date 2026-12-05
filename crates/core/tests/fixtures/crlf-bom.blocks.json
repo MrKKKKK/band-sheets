@@ -1,0 +1,42 @@
+[
+  {
+    "kind": "trivia",
+    "text": "﻿"
+  },
+  {
+    "kind": "meta Title",
+    "text": "{title: CRLF}\r\n"
+  },
+  {
+    "kind": "meta Tempo",
+    "text": "{tempo: 120}\r\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\r\n"
+  },
+  {
+    "kind": "chart \"chorus\" \"S\"",
+    "text": "{start_of_chorus: S}\r\n[C]a\rb\r\n{end_of_chorus}\r\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\r\n"
+  },
+  {
+    "kind": "part \"P\"",
+    "text": "{start_of_part: P}\r\n"
+  },
+  {
+    "kind": "section \"P\" \"S\"",
+    "text": "\\section \"S\"\r\n:4 C4 C4 C4 C4 |\r\n"
+  },
+  {
+    "kind": "end \"P\"",
+    "text": "{end_of_part}\r\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "trailing without newline"
+  }
+]

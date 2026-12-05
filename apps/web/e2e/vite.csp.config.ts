@@ -1,6 +1,6 @@
 /**
  * Production build for e2e/csp/*.spec.ts (playwright.csp.config.ts): the app's own vite.config.ts (so the CSP
- * meta plugin and the Worker build are exactly the deployed ones) plus the analysis and mic harness pages as
+ * meta plugin and the Worker build are exactly the deployed ones) plus the analysis, mic and core harness pages as
  * extra inputs, with the GitHub Pages base path, into its own outDir so `dist/` is left alone.
  */
 import path from 'node:path';
@@ -22,6 +22,7 @@ export default mergeConfig(
           main: path.join(ROOT, 'index.html'),
           harness: path.join(ROOT, 'e2e/harness/analysis.html'),
           micHarness: path.join(ROOT, 'e2e/harness/mic.html'),
+          coreHarness: path.join(ROOT, 'e2e/harness/core.html'),
         },
       },
     },

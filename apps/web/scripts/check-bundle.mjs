@@ -17,8 +17,12 @@
  *    with a literal `new Worker(new URL('./alphaTab.worker.mjs', import.meta.url))`, which Vite emits as a chunk.
  *    The app never starts it (`core.useWorkers = false`, no player), so it is no analysis Worker: it is left out of
  *    2 and 3, reported on its own line, and must hold no analysis code.
+ * 7. The Rust core (src/core/, issue #132): its client, Worker and WebAssembly are not in the first load; the probe
+ *    emits exactly one `coreWorker-*.js` chunk (no analysis banner: it is no analysis Worker) and one
+ *    `core_bg-*.wasm` asset within CORE_WASM_BUDGET_GZIP, and nothing of it references `wasm-unsafe-eval`.
  *
- * The Worker chunks are checked in a separate build of src/analysis/analysisClient.ts and src/audio/micSession.ts (into
+ * The Worker chunks are checked in a separate build of src/analysis/analysisClient.ts, src/audio/micSession.ts and
+ * src/core/coreClient.ts (into
  * node_modules/.tmp/analysis-probe, same vite.config.ts), so 2 and 3 are checked even while the app does not
  * import the client yet; Worker chunks found in dist/ (once the app imports it) are checked too.
  * The probe is also the positive control: every marker used in 1 must appear in it, so a marker that no longer
@@ -35,6 +39,8 @@ const DIST = path.join(ROOT, 'dist');
 const PROBE = path.join(ROOT, 'node_modules/.tmp/analysis-probe');
 const THIRD_PARTY = path.join(ROOT, 'src/lib/analysis/THIRD_PARTY.md');
 const BUDGET_GZIP = 60_000;
+/** The core's .wasm (Automerge + regex, loaded only by the core Worker): about 460 KB gzip at 0.1.0. */
+const CORE_WASM_BUDGET_GZIP = 600_000;
 
 /** Strings that survive minification and only occur in analysis code. */
 const WORKER_MARKERS = [
@@ -45,6 +51,9 @@ const WORKER_MARKERS = [
 const HUM_MARKERS = ['hum-v3']; // hum analyzer config name
 const CLIENT_MARKERS = ['band-sheets-analysis-']; // Worker names (src/analysis/kinds.ts)
 const MIC_MARKERS = ['band-sheets-mic-capture']; // the worklet's processor name (src/audio/captureCore.ts)
+const CORE_MARKERS = ['band-sheets-core']; // the core Worker's name (src/core/coreClient.ts)
+const CORE_WORKER_RE = /^coreWorker-[\w-]+\.js$/;
+const CORE_WASM_RE = /^core_bg-[\w-]+\.wasm$/;
 
 const failures = [];
 const fail = (msg) => failures.push(msg);
@@ -135,6 +144,7 @@ async function probeBuild() {
         input: {
           analysisClient: path.join(ROOT, 'src/analysis/analysisClient.ts'),
           micSession: path.join(ROOT, 'src/audio/micSession.ts'),
+          coreClient: path.join(ROOT, 'src/core/coreClient.ts'),
         },
         preserveEntrySignatures: 'exports-only',
       },
@@ -167,7 +177,7 @@ const workersCode = probeWorkers.map((f) => readFileSync(f, 'utf8')).join('\n');
 for (const m of [...WORKER_MARKERS, ...HUM_MARKERS])
   if (!workersCode.includes(m))
     fail(`marker "${m}" not found in the probe Workers (stale marker)`);
-for (const m of [...CLIENT_MARKERS, ...MIC_MARKERS])
+for (const m of [...CLIENT_MARKERS, ...MIC_MARKERS, ...CORE_MARKERS])
   if (!probeAll.includes(m))
     fail(`marker "${m}" not found in the probe build (stale marker)`);
 {
@@ -182,6 +192,37 @@ for (const m of [...CLIENT_MARKERS, ...MIC_MARKERS])
       fail(`probe ${f}: the mic worklet carries the analysis license banner`);
     if (!MIC_MARKERS.every((m) => code.includes(m)))
       fail(`probe ${f}: processor name not found`);
+  }
+}
+
+{
+  // 7. the Rust core: one Worker chunk + one .wasm asset, size budget
+  const assets = readdirSync(path.join(PROBE, 'assets'));
+  const workers = assets.filter((f) => CORE_WORKER_RE.test(f));
+  const wasms = assets.filter((f) => CORE_WASM_RE.test(f));
+  if (workers.length !== 1)
+    fail(`probe: expected one coreWorker chunk, found ${workers.length}`);
+  if (wasms.length !== 1)
+    fail(`probe: expected one core_bg .wasm asset, found ${wasms.length}`);
+  for (const f of workers) {
+    const code = readFileSync(path.join(PROBE, 'assets', f), 'utf8');
+    if (code.startsWith('/*!') || code.includes('librosa'))
+      fail(`probe ${f}: the core Worker carries the analysis license banner`);
+    if (code.includes('wasm-unsafe-eval'))
+      fail(`probe ${f}: mentions wasm-unsafe-eval`);
+    rows.push({
+      build: 'probe (core)',
+      file: f,
+      raw: code.length,
+      gzip: gzipSync(code, { level: 9 }).length,
+    });
+  }
+  for (const f of wasms) {
+    const bytes = readFileSync(path.join(PROBE, 'assets', f));
+    const gz = gzipSync(bytes, { level: 9 }).length;
+    rows.push({ build: 'probe (core)', file: f, raw: bytes.length, gzip: gz });
+    if (gz > CORE_WASM_BUDGET_GZIP)
+      fail(`probe ${f}: ${kb(gz)} gzip > budget ${kb(CORE_WASM_BUDGET_GZIP)}`);
   }
 }
 
@@ -208,6 +249,11 @@ for (const f of initial) {
   for (const m of MIC_MARKERS)
     if (code.includes(m))
       fail(`first-load chunk ${path.basename(f)} contains mic marker "${m}"`);
+  for (const m of CORE_MARKERS)
+    if (code.includes(m))
+      fail(`first-load chunk ${path.basename(f)} contains core marker "${m}"`);
+  if (/\.wasm\b/.test(code))
+    fail(`first-load chunk ${path.basename(f)} references a .wasm file`);
 }
 
 // --- the CSP meta (src/lib/csp.ts)
@@ -254,6 +300,7 @@ for (const r of rows)
     `  ${r.build.padEnd(18)} ${r.file.padEnd(36)} ${Number.isNaN(r.raw) ? ''.padStart(8) : String(r.raw).padStart(8)}  gzip ${String(r.gzip).padStart(7)}`,
   );
 console.log(`  Worker budget: ${kb(BUDGET_GZIP)} gzip (chords + hum)`);
+console.log(`  core .wasm budget: ${kb(CORE_WASM_BUDGET_GZIP)} gzip`);
 if (distWorkers.length === 0)
   console.log(
     '  dist/ has no analysis Worker chunk yet (the app does not import src/analysis/)',

@@ -5,8 +5,9 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "tsc -b && vite build",
+    "dev": "npm run build:core && vite",
+    "build": "npm run build:core && tsc -b && vite build",
+    "build:core": "node scripts/build-core.mjs",
     "check-bundle": "node scripts/check-bundle.mjs",
     "preview": "vite preview",
     "storybook": "storybook dev -p 6006",

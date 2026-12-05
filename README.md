@@ -35,11 +35,13 @@ https://mrkkkkk.github.io/band-sheets/
 
 ```sh
 npm install
+cargo install wasm-bindgen-cli --version 0.2.130 --locked   # Rust のコアを WebAssembly にする（Rust は rustup で入れる。版は crates/core-wasm/Cargo.toml と同じ）
 cp apps/web/.env.example apps/web/.env.local   # Google Drive を使う場合は VITE_GOOGLE_CLIENT_ID を設定（docs/m7-google-setup.md）
 npm run dev
 ```
 
 - リポジトリはモノレポです。Web アプリは [apps/web/](apps/web/)、Windows デスクトップ版は [apps/desktop/](apps/desktop/) にあります。`npm install` と `npm run …` はリポジトリの直下で実行します。
+- `npm run dev` と `npm run build` は、最初に Rust のコア（`crates/core-wasm`）を WebAssembly にビルドします。Rust（[rustup](https://rustup.rs/)）が必要です。版は `rust-toolchain.toml` で決まっていて、自動で入ります。Dev Container には入っています。
 - Storybook のテストと E2E（Playwright）は、Dev Container の中（または Playwright の Chromium を入れた環境）で実行します。
 - 要件と設計のメモは [docs/](docs/) にあります（[docs/requirements.md](docs/requirements.md) から読むのがおすすめです）。開発の約束事は [CLAUDE.md](CLAUDE.md) と [apps/web/CLAUDE.md](apps/web/CLAUDE.md) にあります。
 
