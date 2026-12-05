@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="UTF-8" />
+    <title>drive.file 共有フォルダの検証（開発サーバー専用）</title>
+    <style>
+      body {
+        font:
+          14px/1.6 system-ui,
+          sans-serif;
+        margin: 1.5rem;
+        max-width: 60rem;
+      }
+      fieldset {
+        margin: 0 0 1rem;
+      }
+      button {
+        margin: 0.2rem 0.4rem 0.2rem 0;
+      }
+      input[type='text'] {
+        width: 26rem;
+      }
+      #log {
+        white-space: pre-wrap;
+        background: #f4f4f4;
+        padding: 0.8rem;
+        font: 12px/1.5 monospace;
+      }
+      .ok {
+        color: #116611;
+      }
+      .ng {
+        color: #b00020;
+      }
+    </style>
+  </head>
+  <body>
+    <!-- docs/drive-file-probe.md の手順で使う。npm run dev（localhost:5173）でだけ開ける。本番ビルドには入らない。 -->
+    <h1>drive.file で共有フォルダを扱えるかの検証</h1>
+    <p id="config"></p>
+    <fieldset>
+      <legend>1. ログイン</legend>
+      役割:
+      <label
+        ><input type="radio" name="role" value="owner" checked />
+        オーナー</label
+      >
+      <label><input type="radio" name="role" value="member" /> メンバー</label>
+      <br />
+      <button id="signin">Google でログイン（drive.file）</button>
+      <span id="who"></span>
+    </fieldset>
+    <fieldset>
+      <legend>2. オーナーだけ</legend>
+      <button id="create">検証用フォルダを作る</button>
+      <button id="addlater">自分の変更ファイルを 1 つ追加する</button>
+    </fieldset>
+    <fieldset>
+      <legend>3. 調べる</legend>
+      フォルダ ID: <input id="folder" type="text" />
+      <br />
+      <button id="probe">Picker を使わずに調べる</button>
+      <button id="pickfolder">Picker でフォルダを選んでから調べる</button>
+      <button id="pickfiles">Picker でファイルをまとめて選ぶ</button>
+      <button id="write">このフォルダに自分の変更ファイルを書く</button>
+    </fieldset>
+    <fieldset>
+      <legend>4. 結果</legend>
+      <button id="copy">
+        結果をコピー（トークン・メールアドレスは含まない）
+      </button>
+      <div id="log"></div>
+    </fieldset>
+    <script type="module" src="/src/probe/driveFileProbe.ts"></script>
+  </body>
+</html>
