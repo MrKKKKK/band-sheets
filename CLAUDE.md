@@ -1,6 +1,6 @@
 # band-sheets (repository)
 
-Successor to `../sheet-for-player`: per-instrument sheet editor (chords+lyrics / melody / drums), stored as plain-text `.bandsheet` files in the user's own Google Drive. It is becoming one subsystem of the ICE music-production suite (design memo 「音楽制作ICE構想」, decisions 2026-12-05). Scope, principles and milestones live in `docs/requirements.md` — read it first.
+Successor to `../sheet-for-player`: per-instrument sheet editor (chords+lyrics / melody / drums), stored as plain-text `.bandsheet` files in the user's own Google Drive. It is becoming one subsystem of the ICE music-production suite (design memo 「音楽制作ICE構想」, decisions 2026-12-05). Read `docs/ice-decisions.md` first (ICE vision, principles, every decision so far and what is still open; the design memo itself is not in the repo), then `docs/requirements.md` (band-sheets' own scope and milestones) and `docs/roadmap.md` (what comes next).
 
 This file covers the repository as a whole. The web app's conventions and gotchas are in `apps/web/CLAUDE.md`.
 
@@ -11,7 +11,7 @@ This file covers the repository as a whole. The web app's conventions and gotcha
 - `crates/core` (`band-sheets-core`) — the Rust core shared by desktop, web and later Android; `crates/core-wasm` (`band-sheets-core-wasm`) — its wasm-bindgen layer for the web app; `engine/` later. See "Rust core" below.
 - `docs/`, `spikes/` stay at the root. Paths like `docs/...` in `apps/web/CLAUDE.md` mean this root `docs/`.
 - npm workspaces (`apps/web`, `apps/desktop`): ONE `package-lock.json` and `node_modules/` at the root; run `npm install` at the root only. Root scripts delegate (`npm run dev|build|test|test:storybook|e2e|e2e:csp|check-bundle|storybook` → `-w apps/web`, `npm run tauri` → `-w apps/desktop`); `npm run lint` (oxlint) and `npm run format` / `npx prettier --check .` run at the root over everything.
-- Cargo workspace: root `Cargo.toml` (members `apps/desktop`), root `Cargo.lock`, build output in the root `target/` (gitignored, grows to GBs).
+- Cargo workspace: root `Cargo.toml` (members `apps/desktop`, `crates/core`, `crates/core-wasm`), root `Cargo.lock`, build output in the root `target/` (gitignored, grows to GBs).
 - Root `tsconfig.json` only references `apps/web`, so `npx tsc -b` works from the root.
 - Only the root `.gitignore` / `.prettierignore` exist (Prettier reads only the root `.gitignore`); paths in them are root-relative.
 
