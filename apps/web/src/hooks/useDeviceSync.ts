@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ensureFolder, exportSong } from '../lib/drive/songSync';
+import { ensureFolder, exportSong, textHash } from '../lib/drive/songSync';
 import {
   deviceSyncEnabled,
   loadDraftRecord,
@@ -44,6 +44,12 @@ export interface SyncOpen {
   driveText: string | null;
   /** The song's `.bandsheet` file (null: not on Drive yet). */
   fileId: string | null;
+  /**
+   * The `.bandsheet`'s `syncHash` as Drive gave it when opening ('' = none;
+   * null = Drive not checked). Not `textHash(driveText)`: the file was
+   * written outside device sync, and its text is imported as an edit.
+   */
+  driveHash?: string | null;
 }
 
 export interface DeviceSyncView {
@@ -114,6 +120,8 @@ export function useDeviceSync(
   }));
   const textRef = useRef(open?.text ?? '');
   const lastEditAt = useRef(0);
+  /** Sync started once in this editor: a restart imports the current text. */
+  const startedOnce = useRef(false);
   const syncRef = useRef<DeviceSync | null>(null);
   const cadenceRef = useRef<SaveCadence | null>(null);
   /** Ctrl+S / the save button: save now even without a pending edit. */
@@ -123,7 +131,8 @@ export function useDeviceSync(
     if (!wanted) return;
     const opened = live.current.open!;
     // A new song starts on its first edit: keep what was typed.
-    if (lastEditAt.current === 0) textRef.current = opened.text;
+    if (lastEditAt.current === 0 && !startedOnce.current)
+      textRef.current = opened.text;
     let stopped = false;
     let sync: DeviceSync | null = null;
     let starting: Promise<void> | null = null;
@@ -248,19 +257,33 @@ export function useDeviceSync(
           songId,
           device: loadSyncDeviceId(storage, () => newDeviceId()),
         });
-        await s.start({
-          text: opened.text,
-          draft: opened.draft,
-          base: loadSyncBase(storage, songId) ?? opened.driveText,
-        });
+        const savedBase = loadSyncBase(storage, songId);
+        // Written outside device sync (M7 saving, an older app, a project
+        // left behind by #142's shadow sync): the file's text is my edit.
+        const outside =
+          !opened.draft &&
+          opened.driveText !== null &&
+          opened.driveHash != null &&
+          opened.driveHash !== textHash(opened.driveText);
+        const first = !startedOnce.current;
+        const startText = first
+          ? {
+              text: opened.text,
+              draft: opened.draft || outside,
+              base: outside ? null : (savedBase ?? opened.driveText),
+            }
+          : // Restarted (signed in again): what the editor holds now.
+            { text: textRef.current, draft: true, base: savedBase };
+        await s.start(startText);
         if (stopped) {
           void s.dispose();
           return;
         }
         sync = s;
         syncRef.current = s;
+        startedOnce.current = true;
         // Typed while starting: import it now.
-        if (textRef.current !== opened.text)
+        if (textRef.current !== startText.text)
           void s.edit(textRef.current).catch(fail);
         setSave({ kind: 'saved', at: now() });
         await refreshConflicts();

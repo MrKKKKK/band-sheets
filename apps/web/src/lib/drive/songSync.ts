@@ -90,6 +90,20 @@ function songProperties(songId: string, device: string) {
   return { app: APP, songId, device, format: FORMAT };
 }
 
+/**
+ * A short hash of a song text (FNV-1a, 32 bits, hex). `exportSong` stores it
+ * as `appProperties.syncHash`: a `.bandsheet` whose text no longer matches
+ * was written outside device sync (M7 saving, an older app) — issue #144.
+ */
+export function textHash(text: string): string {
+  let h = 0x811c9dc5;
+  for (const b of new TextEncoder().encode(text)) {
+    h ^= b;
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h.toString(16).padStart(8, '0');
+}
+
 /** BaseRecord for a file just read from Drive (device = who saved it last). */
 export function baseFromRemote(meta: DriveFileMeta, text: string): BaseRecord {
   const device = meta.appProperties?.device;
@@ -272,14 +286,24 @@ export function exportSong(
   },
 ): Promise<ExportResult> {
   return guard(async () => {
+    const appProperties = {
+      ...songProperties(a.songId, a.device),
+      syncHash: textHash(a.text),
+    };
     if (a.fileId === null) {
-      return { kind: 'saved', base: await createSongFile(c, a) };
+      const meta = await c.create({
+        folderId: a.folderId,
+        name: fileNameForTitle(titleOf(a.text)),
+        text: a.text,
+        appProperties,
+      });
+      return { kind: 'saved', base: baseFromWrite(meta, a.text, a.device) };
     }
     if ((await metaOrNull(c, a.fileId)) === null) return { kind: 'missing' };
     const written = await c.update(a.fileId, {
       name: fileNameForTitle(titleOf(a.text)),
       text: a.text,
-      appProperties: songProperties(a.songId, a.device),
+      appProperties,
     });
     return { kind: 'saved', base: baseFromWrite(written, a.text, a.device) };
   });
