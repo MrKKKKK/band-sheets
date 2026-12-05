@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { page } from '@vitest/browser/context';
+import { page } from 'vitest/browser';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { sampleSong } from '../../lib/fixtures/sampleSong';
 import { addToPalette } from '../../lib/palette';
