@@ -1,17 +1,17 @@
-//! One project folder shared by several devices (issues #130, #136): the
-//! design memo's 「1ファイル1書き手の変更履歴フォルダをローカル2つで試し、
+//! One project folder shared by several devices (issues #130, #136, #139):
+//! the design memo's 「1ファイル1書き手の変更履歴フォルダをローカル2つで試し、
 //! pull/mergeを検証する」, with the mainline and personal layers.
 //!
 //! Each device has its own `Project` on the same `DirStore` folder (as
-//! devices syncing one cloud folder would); writers only add files to
-//! `changes/<writer>/`. `pc-a` founds the project (person `a`); `tab-b` is
-//! a member (person `b`).
+//! devices syncing one cloud folder would); each device only rewrites
+//! `devices/<device>.bin`. `pc-a` founds the project (person `a`); `tab-b`
+//! is a member (person `b`).
 
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use band_sheets_core::{Base, ChangeKind, ChangeStore, DirStore, Error, Project};
+use band_sheets_core::{Base, ChangeKind, DirStore, Error, Project, ProjectStore, Pulled};
 
 const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
     {start_of_chorus: B}\n[F]b\n{end_of_chorus}\n\n{start_of_part: Vo}\n\\section \"A\"\n\
@@ -85,10 +85,7 @@ fn shared(name: &str) -> (Folder, P, P) {
     let blocks = a.view().block_ids().len();
     assert_eq!(adopt_all(&mut a, "pc-a"), blocks);
     assert_eq!(a.mainline().text(), SONG);
-    assert_eq!(
-        a.save().unwrap(),
-        ["pc-a/000001.bin", "pc-a.main/000001.bin"]
-    );
+    assert!(a.save().unwrap());
     let b = f.open("tab-b");
     assert_eq!(b.mainline().text(), SONG);
     assert_eq!(b.view().text(), SONG);
@@ -100,7 +97,7 @@ fn shared(name: &str) -> (Folder, P, P) {
 fn a_member_edit_stays_in_the_personal_layer() {
     let (_f, mut a, mut b) = shared("layer");
     edit(&mut b, "[F]b", "[F]b by b");
-    assert_eq!(b.save().unwrap(), ["tab-b/000001.bin"]);
+    assert!(b.save().unwrap());
     a.pull().unwrap();
 
     assert_eq!(a.mainline().text(), SONG);
@@ -113,7 +110,7 @@ fn a_member_edit_stays_in_the_personal_layer() {
     assert_eq!(inbox[0].kind, ChangeKind::Changed);
     assert!(inbox[0].text.as_deref().unwrap().contains("[F]b by b"));
     assert!(a.proposal("tab-b").unwrap().text().contains("[F]b by b"));
-    assert_eq!(a.layers().unwrap(), ["pc-a", "tab-b"]);
+    assert_eq!(a.layers(), ["pc-a", "tab-b"]);
     let writers = a.mainline_writers();
     assert_eq!(writers.len(), 1);
     assert_eq!(
@@ -139,7 +136,7 @@ fn adopting_one_block_leaves_the_member_clean() {
     assert_eq!(a.adopt("tab-b", &[&verse.id]).unwrap(), 1);
     assert!(a.mainline().text().contains("[C]a by b"));
     assert!(!a.mainline().text().contains("[F]b by b"));
-    assert_eq!(a.save().unwrap(), ["pc-a.main/000002.bin"]);
+    assert!(a.save().unwrap());
 
     b.pull().unwrap();
     assert!(b.mainline().text().contains("[C]a by b"));
@@ -360,32 +357,57 @@ fn starting_apart_still_converges() {
     assert!(a.proposal_changes("tab-b").unwrap().is_empty());
 }
 
+/// A copy of `f` with `project.json` and only the device files given (a web
+/// member who picked only those files).
+fn picked(f: &Folder, name: &str, devices: &[&str]) -> Folder {
+    let to = Folder::new(name);
+    fs::copy(f.0.join("project.json"), to.0.join("project.json")).unwrap();
+    fs::create_dir_all(to.0.join("devices")).unwrap();
+    for d in devices {
+        let file = format!("devices/{d}.bin");
+        fs::copy(f.0.join(&file), to.0.join(&file)).unwrap();
+    }
+    to
+}
+
 #[test]
-fn files_may_arrive_out_of_order() {
-    let f = Folder::new("order");
-    let mut a = f.create("pc-a", "a");
-    set_text(&mut a, SONG);
-    adopt_all(&mut a, "pc-a");
-    a.save().unwrap();
+fn the_owner_file_alone_carries_the_mainline_and_the_layers_read() {
+    let (f, mut a, mut b) = shared("relay");
+    edit(&mut b, "[F]b", "[F]b by b");
+    b.save().unwrap();
+    a.pull().unwrap();
+    assert!(a.needs_save(), "a's file should relay b's changes");
+    assert!(a.save().unwrap());
+
+    let web = picked(&f, "relay-web", &["pc-a"]);
+    let mut c = web.open("web-c");
+    assert_eq!(c.mainline().text(), SONG);
+    assert_eq!(c.layers(), ["pc-a", "tab-b"]);
+    assert!(c.proposal("tab-b").unwrap().text().contains("[F]b by b"));
+    assert!(!c.view().text().contains("by b"), "not in c's view");
+}
+
+#[test]
+fn pull_reads_changed_files_and_retries_broken_ones() {
+    let (f, mut a, mut b) = shared("pull");
+    assert_eq!(b.pull().unwrap(), Pulled::default(), "nothing changed");
     edit(&mut a, "[C]a", "[C]a2");
     adopt_all(&mut a, "pc-a");
     a.save().unwrap();
+    assert_eq!(b.pull().unwrap().read, 1);
+    assert!(b.mainline().text().contains("[C]a2"));
 
-    // A third device sees the second mainline file first.
-    let late = Folder::new("order-late");
-    fs::copy(f.0.join("project.json"), late.0.join("project.json")).unwrap();
-    let copy = |w: &str, file: &str| {
-        let dir = late.0.join("changes").join(w);
-        fs::create_dir_all(&dir).unwrap();
-        fs::copy(f.0.join("changes").join(w).join(file), dir.join(file)).unwrap();
-    };
-    copy("pc-a.main", "000002.bin");
-    let mut c = late.open("phone-c");
-    assert_eq!(c.mainline().text(), "", "waits for its dependency");
-    copy("pc-a.main", "000001.bin");
-    assert_eq!(c.pull().unwrap(), 1);
+    // A device whose copy of a's file is still arriving.
+    let whole = fs::read(f.0.join("devices/pc-a.bin")).unwrap();
+    let web = picked(&f, "pull-web", &[]);
+    fs::write(web.0.join("devices/pc-a.bin"), &whole[..whole.len() / 2]).unwrap();
+    let mut c = web.open("web-c");
+    let pulled = c.pull().unwrap();
+    assert_eq!(pulled.unreadable, ["pc-a"]);
+    assert_eq!(c.mainline().text(), "");
+    fs::write(web.0.join("devices/pc-a.bin"), &whole).unwrap();
+    assert_eq!(c.pull().unwrap().read, 1);
     assert_eq!(c.mainline().text(), a.mainline().text());
-    assert_eq!(c.view().text(), a.mainline().text());
 }
 
 #[test]
@@ -394,21 +416,19 @@ fn reopening_continues_and_pull_keeps_unsaved_edits() {
     edit(&mut a, "[C]a", "[C]a2");
     a.pull().unwrap();
     assert!(a.view().text().contains("[C]a2"), "pull keeps the edit");
-    assert_eq!(a.save().unwrap(), ["pc-a/000002.bin"]);
+    assert!(a.save().unwrap());
     drop(a);
 
     let mut again = f.open("pc-a");
     assert!(again.is_mainline());
     assert!(again.view().text().contains("[C]a2"));
-    assert!(again.save().unwrap().is_empty(), "nothing new to save");
+    assert!(!again.needs_save(), "nothing new to save");
+    assert!(!again.save().unwrap());
     edit(&mut again, "[C]a2", "[C]a3");
     adopt_all(&mut again, "pc-a");
-    assert_eq!(
-        again.save().unwrap(),
-        ["pc-a/000003.bin", "pc-a.main/000002.bin"]
-    );
+    assert!(again.save().unwrap());
     let store = again.store();
-    assert_eq!(store.writers().unwrap(), ["pc-a", "pc-a.main"]);
+    assert_eq!(store.devices().unwrap(), ["pc-a"], "tab-b never saved");
 }
 
 #[test]
