@@ -233,7 +233,7 @@ test('open with a newer local draft (B): open Drive, draft discarded', async ({
   await page.getByRole('button', { name: '下書き曲を開く' }).click();
   await page
     .getByRole('dialog', { name: '保存していない下書きが残っています' })
-    .getByRole('button', { name: 'Drive の版を開く（下書きは破棄）' })
+    .getByRole('button', { name: 'Drive のバージョンを開く（下書きは破棄）' })
     .click();
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'saved');
   await expect(songTextarea(page)).toHaveValue(/あいうえお/);
@@ -244,20 +244,25 @@ test('open when Drive moved on after my draft (C): open Drive / keep a copy', as
   page,
 }) => {
   const { drive } = await draftOnList(page);
-  drive.externalEdit(drive.songs()[0].id, songText('下書き曲', 'iPadの版'));
+  drive.externalEdit(
+    drive.songs()[0].id,
+    songText('下書き曲', 'iPadのバージョン'),
+  );
   await page.getByRole('button', { name: '下書き曲を開く' }).click();
   const dialog = page.getByRole('dialog', {
-    name: 'Drive の版が新しくなっています',
+    name: 'Drive のバージョンが新しくなっています',
   });
   await expect(dialog).toBeVisible();
   // R1: keeping the draft is the default (focused) choice.
   const keep = dialog.getByRole('button', { name: '下書きも別の曲として残す' });
   await expect(keep).toBeFocused();
   await expect(
-    dialog.getByRole('button', { name: 'Drive の版を開く（下書きは破棄）' }),
+    dialog.getByRole('button', {
+      name: 'Drive のバージョンを開く（下書きは破棄）',
+    }),
   ).toBeVisible();
   await keep.click();
-  await expect(songTextarea(page)).toHaveValue(/iPadの版/);
+  await expect(songTextarea(page)).toHaveValue(/iPadのバージョン/);
   const files = drive.songs();
   expect(files).toHaveLength(2);
   expect(files.some((f) => f.text.includes('PCの下書き'))).toBe(true);
@@ -331,13 +336,16 @@ test('offline: the cached list is shown; sign out clears it', async ({
   ).toBeNull();
 });
 
-test('expired sign-in at startup: 「前回読み込んだ版です」, 未確認, reconnect opens the newer version (R2)', async ({
+test('expired sign-in at startup: 「前回読み込んだバージョンです」, 未確認, reconnect opens the newer version (R2)', async ({
   page,
 }) => {
   const drive = await startSignedIn(page);
   const songId = await newSavedSong(page, drive, songText('期限切れ曲'));
   // Another device saves; this device's token runs out (next morning).
-  drive.externalEdit(drive.songs()[0].id, songText('期限切れ曲', 'iPadの版'));
+  drive.externalEdit(
+    drive.songs()[0].id,
+    songText('期限切れ曲', 'iPadのバージョン'),
+  );
   await page.evaluate(() => {
     const raw = localStorage.getItem('band-sheets:auth');
     const a = JSON.parse(raw ?? '{}') as Record<string, unknown>;
@@ -349,7 +357,7 @@ test('expired sign-in at startup: 「前回読み込んだ版です」, 未確�
   await page.reload();
   await expect(page).toHaveURL(new RegExp(`#/edit/${songId}`));
   const notice = page.getByTestId('stale-notice');
-  await expect(notice).toContainText('前回読み込んだ版です');
+  await expect(notice).toContainText('前回読み込んだバージョンです');
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'unconfirmed');
   await page.screenshot({ path: '../../docs/m7-editor-unconfirmed.png' });
   const before = await drive.gisCalls(page);
@@ -358,7 +366,7 @@ test('expired sign-in at startup: 「前回読み込んだ版です」, 未確�
   expect(await drive.gisCalls(page)).toBe(before + 1);
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'saved');
   await page.getByRole('button', { name: 'テキスト入力' }).click();
-  await expect(songTextarea(page)).toHaveValue(/iPadの版/);
+  await expect(songTextarea(page)).toHaveValue(/iPadのバージョン/);
 });
 
 test('expired + body never downloaded: the editor offers reconnect and opens (R18)', async ({

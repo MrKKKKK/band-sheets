@@ -20,7 +20,7 @@ export interface SyncMainlineWriter {
 export interface SyncStatus {
   device: string;
   isMainline: boolean;
-  /** Pinned to a mainline version older than the latest (「新しい版あり」). */
+  /** Pinned to a mainline version older than the latest (「新しいバージョンあり」). */
   hasNewerMainline: boolean;
   /** The pool has changes this device's file lacks. */
   needsSave: boolean;

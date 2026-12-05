@@ -2,7 +2,7 @@
  * One song in the editor (docs/m7-plan.md, T16): `App` + the header's
  * 「‹ 曲の一覧」 and `SaveStatus`, the open dialog (B/C), the conflict
  * dialog, Ctrl+S / ⌘S, the 「保存せずに一覧に戻りますか？」 confirm, the
- * 「前回読み込んだ版です」 notice (m7-review.md R2) and the 「Drive にこの曲の
+ * 「前回読み込んだバージョンです」 notice (m7-review.md R2) and the 「Drive にこの曲の
  * ファイルが見つかりません」 confirm (R14).
  *
  * Viewing (「閲覧モード」) stays inside `App` (the editor tree is kept,

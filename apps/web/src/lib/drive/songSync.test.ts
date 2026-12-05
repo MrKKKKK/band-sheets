@@ -502,8 +502,12 @@ describe('resolveConflict', () => {
     expect(r.copy?.songId).toBe('song-copy');
     const copy = c.files()[1];
     expect(copy.meta.appProperties?.songId).toBe('song-copy');
-    expect(copy.meta.name).toBe('きらきら星（手元の版 10_6 15_12）.bandsheet');
-    expect(titleOf(copy.text)).toBe('きらきら星（手元の版 10/6 15:12）');
+    expect(copy.meta.name).toBe(
+      'きらきら星（手元のバージョン 10_6 15_12）.bandsheet',
+    );
+    expect(titleOf(copy.text)).toBe(
+      'きらきら星（手元のバージョン 10/6 15:12）',
+    );
     expect(r.copy?.base.text).toBe(copy.text);
     expect(r.copy?.base.fileId).toBe(copy.meta.id);
     expect(c.files()[0].text).toBe(REMOTE);

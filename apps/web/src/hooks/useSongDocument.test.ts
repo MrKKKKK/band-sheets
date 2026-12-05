@@ -242,7 +242,7 @@ describe('useSongDocument: opening', () => {
     expect(copy.meta.appProperties?.songId).toBe('new-1');
     expect(copy.text).toContain('mine');
     expect(copy.meta.name).toMatch(
-      /^きらきら星（手元の版 10_6 \d\d_00）\.bandsheet$/,
+      /^きらきら星（手元のバージョン 10_6 \d\d_00）\.bandsheet$/,
     );
     expect(loadBase(storage, 'new-1')?.fileId).toBe(copy.meta.id);
     expect(loadIndex(storage).songs.map((e) => e.songId)).toContain('new-1');

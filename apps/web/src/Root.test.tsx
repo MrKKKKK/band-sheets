@@ -492,7 +492,7 @@ describe('Root review fixes (m7-review.md)', () => {
     ).toBeInTheDocument();
   });
 
-  it('R2: expired → 「前回読み込んだ版です」, 未確認; reconnect checks Drive', async () => {
+  it('R2: expired → 「前回読み込んだバージョンです」, 未確認; reconnect checks Drive', async () => {
     const { user, auth, drive } = setup({
       hash: '#/edit/s1',
       status: 'expired',
@@ -500,7 +500,7 @@ describe('Root review fixes (m7-review.md)', () => {
       init: CACHED,
     });
     expect(await screen.findByTestId('stale-notice')).toHaveTextContent(
-      '前回読み込んだ版です',
+      '前回読み込んだバージョンです',
     );
     expect(screen.getByTestId('save-status')).toHaveAttribute(
       'data-state',

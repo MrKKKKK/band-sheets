@@ -37,7 +37,7 @@ export interface SongEntry {
   parts: string;
   modifiedTime?: string; // Drive の更新時刻（この端末だけの曲は下書きの時刻）
   device?: string; // 最後に保存した端末
-  version?: string; // Drive の今の版（一覧を取ったとき）
+  version?: string; // Drive の今のバージョン（一覧を取ったとき）
 }
 
 export interface SongIndex {
@@ -51,7 +51,7 @@ export type SortOrder = 'modified' | 'title';
 
 export type SaveState =
   | { kind: 'saved'; at: string }
-  /** 前回読み込んだ版のまま（期限切れ・オフラインで Drive の最新か未確認） */
+  /** 前回読み込んだバージョンのまま（期限切れ・オフラインで Drive の最新か未確認） */
   | { kind: 'unconfirmed'; at: string }
   | { kind: 'dirty'; draftAt: string }
   | { kind: 'saving' }

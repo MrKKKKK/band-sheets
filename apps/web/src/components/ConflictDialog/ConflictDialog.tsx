@@ -37,13 +37,13 @@ const CHOICES: {
   {
     id: 'overwrite',
     title: '上書きする',
-    desc: 'この画面の版で Drive を置き換えます。Drive にある新しい変更は消えます。',
+    desc: 'この画面のバージョンで Drive を置き換えます。Drive にある新しい変更は消えます。',
     action: '上書きして保存',
   },
   {
     id: 'reloadKeepCopy',
     title: 'Drive の方を読み直す（手元の変更は別の曲として残す）',
-    desc: 'Drive の最新を開きます。いまの手元の変更は「<曲名>（手元の版 …）」という別の曲として Drive に保存します。',
+    desc: 'Drive の最新を開きます。いまの手元の変更は「<曲名>（手元のバージョン …）」という別の曲として Drive に保存します。',
     action: '読み直す',
   },
   {
@@ -74,7 +74,7 @@ export function ConflictDialog({
       onClose={busy ? () => undefined : onCancel}
       title="Drive の方が新しくなっています"
       icon={<WarnIcon />}
-      description={`「${songTitle}」は、この画面の版のもとにした Drive の版のあとに、別の端末で保存されました。このまま保存すると、そちらの変更が消えます。`}
+      description={`「${songTitle}」は、この画面のバージョンのもとにした Drive のバージョンのあとに、別の端末で保存されました。このまま保存すると、そちらの変更が消えます。`}
       footer={
         <>
           <Button disabled={busy} onClick={onCancel}>
@@ -91,8 +91,8 @@ export function ConflictDialog({
       }
     >
       <div className={styles.versions}>
-        <section className={styles.version} aria-label="Drive の版">
-          <div className={styles.versionLabel}>Drive の版</div>
+        <section className={styles.version} aria-label="Drive のバージョン">
+          <div className={styles.versionLabel}>Drive のバージョン</div>
           <div className={styles.versionMain}>
             {driveWhen}
             {drive.device ? ` ・ ${drive.device}` : ''}
@@ -105,16 +105,18 @@ export function ConflictDialog({
         </section>
         <section
           className={`${styles.version} ${styles.local}`}
-          aria-label="この画面の版"
+          aria-label="この画面のバージョン"
         >
-          <div className={styles.versionLabel}>この画面の版（手元の変更）</div>
+          <div className={styles.versionLabel}>
+            この画面のバージョン（手元の変更）
+          </div>
           <div className={styles.versionMain}>
             {formatWhen(local.editedAt, now)} まで編集 ・ {local.device}
           </div>
           {local.baseModifiedTime ? (
             <div className={styles.versionSub}>
-              元にした Drive の版は {formatWhen(local.baseModifiedTime, now)}{' '}
-              保存のもの
+              元にした Drive のバージョンは{' '}
+              {formatWhen(local.baseModifiedTime, now)} 保存のもの
             </div>
           ) : null}
         </section>
