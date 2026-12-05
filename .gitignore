@@ -40,3 +40,7 @@ __screenshots__/
 
 # Nested git worktrees (also keeps Prettier, which reads .gitignore, out of them)
 /.worktrees/
+
+# Tauri desktop shell build output (also in src-tauri/.gitignore; repeated here so Prettier skips it)
+/src-tauri/target/
+/src-tauri/gen/
