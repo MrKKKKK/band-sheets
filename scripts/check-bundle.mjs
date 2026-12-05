@@ -13,6 +13,10 @@
  *    only to chunks with src/lib/analysis/ modules).
  * 5. dist/index.html carries the Content-Security-Policy meta of src/lib/csp.ts (vite.config.ts cspMeta), before
  *    every script / stylesheet, and nothing inline that the policy would block.
+ * 6. alphaTab's own Worker chunk (`alphaTab.worker-*.js`): since alphaTab 1.9.0 its entry module creates the Worker
+ *    with a literal `new Worker(new URL('./alphaTab.worker.mjs', import.meta.url))`, which Vite emits as a chunk.
+ *    The app never starts it (`core.useWorkers = false`, no player), so it is no analysis Worker: it is left out of
+ *    2 and 3, reported on its own line, and must hold no analysis code.
  *
  * The Worker chunks are checked in a separate build of src/analysis/analysisClient.ts and src/audio/micSession.ts (into
  * node_modules/.tmp/analysis-probe, same vite.config.ts), so 2 and 3 are checked even while the app does not
@@ -56,12 +60,22 @@ function licenseTexts() {
   return texts;
 }
 
-function workerChunks(dir) {
+/** alphaTab's own Worker chunk (6): emitted, never started by the app. */
+const ALPHATAB_WORKER_RE = /^alphaTab\.worker-[\w-]+\.js$/;
+
+function allWorkerChunks(dir) {
   const assets = path.join(dir, 'assets');
   if (!existsSync(assets)) return [];
   return readdirSync(assets)
     .filter((f) => /\.worker-[\w-]+\.js$/.test(f))
     .map((f) => path.join(assets, f));
+}
+
+/** The analysis Worker chunks (2, 3): every Worker chunk but alphaTab's. */
+function workerChunks(dir) {
+  return allWorkerChunks(dir).filter(
+    (f) => !ALPHATAB_WORKER_RE.test(path.basename(f)),
+  );
 }
 
 /** Checks notices and size of one build's Worker chunks; returns rows for the report. */
@@ -217,6 +231,22 @@ for (const f of initial) {
 const distWorkers = workerChunks(DIST);
 if (distWorkers.length > 0)
   rows.push(...checkWorkers('dist', distWorkers, texts));
+
+// --- alphaTab's own Worker chunk (6): no analysis code in it, size reported apart
+for (const f of allWorkerChunks(DIST).filter((f) =>
+  ALPHATAB_WORKER_RE.test(path.basename(f)),
+)) {
+  const code = readFileSync(f, 'utf8');
+  rows.push({
+    build: 'dist (alphaTab)',
+    file: path.basename(f),
+    raw: code.length,
+    gzip: gzipSync(code, { level: 9 }).length,
+  });
+  for (const m of [...WORKER_MARKERS, ...HUM_MARKERS, ...CLIENT_MARKERS])
+    if (code.includes(m))
+      fail(`${path.basename(f)} contains analysis marker "${m}"`);
+}
 
 console.log('check-bundle: sizes (bytes)');
 for (const r of rows)

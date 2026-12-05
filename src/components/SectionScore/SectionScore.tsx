@@ -82,9 +82,6 @@ const PADDING = [12, 6, 12, 0];
 const BAND_LINE = '\u200b';
 const BAND_LINES = 3;
 
-/** alphaTab's fixed credit line (`_layoutAndRenderAnnotation`). */
-const CREDIT = 'rendered by alphaTab';
-
 const RESIZE_RENDER_DEBOUNCE_MS = 150;
 
 /** Bar number font size and box height, in staff spaces. */
@@ -149,8 +146,10 @@ interface Overlay {
    */
   shift: number;
   /**
-   * Visible height incl. `shift`: the last system's bottom (hides
-   * "rendered by alphaTab").
+   * Visible height incl. `shift`: the last system's bottom. Since alphaTab
+   * 1.9.0 nothing of alphaTab's is drawn below it; its "♪ alphaTab.net"
+   * attribution sits above the first system and must stay visible
+   * (https://alphatab.net/docs/attribution) — never clip or cover it.
    */
   height: number;
   systems: SystemBox[];
@@ -170,20 +169,8 @@ function measure(
   const sys = lookup?.staffSystems ?? [];
   if (sys.length === 0) return null;
   const hostTop = host.getBoundingClientRect().top;
-  // Cut at the "rendered by alphaTab" partial (its own SVG right below the
-  // last system; the last system's realBounds reach a little into it).
   const last = sys[sys.length - 1].realBounds;
-  const credit = [...host.querySelectorAll<SVGTextElement>('svg text')].find(
-    (t) => t.textContent === CREDIT,
-  );
-  // The glyphs poke slightly above their partial's top edge.
-  const creditTop = credit
-    ? Math.min(
-        credit.getBoundingClientRect().top,
-        credit.ownerSVGElement?.getBoundingClientRect().top ?? Infinity,
-      ) - hostTop
-    : Infinity;
-  const bottom = Math.floor(Math.min(last.y + last.h, creditTop));
+  const bottom = Math.floor(last.y + last.h);
   const firstStaff = sys[0].bars[0]?.bars[0]?.visualBounds;
   const staffSpace = firstStaff ? firstStaff.h / 4 : 9;
   // Bar numbers sit right above the top staff. With no chord names on the
@@ -247,9 +234,11 @@ type RenderState = 'loading' | 'rendered' | 'error';
  * decision 2): rehearsal marks, Shuffle (triplet feel), bar numbers, track
  * names, tempo and title are switched off in alphaTab; bar numbers
  * (song-wide, from `firstBar`) and the drum staff's Shuffle marking are
- * drawn on top from `boundsLookup`. The height is cut at the last system so
- * alphaTab's "rendered by alphaTab" line is hidden (the viewer credits it
- * once itself).
+ * drawn on top from `boundsLookup`. The height ends at the last system.
+ * alphaTab's "♪ alphaTab.net" attribution (1.9.0+, drawn above the first
+ * system when the section has more than 10 bars or 3+ tracks) stays visible
+ * and uncovered: removing, hiding, covering or cropping it needs the alphaTab
+ * maintainers' permission (https://alphatab.net/docs/attribution).
  */
 export function SectionScore({
   tex,
