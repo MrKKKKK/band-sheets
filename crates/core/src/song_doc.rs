@@ -261,16 +261,18 @@ impl SongDoc {
             if values.len() < 2 {
                 continue;
             }
-            let Some((mk, mt)) = mainline.candidates(&id).into_iter().next() else {
+            // The mainline itself has 案A/案B: my view shows them as they are.
+            let main = mainline.candidates(&id);
+            let [(mk, mt)] = main.as_slice() else {
                 continue;
             };
-            let has_main = values.iter().any(|(k, t)| *k == mk && *t == mt);
+            let has_main = values.iter().any(|(k, t)| k == mk && t == mt);
             let others_absorbed = values
                 .iter()
-                .filter(|(k, t)| !(*k == mk && *t == mt))
+                .filter(|(k, t)| !(k == mk && t == mt))
                 .all(|(k, t)| history.contains(&(id.clone(), encode(k, t))));
             if has_main && others_absorbed {
-                self.doc.put(&self.blocks, id.as_str(), encode(&mk, &mt))?;
+                self.doc.put(&self.blocks, id.as_str(), encode(mk, mt))?;
                 settled += 1;
             }
         }

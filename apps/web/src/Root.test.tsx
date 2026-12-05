@@ -7,7 +7,10 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { directCore } from './core/testing/directCore';
+import { DeviceSync } from './lib/sync/deviceSync';
+import type { SyncCore } from './lib/sync/syncTypes';
 import { Root } from './Root';
 import { createFakeAnalysisClient } from './analysis/fakeAnalysisClient';
 import { wavBytes } from './analysis/testing/wavBytes';
@@ -22,6 +25,7 @@ import {
 import {
   baseKey,
   createMemoryStorage,
+  DEVICE_SYNC_KEY,
   draftKey,
   INDEX_KEY,
   loadDraftRecord,
@@ -70,13 +74,18 @@ function setup(
     tablet?: boolean;
     analysis?: ReturnType<typeof createFakeAnalysisClient>;
     before?: (drive: ReturnType<typeof createFakeDriveClient>) => void;
+    /** Device sync on (issue #144); off by default: these tests are M7's flow. */
+    sync?: boolean;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
   const auth = createFakeAuth(o.status ?? 'signedIn');
   const drive = createFakeDriveClient({ files: [FOLDER, ...(o.files ?? [])] });
   o.before?.(drive);
-  const storage = createMemoryStorage(o.init);
+  const storage = createMemoryStorage({
+    ...(o.sync ? {} : { [DEVICE_SYNC_KEY]: '0' }),
+    ...o.init,
+  });
   let n = 0;
   const user = userEvent.setup();
   render(
@@ -90,6 +99,7 @@ function setup(
       newId={() => `new-${++n}`}
       now={() => new Date('2026-10-06T12:00:00.000Z')}
       analysisClient={o.analysis}
+      loadCore={loadCore}
     />,
   );
   return { auth, drive, storage, user };
@@ -110,6 +120,12 @@ const ctrlS = (target: Element | Document = document, extra = {}) =>
   });
 
 afterEach(() => setHash(''));
+
+let core: SyncCore;
+const loadCore = () => Promise.resolve(core);
+beforeAll(async () => {
+  core = await directCore();
+});
 
 describe('Root routing', () => {
   it('replaces the M6 #view bookmark with the list', async () => {
@@ -667,5 +683,90 @@ describe('Root 録音から新しい曲', () => {
     expect(
       screen.queryByRole('heading', { name: '録音から新しい曲' }),
     ).toBeNull();
+  });
+});
+
+describe('Root editor with device sync (issue #144)', () => {
+  const songFile = (drive: ReturnType<typeof createFakeDriveClient>) =>
+    drive.files().find((f) => f.meta.id === 'f1')!;
+  const deviceFiles = (drive: ReturnType<typeof createFakeDriveClient>) =>
+    drive.files().filter((f) => f.meta.appProperties?.kind === 'device');
+
+  it('Ctrl+S saves into the device file and exports the .bandsheet, without the conflict check', async () => {
+    const { user, drive } = setup({
+      hash: '#/edit/s1',
+      files: [SONG],
+      sync: true,
+    });
+    await openTextEditor(user);
+    await user.type(textarea(), 'X');
+    // Changed elsewhere: with sync the .bandsheet is only an export.
+    drive.externalUpdate('f1', SONG_TEXT + 'elsewhere');
+    act(() => {
+      ctrlS(textarea());
+    });
+    await waitFor(() => expect(songFile(drive).text).toBe(SONG_TEXT + 'X'), {
+      timeout: 3000,
+    });
+    expect(deviceFiles(drive)).toHaveLength(1);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByTestId('save-status')).toHaveAttribute(
+        'data-state',
+        'saved',
+      ),
+    );
+  });
+
+  it("shows another device's change in the open editor without reopening it", async () => {
+    const { user, drive } = setup({
+      hash: '#/edit/s1',
+      files: [SONG],
+      sync: true,
+    });
+    await openTextEditor(user);
+    await user.type(textarea(), 'X');
+    act(() => {
+      ctrlS(textarea());
+    });
+    await waitFor(() => expect(deviceFiles(drive)).toHaveLength(1), {
+      timeout: 3000,
+    });
+    const syncFolder = drive.folders().find((f) => f.meta.name === 'sync')!;
+    const other = new DeviceSync({
+      client: drive,
+      core,
+      folderId: syncFolder.meta.id,
+      songId: 's1',
+      device: 'wother',
+    });
+    await other.start({ text: SONG_TEXT, draft: false, base: null });
+    await other.save();
+    // The editor's device reads it and registers it (same account).
+    await waitFor(
+      async () => {
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+          ctrlS(textarea());
+        });
+        await other.pull();
+        expect((await other.status()).isMainline).toBe(true);
+      },
+      { timeout: 3000, interval: 200 },
+    );
+    const changed = SONG_TEXT + 'X\n{artist: other}\n';
+    await other.edit(changed);
+    await other.save();
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(textarea()).toHaveValue(changed), {
+      timeout: 4000,
+    });
+    // Still the same editor (the text tab stays open).
+    expect(
+      screen.getByRole('button', { name: 'テキスト入力' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await other.dispose();
   });
 });

@@ -241,13 +241,37 @@ export function loadDeviceName(
   return name;
 }
 
-/** Shadow sync (issue #142) runs only when this key is '1' (developers). */
-export const SHADOW_SYNC_KEY = `${PREFIX}shadow-sync`;
+/**
+ * Device sync (issue #144) is on when signed in, unless this key is '0'
+ * (then the M7 `.bandsheet` saving is used, as before #144).
+ */
+export const DEVICE_SYNC_KEY = `${PREFIX}device-sync`;
 /** This browser's random sync device id (issue #142), never the display name. */
 export const SYNC_DEVICE_KEY = `${PREFIX}sync-device`;
 
-export function shadowSyncEnabled(storage: KeyValueStorage | null): boolean {
-  return read(storage, SHADOW_SYNC_KEY) === '1';
+export function deviceSyncEnabled(storage: KeyValueStorage | null): boolean {
+  return read(storage, DEVICE_SYNC_KEY) !== '0';
+}
+
+/**
+ * The editor text this device's file on Drive holds for a song (the base a
+ * draft is imported from on the next open, issue #144).
+ */
+export const syncBaseKey = (songId: string) => `${PREFIX}sync-base:${songId}`;
+
+export function loadSyncBase(
+  storage: KeyValueStorage | null,
+  songId: string,
+): string | null {
+  return read(storage, syncBaseKey(songId));
+}
+
+export function saveSyncBase(
+  storage: KeyValueStorage | null,
+  songId: string,
+  text: string,
+): void {
+  write(storage, syncBaseKey(songId), text);
 }
 
 /** The sync device id, made on first use and then fixed. */

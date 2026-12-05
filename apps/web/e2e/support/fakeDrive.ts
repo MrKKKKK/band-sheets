@@ -5,6 +5,9 @@
  *
  * Versions follow Drive: every change (content, name, appProperties, trash)
  * bumps `version`; `modifiedTime` moves on content/name/appProperties changes.
+ *
+ * Device sync (issue #144): binary files (`bytes`), `appProperties has`
+ * queries, child folders and `about` (one account, `ownedByMe` always true).
  */
 
 import type { Page, Route } from '@playwright/test';
@@ -19,10 +22,17 @@ export interface FakeFile {
   parents: string[];
   appProperties: Record<string, string>;
   text: string;
+  /** Binary content (device sync files). */
+  bytes?: Buffer;
   version: number;
   modifiedTime: string;
   trashed: boolean;
 }
+
+export const BYTES_MIME = 'application/octet-stream';
+export const ABOUT_URL = 'https://www.googleapis.com/drive/v3/about';
+/** The fake account's Drive permission id. */
+export const FAKE_PERSON = 'fake-person';
 
 const GIS_STUB = `
 window.google = { accounts: { oauth2: {
@@ -71,25 +81,45 @@ export interface FakeDrive {
   externalTrash(fileId: string): FakeFile;
   /** Song files in the app folder (not trashed). */
   songs(): FakeFile[];
+  /** Device sync files (`project.json`, device files), not trashed. */
+  syncFiles(): FakeFile[];
   trashed(): FakeFile[];
   file(id: string): FakeFile | undefined;
   /** How many times the GIS popup was "opened". */
   gisCalls(page: Page): Promise<number>;
 }
 
-export async function installFakeDrive(page: Page): Promise<FakeDrive> {
-  const files = new Map<string, FakeFile>();
+/** The files and counters behind a fake Drive (shared by `shareWith`). */
+interface Store {
+  files: Map<string, FakeFile>;
+  seq: number;
+  clockMs: number;
+}
+const stores = new WeakMap<FakeDrive, Store>();
+
+/**
+ * `shareWith`: the same Drive (files, ids, clock) as another page's fake —
+ * a second device of the same account (issue #144).
+ */
+export async function installFakeDrive(
+  page: Page,
+  o: { shareWith?: FakeDrive } = {},
+): Promise<FakeDrive> {
+  const store: Store = (o.shareWith && stores.get(o.shareWith)) ?? {
+    files: new Map(),
+    seq: 0,
+    clockMs: Date.now(),
+  };
+  const files = store.files;
   const requests: string[] = [];
-  let seq = 0;
-  let clockMs = Date.now();
   let failStatus = 0;
   let failCount = 0;
 
   const tick = () => {
-    clockMs += 1000;
-    return new Date(clockMs).toISOString();
+    store.clockMs += 1000;
+    return new Date(store.clockMs).toISOString();
   };
-  const nextId = () => `fake${++seq}`;
+  const nextId = () => `fake${++store.seq}`;
 
   const meta = (f: FakeFile, withTrashed = false) => ({
     id: f.id,
@@ -97,6 +127,7 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
     version: String(f.version),
     modifiedTime: f.modifiedTime,
     appProperties: f.appProperties,
+    ownedByMe: true,
     ...(withTrashed ? { trashed: f.trashed } : {}),
   });
 
@@ -176,6 +207,10 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
           f.parents.includes(folder.id),
       );
     },
+    syncFiles: () =>
+      [...files.values()].filter(
+        (f) => !f.trashed && f.appProperties.kind !== undefined,
+      ),
     trashed: () => [...files.values()].filter((f) => f.trashed),
     file: (id) => files.get(id),
     gisCalls: (p) => p.evaluate(() => window.__gisCalls ?? 0),
@@ -192,30 +227,58 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
       error: { code: status, errors: [{ reason: 'fake' }] },
     });
 
-  /** Parses the multipart/related body the app sends. */
+  /** Parses the multipart/related body the app sends (binary-safe). */
   function parseMultipart(
     contentType: string,
-    body: string,
-  ): { metadata: Record<string, unknown>; text: string } {
+    body: Buffer,
+  ): { metadata: Record<string, unknown>; text: string; bytes: Buffer } {
     const boundary = /boundary=(.+)$/.exec(contentType)?.[1] ?? '';
-    const parts = body
-      .split(`--${boundary}`)
-      .filter((p) => p.trim() !== '' && p.trim() !== '--');
-    const content = (p: string) => {
-      const at = p.indexOf('\r\n\r\n');
-      return p.slice(at + 4).replace(/\r\n$/, '');
+    const sep = Buffer.from(`--${boundary}`);
+    const parts: Buffer[] = [];
+    let at = body.indexOf(sep);
+    while (at !== -1) {
+      const next = body.indexOf(sep, at + sep.length);
+      if (next === -1) break;
+      parts.push(body.subarray(at + sep.length, next));
+      at = next;
+    }
+    const content = (p: Buffer) => {
+      const head = p.indexOf('\r\n\r\n');
+      // Drop the CRLF that ends the part (before the next boundary).
+      return p.subarray(head + 4, p.length - 2);
     };
+    const data = parts[1] === undefined ? Buffer.alloc(0) : content(parts[1]);
     return {
-      metadata: JSON.parse(content(parts[0])) as Record<string, unknown>,
-      text: parts[1] === undefined ? '' : content(parts[1]),
+      metadata: JSON.parse(content(parts[0]).toString('utf8')) as Record<
+        string,
+        unknown
+      >,
+      text: data.toString('utf8'),
+      bytes: Buffer.from(data),
     };
   }
+
+  /** `appProperties has { key='k' and value='v' }` clauses of a query. */
+  const appPropertyClauses = (q: string) =>
+    [
+      ...q.matchAll(
+        /appProperties has \{ key='((?:[^'\\]|\\.)*)' and value='((?:[^'\\]|\\.)*)' \}/g,
+      ),
+    ].map((m) => [m[1], m[2]] as const);
 
   // Registered first = lowest priority: anything else on a Google host dies.
   await page.route(
     /^https:\/\/([^/]*\.)?(google\.com|googleapis\.com|gstatic\.com|googleusercontent\.com)\//,
     (route) => route.abort('blockedbyclient'),
   );
+
+  await page.route(ABOUT_URL + '**', (route) => {
+    if (route.request().method() === 'OPTIONS')
+      return route.fulfill({ status: 204, headers: CORS });
+    requests.push(`GET /drive/v3/about`);
+    if (state.offline) return route.abort('failed');
+    return json(route, 200, { user: { permissionId: FAKE_PERSON } });
+  });
 
   await page.route(GIS_URL, (route) =>
     route.fulfill({
@@ -249,16 +312,20 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
       if (method === 'GET' && id === '') {
         const q = u.searchParams.get('q') ?? '';
         let list = [...files.values()].filter((f) => !f.trashed);
+        const parent = /'((?:[^'\\]|\\.)*)' in parents/.exec(q)?.[1];
         if (q.includes(`mimeType = '${FOLDER_MIME}'`)) {
           list = list.filter((f) => f.mimeType === FOLDER_MIME);
           const name = /name = '((?:[^'\\]|\\.)*)'/.exec(q)?.[1];
           if (name !== undefined) list = list.filter((f) => f.name === name);
+          if (parent !== undefined)
+            list = list.filter((f) => f.parents.includes(parent));
         } else {
-          const parent = /'((?:[^'\\]|\\.)*)' in parents/.exec(q)?.[1];
+          const props = appPropertyClauses(q);
           list = list.filter(
             (f) =>
               f.mimeType !== FOLDER_MIME &&
-              (parent === undefined || f.parents.includes(parent)),
+              (parent === undefined || f.parents.includes(parent)) &&
+              props.every(([k, v]) => f.appProperties[k] === v),
           );
         }
         return json(route, 200, { files: list.map((f) => meta(f)) });
@@ -267,18 +334,20 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
       // files.create (folder: JSON; song: multipart upload)
       if (method === 'POST') {
         if (upload) {
-          const { metadata, text } = parseMultipart(
+          const { metadata, text, bytes } = parseMultipart(
             req.headers()['content-type'] ?? '',
-            req.postData() ?? '',
+            req.postDataBuffer() ?? Buffer.alloc(0),
           );
+          const mimeType = String(metadata.mimeType ?? 'text/plain');
           const f: FakeFile = {
             id: nextId(),
             name: String(metadata.name),
-            mimeType: String(metadata.mimeType ?? 'text/plain'),
+            mimeType,
             parents: (metadata.parents as string[]) ?? ['root'],
             appProperties:
               (metadata.appProperties as Record<string, string>) ?? {},
-            text,
+            text: mimeType === BYTES_MIME ? '' : text,
+            ...(mimeType === BYTES_MIME ? { bytes } : {}),
             version: 1,
             modifiedTime: tick(),
             trashed: false,
@@ -310,6 +379,13 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
 
       if (method === 'GET') {
         if (u.searchParams.get('alt') === 'media') {
+          if (f.bytes) {
+            return route.fulfill({
+              status: 200,
+              headers: { ...CORS, 'content-type': BYTES_MIME },
+              body: f.bytes,
+            });
+          }
           return route.fulfill({
             status: 200,
             headers: { ...CORS, 'content-type': 'text/plain; charset=UTF-8' },
@@ -320,10 +396,16 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
       }
 
       if (method === 'PATCH') {
+        if (upload && u.searchParams.get('uploadType') === 'media') {
+          f.bytes = Buffer.from(req.postDataBuffer() ?? Buffer.alloc(0));
+          f.version += 1;
+          f.modifiedTime = tick();
+          return json(route, 200, meta(f));
+        }
         if (upload) {
           const { metadata, text } = parseMultipart(
             req.headers()['content-type'] ?? '',
-            req.postData() ?? '',
+            req.postDataBuffer() ?? Buffer.alloc(0),
           );
           if (typeof metadata.name === 'string') f.name = metadata.name;
           if (metadata.appProperties)
@@ -351,6 +433,7 @@ export async function installFakeDrive(page: Page): Promise<FakeDrive> {
     },
   );
 
+  stores.set(state, store);
   return state;
 }
 

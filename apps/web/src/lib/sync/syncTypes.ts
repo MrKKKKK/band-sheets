@@ -28,6 +28,17 @@ export interface SyncStatus {
   mainlineWriters: SyncMainlineWriter[];
 }
 
+/** A block of my view with more than one concurrent text (案A/案B). */
+export interface SyncConflict {
+  id: string;
+  /** Where the block is: song info, a chart section, a part's section… */
+  place: 'meta' | 'chart' | 'section' | 'part' | 'end' | 'trivia';
+  part?: string;
+  label?: string;
+  /** Distinct texts; the first is the one the view shows. */
+  candidates: string[];
+}
+
 export interface SyncProjectApi {
   /** `project.json` written by `createProject`, once. */
   takeCreatedProject(): Promise<Uint8Array | undefined>;
@@ -48,6 +59,8 @@ export interface SyncProjectApi {
   save(): Promise<Uint8Array | undefined>;
   viewText(): Promise<string>;
   mainlineText(): Promise<string>;
+  /** My view's 案A/案B blocks, in song order. */
+  conflicts(): Promise<SyncConflict[]>;
   status(): Promise<SyncStatus>;
   dispose(): Promise<void>;
 }

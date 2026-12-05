@@ -10,6 +10,7 @@ import type {
   CoreResponse,
 } from './coreTypes';
 import type {
+  SyncConflict,
   SyncCore,
   SyncProjectApi,
   SyncPulled,
@@ -104,6 +105,7 @@ export function createCoreClient(
     save: () => call<Uint8Array | undefined>({ method: 'syncSave', project }),
     viewText: () => call<string>({ method: 'syncViewText', project }),
     mainlineText: () => call<string>({ method: 'syncMainlineText', project }),
+    conflicts: () => call<SyncConflict[]>({ method: 'syncConflicts', project }),
     status: () => call<SyncStatus>({ method: 'syncStatus', project }),
     dispose: () => call<void>({ method: 'syncDispose', project }),
   });

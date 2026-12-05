@@ -14,10 +14,21 @@ const saveStatus = (page: Page) => page.getByTestId('save-status');
 const row = (page: Page, songId: string) =>
   page.getByTestId(`song-row-${songId}`);
 
+/**
+ * These tests cover M7's `.bandsheet` saving, used when device sync is
+ * switched off (issue #144; `sync.spec.ts` covers sync).
+ */
+async function syncOff(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    localStorage.setItem('band-sheets:device-sync', '0'),
+  );
+}
+
 /** Signed in, empty list. */
 async function startSignedIn(page: Page): Promise<FakeDrive> {
   const drive = await installFakeDrive(page);
   await freshStart(page);
+  await syncOff(page);
   await signIn(page);
   await expect(page.getByTestId('song-list-empty')).toBeVisible();
   return drive;

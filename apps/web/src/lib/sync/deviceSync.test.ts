@@ -7,16 +7,20 @@ import {
 } from '../drive/fakeDriveClient';
 import type { DriveClient } from '../drive/driveClient';
 import {
-  ShadowSync,
+  DeviceSync,
   ensureSyncFolder,
   newDeviceId,
   KIND_DEVICE,
-} from './shadowSync';
+  type StartText,
+} from './deviceSync';
 import type { SyncCore } from './syncTypes';
 
 const SONG =
   '{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n' +
   '{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n';
+
+/** The editor shows a copy of the song (no draft). */
+const copy = (text: string): StartText => ({ text, draft: false, base: null });
 
 let core: SyncCore;
 beforeAll(async () => {
@@ -36,7 +40,7 @@ function sync(
   device: string,
   songId = 'song-1',
 ) {
-  return new ShadowSync({ client, core, folderId, songId, device });
+  return new DeviceSync({ client, core, folderId, songId, device });
 }
 
 function deviceFiles(drive: FakeDriveClient) {
@@ -58,11 +62,11 @@ describe('ensureSyncFolder / newDeviceId', () => {
   });
 });
 
-describe('ShadowSync', () => {
+describe('DeviceSync', () => {
   it('founds the project and writes the device file only when needed', async () => {
     const { drive, folderId } = await setup();
     const a = sync(drive, folderId, 'wa');
-    await a.start(SONG);
+    await a.start(copy(SONG));
     expect((await a.status()).isMainline).toBe(true);
     expect(await a.mainlineText()).toBe(SONG);
     expect(await a.save()).toBe(true);
@@ -79,11 +83,11 @@ describe('ShadowSync', () => {
   it('registers another device of the same account, and keeps both edits', async () => {
     const { drive, folderId } = await setup();
     const a = sync(drive, folderId, 'wa');
-    await a.start(SONG);
+    await a.start(copy(SONG));
     await a.save();
 
     const b = sync(drive, folderId, 'wb');
-    await b.start(SONG);
+    await b.start(copy(SONG));
     expect((await b.status()).isMainline).toBe(false);
     await b.edit(SONG.replace('[F]b', '[F]b on b'));
     await b.save();
@@ -110,10 +114,10 @@ describe('ShadowSync', () => {
   it('does not register a device file of another account', async () => {
     const { drive, folderId } = await setup();
     const a = sync(drive, folderId, 'wa');
-    await a.start(SONG);
+    await a.start(copy(SONG));
     await a.save();
     const b = sync(drive, folderId, 'wb');
-    await b.start(SONG);
+    await b.start(copy(SONG));
     await b.save();
     const bytes = drive.bytesOf(deviceFiles(drive)[1].meta.id)!;
     drive.externalCreateBytes({
@@ -130,10 +134,10 @@ describe('ShadowSync', () => {
   it('downloads only changed files and retries one cut short', async () => {
     const { drive, folderId } = await setup();
     const a = sync(drive, folderId, 'wa');
-    await a.start(SONG);
+    await a.start(copy(SONG));
     await a.save();
     const b = sync(drive, folderId, 'wb');
-    await b.start(SONG);
+    await b.start(copy(SONG));
     await b.edit(SONG.replace('[F]b', '[F]b2'));
     await b.save();
 
@@ -171,13 +175,91 @@ describe('ShadowSync', () => {
       },
     };
     const b = sync(drive, folderId, 'wb');
-    await b.start(SONG);
+    await b.start(copy(SONG));
     const a = sync(racing, folderId, 'wa');
-    await a.start(SONG);
+    await a.start(copy(SONG));
     const projects = drive
       .files()
       .filter((f) => f.meta.appProperties?.kind === 'project' && !f.trashed);
     expect(projects).toHaveLength(1);
     expect((await a.status()).isMainline).toBe(false);
+  });
+
+  it('offers the view only when nothing waits to be imported', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(copy(SONG));
+    await a.save();
+    const edited = SONG.replace('[C]a', '[C]a2');
+    await a.edit(edited);
+    await a.save();
+
+    // b opens with the stale .bandsheet text: the view replaces it.
+    const b = sync(drive, folderId, 'wb');
+    await b.start(copy(SONG));
+    expect(await b.viewFor(SONG)).toBe(edited);
+    await b.accept(edited, SONG);
+    expect(await b.viewFor(edited)).toBeNull();
+
+    // a edits again; b typed meanwhile (its editor holds text not imported).
+    const again = edited.replace('[F]b', '[F]b3');
+    await a.edit(again);
+    await a.save();
+    await b.pull();
+    expect(await b.viewFor(edited.replace('[C]a2', '[C]typing'))).toBeNull();
+    // Once imported, the next view has both.
+    const typed = edited.replace('[C]a2', '[C]typed');
+    await b.edit(typed);
+    const view = await b.viewFor(typed);
+    expect(view).toContain('[C]typed');
+    expect(view).toContain('[F]b3');
+    // An edit imported before `accept` keeps its own base.
+    const typed2 = typed.replace('[C]typed', '[C]typed2');
+    await b.edit(typed2);
+    await b.accept(view!, typed);
+    const after = await b.viewFor(typed2);
+    expect(after).toContain('[C]typed2');
+    expect(after).toContain('[F]b3');
+  });
+
+  it('imports a draft as an edit from its base, keeping newer changes', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(copy(SONG));
+    await a.edit(SONG.replace('[F]b', '[F]newer'));
+    await a.save();
+    expect(a.savedText).toBe(SONG.replace('[F]b', '[F]newer'));
+
+    // a's next session: a draft written on the old text.
+    const a2 = sync(drive, folderId, 'wa');
+    const draft = SONG.replace('[C]a', '[C]draft');
+    await a2.start({ text: draft, draft: true, base: SONG });
+    const main = await a2.mainlineText();
+    expect(main).toContain('[C]draft');
+    expect(main).toContain('[F]newer');
+  });
+
+  it('lists the view conflicts with their section', async () => {
+    const { drive, folderId } = await setup();
+    const a = sync(drive, folderId, 'wa');
+    await a.start(copy(SONG));
+    await a.save();
+    const b = sync(drive, folderId, 'wb');
+    await b.start(copy(SONG));
+    await b.save();
+    await a.pull(); // registers wb.main
+    await a.save();
+    await b.pull();
+    expect((await b.status()).isMainline).toBe(true);
+
+    await a.edit(SONG.replace('[C]a', '[C]from a'));
+    await b.edit(SONG.replace('[C]a', '[C]from b'));
+    await a.save();
+    await b.save();
+    await a.pull();
+    const conflicts = await a.conflicts();
+    expect(conflicts).toHaveLength(1);
+    expect(conflicts[0]).toMatchObject({ place: 'chart', label: 'A' });
+    expect(conflicts[0].candidates).toHaveLength(2);
   });
 });

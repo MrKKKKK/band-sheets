@@ -76,6 +76,12 @@ export type AppProps = {
   /** Called with the new text on every edit (not for the initial text). */
   onTextChange?: (text: string) => void;
   /**
+   * Text from outside the editor (another device's change, issue #144):
+   * each new object replaces the text without remounting (tabs, selections
+   * and drafts of the editors stay). Not reported through `onTextChange`.
+   */
+  incoming?: { text: string };
+  /**
    * Viewer mode, controlled by the caller (which owns the URL hash). When
    * `viewing` is undefined App keeps it in local state (no URL involved).
    * The editors stay mounted (hidden) while viewing.
@@ -129,6 +135,7 @@ function App({
   headerStart,
   headerEnd,
   onTextChange,
+  incoming,
   viewing: viewingProp,
   onEnterView,
   onExitView,
@@ -168,6 +175,16 @@ function App({
     },
     [openedText],
   );
+  const [prevIncoming, setPrevIncoming] = useState(incoming);
+  if (incoming !== prevIncoming) {
+    setPrevIncoming(incoming);
+    if (incoming) setTextState(incoming.text);
+  }
+  useEffect(() => {
+    // After an incoming text: an edit back to the previous text is reported.
+    lastTextRef.current = text;
+    if (text !== openedText) changedRef.current = true;
+  }, [text, openedText]);
   const song = useMemo(() => parseSong(text), [text]);
   const [mode, setMode] = useState<EditorMode>(() => loadEditorMode(store));
   const [instrument, setInstrument] = useState<Instrument>('chart');

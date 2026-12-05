@@ -1,0 +1,182 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
+import { directCore } from '../core/testing/directCore';
+import { createFakeAuth } from '../lib/auth/fakeAuth';
+import {
+  createFakeDriveClient,
+  type FakeDriveClient,
+} from '../lib/drive/fakeDriveClient';
+import {
+  DEVICE_SYNC_KEY,
+  SYNC_DEVICE_KEY,
+  createMemoryStorage,
+  loadBase,
+  loadSyncBase,
+  type KeyValueStorage,
+} from '../lib/storage';
+import type { SyncCore } from '../lib/sync/syncTypes';
+import { useDeviceSync, type SyncOpen } from './useDeviceSync';
+import { useDriveSession } from './useDriveSession';
+
+const SONG = '{title: t}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n';
+
+let core: SyncCore;
+const loadCore = () => Promise.resolve(core);
+beforeAll(async () => {
+  core = await directCore();
+});
+let warn: ReturnType<typeof vi.spyOn>;
+beforeEach(() => {
+  warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+});
+afterEach(() => {
+  expect(warn).not.toHaveBeenCalled();
+  warn.mockRestore();
+});
+
+const fresh = (text: string): SyncOpen => ({
+  text,
+  draft: false,
+  driveText: null,
+  fileId: null,
+});
+
+function device(
+  drive: FakeDriveClient,
+  init: Record<string, string>,
+  open: SyncOpen | null,
+) {
+  const storage: KeyValueStorage = createMemoryStorage(init);
+  const incoming: string[] = [];
+  const auth = createFakeAuth('signedIn');
+  const hook = renderHook(
+    ({ open }: { open: SyncOpen | null }) => {
+      const session = useDriveSession({
+        auth,
+        storage,
+        client: drive,
+        detectDevice: () => 'Windows PC',
+      });
+      return useDeviceSync(session, 'song-1', open, {
+        loadCore,
+        onIncoming: (t) => incoming.push(t),
+      });
+    },
+    { initialProps: { open } },
+  );
+  return { storage, incoming, hook };
+}
+
+const deviceFiles = (drive: FakeDriveClient) =>
+  drive.files().filter((f) => f.meta.appProperties?.kind === 'device');
+const songFiles = (drive: FakeDriveClient) =>
+  drive
+    .files()
+    .filter((f) => f.meta.appProperties?.songId && !f.meta.appProperties?.kind);
+const textOf = (drive: FakeDriveClient, id: string) =>
+  drive.files().find((f) => f.meta.id === id)?.text;
+
+describe('useDeviceSync', () => {
+  it('does nothing when switched off', async () => {
+    const drive = createFakeDriveClient();
+    const { hook } = device(drive, { [DEVICE_SYNC_KEY]: '0' }, fresh(SONG));
+    expect(hook.result.current.active).toBe(false);
+    await new Promise((r) => setTimeout(r, 20));
+    hook.unmount();
+    expect(drive.calls).toEqual([]);
+  });
+
+  it('starts a new song on its first edit, saves it and exports the .bandsheet', async () => {
+    const drive = createFakeDriveClient();
+    const { hook, storage } = device(drive, {}, fresh(SONG));
+    expect(hook.result.current.active).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(drive.calls).toEqual([]); // untouched: no files
+
+    const edited = SONG.replace('[C]a', '[C]a2');
+    act(() => hook.result.current.noteEdit(edited));
+    await waitFor(() =>
+      expect(hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => hook.result.current.flush());
+    await waitFor(() => expect(songFiles(drive)).toHaveLength(1));
+    await waitFor(() =>
+      expect(hook.result.current.saveState.kind).toBe('saved'),
+    );
+    expect(deviceFiles(drive)).toHaveLength(1);
+    expect(textOf(drive, songFiles(drive)[0].meta.id)).toBe(edited);
+    expect(loadBase(storage, 'song-1')?.text).toBe(edited);
+    expect(loadSyncBase(storage, 'song-1')).toBe(edited);
+    expect(storage.getItem(SYNC_DEVICE_KEY)).toMatch(/^w[a-z0-9]{12}$/);
+  });
+
+  it('leaving the song saves and exports the last edit', async () => {
+    const drive = createFakeDriveClient();
+    const { hook } = device(drive, {}, fresh(SONG));
+    act(() => hook.result.current.noteEdit(SONG.replace('[C]a', '[C]a2')));
+    // Started (the first save waits for the cadence).
+    await waitFor(() =>
+      expect(hook.result.current.saveState.kind).toBe('saved'),
+    );
+    const last = SONG.replace('[C]a', '[C]last');
+    act(() => hook.result.current.noteEdit(last));
+    hook.unmount();
+    await waitFor(() =>
+      expect(songFiles(drive).map((f) => f.text)).toEqual([last]),
+    );
+  });
+
+  it("gives the editor another device's change", async () => {
+    const drive = createFakeDriveClient();
+    const a = device(drive, {}, fresh(SONG));
+    const toA = SONG.replace('[C]a', '[C]from a');
+    act(() => a.hook.result.current.noteEdit(toA));
+    await waitFor(() =>
+      expect(a.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(songFiles(drive)).toHaveLength(1));
+    const fileId = songFiles(drive)[0].meta.id;
+
+    // b opens the exported .bandsheet; a registers b, b sees a's text.
+    const b = device(
+      drive,
+      {},
+      {
+        text: toA,
+        draft: false,
+        driveText: toA,
+        fileId,
+      },
+    );
+    await waitFor(() =>
+      expect(b.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => b.hook.result.current.flush());
+    await waitFor(() => expect(deviceFiles(drive)).toHaveLength(2));
+    act(() => window.dispatchEvent(new Event('focus'))); // both pull
+    await waitFor(() =>
+      expect(a.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => a.hook.result.current.flush());
+    await new Promise((r) => setTimeout(r, 50));
+
+    // a changes the song again: b's editor gets it without typing.
+    const again = toA.replace('[C]from a', '[C]again');
+    act(() => a.hook.result.current.noteEdit(again));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(textOf(drive, fileId)).toBe(again));
+    act(() => window.dispatchEvent(new Event('focus')));
+    await waitFor(() => expect(b.incoming).toContain(again));
+    b.hook.unmount();
+    a.hook.unmount();
+  });
+});

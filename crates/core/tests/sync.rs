@@ -222,6 +222,34 @@ fn an_adopted_value_gives_way_to_later_mainline_changes() {
 }
 
 #[test]
+fn two_mainline_devices_adopting_one_block_show_both_values() {
+    let (_f, mut a, mut b) = shared("both-adopt");
+    a.register("tab-b.main", "b").unwrap();
+    a.save().unwrap();
+    b.pull().unwrap();
+    assert!(b.is_mainline());
+    // Both devices adopt their own edit of block A at the same time: the
+    // mainline has 案A/案B, and so does each view (issue #144: settling an
+    // adopted value must not hide them).
+    edit(&mut a, "[C]a", "[C]a by a");
+    adopt_all(&mut a, "pc-a");
+    edit(&mut b, "[C]a", "[C]a by b");
+    adopt_all(&mut b, "tab-b");
+    a.save().unwrap();
+    b.save().unwrap();
+    a.pull().unwrap();
+    b.pull().unwrap();
+
+    assert_eq!(a.mainline().conflicts().len(), 1);
+    assert_eq!(a.view().conflicts().len(), 1, "a sees both");
+    assert_eq!(b.view().conflicts().len(), 1, "b sees both");
+
+    // Both views show the same value first (the mainline's winner); choosing
+    // between them on the mainline is the picker's issue.
+    assert_eq!(a.view().text(), b.view().text());
+}
+
+#[test]
 fn the_same_block_gives_alternatives_in_my_view_only() {
     let (_f, mut a, mut b) = shared("conflict");
     edit(&mut a, "[F]b", "[F]b-from-a");

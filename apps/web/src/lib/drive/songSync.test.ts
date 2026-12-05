@@ -11,6 +11,7 @@ import {
   driveErrorKind,
   duplicateSong,
   ensureFolder,
+  exportSong,
   fetchList,
   loadRemote,
   renameSong,
@@ -700,5 +701,44 @@ describe('driveErrorKind', () => {
     expect(driveErrorKind(new DriveError('auth', 401))).toBe('auth');
     expect(driveErrorKind(new TypeError('Failed to fetch'))).toBe('network');
     expect(driveErrorKind(new Error('x'))).toBe('other');
+  });
+});
+
+describe('exportSong (issue #144)', () => {
+  const T1 = '{title: 書き出し}\n[C]a\n';
+  const T2 = '{title: 書き出し2}\n[C]b\n';
+  const args = (folderId: string, fileId: string | null, text: string) => ({
+    songId: 's1',
+    folderId,
+    fileId,
+    text,
+    device: 'PC',
+  });
+
+  it('creates the file, then overwrites it without a version check', async () => {
+    const c = createFakeDriveClient();
+    const folderId = await ensureFolder(c);
+    const made = await exportSong(c, args(folderId, null, T1));
+    if (made.kind !== 'saved') throw new Error('not saved');
+    // Changed elsewhere: replaced anyway.
+    c.externalUpdate(made.base.fileId, 'elsewhere');
+    const again = await exportSong(c, args(folderId, made.base.fileId, T2));
+    expect(again.kind).toBe('saved');
+    const f = c.files().find((x) => x.meta.id === made.base.fileId)!;
+    expect(f.text).toBe(T2);
+    expect(f.meta.name).toBe('書き出し2.bandsheet');
+    expect(f.meta.appProperties?.songId).toBe('s1');
+  });
+
+  it('does not re-create a file that is gone', async () => {
+    const c = createFakeDriveClient();
+    const folderId = await ensureFolder(c);
+    const made = await exportSong(c, args(folderId, null, T1));
+    if (made.kind !== 'saved') throw new Error('not saved');
+    await c.trash(made.base.fileId);
+    expect(
+      (await exportSong(c, args(folderId, made.base.fileId, T2))).kind,
+    ).toBe('missing');
+    expect(c.files().filter((x) => !x.trashed)).toHaveLength(0);
   });
 });
