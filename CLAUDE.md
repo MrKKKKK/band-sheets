@@ -2,7 +2,7 @@
 
 Successor to `../sheet-for-player`: per-instrument sheet editor (chords+lyrics / melody / drums), stored as plain-text `.bandsheet` files in the user's own Google Drive. It is becoming one subsystem of the ICE music-production suite (design memo 「音楽制作ICE構想」, decisions 2026-12-05). Read `docs/ice-decisions.md` first (ICE vision, principles, every decision so far and what is still open; the design memo itself is not in the repo), then `docs/requirements.md` (band-sheets' own scope and milestones) and `docs/roadmap.md` (what comes next).
 
-This file covers the repository as a whole. The web app's conventions and gotchas are in `apps/web/CLAUDE.md`.
+This file covers the repository as a whole. The web app's conventions and gotchas are in `apps/web/CLAUDE.md`. When changing key constraints or review conventions in either file, update `.gemini/styleguide.md` too (the Gemini Code Assist GitHub App only reads that file).
 
 ## Layout (monorepo, issue #119)
 
