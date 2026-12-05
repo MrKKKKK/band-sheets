@@ -25,11 +25,12 @@ const log = $('log');
 const report: unknown[] = [];
 let token = '';
 
-function role(): 'owner' | 'member' {
-  return document.querySelector<HTMLInputElement>('input[name=role]:checked')
-    ?.value === 'member'
-    ? 'member'
-    : 'owner';
+/** The chosen role, or '?' before one is chosen (sign-in refuses then; the radios lock after sign-in). */
+function role(): 'owner' | 'member' | '?' {
+  const v = document.querySelector<HTMLInputElement>(
+    'input[name=role]:checked',
+  )?.value;
+  return v === 'owner' || v === 'member' ? v : '?';
 }
 
 function out(step: string, ok: boolean, detail: unknown = '') {
@@ -134,6 +135,7 @@ async function childFolder(parent: string, name: string) {
 
 async function signIn() {
   if (!CLIENT_ID) return out('signin', false, 'VITE_GOOGLE_CLIENT_ID がない');
+  if (role() === '?') return out('signin', false, '先に役割を選んでください');
   if (!('google' in window) || !google.accounts?.oauth2)
     await loadScript('https://accounts.google.com/gsi/client');
   const client = google.accounts.oauth2.initTokenClient({
@@ -143,6 +145,10 @@ async function signIn() {
     callback: async (r: any) => {
       if (r.error) return out('signin', false, r.error);
       token = r.access_token;
+      for (const radio of document.querySelectorAll<HTMLInputElement>(
+        'input[name=role]',
+      ))
+        radio.disabled = true;
       const granted = google.accounts.oauth2.hasGrantedAllScopes(r, SCOPE);
       const about = await drive('/about?fields=user(emailAddress)');
       $('who').textContent =
@@ -167,8 +173,10 @@ async function createProbeFolder() {
     `${role()} change 1`,
   );
   $<HTMLInputElement>('folder').value = root.body.id;
+  $<HTMLInputElement>('file').value = file.body.id;
   out('create', file.status === 200, {
     folderId: root.body.id,
+    fileId: file.body.id,
     url: `https://drive.google.com/drive/folders/${root.body.id}`,
   });
 }
@@ -196,6 +204,45 @@ async function writeNext(folderId: string, step: string) {
     `${step}: write changes/${role()}/${name}`,
     f.status === 200,
     f.status === 200 ? '' : errorOf(f),
+  );
+}
+
+/** Round 2: the writer replaces its OWN file's content in place (same file id). */
+async function rewrite(fileId: string) {
+  if (!fileId) return out('rewrite', false, 'ファイル ID が空');
+  const content = `${role()} change 1, rewritten ${new Date().toISOString()}`;
+  const r = await drive(
+    `/files/${fileId}?uploadType=media&fields=id,name&supportsAllDrives=true`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: content,
+    },
+    UPLOAD,
+  );
+  out('rewrite', r.status === 200, r.status === 200 ? content : errorOf(r));
+}
+
+/** Round 2: reads one file by id, without listing its folder. */
+async function readFile(fileId: string, label: string) {
+  if (!fileId) return out(label, false, 'ファイル ID が空');
+  const meta = await drive(
+    `/files/${fileId}?fields=name,capabilities(canEdit)&supportsAllDrives=true`,
+  );
+  out(
+    `${label}: get file`,
+    meta.status === 200,
+    meta.status === 200
+      ? { name: meta.body.name, capabilities: meta.body.capabilities }
+      : errorOf(meta),
+  );
+  const media = await drive(
+    `/files/${fileId}?alt=media&supportsAllDrives=true`,
+  );
+  out(
+    `${label}: read file`,
+    media.status === 200,
+    media.status === 200 ? String(media.body) : errorOf(media),
   );
 }
 
@@ -242,7 +289,7 @@ async function probe(folderId: string, label: string) {
   await walk(folderId, '/', 0);
 }
 
-async function picker(folders: boolean): Promise<any[]> {
+async function picker(folders: boolean, fileIds = ''): Promise<any[]> {
   if (!API_KEY || !APP_ID) {
     out('picker', false, 'VITE_GOOGLE_API_KEY / VITE_GOOGLE_APP_ID がない');
     return [];
@@ -262,12 +309,14 @@ async function picker(folders: boolean): Promise<any[]> {
           .setSelectFolderEnabled(true)
           .setOwnedByMe(false),
       ]
-    : [
-        (() => {
-          const v = new P.DocsView(P.ViewId.DOCS).setIncludeFolders(true);
-          return parent ? v.setParent(parent) : v;
-        })(),
-      ];
+    : fileIds
+      ? [new P.DocsView(P.ViewId.DOCS).setFileIds(fileIds)]
+      : [
+          (() => {
+            const v = new P.DocsView(P.ViewId.DOCS).setIncludeFolders(true);
+            return parent ? v.setParent(parent) : v;
+          })(),
+        ];
   return new Promise((resolve) => {
     let b = new P.PickerBuilder()
       .setOAuthToken(token)
@@ -297,6 +346,7 @@ const guard = (step: string, fn: () => Promise<unknown>) => async () => {
   }
 };
 const folderId = () => $<HTMLInputElement>('folder').value.trim();
+const fileId = () => $<HTMLInputElement>('file').value.trim();
 
 $('config').textContent =
   `client id: ${CLIENT_ID ? 'あり' : 'なし'} / API key: ${API_KEY ? 'あり' : 'なし'} / app id: ${APP_ID ? 'あり' : 'なし'}`;
@@ -327,6 +377,18 @@ $('pickfiles').onclick = guard('pick files', async () => {
   );
   if (folderId()) await probe(folderId(), 'after file pick');
 });
+$('rewrite').onclick = guard('rewrite', () => rewrite(fileId()));
+$('pickfile').onclick = guard('pick file', async () => {
+  if (!fileId()) return out('pick file', false, 'ファイル ID が空');
+  const docs = await picker(false, fileId());
+  out(
+    'pick file',
+    docs.length > 0,
+    docs.map((d) => d.name),
+  );
+  if (docs.length > 0) await readFile(fileId(), 'after file pick');
+});
+$('reread').onclick = guard('reread', () => readFile(fileId(), 'no picker'));
 $('write').onclick = guard('write', () => writeNext(folderId(), 'write'));
 $('copy').onclick = async () => {
   await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
