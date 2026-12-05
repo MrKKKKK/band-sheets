@@ -124,7 +124,7 @@
 - **共通の文脈を一か所に**: 設計方針・用語・コーディング規約は `docs/` にまとめ、`CLAUDE.md` と `GEMINI.md` はそこを参照するだけの薄いファイルにする。
 - **用語集を共有**: `docs/glossary.md`（未作成）で音楽用語の対訳を決める（A メロ＝Verse、サビ＝Chorus、キメ＝Hits など）。
 - **同じファイルを同時に触らせない**: エージェントごとにブランチ（または git worktree）を分けて PR で合流する。Gemini は `docs/` と翻訳ファイル、Claude はコードを担当する。
-- **レビューは PR 上で**: Gemini CLI の GitHub Actions 連携で、PR を Gemini が自動レビューする。実装したモデルとは別のモデルがレビューする。
+- **レビューは PR 上で**: Gemini Code Assist（GitHub App）で PR 作成時に自動レビューする（設定は `.gemini/config.yaml` と `.gemini/styleguide.md`。再レビューは PR コメントで `/gemini review`）。実装したモデルとは別のモデルがレビューする。
 - **MCP の検証**: Gemini CLI も MCP サーバーを使えるので、ICE の MCP サーバーを開発中から Claude と Gemini の両方でつないで試す。
 - Gemini CLI で選べるモデルはプランのクォータ次第なので、最初に確認する。
 
