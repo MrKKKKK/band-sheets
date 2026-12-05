@@ -1,0 +1,492 @@
+//! The song as an Automerge document (issue #130, design agreed 2026-12-05).
+//!
+//! ```text
+//! ROOT
+//! ├─ format: "bandsheet-blocks-1"
+//! ├─ order:  List<str>        block ids, in file order (the timeline)
+//! └─ blocks: Map<id, str>     "<kind key>\0<block text>"
+//! ```
+//!
+//! A block's kind and text are ONE scalar value, never a text CRDT: two
+//! writers changing the same block concurrently leave Automerge with both
+//! values, which [`SongDoc::conflicts`] surfaces as 案A/案B, and nothing is
+//! ever mixed character by character. Changes to different blocks merge.
+//!
+//! - **Genesis.** `order` / `blocks` are created by one fixed change
+//!   (fixed actor, time 0) that every replica builds identically, so
+//!   replicas that start apart still share the same objects. It is never
+//!   written to a change folder.
+//! - **Import** ([`SongDoc::import_text`]): the editor hands over the whole
+//!   file; it is [`split`] and aligned with the current blocks by kind key
+//!   (LCS). Aligned blocks keep their id (text written only if changed);
+//!   an unaligned block whose kind key is still unused elsewhere was moved
+//!   and keeps its id; in the gaps between aligned blocks, a new block with
+//!   the same kind category and the same body (text minus its first line)
+//!   as an unaligned old one is a rename and keeps that id. The rest is
+//!   added / removed.
+//! - **Ids** of new blocks are deterministic (`<kind key>#<n>`, first one
+//!   free), so two writers adding the same section concurrently hit the
+//!   same key: identical texts collapse, different ones become 案A/案B.
+//!   The id is opaque afterwards (a renamed block keeps its old id).
+//! - **Export** ([`SongDoc::text`]): [`join`] of the blocks in `order` (an
+//!   id listed twice, after concurrent inserts, counts once). A conflicted
+//!   block shows Automerge's winner, the same on every replica.
+//! - **Removed vs. edited.** A block removed by one writer while another
+//!   edited it stays in `blocks` but not in `order`: an [`Orphan`] to
+//!   restore or discard, never silently lost.
+
+use std::collections::{HashMap, HashSet};
+
+use automerge::transaction::{CommitOptions, Transactable};
+use automerge::{ActorId, AutoCommit, ObjId, ObjType, ROOT, ReadDoc, Value};
+
+use crate::{Block, BlockKind, Error, join, split};
+
+const FORMAT: &str = "bandsheet-blocks-1";
+const GENESIS_ACTOR: &[u8] = b"band-sheets genesis";
+const SEP: char = '\0';
+
+/// A block changed concurrently by several writers (案A, 案B, …).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub id: String,
+    /// Distinct texts, in an order that is the same on every replica; the
+    /// first is the one [`SongDoc::text`] shows.
+    pub candidates: Vec<String>,
+}
+
+/// A block removed by one writer while another edited it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Orphan {
+    pub id: String,
+    pub text: String,
+}
+
+/// Stable identity of a block's kind, used to align old and new blocks.
+/// Injective: names and labels are written with Rust's `{:?}` escaping.
+pub fn kind_key(kind: &BlockKind) -> String {
+    match kind {
+        BlockKind::Trivia => "trivia".into(),
+        BlockKind::Meta { field } => format!("meta {field:?}"),
+        BlockKind::Chart { kind, label } => format!("chart {kind:?} {label:?}"),
+        BlockKind::PartPreamble { part } => format!("part {part:?}"),
+        BlockKind::PartSection { part, label } => format!("section {part:?} {label:?}"),
+        BlockKind::PartEnd { part } => format!("end {part:?}"),
+    }
+}
+
+/// The first word of a kind key: a rename never changes it.
+fn category(key: &str) -> &str {
+    key.split(' ').next().unwrap_or(key)
+}
+
+/// A block's text without its first line (the line that holds the label).
+fn body(text: &str) -> &str {
+    text.split_once('\n').map_or("", |(_, rest)| rest)
+}
+
+fn encode(key: &str, text: &str) -> String {
+    format!("{key}{SEP}{text}")
+}
+
+fn decode(value: &str) -> (&str, &str) {
+    value.split_once(SEP).unwrap_or(("", value))
+}
+
+fn as_str(value: &Value<'_>) -> Option<String> {
+    value.as_str().map(str::to_string)
+}
+
+/// Writer ids name change folders: 1–64 of `A-Z a-z 0-9 _ -`.
+pub fn validate_writer(writer: &str) -> Result<(), Error> {
+    let ok = !writer.is_empty()
+        && writer.len() <= 64
+        && writer
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::InvalidWriter(writer.to_string()))
+    }
+}
+
+pub(crate) fn writer_actor(writer: &str) -> ActorId {
+    ActorId::from(writer.as_bytes())
+}
+
+pub struct SongDoc {
+    pub(crate) doc: AutoCommit,
+    order: ObjId,
+    blocks: ObjId,
+}
+
+struct Current {
+    id: String,
+    key: String,
+    text: String,
+}
+
+impl SongDoc {
+    /// An empty song for `writer` (see the module docs for the genesis).
+    pub fn new(writer: &str) -> Result<Self, Error> {
+        validate_writer(writer)?;
+        let mut doc = AutoCommit::new().with_actor(ActorId::from(GENESIS_ACTOR));
+        doc.put(ROOT, "format", FORMAT)?;
+        let order = doc.put_object(ROOT, "order", ObjType::List)?;
+        let blocks = doc.put_object(ROOT, "blocks", ObjType::Map)?;
+        doc.commit_with(CommitOptions::default().with_time(0));
+        doc.set_actor(writer_actor(writer));
+        Ok(Self { doc, order, blocks })
+    }
+
+    fn order_ids(&self) -> Vec<String> {
+        self.doc
+            .list_range(&self.order, ..)
+            .filter_map(|item| as_str(&Value::from(item.value)))
+            .collect()
+    }
+
+    fn winner(&self, id: &str) -> Option<String> {
+        match self.doc.get(&self.blocks, id) {
+            Ok(Some((value, _))) => as_str(&value),
+            _ => None,
+        }
+    }
+
+    /// The blocks in `order`, each id once, skipping ids without a block.
+    fn current(&self) -> Vec<Current> {
+        let mut seen = HashSet::new();
+        self.order_ids()
+            .into_iter()
+            .filter(|id| seen.insert(id.clone()))
+            .filter_map(|id| {
+                let value = self.winner(&id)?;
+                let (key, text) = decode(&value);
+                Some(Current {
+                    key: key.to_string(),
+                    text: text.to_string(),
+                    id,
+                })
+            })
+            .collect()
+    }
+
+    /// The song file: the blocks joined in order.
+    pub fn text(&self) -> String {
+        let blocks: Vec<Block> = self
+            .current()
+            .into_iter()
+            .map(|c| Block {
+                kind: BlockKind::Trivia,
+                text: c.text,
+            })
+            .collect();
+        join(&blocks)
+    }
+
+    /// Block ids in order (each once), for tests and diagnostics.
+    pub fn block_ids(&self) -> Vec<String> {
+        self.current().into_iter().map(|c| c.id).collect()
+    }
+
+    /// Takes the editor's whole text as the new state of the song (see the
+    /// module docs). Commits one change if anything differs.
+    pub fn import_text(&mut self, text: &str) -> Result<(), Error> {
+        let old = self.current();
+        let new: Vec<(String, Block)> = split(text)
+            .into_iter()
+            .map(|b| (kind_key(&b.kind), b))
+            .collect();
+        let mut ids: Vec<Option<String>> = vec![None; new.len()];
+
+        // 1. Align by kind key.
+        let pairs = lcs(
+            &old.iter().map(|c| c.key.as_str()).collect::<Vec<_>>(),
+            &new.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
+        );
+        let mut used_old = vec![false; old.len()];
+        for &(i, j) in &pairs {
+            ids[j] = Some(old[i].id.clone());
+            used_old[i] = true;
+        }
+        // 2. Moves: the same kind key elsewhere is the same block.
+        for (j, (key, _)) in new.iter().enumerate() {
+            if ids[j].is_none()
+                && let Some(i) = (0..old.len()).find(|&i| !used_old[i] && old[i].key == *key)
+            {
+                ids[j] = Some(old[i].id.clone());
+                used_old[i] = true;
+            }
+        }
+        // 3. Renames inside each gap between aligned pairs.
+        let mut bounds = vec![(0usize, 0usize)];
+        bounds.extend(pairs.iter().map(|&(i, j)| (i + 1, j + 1)));
+        let mut ends: Vec<(usize, usize)> = pairs.clone();
+        ends.push((old.len(), new.len()));
+        for (&(oi, nj), &(oe, ne)) in bounds.iter().zip(&ends) {
+            for j in nj..ne {
+                let (key, block) = &new[j];
+                let found = (oi..oe).find(|&i| {
+                    !used_old[i]
+                        && category(&old[i].key) == category(key)
+                        && body(&old[i].text) == body(&block.text)
+                });
+                if let Some(i) = found {
+                    ids[j] = Some(old[i].id.clone());
+                    used_old[i] = true;
+                }
+            }
+        }
+        // 4. New ids: `<key>#<n>`, the first not taken in `blocks` or here.
+        let mut taken: HashSet<String> = self.doc.keys(&self.blocks).collect();
+        taken.extend(ids.iter().flatten().cloned());
+        for (j, (key, _)) in new.iter().enumerate() {
+            if ids[j].is_none() {
+                let id = (0..)
+                    .map(|n| format!("{key}#{n}"))
+                    .find(|id| !taken.contains(id))
+                    .expect("an unused id");
+                taken.insert(id.clone());
+                ids[j] = Some(id);
+            }
+        }
+        let ids: Vec<String> = ids.into_iter().map(Option::unwrap).collect();
+
+        // Write the blocks that differ, drop the ones that went away.
+        let olds: HashMap<&str, &Current> = old.iter().map(|c| (c.id.as_str(), c)).collect();
+        for (id, (key, block)) in ids.iter().zip(&new) {
+            let same = olds
+                .get(id.as_str())
+                .is_some_and(|c| c.key == *key && c.text == block.text);
+            if !same {
+                self.doc
+                    .put(&self.blocks, id.as_str(), encode(key, &block.text))?;
+            }
+        }
+        let keep: HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for c in &old {
+            if !keep.contains(c.id.as_str()) {
+                self.doc.delete(&self.blocks, c.id.as_str())?;
+            }
+        }
+        self.set_order(&ids)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Makes `order` equal to `want` with few list operations, so that
+    /// concurrent edits elsewhere in the list survive the merge.
+    fn set_order(&mut self, want: &[String]) -> Result<(), Error> {
+        let wanted: HashSet<&str> = want.iter().map(String::as_str).collect();
+        let mut list = self.order_ids();
+        // Drop ids that are not wanted, and repeats (the first one stays).
+        for i in (0..list.len()).rev() {
+            let first = list[..i].iter().all(|x| *x != list[i]);
+            if !wanted.contains(list[i].as_str()) || !first {
+                self.doc.delete(&self.order, i)?;
+                list.remove(i);
+            }
+        }
+        for (k, id) in want.iter().enumerate() {
+            if list.get(k) == Some(id) {
+                continue;
+            }
+            if let Some(at) = list.iter().position(|x| x == id) {
+                self.doc.delete(&self.order, at)?;
+                list.remove(at);
+            }
+            self.doc.insert(&self.order, k, id.as_str())?;
+            list.insert(k, id.clone());
+        }
+        Ok(())
+    }
+
+    /// Blocks with more than one concurrent text (案A/案B), in order.
+    pub fn conflicts(&self) -> Vec<Conflict> {
+        self.current()
+            .into_iter()
+            .filter_map(|c| {
+                let candidates = self.candidates(&c.id);
+                (candidates.len() > 1).then_some(Conflict {
+                    id: c.id,
+                    candidates: candidates.into_iter().map(|(_, text)| text).collect(),
+                })
+            })
+            .collect()
+    }
+
+    /// Distinct `(kind key, text)` values of a block, winner first.
+    fn candidates(&self, id: &str) -> Vec<(String, String)> {
+        let mut all: Vec<(String, String)> = Vec::new();
+        if let Some(w) = self.winner(id) {
+            let (k, t) = decode(&w);
+            all.push((k.into(), t.into()));
+        }
+        for (value, _) in self.doc.get_all(&self.blocks, id).unwrap_or_default() {
+            if let Some(v) = as_str(&value) {
+                let (k, t) = decode(&v);
+                if !all.iter().any(|(_, text)| text == t) {
+                    all.push((k.into(), t.into()));
+                }
+            }
+        }
+        all
+    }
+
+    /// Keeps candidate `choice` (an index into [`Conflict::candidates`]).
+    pub fn resolve(&mut self, id: &str, choice: usize) -> Result<(), Error> {
+        let candidates = self.candidates(id);
+        let (key, text) = candidates
+            .get(choice)
+            .ok_or_else(|| Error::NoSuchCandidate(id.to_string(), choice))?;
+        self.doc.put(&self.blocks, id, encode(key, text))?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Blocks that one writer removed while another edited them.
+    pub fn orphans(&self) -> Vec<Orphan> {
+        let listed: HashSet<String> = self.order_ids().into_iter().collect();
+        let mut orphans: Vec<Orphan> = self
+            .doc
+            .keys(&self.blocks)
+            .filter(|id| !listed.contains(id))
+            .filter_map(|id| {
+                let value = self.winner(&id)?;
+                let text = decode(&value).1.to_string();
+                Some(Orphan { id, text })
+            })
+            .collect();
+        orphans.sort_by(|a, b| a.id.cmp(&b.id));
+        orphans
+    }
+
+    /// Puts an orphan back at block position `index` (clamped).
+    pub fn restore_orphan(&mut self, id: &str, index: usize) -> Result<(), Error> {
+        let mut want = self.block_ids();
+        want.retain(|x| x != id);
+        want.insert(index.min(want.len()), id.to_string());
+        self.set_order(&want)?;
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Drops an orphan for good.
+    pub fn discard_orphan(&mut self, id: &str) -> Result<(), Error> {
+        self.doc.delete(&self.blocks, id)?;
+        self.doc.commit();
+        Ok(())
+    }
+}
+
+/// Longest common subsequence of two key sequences, as index pairs.
+fn lcs(a: &[&str], b: &[&str]) -> Vec<(usize, usize)> {
+    let (n, m) = (a.len(), b.len());
+    let mut table = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            table[i][j] = if a[i] == b[j] {
+                table[i + 1][j + 1] + 1
+            } else {
+                table[i + 1][j].max(table[i][j + 1])
+            };
+        }
+    }
+    let (mut i, mut j, mut pairs) = (0, 0, Vec::new());
+    while i < n && j < m {
+        if a[i] == b[j] {
+            pairs.push((i, j));
+            i += 1;
+            j += 1;
+        } else if table[i + 1][j] >= table[i][j + 1] {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    pairs
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SONG: &str = "{title: S}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
+        {start_of_chorus: B}\n[F]b\n{end_of_chorus}\n\n{start_of_part: Vo}\n\\ts 4 4\n\
+        \\section \"A\"\n:4 C4 C4 C4 C4 |\n\\section \"B\"\n:4 F4 F4 F4 F4 |\n{end_of_part}\n";
+
+    fn song(text: &str) -> SongDoc {
+        let mut s = SongDoc::new("w1").unwrap();
+        s.import_text(text).unwrap();
+        s
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = song(SONG);
+        assert_eq!(s.text(), SONG);
+        assert!(s.conflicts().is_empty() && s.orphans().is_empty());
+        assert_eq!(SongDoc::new("w1").unwrap().text(), "");
+    }
+
+    #[test]
+    fn edits_keep_ids() {
+        let mut s = song(SONG);
+        let before = s.block_ids();
+        let edited = SONG.replace("[F]b", "[F]b [G]c");
+        s.import_text(&edited).unwrap();
+        assert_eq!(s.text(), edited);
+        assert_eq!(s.block_ids(), before);
+    }
+
+    #[test]
+    fn rename_keeps_id() {
+        let mut s = song(SONG);
+        let before = s.block_ids();
+        let renamed = SONG.replace("{start_of_chorus: B}", "{start_of_chorus: サビ}");
+        s.import_text(&renamed).unwrap();
+        assert_eq!(s.text(), renamed);
+        assert_eq!(s.block_ids(), before);
+    }
+
+    #[test]
+    fn add_move_remove() {
+        let mut s = song(SONG);
+        let ids = s.block_ids();
+        // Swap the two chart sections, drop the title, add a bridge.
+        let moved = "\n{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n\n\
+            {start_of_verse: A}\n[C]a\n{end_of_verse}\n\n{sob: C}\nx\n{eob}\n";
+        s.import_text(moved).unwrap();
+        assert_eq!(s.text(), moved);
+        let now = s.block_ids();
+        assert!(now.contains(&ids[2]) && now.contains(&ids[4]));
+        assert!(!now.contains(&ids[0]));
+        assert!(now.contains(&"chart \"bridge\" \"C\"#0".to_string()));
+        // Same id comes back when a removed kind is added again.
+        s.import_text(SONG).unwrap();
+        assert_eq!(s.text(), SONG);
+    }
+
+    #[test]
+    fn no_change_no_commit() {
+        let mut s = song(SONG);
+        let heads = s.doc.get_heads();
+        s.import_text(SONG).unwrap();
+        assert_eq!(s.doc.get_heads(), heads);
+    }
+
+    #[test]
+    fn writer_ids() {
+        assert!(validate_writer("pc-01_A").is_ok());
+        for bad in ["", "a/b", "日本", &"x".repeat(65)] {
+            assert!(SongDoc::new(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn lcs_pairs() {
+        assert_eq!(lcs(&["a", "b", "c"], &["b", "x", "c"]), [(1, 0), (2, 2)]);
+        assert!(lcs(&[], &["a"]).is_empty());
+    }
+}
