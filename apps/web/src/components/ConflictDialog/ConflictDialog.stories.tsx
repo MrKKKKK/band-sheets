@@ -90,9 +90,7 @@ export const BusyCannotCancel: Story = {
     await userEvent.keyboard('{Escape}');
     expect(args.onCancel).not.toHaveBeenCalled();
     expect(
-      d.getByText(
-        /この画面のバージョンのもとにした Drive のバージョンのあとに/,
-      ),
+      d.getByText(/この画面のもとになった Drive のバージョンのあとに/),
     ).toBeVisible();
     expect(d.queryByText(/このページを開いたあと/)).toBeNull();
   },

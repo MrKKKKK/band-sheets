@@ -74,7 +74,7 @@ export function ConflictDialog({
       onClose={busy ? () => undefined : onCancel}
       title="Drive の方が新しくなっています"
       icon={<WarnIcon />}
-      description={`「${songTitle}」は、この画面のバージョンのもとにした Drive のバージョンのあとに、別の端末で保存されました。このまま保存すると、そちらの変更が消えます。`}
+      description={`「${songTitle}」は、この画面のもとになった Drive のバージョンのあとに、別の端末で保存されました。このまま保存すると、そちらの変更が消えます。`}
       footer={
         <>
           <Button disabled={busy} onClick={onCancel}>
