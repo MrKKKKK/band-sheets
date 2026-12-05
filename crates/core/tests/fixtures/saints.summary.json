@@ -1,0 +1,64 @@
+{
+  "meta": {
+    "title": "聖者の行進",
+    "key": "C",
+    "tempo": 116,
+    "time": "4/4"
+  },
+  "chart": [
+    {
+      "kind": "chorus",
+      "label": "A",
+      "lines": [
+        "Oh when the [C]saints go march-ing in",
+        "Oh when the saints go march-ing [G7]in",
+        "Oh Lord I [C]want to [C7]be in that [F]num-ber",
+        "Oh when the [C]saints go march-[G7]ing [C]in"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "B",
+      "lines": [
+        "Oh when the [C]sun re-fuse to shine",
+        "Oh when the sun re-fuse to [G7]shine",
+        "Oh Lord I [C]want to [C7]be in that [F]num-ber",
+        "Oh when the [C]sun re-fuse [G7]to [C]shine"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "name": "Vocal",
+      "preamble": "",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:1 G4{lyrics \"saints\"} |\n:4 r C4{lyrics \"go\"} E4{lyrics \"march-\"} F4{lyrics \"ing\"} |\n:1 G4{lyrics \"in\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"saints\"} E4{lyrics \"go\"} |\nC4{lyrics \"march-\"} E4{lyrics \"ing\"} |\n:1 D4{lyrics \"in\"} |\n:4 r E4{lyrics \"Oh\"} E4{lyrics \"Lord\"} D4{lyrics \"I\"} |\n:2 C4{d lyrics \"want\"} :4 C4{lyrics \"to\"} |\n:2 E4{lyrics \"be\"} :4 G4{lyrics \"in\"} G4{lyrics \"that\"} |\nG4{lyrics \"num-\"} :2 F4{d lyrics \"ber\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"saints\"} E4{lyrics \"go\"} |\nC4{lyrics \"march-\"} D4{lyrics \"ing\"} |\n:1 C4{lyrics \"in\"} |"
+        },
+        {
+          "label": "B",
+          "header": "\\section \"B\"",
+          "body": ":4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:1 G4{lyrics \"sun\"} |\n:4 r C4{lyrics \"re-\"} E4{lyrics \"fuse\"} F4{lyrics \"to\"} |\n:1 G4{lyrics \"shine\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"sun\"} E4{lyrics \"re-\"} |\nC4{lyrics \"fuse\"} E4{lyrics \"to\"} |\n:1 D4{lyrics \"shine\"} |\n:4 r E4{lyrics \"Oh\"} E4{lyrics \"Lord\"} D4{lyrics \"I\"} |\n:2 C4{d lyrics \"want\"} :4 C4{lyrics \"to\"} |\n:2 E4{lyrics \"be\"} :4 G4{lyrics \"in\"} G4{lyrics \"that\"} |\nG4{lyrics \"num-\"} :2 F4{d lyrics \"ber\"} |\n:4 r C4{lyrics \"Oh\"} E4{lyrics \"when\"} F4{lyrics \"the\"} |\n:2 G4{lyrics \"sun\"} E4{lyrics \"re-\"} |\nC4{lyrics \"fuse\"} D4{lyrics \"to\"} |\n:1 C4{lyrics \"shine\"} |"
+        }
+      ]
+    },
+    {
+      "name": "Drums",
+      "preamble": "\\instrument percussion",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": "\\tf triplet8th\n:4 HH HH HH HH |\n:8 (CR BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |"
+        },
+        {
+          "label": "B",
+          "header": "\\section \"B\"",
+          "body": "\\tf triplet8th\n:8 (HH BD) HH (HH SD) HH SD SD SD SD |\n(CR BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH |\n:2 (CR BD) r |"
+        }
+      ]
+    }
+  ]
+}

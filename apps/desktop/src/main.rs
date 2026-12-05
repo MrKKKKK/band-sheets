@@ -2,5 +2,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-  band_sheets_lib::run();
+    band_sheets_lib::run();
 }

@@ -1,0 +1,12 @@
+﻿{title: CRLF}
+{tempo: 120}
+
+{start_of_chorus: S}
+[C]ab
+{end_of_chorus}
+
+{start_of_part: P}
+\section "S"
+:4 C4 C4 C4 C4 |
+{end_of_part}
+trailing without newline

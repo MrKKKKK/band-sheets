@@ -1,0 +1,102 @@
+{
+  "meta": {
+    "title": "持ち越し",
+    "time": "4/4"
+  },
+  "chart": [
+    {
+      "kind": "verse",
+      "label": "A",
+      "lines": [
+        "[D]あ"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "B",
+      "lines": [
+        "[Bb]い"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "C",
+      "lines": [
+        "[F]う"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "D",
+      "lines": [
+        "[F]え"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "E",
+      "lines": [
+        "[Bb]お"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "name": "Bass",
+      "preamble": "\\staff {score}\n\\ts 4 4\n\\ks D",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 D3 E3 F#3 G3 | A3 B3 C#4 D4"
+        },
+        {
+          "label": "B",
+          "header": "\\section \"B\"",
+          "body": "\\ts 3 4\n\\ks Bb\n:8 Bb2 C3 D3 Eb3 F3 G3 | A3 Bb3 A3 G3 F3 Eb3"
+        },
+        {
+          "label": "C",
+          "header": "\\section \"C\"",
+          "body": "\\ks F\nC3 D3 E3 F3 G3 A3"
+        },
+        {
+          "label": "D",
+          "header": "\\section \"D\"",
+          "body": "\\clef bass\n:2 F2 :4 C3"
+        },
+        {
+          "label": "E",
+          "header": "\\section \"E\"",
+          "body": "D3 E3 F3 G3 | A3 Bb3 C4"
+        }
+      ]
+    },
+    {
+      "name": "Drums",
+      "preamble": "\\instrument percussion",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":8 (HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH"
+        },
+        {
+          "label": "B",
+          "header": "\\section \"B\"",
+          "body": "\\tf triplet8th\n:8 (HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH"
+        },
+        {
+          "label": "C",
+          "header": "\\section \"C\"",
+          "body": ":4 BD SD BD SD"
+        },
+        {
+          "label": "D",
+          "header": "\\section \"D\"",
+          "body": "\\tf none\n:4 BD SD BD SD"
+        }
+      ]
+    }
+  ]
+}

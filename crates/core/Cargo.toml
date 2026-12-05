@@ -1,0 +1,17 @@
+[package]
+name = "band-sheets-core"
+version = "0.1.0"
+description = "band-sheets core: the .bandsheet file format and project model"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+name = "band_sheets_core"
+
+[dependencies]
+regex = "1"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

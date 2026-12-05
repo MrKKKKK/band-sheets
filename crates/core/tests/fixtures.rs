@@ -1,0 +1,181 @@
+//! Shared fixtures with the web app (issue #127).
+//!
+//! `fixtures/<name>.summary.json` is what the TS reader (`parseSong` +
+//! `partSections`) sees in `<name>.bandsheet`; it is written by
+//! apps/web/src/lib/bandsheetFixtures.test.ts. This test rebuilds the same
+//! summary from the Rust blocks, so both sides cut a song the same way, and
+//! checks that the blocks join back to the exact bytes.
+
+use std::fs;
+use std::path::Path;
+
+use band_sheets_core::{BlockKind, MetaField, end_kind, join, parse_directive, split};
+use serde::Deserialize;
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Meta {
+    title: String,
+    key: Option<String>,
+    tempo: Option<f64>,
+    time: Option<String>,
+    palette: Option<Vec<String>>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChartSection {
+    kind: String,
+    label: String,
+    lines: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PartSection {
+    label: String,
+    header: String,
+    body: String,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Part {
+    name: String,
+    preamble: String,
+    sections: Vec<PartSection>,
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Summary {
+    meta: Meta,
+    chart: Vec<ChartSection>,
+    parts: Vec<Part>,
+}
+
+/// The block's lines without their terminators, as the TS reader splits
+/// (`/\r?\n/`).
+fn lines(text: &str) -> Vec<&str> {
+    text.split_inclusive('\n')
+        .map(|l| {
+            l.strip_suffix("\r\n")
+                .or_else(|| l.strip_suffix('\n'))
+                .unwrap_or(l)
+        })
+        .collect()
+}
+
+/// A whitespace-only chart line reads as an empty lyric line in TS.
+fn chart_line(line: &str) -> String {
+    let blank = line
+        .chars()
+        .all(|c| (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}');
+    if blank {
+        String::new()
+    } else {
+        line.to_string()
+    }
+}
+
+fn summarize(text: &str) -> Summary {
+    let mut summary = Summary {
+        meta: Meta::default(),
+        chart: Vec::new(),
+        parts: Vec::new(),
+    };
+    // parseSong keeps an implicit section going across meta lines.
+    let mut implicit_continues = false;
+    for block in split(text) {
+        let ls = lines(&block.text);
+        match &block.kind {
+            BlockKind::Trivia | BlockKind::PartEnd { .. } => implicit_continues = false,
+            BlockKind::Meta { field } => {
+                let value = parse_directive(ls[0]).unwrap().value.unwrap();
+                let m = &mut summary.meta;
+                match field {
+                    MetaField::Title => m.title = value,
+                    MetaField::Key => m.key = Some(value),
+                    MetaField::Tempo => m.tempo = Some(value.parse().unwrap()),
+                    MetaField::Time => m.time = Some(value),
+                    MetaField::Palette => {
+                        m.palette = Some(value.split_whitespace().map(Into::into).collect())
+                    }
+                }
+            }
+            BlockKind::Chart { kind, label } if kind.is_empty() => {
+                let new: Vec<String> = ls.iter().map(|l| chart_line(l)).collect();
+                match summary.chart.last_mut() {
+                    Some(last) if implicit_continues => last.lines.extend(new),
+                    _ => summary.chart.push(ChartSection {
+                        kind: String::new(),
+                        label: String::new(),
+                        lines: new,
+                    }),
+                }
+                implicit_continues = true;
+            }
+            BlockKind::Chart { kind, label } => {
+                let mut body = &ls[1..];
+                let closed = body
+                    .last()
+                    .and_then(|l| parse_directive(l))
+                    .is_some_and(|d| end_kind(&d).is_some());
+                if closed {
+                    body = &body[..body.len() - 1];
+                }
+                summary.chart.push(ChartSection {
+                    kind: kind.clone(),
+                    label: label.clone(),
+                    lines: body.iter().map(|l| chart_line(l)).collect(),
+                });
+                implicit_continues = false;
+            }
+            BlockKind::PartPreamble { part } => {
+                summary.parts.push(Part {
+                    name: part.clone(),
+                    preamble: ls[1..].join("\n"),
+                    sections: Vec::new(),
+                });
+                implicit_continues = false;
+            }
+            BlockKind::PartSection { label, .. } => {
+                summary
+                    .parts
+                    .last_mut()
+                    .unwrap()
+                    .sections
+                    .push(PartSection {
+                        label: label.clone(),
+                        header: ls[0].to_string(),
+                        body: ls[1..].join("\n"),
+                    });
+            }
+        }
+    }
+    summary
+}
+
+#[test]
+fn fixtures_match_the_web_reader() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut count = 0;
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "bandsheet") {
+            continue;
+        }
+        let text = fs::read_to_string(&path).unwrap();
+        let blocks = split(&text);
+        assert_eq!(join(&blocks), text, "{path:?}: join(split) is lossless");
+
+        let expected: Summary = serde_json::from_str(
+            &fs::read_to_string(path.with_extension("summary.json"))
+                .unwrap_or_else(|e| panic!("{path:?}: summary missing ({e}); run the web test")),
+        )
+        .unwrap();
+        assert_eq!(summarize(&text), expected, "{path:?}");
+        count += 1;
+    }
+    assert!(count >= 6, "found only {count} fixtures");
+}

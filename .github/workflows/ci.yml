@@ -35,3 +35,11 @@ jobs:
         working-directory: apps/web
       - name: Bundle check (no analysis code in the first load, Worker notices, size)
         run: npm run check-bundle
+      # Rust core (crates/core). The toolchain comes from rust-toolchain.toml.
+      # Only the core crate is built: apps/desktop (Tauri) needs WebKitGTK.
+      - name: Rust format
+        run: cargo fmt --all --check
+      - name: Rust lint
+        run: cargo clippy -p band-sheets-core --all-targets -- -D warnings
+      - name: Rust tests (incl. fixtures shared with the web reader)
+        run: cargo test -p band-sheets-core

@@ -1,3 +1,5 @@
 apps/web/src/lib/analysis/tables/
 apps/web/src/lib/analysis/chords/keytrack.cases.json
 apps/web/src/lib/analysis/fixtures/
+# Written by apps/web/src/lib/bandsheetFixtures.test.ts (file snapshots), read by the Rust core tests
+crates/core/tests/fixtures/
