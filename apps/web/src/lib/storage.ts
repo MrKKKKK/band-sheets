@@ -241,6 +241,27 @@ export function loadDeviceName(
   return name;
 }
 
+/** Shadow sync (issue #142) runs only when this key is '1' (developers). */
+export const SHADOW_SYNC_KEY = `${PREFIX}shadow-sync`;
+/** This browser's random sync device id (issue #142), never the display name. */
+export const SYNC_DEVICE_KEY = `${PREFIX}sync-device`;
+
+export function shadowSyncEnabled(storage: KeyValueStorage | null): boolean {
+  return read(storage, SHADOW_SYNC_KEY) === '1';
+}
+
+/** The sync device id, made on first use and then fixed. */
+export function loadSyncDeviceId(
+  storage: KeyValueStorage | null,
+  make: () => string,
+): string {
+  const saved = read(storage, SYNC_DEVICE_KEY);
+  if (saved) return saved;
+  const id = make();
+  write(storage, SYNC_DEVICE_KEY, id);
+  return id;
+}
+
 /**
  * Moves the M3-M6 `local` draft (raw text) and its viewer settings to a new
  * song id, registers it in the index as a device-only song and removes the

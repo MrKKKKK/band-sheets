@@ -9,6 +9,12 @@ import type {
   CoreRequest,
   CoreResponse,
 } from './coreTypes';
+import type {
+  SyncCore,
+  SyncProjectApi,
+  SyncPulled,
+  SyncStatus,
+} from '../lib/sync/syncTypes';
 
 export type { CoreBlock, CoreConflict } from './coreTypes';
 
@@ -27,7 +33,7 @@ export interface CoreSong {
   dispose(): Promise<void>;
 }
 
-export interface CoreClient {
+export interface CoreClient extends SyncCore {
   version(): Promise<string>;
   splitBlocks(text: string): Promise<CoreBlock[]>;
   createSong(writer: string): Promise<CoreSong>;
@@ -79,6 +85,29 @@ export function createCoreClient(
     });
   };
 
+  const syncProject = (project: number): SyncProjectApi => ({
+    takeCreatedProject: () =>
+      call<Uint8Array | undefined>({
+        method: 'syncTakeCreatedProject',
+        project,
+      }),
+    putFile: (device, bytes) =>
+      call<void>({ method: 'syncPutFile', project, device, bytes }),
+    pull: () => call<SyncPulled>({ method: 'syncPull', project }),
+    importText: (text) =>
+      call<void>({ method: 'syncImportText', project, text }),
+    importEdit: (base, text) =>
+      call<void>({ method: 'syncImportEdit', project, base, text }),
+    adoptOwn: () => call<number>({ method: 'syncAdoptOwn', project }),
+    register: (writer, person) =>
+      call<void>({ method: 'syncRegister', project, writer, person }),
+    save: () => call<Uint8Array | undefined>({ method: 'syncSave', project }),
+    viewText: () => call<string>({ method: 'syncViewText', project }),
+    mainlineText: () => call<string>({ method: 'syncMainlineText', project }),
+    status: () => call<SyncStatus>({ method: 'syncStatus', project }),
+    dispose: () => call<void>({ method: 'syncDispose', project }),
+  });
+
   return {
     version: () => call<string>({ method: 'version' }),
     splitBlocks: (text) => call<CoreBlock[]>({ method: 'splitBlocks', text }),
@@ -92,6 +121,24 @@ export function createCoreClient(
           call<CoreConflict[]>({ method: 'songConflicts', song }),
         dispose: () => call<void>({ method: 'songDispose', song }),
       };
+    },
+    async createProject(device, person, projectId) {
+      const project = await call<number>({
+        method: 'syncCreate',
+        device,
+        person,
+        projectId,
+      });
+      return syncProject(project);
+    },
+    async openProject(device, projectJson, ownFile) {
+      const project = await call<number>({
+        method: 'syncOpen',
+        device,
+        projectJson,
+        ...(ownFile ? { ownFile } : {}),
+      });
+      return syncProject(project);
     },
     terminate() {
       worker.terminate();

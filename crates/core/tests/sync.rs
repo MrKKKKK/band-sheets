@@ -11,7 +11,9 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use band_sheets_core::{Base, ChangeKind, DirStore, Error, Project, ProjectStore, Pulled};
+use band_sheets_core::{
+    Base, ChangeKind, DirStore, Error, MemStore, Project, ProjectStore, Pulled,
+};
 
 const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
     {start_of_chorus: B}\n[F]b\n{end_of_chorus}\n\n{start_of_part: Vo}\n\\section \"A\"\n\
@@ -150,6 +152,7 @@ fn a_pinned_base_waits_until_following_again() {
     let (_f, mut a, mut b) = shared("pin");
     let heads = b.mainline_heads();
     b.set_base(Base::Pinned(heads)).unwrap();
+    assert!(!b.has_newer_mainline());
     edit(&mut a, "[C]a", "[C]a2");
     adopt_all(&mut a, "pc-a");
     a.save().unwrap();
@@ -157,7 +160,9 @@ fn a_pinned_base_waits_until_following_again() {
     b.pull().unwrap();
     assert!(b.mainline().text().contains("[C]a2"));
     assert_eq!(b.view().text(), SONG, "pinned");
+    assert!(b.has_newer_mainline());
     b.set_base(Base::Latest).unwrap();
+    assert!(!b.has_newer_mainline());
     assert!(b.view().text().contains("[C]a2"));
 }
 
@@ -177,6 +182,43 @@ fn pinning_before_my_own_changes_is_refused() {
     ));
     assert_eq!(b.base(), &Base::Latest);
     assert!(b.view().text().contains("[C]a3"));
+}
+
+#[test]
+fn an_adopted_value_gives_way_to_later_mainline_changes() {
+    let (_f, mut a, mut b) = shared("absorbed");
+    a.register("tab-b.main", "b").unwrap();
+    a.save().unwrap();
+    b.pull().unwrap();
+    assert!(b.is_mainline());
+    // a's own edit of block B is adopted, then b changes block B on the
+    // mainline: a's old value must not come back as 案A/案B or in the inbox.
+    edit(&mut a, "[F]b", "[F]b by a");
+    adopt_all(&mut a, "pc-a");
+    a.save().unwrap();
+    b.pull().unwrap();
+    edit(&mut b, "[F]b by a", "[F]b by b");
+    adopt_all(&mut b, "tab-b");
+    b.save().unwrap();
+    a.pull().unwrap();
+
+    assert!(a.mainline().text().contains("[F]b by b"));
+    assert!(
+        a.view().conflicts().is_empty(),
+        "{:?}",
+        a.view().conflicts()
+    );
+    assert!(a.view().text().contains("[F]b by b"));
+    assert!(a.proposal_changes("pc-a").unwrap().is_empty());
+    assert_eq!(adopt_all(&mut a, "pc-a"), 0, "nothing to revert");
+
+    // A value the mainline never had still shows as 案A/案B.
+    edit(&mut a, "[C]a", "[C]a by a");
+    edit(&mut b, "[C]a", "[C]a by b");
+    adopt_all(&mut b, "tab-b");
+    b.save().unwrap();
+    a.pull().unwrap();
+    assert_eq!(a.view().conflicts().len(), 1);
 }
 
 #[test]
@@ -452,4 +494,57 @@ fn project_file_rules() {
         Project::open(DirStore::new(&f.0), "pc-a"),
         Err(Error::InvalidProject(_))
     ));
+}
+
+/// The web app's way: the page moves the bytes, the project only sees a
+/// [`MemStore`].
+#[test]
+fn a_mem_store_project_with_the_caller_moving_files() {
+    type M = Project<MemStore>;
+    let mut a: M = Project::create(MemStore::new(), "web-a", "acct-1", "song-1").unwrap();
+    let project_json = a.store_mut().take_created_project().unwrap();
+    assert!(a.store_mut().take_created_project().is_none(), "once");
+    set_text_m(&mut a, SONG);
+    assert_eq!(a.adopt_own().unwrap(), a.view().block_ids().len());
+    assert_eq!(a.mainline().text(), SONG);
+    assert!(a.save().unwrap());
+    let written = a.store_mut().take_written();
+    assert_eq!(written.keys().collect::<Vec<_>>(), ["web-a"]);
+    assert!(a.store_mut().take_written().is_empty());
+
+    // Another device of the same account opens it from the downloaded files.
+    let mut store = MemStore::new();
+    store.put_project(project_json);
+    store.put_file("web-a", written["web-a"].clone());
+    store.put_file("bad.id", vec![1, 2, 3]);
+    let mut b: M = Project::open(store, "ipad-b").unwrap();
+    assert_eq!(b.view().text(), SONG);
+    assert!(!b.is_mainline());
+
+    // a sees b's file (same account) and registers it.
+    edit_m(&mut b, "[F]b", "[F]b on ipad");
+    b.save().unwrap();
+    let from_b = b.store_mut().take_written().remove("ipad-b").unwrap();
+    a.store_mut().put_file("ipad-b", from_b);
+    assert_eq!(a.pull().unwrap().read, 1);
+    a.register("ipad-b.main", "acct-1").unwrap();
+    a.save().unwrap();
+    let from_a = a.store_mut().take_written().remove("web-a").unwrap();
+    b.store_mut().put_file("web-a", from_a);
+    b.pull().unwrap();
+    assert!(b.is_mainline());
+
+    // Now b's own edits reach the mainline by adopting them itself.
+    assert_eq!(b.adopt_own().unwrap(), 1);
+    assert!(b.mainline().text().contains("[F]b on ipad"));
+    assert_eq!(b.adopt_own().unwrap(), 0, "nothing left");
+}
+
+fn set_text_m(p: &mut Project<MemStore>, text: &str) {
+    p.edit(|s| s.import_text(text)).unwrap();
+}
+
+fn edit_m(p: &mut Project<MemStore>, from: &str, to: &str) {
+    let text = p.view().text();
+    set_text_m(p, &text.replace(from, to));
 }

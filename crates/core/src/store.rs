@@ -16,12 +16,13 @@
 //! §6).
 //!
 //! Only one process may write a device's file: device ids are random per
-//! installation. The storage is behind [`ProjectStore`] so the same logic can
-//! later write to Google Drive from the web app; [`DirStore`] is the local
-//! folder (also the folder that Google Drive for desktop syncs, which keeps a
+//! installation. The storage is behind [`ProjectStore`]: [`DirStore`] is the
+//! local folder (also the folder that Google Drive for desktop syncs, which keeps a
 //! file's Drive id when it is replaced through a temporary name — checked
-//! 2026-12-05).
+//! 2026-12-05); [`MemStore`] holds the files in memory for a caller that does
+//! the I/O itself (the web app's Worker: the page downloads and uploads).
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -118,5 +119,76 @@ impl ProjectStore for DirStore {
             ));
         }
         write_through_temp(&self.root, "project.json", bytes)
+    }
+}
+
+/// Device files in memory. The caller puts the files it downloaded
+/// ([`Self::put_file`], [`Self::put_project`]) and uploads what
+/// [`Self::take_written`] / [`Self::take_created_project`] return.
+#[derive(Debug, Default)]
+pub struct MemStore {
+    project: Option<Vec<u8>>,
+    created_project: Option<Vec<u8>>,
+    files: BTreeMap<String, Vec<u8>>,
+    written: BTreeMap<String, Vec<u8>>,
+}
+
+impl MemStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn put_project(&mut self, bytes: Vec<u8>) {
+        self.project = Some(bytes);
+    }
+
+    /// Puts (or replaces) a device's file; an invalid device id is ignored,
+    /// as [`DirStore`] ignores such a file name.
+    pub fn put_file(&mut self, device: &str, bytes: Vec<u8>) {
+        if validate_device(device).is_ok() {
+            self.files.insert(device.to_string(), bytes);
+        }
+    }
+
+    /// `project.json` as [`ProjectStore::create_project`] wrote it, once.
+    pub fn take_created_project(&mut self) -> Option<Vec<u8>> {
+        self.created_project.take()
+    }
+
+    /// Files written since the last call, by device.
+    pub fn take_written(&mut self) -> BTreeMap<String, Vec<u8>> {
+        std::mem::take(&mut self.written)
+    }
+}
+
+impl ProjectStore for MemStore {
+    fn devices(&self) -> io::Result<Vec<String>> {
+        Ok(self.files.keys().cloned().collect())
+    }
+
+    fn read(&self, device: &str) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.files.get(device).cloned())
+    }
+
+    fn write(&mut self, device: &str, bytes: &[u8]) -> io::Result<()> {
+        self.files.insert(device.to_string(), bytes.to_vec());
+        self.written.insert(device.to_string(), bytes.to_vec());
+        Ok(())
+    }
+
+    fn read_project(&self) -> io::Result<Option<Vec<u8>>> {
+        Ok(self.project.clone())
+    }
+
+    fn create_project(&mut self, bytes: &[u8]) -> io::Result<()> {
+        if self.project.is_some() {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "project.json already exists",
+            ));
+        }
+        self.project = Some(bytes.to_vec());
+        self.created_project = Some(bytes.to_vec());
+        Ok(())
     }
 }

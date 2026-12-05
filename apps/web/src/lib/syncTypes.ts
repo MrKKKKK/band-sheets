@@ -5,6 +5,8 @@ export interface DriveFileMeta {
   version: string;
   modifiedTime: string; // RFC 3339
   appProperties?: Record<string, string>;
+  /** Only from `findFiles` (issue #142): the file's owner is the signed-in user. */
+  ownedByMe?: boolean;
 }
 
 export interface BaseRecord {

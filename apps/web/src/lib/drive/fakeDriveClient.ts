@@ -12,6 +12,11 @@
  * - `findFolder` sees only folders directly under My Drive ('root'), oldest
  *   first.
  *
+ * - Device files (issue #142): binary content, `findFiles` by appProperties
+ *   with `ownedByMe` (the client's user is `me`, default `'me'`);
+ *   `externalCreateBytes` / `externalUpdateBytes` act as another device or
+ *   another account.
+ *
  * `calls` records `"<method>"` or `"<method>:<id>"` (id = fileId / folderId /
  * folder name) for every client method, including failed ones.
  */
@@ -22,6 +27,8 @@ import { DriveError, type DriveClient } from './driveClient';
 interface FakeFile {
   meta: DriveFileMeta;
   text: string;
+  bytes?: Uint8Array;
+  owner: string;
   trashed: boolean;
   folder: boolean;
   parents: string[];
@@ -45,6 +52,17 @@ export type FakeDriveClient = DriveClient & {
   files(): { meta: DriveFileMeta; text: string; trashed: boolean }[];
   /** Folders, in creation order (copies). */
   folders(): { meta: DriveFileMeta; trashed: boolean; parents: string[] }[];
+  /** A binary file written by another device (`owner` = another account). */
+  externalCreateBytes(a: {
+    folderId: string;
+    name: string;
+    bytes: Uint8Array;
+    appProperties: Record<string, string>;
+    owner?: string;
+  }): DriveFileMeta;
+  externalUpdateBytes(fileId: string, bytes: Uint8Array): void;
+  /** Binary content of a file (a copy), or undefined for a text file. */
+  bytesOf(fileId: string): Uint8Array | undefined;
   calls: string[];
 };
 
@@ -67,7 +85,9 @@ function copyMeta(m: DriveFileMeta): DriveFileMeta {
 
 export function createFakeDriveClient(seed?: {
   files?: FakeSeedFile[];
+  me?: string;
 }): FakeDriveClient {
+  const me = seed?.me ?? 'me';
   const store = new Map<string, FakeFile>();
   const calls: string[] = [];
   let failures: { kind: DriveErrorKind; left: number } | null = null;
@@ -96,6 +116,7 @@ export function createFakeDriveClient(seed?: {
           : {}),
       },
       text: s.folder ? '' : s.text,
+      owner: me,
       trashed: s.trashed ?? false,
       folder: s.folder ?? false,
       parents: s.parents ?? ['root'],
@@ -131,10 +152,16 @@ export function createFakeDriveClient(seed?: {
 
   function write(
     f: FakeFile,
-    a: { name?: string; text?: string; appProperties?: Record<string, string> },
+    a: {
+      name?: string;
+      text?: string;
+      bytes?: Uint8Array;
+      appProperties?: Record<string, string>;
+    },
   ): void {
     if (a.name !== undefined) f.meta.name = a.name;
     if (a.text !== undefined) f.text = a.text;
+    if (a.bytes !== undefined) f.bytes = a.bytes.slice();
     if (a.appProperties) {
       f.meta.appProperties = { ...f.meta.appProperties, ...a.appProperties };
     }
@@ -142,7 +169,10 @@ export function createFakeDriveClient(seed?: {
     f.meta.modifiedTime = now();
   }
 
-  function add(f: Omit<FakeFile, 'meta'> & { name: string }, ap: object) {
+  function add(
+    f: Omit<FakeFile, 'meta' | 'owner'> & { name: string; owner?: string },
+    ap: object,
+  ) {
     const id = newId();
     const file: FakeFile = {
       meta: {
@@ -153,6 +183,8 @@ export function createFakeDriveClient(seed?: {
         appProperties: { ...(ap as Record<string, string>) },
       },
       text: f.text,
+      ...(f.bytes ? { bytes: f.bytes.slice() } : {}),
+      owner: f.owner ?? me,
       trashed: false,
       folder: f.folder,
       parents: f.parents,
@@ -162,6 +194,17 @@ export function createFakeDriveClient(seed?: {
   }
 
   const visible = (f: FakeFile) => !isTrashed(f);
+
+  function folderOrThrow(folderId: string): void {
+    const parent = store.get(folderId);
+    if (!parent || !parent.folder) {
+      throw new DriveError('notFound', 404, `Folder not found: ${folderId}`);
+    }
+  }
+
+  function withOwner(f: FakeFile): DriveFileMeta {
+    return { ...copyMeta(f.meta), ownedByMe: f.owner === me };
+  }
 
   return {
     calls,
@@ -263,6 +306,101 @@ export function createFakeDriveClient(seed?: {
       const f = get(fileId);
       write(f, a);
       return copyMeta(f.meta);
+    },
+
+    externalCreateBytes(a) {
+      folderOrThrow(a.folderId);
+      return add(
+        {
+          name: a.name,
+          text: '',
+          bytes: a.bytes,
+          trashed: false,
+          folder: false,
+          parents: [a.folderId],
+          owner: a.owner ?? me,
+        },
+        a.appProperties,
+      );
+    },
+
+    externalUpdateBytes(fileId, bytes) {
+      write(get(fileId), { bytes });
+    },
+
+    bytesOf(fileId) {
+      return store.get(fileId)?.bytes?.slice();
+    },
+
+    async findChildFolder(parentId, name) {
+      enter(`findChildFolder:${parentId}/${name}`);
+      const f = [...store.values()].find(
+        (f) =>
+          f.folder &&
+          f.meta.name === name &&
+          f.parents.includes(parentId) &&
+          visible(f),
+      );
+      return f ? copyMeta(f.meta) : null;
+    },
+
+    async createChildFolder(parentId, name) {
+      enter(`createChildFolder:${parentId}/${name}`);
+      folderOrThrow(parentId);
+      return add(
+        { name, text: '', trashed: false, folder: true, parents: [parentId] },
+        {},
+      );
+    },
+
+    async findFiles(folderId, appProperties) {
+      enter(`findFiles:${folderId}`);
+      return [...store.values()]
+        .filter(
+          (f) =>
+            !f.folder &&
+            f.parents.includes(folderId) &&
+            visible(f) &&
+            Object.entries(appProperties).every(
+              ([k, v]) => f.meta.appProperties?.[k] === v,
+            ),
+        )
+        .map(withOwner);
+    },
+
+    async downloadBytes(fileId) {
+      enter(`downloadBytes:${fileId}`);
+      const f = get(fileId);
+      return f.bytes ? f.bytes.slice() : new TextEncoder().encode(f.text);
+    },
+
+    async createBytes(a) {
+      enter(`createBytes:${a.folderId}`);
+      folderOrThrow(a.folderId);
+      const meta = add(
+        {
+          name: a.name,
+          text: '',
+          bytes: a.bytes,
+          trashed: false,
+          folder: false,
+          parents: [a.folderId],
+        },
+        a.appProperties,
+      );
+      return { ...meta, ownedByMe: true };
+    },
+
+    async updateBytes(fileId, bytes) {
+      enter(`updateBytes:${fileId}`);
+      const f = get(fileId);
+      write(f, { bytes });
+      return withOwner(f);
+    },
+
+    async whoAmI() {
+      enter('whoAmI');
+      return me;
     },
 
     async trash(fileId) {

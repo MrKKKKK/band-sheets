@@ -8,13 +8,26 @@
  *
  * Not named `*.worker.ts`: check-bundle treats those chunks as analysis Workers (license banner, budget).
  */
-import init, { Song, splitBlocks, version } from './pkg/core.js';
+import init, { Song, SyncProject, splitBlocks, version } from './pkg/core.js';
 import wasmUrl from './pkg/core_bg.wasm?url';
 import type { CoreRequest, CoreResponse } from './coreTypes';
 
 const ready = init({ module_or_path: wasmUrl });
 const songs = new Map<number, Song>();
 let nextSong = 1;
+const projects = new Map<number, SyncProject>();
+
+function project(handle: number): SyncProject {
+  const p = projects.get(handle);
+  if (!p) throw new Error(`no project ${handle}`);
+  return p;
+}
+
+function keep(p: SyncProject): number {
+  const handle = nextSong++;
+  projects.set(handle, p);
+  return handle;
+}
 
 function song(handle: number): Song {
   const s = songs.get(handle);
@@ -44,6 +57,40 @@ async function handle(req: CoreRequest): Promise<unknown> {
     case 'songDispose':
       songs.get(req.song)?.free();
       songs.delete(req.song);
+      return null;
+    case 'syncCreate':
+      return keep(SyncProject.create(req.device, req.person, req.projectId));
+    case 'syncOpen':
+      return keep(SyncProject.open(req.device, req.projectJson, req.ownFile));
+    case 'syncTakeCreatedProject':
+      return project(req.project).takeCreatedProject();
+    case 'syncPutFile':
+      project(req.project).putFile(req.device, req.bytes);
+      return null;
+    case 'syncPull':
+      return JSON.parse(project(req.project).pullJson());
+    case 'syncImportText':
+      project(req.project).importText(req.text);
+      return null;
+    case 'syncImportEdit':
+      project(req.project).importEdit(req.base, req.text);
+      return null;
+    case 'syncAdoptOwn':
+      return project(req.project).adoptOwn();
+    case 'syncRegister':
+      project(req.project).register(req.writer, req.person);
+      return null;
+    case 'syncSave':
+      return project(req.project).save();
+    case 'syncViewText':
+      return project(req.project).viewText();
+    case 'syncMainlineText':
+      return project(req.project).mainlineText();
+    case 'syncStatus':
+      return JSON.parse(project(req.project).statusJson());
+    case 'syncDispose':
+      projects.get(req.project)?.free();
+      projects.delete(req.project);
       return null;
   }
 }

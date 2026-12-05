@@ -27,7 +27,12 @@
 //!   folder could forge a mainline writer's changes.
 //! - **Base.** My view follows the latest mainline, or stays on pinned
 //!   mainline heads ([`Base`]). A block both the mainline and I changed
-//!   shows as 案A/案B in my view; the mainline is untouched.
+//!   shows as 案A/案B in my view; the mainline is untouched. A value of
+//!   mine that the mainline already had once (it was adopted) and that the
+//!   mainline then changed is settled to the mainline's value by my writer
+//!   on rebuild, and is not offered in the inbox again: adoption re-writes
+//!   the text, so my original change stays concurrent with every later
+//!   mainline change of that block.
 //! - **Saving** (issue #139). [`Project::save`] rewrites this device's file
 //!   with the whole pool when the pool has anything the file lacks (own
 //!   edits, or changes read from others, which the file then relays).
@@ -157,6 +162,23 @@ fn load_file(pool: &mut AutoCommit, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// Every `(block id, raw value)` the mainline's changes ever put.
+fn mainline_history(mainline: &mut AutoCommit) -> HashSet<(String, String)> {
+    use automerge::ScalarValue;
+    use automerge::legacy::{Key, OpType};
+    let mut out = HashSet::new();
+    for change in mainline.get_changes(&[]) {
+        for op in change.decode().operations {
+            if let (Key::Map(key), OpType::Put(ScalarValue::Str(value))) = (&op.key, &op.action)
+                && value.contains('\0')
+            {
+                out.insert((key.to_string(), value.to_string()));
+            }
+        }
+    }
+    out
+}
+
 fn writer_of(change: &Change) -> String {
     String::from_utf8_lossy(change.actor_id().to_bytes()).into_owned()
 }
@@ -240,6 +262,11 @@ impl<S: ProjectStore> Project<S> {
 
     pub fn store(&self) -> &S {
         &self.store
+    }
+
+    /// To put files in (a [`crate::MemStore`]) before [`Self::pull`].
+    pub fn store_mut(&mut self) -> &mut S {
+        &mut self.store
     }
 
     /// The project's truth.
@@ -358,6 +385,13 @@ impl<S: ProjectStore> Project<S> {
         self.mainline = mainline.expect("at least one round");
         self.accepted = accepted;
         self.view = self.build_view(&self.base.clone(), &all)?;
+        if self.base == Base::Latest {
+            let history = mainline_history(&mut self.mainline.doc);
+            if self.view.settle_absorbed(&self.mainline, &history)? > 0 {
+                let changes = new_changes(&mut self.pool, &mut self.view.doc, &self.device);
+                self.pool.apply_changes(changes)?;
+            }
+        }
         Ok(())
     }
 
@@ -387,6 +421,19 @@ impl<S: ProjectStore> Project<S> {
         self.base = base;
         self.view = view;
         Ok(())
+    }
+
+    /// Whether my view is pinned to a mainline version older than the latest
+    /// (the UI's 「新しい版あり」).
+    pub fn has_newer_mainline(&mut self) -> bool {
+        match &self.base {
+            Base::Latest => false,
+            Base::Pinned(heads) => {
+                let pinned: BTreeSet<&ChangeHash> = heads.iter().collect();
+                let latest = self.mainline.doc.get_heads();
+                latest.iter().collect::<BTreeSet<_>>() != pinned
+            }
+        }
     }
 
     /// The latest mainline heads (what [`Base::Pinned`] takes).
@@ -463,7 +510,8 @@ impl<S: ProjectStore> Project<S> {
     /// mainline, in the proposal's order (removals last): the inbox.
     pub fn proposal_changes(&mut self, writer: &str) -> Result<Vec<BlockChange>, Error> {
         let proposal = self.proposal(writer)?;
-        Ok(diff(&proposal, &self.mainline)
+        let history = mainline_history(&mut self.mainline.doc);
+        Ok(diff(&proposal, &self.mainline, &history)
             .into_iter()
             .map(|(change, _)| change)
             .collect())
@@ -479,7 +527,8 @@ impl<S: ProjectStore> Project<S> {
         }
         let proposal = self.proposal(writer)?;
         let proposal_order = proposal.block_ids();
-        let chosen: Vec<(BlockChange, String)> = diff(&proposal, &self.mainline)
+        let history = mainline_history(&mut self.mainline.doc);
+        let chosen: Vec<(BlockChange, String)> = diff(&proposal, &self.mainline, &history)
             .into_iter()
             .filter(|(c, _)| ids.contains(&c.id.as_str()))
             .collect();
@@ -518,6 +567,19 @@ impl<S: ProjectStore> Project<S> {
         Ok(chosen.len())
     }
 
+    /// Adopts every block my own layer changes (the owner's 「自動で採用」).
+    /// Returns how many blocks were adopted.
+    pub fn adopt_own(&mut self) -> Result<usize, Error> {
+        let device = self.device.clone();
+        let ids: Vec<String> = self
+            .proposal_changes(&device)?
+            .into_iter()
+            .map(|c| c.id)
+            .collect();
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.adopt(&device, &ids)
+    }
+
     /// Whether the pool has changes this device's file lacks.
     pub fn needs_save(&mut self) -> bool {
         self.pool.get_heads().into_iter().collect::<BTreeSet<_>>() != self.written
@@ -538,7 +600,11 @@ impl<S: ProjectStore> Project<S> {
 }
 
 /// Blocks `proposal` changes against `mainline`, with each block's kind key.
-fn diff(proposal: &SongDoc, mainline: &SongDoc) -> Vec<(BlockChange, String)> {
+fn diff(
+    proposal: &SongDoc,
+    mainline: &SongDoc,
+    history: &HashSet<(String, String)>,
+) -> Vec<(BlockChange, String)> {
     let main: HashMap<String, String> = mainline
         .entries()
         .into_iter()
@@ -553,10 +619,11 @@ fn diff(proposal: &SongDoc, mainline: &SongDoc) -> Vec<(BlockChange, String)> {
             // New in the proposal: its shown text.
             None => values.first().map(|v| (ChangeKind::Added, v)),
             // A value other than the mainline's (with a concurrent mainline
-            // edit both are there, 案A/案B; the proposal's is the other one).
+            // edit both are there, 案A/案B; the proposal's is the other one),
+            // unless the mainline had it once (adopted, then changed).
             Some(text) => values
                 .iter()
-                .find(|(_, t)| t != text)
+                .find(|(k, t)| t != text && !SongDoc::absorbed(history, &id, k, t))
                 .map(|v| (ChangeKind::Changed, v)),
         };
         if let Some((kind, (key, text))) = found {

@@ -19,6 +19,7 @@ import { OpenDraftDialog } from '../components/OpenDraftDialog/OpenDraftDialog';
 import { SaveStatus } from '../components/SaveStatus/SaveStatus';
 import type { DriveSession, FailReason } from '../hooks/useDriveSession';
 import { useSongDocument } from '../hooks/useSongDocument';
+import { useShadowSync } from '../hooks/useShadowSync';
 import { findEntry, textFields, upsertEntry } from '../hooks/useSongLibrary';
 import { loadDraftRecord, saveDraftRecord } from '../lib/storage';
 import styles from './EditorScreen.module.css';
@@ -70,6 +71,8 @@ export function EditorScreen({
   newId,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
+  // Issue #142: developer opt-in; never changes what the editor shows.
+  useShadowSync(session, songId, doc.phase === 'ready' ? doc.text : null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const { storage } = session;
 

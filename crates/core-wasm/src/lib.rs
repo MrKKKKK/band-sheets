@@ -9,7 +9,7 @@
 //!
 //! Structured values cross the boundary as JSON strings.
 
-use band_sheets_core::{SongDoc, kind_key, split};
+use band_sheets_core::{MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -85,5 +85,162 @@ impl Song {
             })
             .collect();
         serde_json::to_string(&json).expect("conflicts serialize")
+    }
+}
+
+/// One song project on this device ([`Project`] over a [`MemStore`], issue
+/// #142): the page downloads the device files and puts them in, and uploads
+/// what [`SyncProject::save`] and [`SyncProject::take_created_project`] give.
+#[wasm_bindgen]
+pub struct SyncProject {
+    inner: Project<MemStore>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PulledJson<'a> {
+    read: usize,
+    unreadable: &'a [String],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WriterJson<'a> {
+    writer: &'a str,
+    person: &'a str,
+    founder: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusJson<'a> {
+    device: &'a str,
+    is_mainline: bool,
+    has_newer_mainline: bool,
+    needs_save: bool,
+    layers: Vec<String>,
+    mainline_writers: Vec<WriterJson<'a>>,
+}
+
+#[wasm_bindgen]
+impl SyncProject {
+    /// Founds a project: `device` for `person`. Upload
+    /// [`Self::take_created_project`] as `project.json`.
+    pub fn create(device: &str, person: &str, project_id: &str) -> Result<SyncProject, JsError> {
+        Project::create(MemStore::new(), device, person, project_id)
+            .map(|inner| SyncProject { inner })
+            .map_err(js_error)
+    }
+
+    /// Opens a project from its `project.json` and this device's own file
+    /// (if it has one); put the other files with [`Self::put_file`], then
+    /// [`Self::pull`].
+    pub fn open(
+        device: &str,
+        project_json: Vec<u8>,
+        own_file: Option<Vec<u8>>,
+    ) -> Result<SyncProject, JsError> {
+        let mut store = MemStore::new();
+        store.put_project(project_json);
+        if let Some(bytes) = own_file {
+            store.put_file(device, bytes);
+        }
+        Project::open(store, device)
+            .map(|inner| SyncProject { inner })
+            .map_err(js_error)
+    }
+
+    /// `project.json` written by [`Self::create`], once.
+    #[wasm_bindgen(js_name = takeCreatedProject)]
+    pub fn take_created_project(&mut self) -> Option<Vec<u8>> {
+        self.inner.store_mut().take_created_project()
+    }
+
+    /// Puts (or replaces) another device's file.
+    #[wasm_bindgen(js_name = putFile)]
+    pub fn put_file(&mut self, device: &str, bytes: Vec<u8>) {
+        self.inner.store_mut().put_file(device, bytes);
+    }
+
+    /// `{ "read": n, "unreadable": [device, …] }`
+    #[wasm_bindgen(js_name = pullJson)]
+    pub fn pull_json(&mut self) -> Result<String, JsError> {
+        let pulled = self.inner.pull().map_err(js_error)?;
+        Ok(serde_json::to_string(&PulledJson {
+            read: pulled.read,
+            unreadable: &pulled.unreadable,
+        })
+        .expect("pulled serializes"))
+    }
+
+    /// Puts the editor's whole text into my personal layer.
+    #[wasm_bindgen(js_name = importText)]
+    pub fn import_text(&mut self, text: &str) -> Result<(), JsError> {
+        self.inner.edit(|s| s.import_text(text)).map_err(js_error)
+    }
+
+    /// An editor edit from `base` (the text last imported) to `text`, keeping
+    /// what other devices changed meanwhile ([`SongDoc::import_edit`]).
+    #[wasm_bindgen(js_name = importEdit)]
+    pub fn import_edit(&mut self, base: &str, text: &str) -> Result<(), JsError> {
+        self.inner
+            .edit(|s| s.import_edit(base, text))
+            .map_err(js_error)
+    }
+
+    /// Adopts my own layer's changes (only on the mainline). Returns how
+    /// many blocks.
+    #[wasm_bindgen(js_name = adoptOwn)]
+    pub fn adopt_own(&mut self) -> Result<usize, JsError> {
+        self.inner.adopt_own().map_err(js_error)
+    }
+
+    pub fn register(&mut self, writer: &str, person: &str) -> Result<(), JsError> {
+        self.inner.register(writer, person).map_err(js_error)
+    }
+
+    /// This device's file to upload, or `undefined` when it lacks nothing.
+    pub fn save(&mut self) -> Result<Option<Vec<u8>>, JsError> {
+        if !self.inner.save().map_err(js_error)? {
+            return Ok(None);
+        }
+        let device = self.inner.device().to_string();
+        Ok(self.inner.store_mut().take_written().remove(&device))
+    }
+
+    #[wasm_bindgen(js_name = viewText)]
+    pub fn view_text(&self) -> String {
+        self.inner.view().text()
+    }
+
+    #[wasm_bindgen(js_name = mainlineText)]
+    pub fn mainline_text(&self) -> String {
+        self.inner.mainline().text()
+    }
+
+    /// `{ device, isMainline, hasNewerMainline, needsSave, layers,
+    /// mainlineWriters: [{ writer, person, founder }] }`
+    #[wasm_bindgen(js_name = statusJson)]
+    pub fn status_json(&mut self) -> String {
+        let has_newer_mainline = self.inner.has_newer_mainline();
+        let needs_save = self.inner.needs_save();
+        let layers = self.inner.layers();
+        let writers = self.inner.mainline_writers();
+        let status = StatusJson {
+            device: self.inner.device(),
+            is_mainline: self.inner.is_mainline(),
+            has_newer_mainline,
+            needs_save,
+            layers,
+            mainline_writers: writers
+                .iter()
+                .map(|w| WriterJson {
+                    writer: &w.writer,
+                    person: &w.person,
+                    founder: w.founder,
+                })
+                .collect(),
+        };
+        serde_json::to_string(&status).expect("status serializes")
     }
 }
