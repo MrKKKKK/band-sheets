@@ -33,6 +33,8 @@ function appCore(): Promise<SyncCore> {
 export const QUIET_MS = 1500;
 
 const warn = (...a: unknown[]) => console.warn('[device-sync]', ...a);
+/** What sync did, for checking it on real Drive (like #142's shadow log). */
+const log = (...a: unknown[]) => console.info('[device-sync]', ...a);
 
 /** The song as the editor opened it (useSongDocument, phase 'ready'). */
 export interface SyncOpen {
@@ -128,6 +130,10 @@ export function useDeviceSync(
   const flushNow = useRef<() => void>(() => {});
 
   useEffect(() => {
+    if (active && !wanted) log('waiting for the first edit', songId);
+  }, [active, wanted, songId]);
+
+  useEffect(() => {
     if (!wanted) return;
     const opened = live.current.open!;
     // A new song starts on its first edit: keep what was typed.
@@ -178,6 +184,7 @@ export function useDeviceSync(
       // Queued before any later edit, so that edit is based on the view.
       void sync.accept(view, current).catch(fail);
       live.current.o.onIncoming(view);
+      log('editor updated from other devices', songId);
       // Soon record the view as the saved base: a draft of it (autosave)
       // must not count the other devices' changes as mine on the next open.
       cadence.touch();
@@ -196,6 +203,7 @@ export function useDeviceSync(
       });
       if (r.kind === 'missing') return; // deleted elsewhere: leave it
       exported = text;
+      log('exported', songId, r.base.fileId);
       fileId = r.base.fileId;
       saveBase(storage, songId, r.base);
       upsertEntry(storage, entryFor(songId, r.base));
@@ -212,7 +220,8 @@ export function useDeviceSync(
       const s = sync;
       setSave({ kind: 'saving' });
       try {
-        await s.save();
+        const wrote = await s.save();
+        if (wrote) log('saved', songId, { ...s.stats });
         if (s.savedText !== null) saveSyncBase(storage, songId, s.savedText);
         await exportMainline();
         await refreshConflicts();
@@ -237,7 +246,11 @@ export function useDeviceSync(
         .pull()
         .then(async () => {
           // Read something new (or registered a device): relay it.
-          if ((await s.status()).needsSave) cadence.touch();
+          const status = await s.status();
+          if (status.needsSave) {
+            log('read other devices', songId, { ...s.stats, status });
+            cadence.touch();
+          }
           await refreshConflicts();
           await offer();
         })
@@ -285,6 +298,10 @@ export function useDeviceSync(
         // Typed while starting: import it now.
         if (textRef.current !== startText.text)
           void s.edit(textRef.current).catch(fail);
+        log('started', songId, {
+          ...(await s.status()),
+          outside: first && outside,
+        });
         setSave({ kind: 'saved', at: now() });
         await refreshConflicts();
         // The first save writes this device's file if it lacks anything

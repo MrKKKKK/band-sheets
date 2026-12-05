@@ -36,6 +36,7 @@ beforeAll(async () => {
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  vi.spyOn(console, 'info').mockImplementation(() => {});
 });
 afterEach(() => {
   expect(warn).not.toHaveBeenCalled();
