@@ -1,0 +1,130 @@
+{
+  "meta": {
+    "title": "端のケース",
+    "tempo": 92.5,
+    "key": "D",
+    "time": "6/8",
+    "palette": [
+      "D",
+      "A/C#",
+      "Bm7(9)"
+    ]
+  },
+  "chart": [
+    {
+      "kind": "",
+      "label": "",
+      "lines": [
+        "# leading comment line",
+        "{title:}",
+        "{title: 二つ目のタイトルはコード譜の行}",
+        "{tempo: fast}",
+        "{artist: 不明}",
+        "[D]top level line",
+        "{k: E}",
+        "continues the run [A]after meta"
+      ]
+    },
+    {
+      "kind": "chorus",
+      "label": "",
+      "lines": [
+        "[D]サビ  [A]の",
+        "",
+        "{c: comment in chorus}"
+      ]
+    },
+    {
+      "kind": "",
+      "label": "",
+      "lines": [
+        "{end_of_chorus}"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "1番",
+      "lines": [
+        "unclosed verse"
+      ]
+    },
+    {
+      "kind": "bridge",
+      "label": "B",
+      "lines": [
+        "[G]bridge closed by another end"
+      ]
+    },
+    {
+      "kind": "verse",
+      "label": "空の verse",
+      "lines": []
+    },
+    {
+      "kind": "verse",
+      "label": "",
+      "lines": []
+    }
+  ],
+  "parts": [
+    {
+      "name": "Vocal",
+      "preamble": "\\ts 3 4\n\\ks D\n// \\section \"Commented\"\n:4 D4 E4 F#4 |",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\" \"Verse 1\"",
+          "body": ":4 D4 E4 F#4 | G4 A4 B4 |\n"
+        },
+        {
+          "label": "B",
+          "header": "\\section 'B'",
+          "body": ""
+        },
+        {
+          "label": "Intro",
+          "header": "\\section Intro",
+          "body": ":4 r r r |"
+        },
+        {
+          "label": "Late",
+          "header": "  C4 D4 \\section \"Late\"",
+          "body": ":4 r r r |\n{start_of_verse: inside part}\n{title: inside part}"
+        }
+      ]
+    },
+    {
+      "name": "Bass",
+      "preamble": "",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 D2 D4 |"
+        }
+      ]
+    },
+    {
+      "name": "",
+      "preamble": "\\instrument percussion",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":8 SD SD SD SD SD SD |"
+        }
+      ]
+    },
+    {
+      "name": "閉じない",
+      "preamble": "",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 C4 C4 C4 C4 |"
+        }
+      ]
+    }
+  ]
+}

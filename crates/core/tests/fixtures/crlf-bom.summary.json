@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "title": "CRLF",
+    "tempo": 120
+  },
+  "chart": [
+    {
+      "kind": "chorus",
+      "label": "S",
+      "lines": [
+        "[C]a\rb"
+      ]
+    },
+    {
+      "kind": "",
+      "label": "",
+      "lines": [
+        "trailing without newline"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "name": "P",
+      "preamble": "",
+      "sections": [
+        {
+          "label": "S",
+          "header": "\\section \"S\"",
+          "body": ":4 C4 C4 C4 C4 |"
+        }
+      ]
+    }
+  ]
+}

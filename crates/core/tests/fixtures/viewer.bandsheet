@@ -1,0 +1,65 @@
+{title: 閲覧のサンプル}
+{key: G}
+{tempo: 120}
+{time: 4/4}
+
+{start_of_verse: A}
+[G]あさの[Em]ひかり[C]まどを[D]あけて
+[G]かぜが[Em]そっと[C]ほおに[D]ふれる
+{end_of_verse}
+
+{start_of_chorus: B}
+[C]うたを[D]うたおう[G]いま[Em]ここで
+[C]こえを[D]あわせて[G]どこ[G7]までも
+{end_of_chorus}
+
+{start_of_verse: A}
+[G]ゆうべの[Em]そらに[C]ほしが[D]ひとつ
+[G]あすへ[Em]つづく[C]みちを[D]てらす
+{end_of_verse}
+
+{start_of_bridge: C}
+[Am]しずかに[D]おわる
+{end_of_bridge}
+
+{comment: Fine}
+
+{start_of_part: Vocal}
+\lyrics "あ さ の ひ か り"
+\section "A"
+:4 B4 B4 A4 G4 | E4.2 E4.4 G4 | :4 C5 C5 B4 A4 | A4.1 |
+\section "B"
+:4 E5 E5 D5 B4 | B4.2 r.2 | :4 E5 E5 D5 B4 | G4.1 |
+\section "C"
+:4 C5 C5 B4 A4 | A4.1 |
+{end_of_part}
+
+{start_of_part: Bass}
+\clef bass
+\section "A"
+:2 G2 G2 | E2 E2 | C3 C3 | D3 D3 |
+\section "B"
+:2 C3 D3 | G2 E2 | C3 D3 | G2 G2 |
+\section "C"
+:2 A2 A2 | D3 D3 |
+{end_of_part}
+
+{start_of_part: Drums}
+\instrument percussion
+\section "A"
+:8 (HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |
+(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |
+(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |
+(HH BD) HH (HH SD) HH :16 SD SD SD SD SD SD (SD BD) (SD BD) |
+\section "B"
+\tf triplet8th
+:8 (RD BD) RD (RD SD) RD (RD BD) RD (RD SD) RD |
+(RD BD) RD (RD SD) RD (RD BD) RD (RD SD) RD |
+(RD BD) RD (RD SD) RD (RD BD) RD (RD SD) RD |
+(RD BD) RD (RD SD) RD (RD BD) RD (RD SD) RD |
+\section "Fill"
+:8 SD SD T1 T1 T2 T2 FT FT |
+\section "C"
+\tf none
+:4 (CR BD) HH (HH SD) HH | (CR BD) r r r |
+{end_of_part}

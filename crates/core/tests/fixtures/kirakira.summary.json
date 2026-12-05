@@ -1,0 +1,55 @@
+{
+  "meta": {
+    "title": "きらきら星",
+    "key": "C",
+    "tempo": 100,
+    "time": "4/4"
+  },
+  "chart": [
+    {
+      "kind": "verse",
+      "label": "A",
+      "lines": [
+        "[C]きらきら[F]ひか[C]る",
+        "[F]おそら[C]の[G]ほし[C]よ"
+      ]
+    },
+    {
+      "kind": "chorus",
+      "label": "B",
+      "lines": [
+        "[C]みんなの[G]うたが",
+        "[C]とどくと[G]いいな"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "name": "Vocal",
+      "preamble": "\\lyrics \"き ら き ら ひ か る お そ ら の ほ し よ\"",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 C4 C4 G4 G4 | A4 A4 G4.2 | :4 F4 F4 E4 E4 | D4 D4 C4.2 |"
+        },
+        {
+          "label": "B",
+          "header": "\\section \"B\"",
+          "body": ":4 G4 G4 F4 F4 | E4 E4 D4.2 | :4 G4 G4 F4 F4 | E4 E4 D4.2 |"
+        }
+      ]
+    },
+    {
+      "name": "Drums",
+      "preamble": "\\instrument percussion",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":8 (HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH (HH BD) (HH BD) (HH SD) HH |\n(HH BD) HH (HH SD) HH :16 SD SD SD SD SD SD (SD BD) (SD BD) |"
+        }
+      ]
+    }
+  ]
+}

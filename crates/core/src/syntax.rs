@@ -1,0 +1,179 @@
+//! Line-level syntax shared with the web app's TypeScript parser.
+//!
+//! Every rule here mirrors a TS function so both sides cut a file the same
+//! way: `parseDirective` / `startKind` / `endKind` (apps/web/src/lib/
+//! parseSong.ts) and `headerLabel` (apps/web/src/lib/melodyPart.ts). The
+//! regexes follow JavaScript semantics, not Rust's defaults: `\s` is JS
+//! whitespace (includes U+FEFF, excludes U+0085), `\w` / `\d` are ASCII and
+//! `.` stops at JS line terminators.
+
+use std::sync::LazyLock;
+
+use regex::Regex;
+
+/// JS `\s`: Unicode White_Space plus U+FEFF, minus U+0085 (NEL).
+const WS: &str = r"[[\s\u{FEFF}]&&[^\u{85}]]";
+
+/// JS `String.prototype.trim` (same character set as [`WS`]).
+pub(crate) fn js_trim(s: &str) -> &str {
+    s.trim_matches(is_js_space)
+}
+
+pub(crate) fn js_trim_start(s: &str) -> &str {
+    s.trim_start_matches(is_js_space)
+}
+
+fn is_js_space(c: char) -> bool {
+    (c.is_whitespace() && c != '\u{85}') || c == '\u{FEFF}'
+}
+
+static DIRECTIVE: LazyLock<Regex> = LazyLock::new(|| {
+    // TS: /^\s*\{\s*([A-Za-z][\w-]*)\s*(?::(.*?))?\s*\}\s*$/
+    Regex::new(&format!(
+        r"^{WS}*\{{{WS}*([A-Za-z][A-Za-z0-9_-]*){WS}*(?::([^\n\r\u{{2028}}\u{{2029}}]*?))?{WS}*\}}{WS}*$"
+    ))
+    .expect("directive regex")
+});
+
+static SECTION_ANY: LazyLock<Regex> = LazyLock::new(|| {
+    // TS: /\\section\s+(?:"([^"]*)"|'([^']*)'|([^\s"'{}|]+))/
+    Regex::new(&format!(
+        r#"\\section{WS}+(?:"([^"]*)"|'([^']*)'|([^"'{{}}|\u{{FEFF}}[\s&&[^\u{{85}}]]]+))"#
+    ))
+    .expect("section regex")
+});
+
+/// A ChordPro directive line such as `{title: Song}` or `{end_of_chorus}`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Directive {
+    /// Lowercased name.
+    pub name: String,
+    /// Trimmed text after `:`; `None` when the directive has no `:`.
+    pub value: Option<String>,
+}
+
+/// Parses one line (without its line terminator) as a directive.
+pub fn parse_directive(line: &str) -> Option<Directive> {
+    let m = DIRECTIVE.captures(line)?;
+    Some(Directive {
+        name: m[1].to_ascii_lowercase(),
+        value: m.get(2).map(|v| js_trim(v.as_str()).to_string()),
+    })
+}
+
+/// Kind of a block start (`verse`, `chorus`, …, `part`), if `d` starts one.
+pub fn start_kind(d: &Directive) -> Option<&str> {
+    match d.name.strip_prefix("start_of_") {
+        Some(kind) if !kind.is_empty() => Some(kind),
+        _ => match d.name.as_str() {
+            "sov" => Some("verse"),
+            "soc" => Some("chorus"),
+            "sob" => Some("bridge"),
+            _ => None,
+        },
+    }
+}
+
+/// Kind of a block end, if `d` ends one.
+pub fn end_kind(d: &Directive) -> Option<&str> {
+    match d.name.strip_prefix("end_of_") {
+        Some(kind) if !kind.is_empty() => Some(kind),
+        _ => match d.name.as_str() {
+            "eov" => Some("verse"),
+            "eoc" => Some("chorus"),
+            "eob" => Some("bridge"),
+            _ => None,
+        },
+    }
+}
+
+/// Label of an alphaTex `\section` header line inside a part body, or `None`
+/// when the line is not a header (`//` comment lines never are). The label
+/// is the first argument: `"A"`, `'A'` or a bare word.
+pub fn section_header_label(line: &str) -> Option<String> {
+    if js_trim_start(line).starts_with("//") {
+        return None;
+    }
+    let m = SECTION_ANY.captures(line)?;
+    let label = m.get(1).or_else(|| m.get(2)).or_else(|| m.get(3))?;
+    Some(label.as_str().to_string())
+}
+
+/// TS `/^\d+(\.\d+)?$/` (ASCII digits).
+pub(crate) fn is_tempo(value: &str) -> bool {
+    let (int, frac) = match value.split_once('.') {
+        Some((i, f)) => (i, Some(f)),
+        None => (value, None),
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    digits(int) && frac.is_none_or(digits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str, value: Option<&str>) -> Option<Directive> {
+        Some(Directive {
+            name: name.into(),
+            value: value.map(Into::into),
+        })
+    }
+
+    #[test]
+    fn directives() {
+        assert_eq!(parse_directive("{title: Song}"), dir("title", Some("Song")));
+        assert_eq!(parse_directive("  { T :  a b  }  "), dir("t", Some("a b")));
+        assert_eq!(parse_directive("{title:}"), dir("title", Some("")));
+        assert_eq!(
+            parse_directive("{end_of_chorus}"),
+            dir("end_of_chorus", None)
+        );
+        // The value runs up to the LAST closing brace.
+        assert_eq!(parse_directive("{c: a } b}"), dir("c", Some("a } b")));
+        assert_eq!(parse_directive("{1x: a}"), None);
+        assert_eq!(parse_directive("{title: a} x"), None);
+        assert_eq!(parse_directive("{té: a}"), None, "\\w is ASCII");
+        assert_eq!(parse_directive("\u{FEFF}{t: a}"), dir("t", Some("a")));
+        assert_eq!(
+            parse_directive("{t: a\u{2028}b}"),
+            None,
+            ". stops at U+2028"
+        );
+    }
+
+    #[test]
+    fn kinds() {
+        let d = |s: &str| parse_directive(s).unwrap();
+        assert_eq!(start_kind(&d("{start_of_Verse: A}")), Some("verse"));
+        assert_eq!(start_kind(&d("{soc}")), Some("chorus"));
+        assert_eq!(start_kind(&d("{start_of_}")), None);
+        assert_eq!(end_kind(&d("{end_of_part}")), Some("part"));
+        assert_eq!(end_kind(&d("{eob}")), Some("bridge"));
+        assert_eq!(end_kind(&d("{title: x}")), None);
+    }
+
+    #[test]
+    fn section_headers() {
+        let l = |s: &str| section_header_label(s);
+        assert_eq!(l(r#"\section "A" "Verse""#).as_deref(), Some("A"));
+        assert_eq!(l(r"\section 'サビ'").as_deref(), Some("サビ"));
+        assert_eq!(l(r"  \section Intro :4 C4").as_deref(), Some("Intro"));
+        assert_eq!(l(r"C4 D4 \section B").as_deref(), Some("B"));
+        assert_eq!(l(r#"\section """#).as_deref(), Some(""));
+        assert_eq!(l(r#"  // \section "A""#), None);
+        assert_eq!(l(r"\section"), None);
+        assert_eq!(l(r"\sectionA"), None);
+    }
+
+    #[test]
+    fn tempo() {
+        assert!(is_tempo("120"));
+        assert!(is_tempo("92.5"));
+        assert!(!is_tempo("1.2.3"));
+        assert!(!is_tempo("120."));
+        assert!(!is_tempo(".5"));
+        assert!(!is_tempo("１２０"));
+        assert!(!is_tempo(""));
+    }
+}

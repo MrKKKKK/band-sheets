@@ -8,12 +8,19 @@ This file covers the repository as a whole. The web app's conventions and gotcha
 
 - `apps/web/` — the React + Vite web app (`@band-sheets/web`): `src/`, `e2e/`, `.storybook/`, `public/`, `scripts/`, its configs. Most work happens here.
 - `apps/desktop/` — the Tauri 2 shell (`@band-sheets/desktop`, Cargo package `band-sheets`) that wraps `apps/web` as a Windows app (ICE migration step 1).
-- `crates/core`, `crates/core-wasm` (planned) — the Rust core shared by desktop, web (as WASM) and later Android; `engine/` later.
+- `crates/core` (`band-sheets-core`) — the Rust core shared by desktop, web (as WASM, `crates/core-wasm`, planned) and later Android; `engine/` later. See "Rust core" below.
 - `docs/`, `spikes/` stay at the root. Paths like `docs/...` in `apps/web/CLAUDE.md` mean this root `docs/`.
 - npm workspaces (`apps/web`, `apps/desktop`): ONE `package-lock.json` and `node_modules/` at the root; run `npm install` at the root only. Root scripts delegate (`npm run dev|build|test|test:storybook|e2e|e2e:csp|check-bundle|storybook` → `-w apps/web`, `npm run tauri` → `-w apps/desktop`); `npm run lint` (oxlint) and `npm run format` / `npx prettier --check .` run at the root over everything.
 - Cargo workspace: root `Cargo.toml` (members `apps/desktop`), root `Cargo.lock`, build output in the root `target/` (gitignored, grows to GBs).
 - Root `tsconfig.json` only references `apps/web`, so `npx tsc -b` works from the root.
 - Only the root `.gitignore` / `.prettierignore` exist (Prettier reads only the root `.gitignore`); paths in them are root-relative.
+
+## Rust core (`crates/core/`)
+
+- Step 1 (#127): `split` cuts a `.bandsheet` text into blocks (meta field / chart section / part preamble / part × section / part end / trivia), the unit the sync layer (Automerge, step 2) will version; `join(split(t)) == t` byte for byte. The web app's TS reader stays the editor-side parser: the core must cut a file exactly as `parseSong` + `partSections` read it.
+- That agreement is tested from both sides: `apps/web/src/lib/bandsheetFixtures.test.ts` writes what the TS reader sees in each `crates/core/tests/fixtures/*.bandsheet` to `<name>.summary.json` (file snapshot), and `crates/core/tests/fixtures.rs` rebuilds the same summary from the blocks. Changing the TS reader → `npx vitest run --project unit -u src/lib/bandsheetFixtures.test.ts` (in `apps/web`), then make the Rust side pass. Add a fixture for every new edge case. Fixtures are byte-exact (`.gitattributes` `-text`, ignored by Prettier).
+- Regexes mirror JavaScript semantics (`\s` incl. U+FEFF without U+0085, ASCII `\w`/`\d`): see `syntax.rs`.
+- Toolchain pinned in `rust-toolchain.toml`; CI runs `cargo fmt --all --check`, `clippy -p band-sheets-core -D warnings` and `cargo test -p band-sheets-core` (not the desktop crate, which needs WebKitGTK on Linux).
 
 ## Tauri desktop shell (`apps/desktop/`)
 

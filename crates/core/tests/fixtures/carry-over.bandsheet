@@ -1,0 +1,56 @@
+{title: 持ち越し}
+{time: 4/4}
+
+{start_of_verse: A}
+[D]あ
+{end_of_verse}
+
+{start_of_verse: B}
+[Bb]い
+{end_of_verse}
+
+{start_of_verse: C}
+[F]う
+{end_of_verse}
+
+{start_of_verse: D}
+[F]え
+{end_of_verse}
+
+{start_of_verse: E}
+[Bb]お
+{end_of_verse}
+
+{start_of_part: Bass}
+\staff {score}
+\ts 4 4
+\ks D
+\section "A"
+:4 D3 E3 F#3 G3 | A3 B3 C#4 D4
+\section "B"
+\ts 3 4
+\ks Bb
+:8 Bb2 C3 D3 Eb3 F3 G3 | A3 Bb3 A3 G3 F3 Eb3
+\section "C"
+\ks F
+C3 D3 E3 F3 G3 A3
+\section "D"
+\clef bass
+:2 F2 :4 C3
+\section "E"
+D3 E3 F3 G3 | A3 Bb3 C4
+{end_of_part}
+
+{start_of_part: Drums}
+\instrument percussion
+\section "A"
+:8 (HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH
+\section "B"
+\tf triplet8th
+:8 (HH BD) HH (HH SD) HH (HH BD) HH (HH SD) HH
+\section "C"
+:4 BD SD BD SD
+\section "D"
+\tf none
+:4 BD SD BD SD
+{end_of_part}

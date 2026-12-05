@@ -1,0 +1,56 @@
+# leading comment line
+{title:}
+{t: 端のケース}
+{title: 二つ目のタイトルはコード譜の行}
+{tempo: fast}
+{tempo: 92.5}
+{key: D}
+{time: 6/8}
+{x_palette: D  A/C#   Bm7(9)}
+{artist: 不明}
+[D]top level line
+{k: E}
+continues the run [A]after meta
+
+  
+{soc}
+[D]サビ  [A]の
+   
+{c: comment in chorus}
+{eoc}
+{end_of_chorus}
+{start_of_Verse: 1番}
+unclosed verse
+{start_of_bridge: B}
+[G]bridge closed by another end
+{end_of_verse}
+{sov: 空の verse}
+{eov}
+{start_of_verse}
+{start_of_part: Vocal}
+\ts 3 4
+\ks D
+// \section "Commented"
+:4 D4 E4 F#4 |
+\section "A" "Verse 1"
+:4 D4 E4 F#4 | G4 A4 B4 |
+
+\section 'B'
+\section Intro
+:4 r r r |
+  C4 D4 \section "Late"
+:4 r r r |
+{start_of_verse: inside part}
+{title: inside part}
+{end_of_part}
+{start_of_part: Bass}
+\section "A"
+:4 D2 D4 |
+{start_of_part}
+\instrument percussion
+\section "A"
+:8 SD SD SD SD SD SD |
+{end_of_part: anything}
+{start_of_part: 閉じない}
+\section "A"
+:4 C4 C4 C4 C4 |
