@@ -41,11 +41,9 @@
     <fieldset>
       <legend>1. ログイン</legend>
       役割:
-      <label
-        ><input type="radio" name="role" value="owner" checked />
-        オーナー</label
-      >
+      <label><input type="radio" name="role" value="owner" /> オーナー</label>
       <label><input type="radio" name="role" value="member" /> メンバー</label>
+      （ログインの前に選ぶ。ログイン後は変えられない）
       <br />
       <button id="signin">Google でログイン（drive.file）</button>
       <span id="who"></span>
@@ -54,6 +52,7 @@
       <legend>2. オーナーだけ</legend>
       <button id="create">検証用フォルダを作る</button>
       <button id="addlater">自分の変更ファイルを 1 つ追加する</button>
+      <button id="rewrite">同じファイルを書き直す（2 回目）</button>
     </fieldset>
     <fieldset>
       <legend>3. 調べる</legend>
@@ -63,6 +62,11 @@
       <button id="pickfolder">Picker でフォルダを選んでから調べる</button>
       <button id="pickfiles">Picker でファイルをまとめて選ぶ</button>
       <button id="write">このフォルダに自分の変更ファイルを書く</button>
+      <br />
+      ファイル ID（2 回目）: <input id="file" type="text" />
+      <br />
+      <button id="pickfile">Picker でこのファイルを選んで読む</button>
+      <button id="reread">このファイルを Picker なしで読む</button>
     </fieldset>
     <fieldset>
       <legend>4. 結果</legend>
