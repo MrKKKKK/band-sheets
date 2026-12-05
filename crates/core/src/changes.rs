@@ -2,6 +2,7 @@
 //! 「1ファイル1書き手」).
 //!
 //! ```text
+//! <project>/project.json                         written once by the founder
 //! <project>/changes/<writer>/000001.bin, 000002.bin, …
 //! ```
 //!
@@ -14,19 +15,17 @@
 //!
 //! The storage is behind [`ChangeStore`] so the same logic can later write
 //! to Google Drive from the web app; [`DirStore`] is the local folder.
-//! Writer ids are per device for now; one writer id must never be used by
-//! two processes at once (the next file name would collide, which
-//! [`ChangeStore::create`] refuses instead of overwriting).
+//! Which folders make the mainline and which are personal layers is
+//! [`crate::Project`]'s business; the store only moves bytes. One writer
+//! id must never be used by two processes at once (the next file name
+//! would collide, which [`ChangeStore::create`] refuses instead of
+//! overwriting).
 
-use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use automerge::ChangeHash;
-
-use crate::Error;
-use crate::song_doc::{SongDoc, validate_writer, writer_actor};
+use crate::song_doc::validate_writer;
 
 /// Where change files live. File names are compared as strings.
 pub trait ChangeStore {
@@ -37,6 +36,26 @@ pub trait ChangeStore {
     fn read(&self, writer: &str, file: &str) -> io::Result<Vec<u8>>;
     /// Creates a NEW file; fails if it already exists.
     fn create(&mut self, writer: &str, file: &str, bytes: &[u8]) -> io::Result<()>;
+    /// `project.json`, if there is one.
+    fn read_project(&self) -> io::Result<Option<Vec<u8>>>;
+    /// Writes `project.json`; fails if it already exists.
+    fn create_project(&mut self, bytes: &[u8]) -> io::Result<()>;
+}
+
+/// Writes `bytes` to `target` through a temporary name, so a syncing cloud
+/// client never picks up half a file; refuses to overwrite.
+fn create_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    fs::create_dir_all(dir)?;
+    let target = dir.join(name);
+    if target.exists() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} already exists", target.display()),
+        ));
+    }
+    let temp = dir.join(format!("{name}.tmp"));
+    fs::write(&temp, bytes)?;
+    fs::rename(&temp, &target)
 }
 
 /// A project folder on the local disk.
@@ -97,111 +116,19 @@ impl ChangeStore for DirStore {
     }
 
     fn create(&mut self, writer: &str, file: &str, bytes: &[u8]) -> io::Result<()> {
-        let dir = self.dir(writer);
-        fs::create_dir_all(&dir)?;
-        let target = dir.join(file);
-        if target.exists() {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("{} already exists", target.display()),
-            ));
+        // `files` ignores the temporary name.
+        create_new(&self.dir(writer), file, bytes)
+    }
+
+    fn read_project(&self) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(self.root.join("project.json")) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
         }
-        // Written under a temporary name first, so a syncing cloud client
-        // never picks up half a file (`files` ignores the temporary name).
-        let temp = dir.join(format!("{file}.tmp"));
-        fs::write(&temp, bytes)?;
-        fs::rename(&temp, &target)
-    }
-}
-
-/// One writer's working copy of a song in a project's change folders.
-pub struct Replica<S: ChangeStore> {
-    store: S,
-    writer: String,
-    song: SongDoc,
-    /// `(writer, file)` already merged.
-    read: HashSet<(String, String)>,
-    /// Own changes already in a file.
-    saved: HashSet<ChangeHash>,
-    next_file: u32,
-}
-
-impl<S: ChangeStore> Replica<S> {
-    /// Opens the song as `writer` and reads every change file.
-    pub fn open(store: S, writer: &str) -> Result<Self, Error> {
-        let mut replica = Self {
-            store,
-            writer: writer.to_string(),
-            song: SongDoc::new(writer)?,
-            read: HashSet::new(),
-            saved: HashSet::new(),
-            next_file: 1,
-        };
-        replica.pull()?;
-        Ok(replica)
     }
 
-    pub fn song(&self) -> &SongDoc {
-        &self.song
-    }
-
-    pub fn song_mut(&mut self) -> &mut SongDoc {
-        &mut self.song
-    }
-
-    pub fn store(&self) -> &S {
-        &self.store
-    }
-
-    /// Merges change files not read yet. Returns how many were read.
-    pub fn pull(&mut self) -> Result<usize, Error> {
-        let mut count = 0;
-        for writer in self.store.writers()? {
-            for file in self.store.files(&writer)? {
-                if writer == self.writer {
-                    let n: u32 = file.get(..6).and_then(|s| s.parse().ok()).unwrap_or(0);
-                    self.next_file = self.next_file.max(n + 1);
-                }
-                let key = (writer.clone(), file);
-                if self.read.contains(&key) {
-                    continue;
-                }
-                let bytes = self.store.read(&key.0, &key.1)?;
-                self.song.doc.load_incremental(&bytes)?;
-                self.read.insert(key);
-                count += 1;
-            }
-        }
-        // Own changes that came back from the own folder are saved already.
-        let me = writer_actor(&self.writer);
-        for change in self.song.doc.get_changes(&[]) {
-            if *change.actor_id() == me {
-                self.saved.insert(change.hash());
-            }
-        }
-        Ok(count)
-    }
-
-    /// Writes own changes not saved yet as the next file of the own folder.
-    /// Returns its name, or `None` when there was nothing to write.
-    pub fn save(&mut self) -> Result<Option<String>, Error> {
-        let me = writer_actor(&self.writer);
-        let mut bytes = Vec::new();
-        let mut hashes = Vec::new();
-        for mut change in self.song.doc.get_changes(&[]) {
-            if *change.actor_id() == me && !self.saved.contains(&change.hash()) {
-                hashes.push(change.hash());
-                bytes.extend_from_slice(&change.bytes());
-            }
-        }
-        if hashes.is_empty() {
-            return Ok(None);
-        }
-        let file = format!("{:06}.bin", self.next_file);
-        self.store.create(&self.writer, &file, &bytes)?;
-        self.read.insert((self.writer.clone(), file.clone()));
-        self.saved.extend(hashes);
-        self.next_file += 1;
-        Ok(Some(file))
+    fn create_project(&mut self, bytes: &[u8]) -> io::Result<()> {
+        create_new(&self.root, "project.json", bytes)
     }
 }
