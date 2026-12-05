@@ -103,7 +103,7 @@ const waitRendered = async (root: HTMLElement, minCalls = 1) => {
 const overlaps = (a: DOMRect, b: DOMRect) =>
   a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
 
-/** Visible alphaTab text (chord names, tuplet numbers, credit line…). */
+/** Visible alphaTab text (chord names, tuplet numbers…). */
 const alphaTabTexts = (score: HTMLElement) =>
   [...score.querySelectorAll('svg text')].filter(
     (t) =>
@@ -118,15 +118,6 @@ const alphaTabTexts = (score: HTMLElement) =>
 async function checkLayout(root: HTMLElement) {
   const score = await waitRendered(root);
   const rootRect = score.getBoundingClientRect();
-
-  // The "rendered by alphaTab" line is drawn but cut off below the bottom.
-  const credit = alphaTabTexts(score).find((t) =>
-    t.textContent?.includes('rendered by alphaTab'),
-  );
-  expect(credit).toBeDefined();
-  expect(credit!.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-    rootRect.bottom - 1,
-  );
 
   // Systems tile the component from 0 to its bottom.
   const systems = lastLayout(root).at(-1)!;
@@ -383,5 +374,73 @@ export const TwoDrumTracks: Story = {
         expect(overlaps(m, t.getBoundingClientRect())).toBe(false);
       }
     }
+  },
+};
+
+/**
+ * alphaTab 1.9.0 draws staff lines as 1px `rect`s, except on the staff that
+ * carries its "♪ alphaTab.net" attribution: there the lines and the
+ * attribution are filled as ONE `path`, which reaches above the staff. (An
+ * alphaTab rendering detail; if it changes, this story fails loudly rather
+ * than passing without an attribution.)
+ */
+const wideElements = (score: HTMLElement, selector: string) => {
+  const width = score.getBoundingClientRect().width;
+  return [...score.querySelectorAll(`svg ${selector}`)]
+    .map((e) => e.getBoundingClientRect())
+    .filter((r) => r.width > width * 0.5);
+};
+
+/**
+ * The attribution (more than 10 bars here) must stay visible: inside the
+ * component (not clipped) and not covered by our bar numbers or Shuffle
+ * mark (https://alphatab.net/docs/attribution).
+ */
+export const AttributionVisible: Story = {
+  render: () => (
+    <div style={{ width: 600 }}>
+      <SectionScore
+        tex={`.\n${BASS}\n${DRUMS_ONLY}`}
+        trackCount={2}
+        zoom={1}
+        firstBar={1}
+        shuffleMarks={[{ track: 1, shuffle: '16' }]}
+      />
+    </div>
+  ),
+  play: async ({ canvasElement }) => {
+    const score = within(canvasElement).getByTestId('section-score');
+    await waitFor(() => expect(score.dataset.state).toBe('rendered'), {
+      timeout: 15000,
+    });
+    await new Promise((r) => setTimeout(r, 300));
+    const carriers = wideElements(score, 'path[fill]');
+    expect(carriers, 'one staff carries the attribution').toHaveLength(1);
+    const staff = carriers[0];
+    // A plain staff: its five line rects, top of the first to bottom of the last.
+    const lines = wideElements(score, 'rect').sort((a, b) => a.top - b.top);
+    expect(lines.length).toBeGreaterThanOrEqual(5);
+    const plain = lines[4].bottom - lines[0].top;
+    expect(staff.height).toBeGreaterThan(plain + 4);
+    // The attribution's band: above the staff lines, at the bar's right end.
+    const band = new DOMRect(
+      staff.right - 100,
+      staff.top,
+      100,
+      staff.height - plain,
+    );
+    const root = score.getBoundingClientRect();
+    expect(band.top).toBeGreaterThanOrEqual(root.top);
+    expect(band.bottom).toBeLessThanOrEqual(root.bottom);
+    const ours = [
+      ...within(score).getAllByTestId('bar-number'),
+      ...within(score).getAllByTestId('shuffle-mark'),
+    ];
+    expect(ours.length).toBeGreaterThan(1);
+    for (const el of ours)
+      expect(
+        overlaps(band, el.getBoundingClientRect()),
+        `attribution vs ${el.dataset.testid} "${el.textContent}"`,
+      ).toBe(false);
   },
 };

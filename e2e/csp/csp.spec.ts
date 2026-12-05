@@ -104,6 +104,13 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   page,
 }) => {
   const w = await watchCsp(page);
+  // alphaTab 1.9.0's own Worker chunk is emitted by the build but must never be
+  // loaded (core.useWorkers = false, no player; scripts/check-bundle.mjs item 6).
+  const alphaTabWorkerRequests: string[] = [];
+  page.on('request', (r) => {
+    if (/alphaTab\.(worker|worklet)/.test(r.url()))
+      alphaTabWorkerRequests.push(r.url());
+  });
   const drive = await installFakeDrive(page);
   await page.goto('./');
   await expectPolicy(page);
@@ -175,6 +182,7 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   expect(fonts).toContain('Bravura');
   expect(fonts.some((f) => f.startsWith('Noto Sans JP'))).toBe(true);
 
+  expect(alphaTabWorkerRequests).toEqual([]);
   await expectNoViolations(page, w);
 });
 

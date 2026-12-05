@@ -158,17 +158,11 @@ export const PartLayout: Story = {
     // Every bar of the song is timed exactly once (4+4+1+4+2).
     expect(l.timedUnits.reduce((n, u) => n + u.bars.length, 0)).toBe(15);
 
-    // One credit for the whole sheet, alphaTab's own lines are cut off.
+    // One credit line of our own for the whole sheet (sections of 10 bars or
+    // fewer carry no alphaTab attribution of their own).
     expect(
       canvasElement.querySelectorAll('[data-sheet-tail="credit"]'),
     ).toHaveLength(1);
-    for (const t of canvasElement.querySelectorAll('svg text')) {
-      if (t.textContent !== 'rendered by alphaTab') continue;
-      const score = t.closest('[data-testid="section-score"]')!;
-      expect(t.getBoundingClientRect().top).toBeGreaterThanOrEqual(
-        score.getBoundingClientRect().bottom - 1,
-      );
-    }
     expect(l.units.at(-1)!.id).toBe('credit');
   },
 };

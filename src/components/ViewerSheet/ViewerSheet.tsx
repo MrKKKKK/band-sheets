@@ -195,7 +195,9 @@ function measure(
  * block, the chord chart (`ViewerChartBlock`) and/or one `SectionScore`
  * with the shown parts, rehearsal marks in the left gutter, plus the
  * unreadable-part / dropped-lyrics notices on top and a single "rendered by
- * alphaTab" credit at the end. It does not scroll or paginate itself; it
+ * alphaTab" credit of our own at the end (alphaTab draws its "♪ alphaTab.net"
+ * attribution only on sections of more than 10 bars or 3+ tracks; that one
+ * stays visible in `SectionScore`). It does not scroll or paginate itself; it
  * measures its units (chart lines from the DOM, systems from each
  * SectionScore's `onLayout`) and reports them through `onLayout` for the
  * Viewer's pagination and auto-scroll.
