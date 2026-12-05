@@ -1,7 +1,7 @@
 //! A song project: the mainline and everyone's personal layer (issue #136,
 //! docs/ice-decisions.md §6).
 //!
-//! Every change file of the project goes into one pool; documents are then
+//! Every change in any device file goes into one pool; documents are then
 //! BUILT from chosen writers' changes, never by merging everybody:
 //!
 //! | document       | built from                                        |
@@ -24,19 +24,27 @@
 //!   or a nominated member, is registered by an existing mainline device.
 //!   A writer taken off keeps the changes it made until then (a seq cap).
 //!   No signatures (decided 2026-12-05): anyone who can write to the shared
-//!   folder could forge a mainline writer's folder.
+//!   folder could forge a mainline writer's changes.
 //! - **Base.** My view follows the latest mainline, or stays on pinned
 //!   mainline heads ([`Base`]). A block both the mainline and I changed
 //!   shows as 案A/案B in my view; the mainline is untouched.
+//! - **Saving** (issue #139). [`Project::save`] rewrites this device's file
+//!   with the whole pool when the pool has anything the file lacks (own
+//!   edits, or changes read from others, which the file then relays).
+//!   [`Project::pull`] loads the other device files whose bytes changed. The
+//!   app decides when (docs/ice-decisions.md §7: a few seconds after the
+//!   last edit, on leaving the song, and reading on focus and periodically).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
-use automerge::{AutoCommit, Change, ChangeHash};
+use automerge::{AutoCommit, Change, ChangeHash, LoadOptions};
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::changes::ChangeStore;
 use crate::song_doc::{SongDoc, validate_device, validate_writer};
+use crate::store::ProjectStore;
 
 const PROJECT_FORMAT: &str = "band-sheets-project-1";
 /// Actor of the documents that are only read (the pool, proposals).
@@ -111,8 +119,18 @@ pub struct BlockChange {
     pub text: Option<String>,
 }
 
+/// What [`Project::pull`] read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pulled {
+    /// Device files loaded (new or changed since the last pull).
+    pub read: usize,
+    /// Device files that could not be loaded (still arriving, or broken):
+    /// tried again on the next pull.
+    pub unreadable: Vec<String>,
+}
+
 /// One device's working copy of a song project.
-pub struct Project<S: ChangeStore> {
+pub struct Project<S: ProjectStore> {
     store: S,
     device: String,
     main: String,
@@ -120,16 +138,23 @@ pub struct Project<S: ChangeStore> {
     founder: Founder,
     /// Every change read or made, the genesis included.
     pool: AutoCommit,
-    /// `(writer, file)` already in the pool.
-    read: HashSet<(String, String)>,
-    /// Own changes (either own writer) already in a file.
-    saved: HashSet<ChangeHash>,
-    next_file: HashMap<String, u64>,
+    /// Other devices' files loaded, by a hash of their bytes.
+    loaded: HashMap<String, u64>,
+    /// Heads of the pool as last written to (or read from) this device's file.
+    written: BTreeSet<ChangeHash>,
     base: Base,
     /// Mainline writers → seq cap (`None` = all their changes).
     accepted: BTreeMap<String, Option<u64>>,
     mainline: SongDoc,
     view: SongDoc,
+}
+
+/// Loads a whole device file into `pool`. Unlike `load_incremental`, a file
+/// cut short (still syncing) is an error, not silently partly read.
+fn load_file(pool: &mut AutoCommit, bytes: &[u8]) -> Result<(), Error> {
+    let mut file = AutoCommit::load_with_options(bytes, LoadOptions::new())?;
+    pool.merge(&mut file)?;
+    Ok(())
 }
 
 fn writer_of(change: &Change) -> String {
@@ -144,7 +169,7 @@ fn new_changes(pool: &mut AutoCommit, doc: &mut AutoCommit, writer: &str) -> Vec
         .collect()
 }
 
-impl<S: ChangeStore> Project<S> {
+impl<S: ProjectStore> Project<S> {
     /// Starts a project in an empty store: `device` founds it for `person`.
     pub fn create(
         mut store: S,
@@ -169,7 +194,9 @@ impl<S: ChangeStore> Project<S> {
         Self::open(store, device)
     }
 
-    /// Opens the project in `store` as `device` and reads every change file.
+    /// Opens the project in `store` as `device` and reads every device file.
+    /// This device's own file must load (it is the only copy of edits not
+    /// relayed yet).
     pub fn open(store: S, device: &str) -> Result<Self, Error> {
         validate_device(device)?;
         let bytes = store.read_project()?.ok_or(Error::NoProject)?;
@@ -190,12 +217,15 @@ impl<S: ChangeStore> Project<S> {
             project_id: file.project_id,
             founder: file.founder,
             pool: SongDoc::new(READER)?.doc,
-            read: HashSet::new(),
-            saved: HashSet::new(),
-            next_file: HashMap::new(),
+            loaded: HashMap::new(),
+            written: BTreeSet::new(),
             base: Base::Latest,
             accepted: BTreeMap::new(),
         };
+        if let Some(bytes) = project.store.read(device)? {
+            load_file(&mut project.pool, &bytes)?;
+            project.written = project.pool.get_heads().into_iter().collect();
+        }
         project.pull()?;
         Ok(project)
     }
@@ -252,58 +282,47 @@ impl<S: ChangeStore> Project<S> {
         writers
     }
 
-    /// Writers with a folder that are not mainline writers: the personal
-    /// layers (this device's own included, once it has saved).
-    pub fn layers(&self) -> Result<Vec<String>, Error> {
-        Ok(self
-            .store
-            .writers()?
-            .into_iter()
-            .filter(|w| !self.accepted.contains_key(w))
-            .collect())
-    }
-
-    /// Reads change files not read yet and rebuilds the documents. Returns
-    /// how many files were read.
-    pub fn pull(&mut self) -> Result<usize, Error> {
-        let own = [self.device.clone(), self.main.clone()];
-        let before: HashSet<ChangeHash> = self.own_hashes();
-        let mut count = 0;
-        for writer in self.store.writers()? {
-            for file in self.store.files(&writer)? {
-                if own.contains(&writer) {
-                    let n: u64 = file.get(..6).and_then(|s| s.parse().ok()).unwrap_or(0);
-                    let next = self.next_file.entry(writer.clone()).or_insert(1);
-                    *next = (*next).max(n + 1);
-                }
-                let key = (writer.clone(), file);
-                if self.read.contains(&key) {
-                    continue;
-                }
-                let bytes = self.store.read(&key.0, &key.1)?;
-                self.pool.load_incremental(&bytes)?;
-                self.read.insert(key);
-                count += 1;
-            }
-        }
-        // Own changes that arrived from the own folders are saved already;
-        // local ones not written yet stay unsaved.
-        let after = self.own_hashes();
-        self.saved.extend(after.difference(&before));
-        self.rebuild()?;
-        Ok(count)
-    }
-
-    fn own_hashes(&mut self) -> HashSet<ChangeHash> {
-        self.pool
+    /// Writers with changes that are not mainline writers: the personal
+    /// layers (this device's own included, once it has edited), sorted.
+    pub fn layers(&mut self) -> Vec<String> {
+        let writers: BTreeSet<String> = self
+            .pool
             .get_changes(&[])
             .iter()
-            .filter(|c| {
-                let w = writer_of(c);
-                w == self.device || w == self.main
-            })
-            .map(Change::hash)
-            .collect()
+            .map(writer_of)
+            .filter(|w| validate_device(w).is_ok() && !self.accepted.contains_key(w) && w != READER)
+            .collect();
+        writers.into_iter().collect()
+    }
+
+    /// Loads the other devices' files that are new or changed and rebuilds
+    /// the documents. A file that does not load is skipped this time.
+    pub fn pull(&mut self) -> Result<Pulled, Error> {
+        let mut pulled = Pulled::default();
+        for device in self.store.devices()? {
+            if device == self.device {
+                continue;
+            }
+            let Some(bytes) = self.store.read(&device)? else {
+                continue;
+            };
+            let mut hasher = DefaultHasher::new();
+            bytes.hash(&mut hasher);
+            let hash = hasher.finish();
+            if self.loaded.get(&device) == Some(&hash) {
+                continue;
+            }
+            // A half-synced file fails; the next pull reads it again.
+            match load_file(&mut self.pool, &bytes) {
+                Ok(_) => {
+                    self.loaded.insert(device, hash);
+                    pulled.read += 1;
+                }
+                Err(_) => pulled.unreadable.push(device),
+            }
+        }
+        self.rebuild()?;
+        Ok(pulled)
     }
 
     /// Builds the mainline (until its registry stops changing) and my view.
@@ -499,31 +518,22 @@ impl<S: ChangeStore> Project<S> {
         Ok(chosen.len())
     }
 
-    /// Writes each own writer's unsaved changes as the next file of its
-    /// folder. Returns the files written (`<writer>/<file>`).
-    pub fn save(&mut self) -> Result<Vec<String>, Error> {
-        let mut written = Vec::new();
-        for writer in [self.device.clone(), self.main.clone()] {
-            let mut bytes = Vec::new();
-            let mut hashes = Vec::new();
-            for mut change in self.pool.get_changes(&[]) {
-                if writer_of(&change) == writer && !self.saved.contains(&change.hash()) {
-                    hashes.push(change.hash());
-                    bytes.extend_from_slice(change.bytes().as_ref());
-                }
-            }
-            if hashes.is_empty() {
-                continue;
-            }
-            let n = *self.next_file.get(&writer).unwrap_or(&1);
-            let file = format!("{n:06}.bin");
-            self.store.create(&writer, &file, &bytes)?;
-            self.read.insert((writer.clone(), file.clone()));
-            self.saved.extend(hashes);
-            self.next_file.insert(writer.clone(), n + 1);
-            written.push(format!("{writer}/{file}"));
+    /// Whether the pool has changes this device's file lacks.
+    pub fn needs_save(&mut self) -> bool {
+        self.pool.get_heads().into_iter().collect::<BTreeSet<_>>() != self.written
+    }
+
+    /// Rewrites this device's file with the whole pool, if it lacks
+    /// anything. Returns whether the file was written.
+    pub fn save(&mut self) -> Result<bool, Error> {
+        if !self.needs_save() {
+            return Ok(false);
         }
-        Ok(written)
+        let heads = self.pool.get_heads();
+        let bytes = self.pool.save();
+        self.store.write(&self.device, &bytes)?;
+        self.written = heads.into_iter().collect();
+        Ok(true)
     }
 }
 

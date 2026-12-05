@@ -5,21 +5,22 @@
 //!   [`Block`]s and [`join`] puts them back byte for byte.
 //! - Step 2 (issue #130): [`SongDoc`] keeps the blocks in an Automerge
 //!   document (concurrent edits of one block = [`Conflict`], 案A/案B), kept
-//!   in one-writer change folders ([`ChangeStore`], [`DirStore`]).
+//!   built from Automerge changes.
 //! - Issue #136: [`Project`] builds the mainline and each personal layer
-//!   from those folders (adoption, registry, pinned base).
+//!   from everyone's changes (adoption, registry, pinned base).
+//! - Issue #139: one file per device ([`ProjectStore`], [`DirStore`]).
 
 mod blocks;
-mod changes;
 mod project;
 mod song_doc;
+mod store;
 mod syntax;
 
 pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
-pub use changes::{ChangeStore, DirStore};
-pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, main_writer};
+pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer};
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
+pub use store::{DirStore, ProjectStore};
 pub use syntax::{Directive, end_kind, parse_directive, section_header_label, start_kind};
 
 /// Errors of the sync layer.
