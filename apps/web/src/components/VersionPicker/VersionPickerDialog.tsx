@@ -5,6 +5,7 @@ import {
   type CompareLine,
   type CompareView,
 } from '../../lib/sync/compareVersions';
+import type { ChooseResult } from '../../lib/sync/deviceSync';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
@@ -13,13 +14,21 @@ import styles from './VersionPickerDialog.module.css';
 export type VersionPickerDialogProps = {
   /** The view's 案A/案B blocks when the dialog opened (kept as they were). */
   conflicts: SyncConflict[];
-  /** Settles `id` to `text`; the editor shows the result. */
-  onChoose(id: string, text: string): Promise<void>;
-  /** 「あとで決める」 / Esc / 「閉じる」. */
+  /**
+   * Settles `id` to `text`; the editor shows the result. `stale`: the
+   * place had changed since the dialog opened, nothing was chosen.
+   */
+  onChoose(id: string, text: string): Promise<ChooseResult>;
+  /** 「あとで決める」 / Esc / 「閉じる」 (not while a choice is running). */
   onClose(): void;
 };
 
 const SHOWN = 'いま表示しているバージョン';
+/** `chosen[id]` of a place that had changed meanwhile (nothing chosen). */
+const STALE = -1;
+const FAILED = '選べませんでした。もう一度お試しください。';
+const STALE_TEXT =
+  'この箇所は、開いている間にほかの変更で変わりました。エディタに出ている内容が今のものです。';
 
 function cardTitle(index: number, count: number): string {
   if (index === 0) return SHOWN;
@@ -95,6 +104,9 @@ export function VersionPickerDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [live, setLive] = useState('');
+  /** Says `text` in the live region, again even when it repeats. */
+  const say = (text: string) =>
+    setLive((prev) => (prev === text ? `${text}\u00a0` : text));
   const counterId = useId();
   /** Focus after a choice (the chosen button goes away). */
   const headRef = useRef<HTMLHeadingElement>(null);
@@ -105,26 +117,35 @@ export function VersionPickerDialog({
   const place = conflictPlace(c);
 
   const choose = async (index: number) => {
+    if (busy) return;
     setBusy(true);
     setError('');
+    let result: ChooseResult;
     try {
-      await onChoose(c.id, c.candidates[index]);
-      const next = { ...chosen, [c.id]: index };
-      setChosen(next);
-      const after = [...places.keys()]
-        .map((k) => (at + 1 + k) % places.length)
-        .find((k) => next[places[k].id] === undefined);
-      const done = `${place}: ${cardTitle(index, c.candidates.length)}にしました。`;
-      if (after === undefined) {
-        setLive(`${done}すべての箇所を選びました。`);
-      } else {
-        setAt(after);
-        setLive(`${done}次は${conflictPlace(places[after])}です。`);
-      }
+      result = await onChoose(c.id, c.candidates[index]);
     } catch {
-      setError('選べませんでした。もう一度お試しください。');
-    } finally {
       setBusy(false);
+      setError(FAILED);
+      say(FAILED); // focus stays on the button, to try again
+      return;
+    }
+    setBusy(false);
+    const next = { ...chosen, [c.id]: result === 'stale' ? STALE : index };
+    setChosen(next);
+    if (result === 'stale') {
+      say(`${place}: ${STALE_TEXT}`);
+      headRef.current?.focus();
+      return;
+    }
+    const after = [...places.keys()]
+      .map((k) => (at + 1 + k) % places.length)
+      .find((k) => next[places[k].id] === undefined);
+    const done = `${place}: ${cardTitle(index, c.candidates.length)}にしました。`;
+    if (after === undefined) {
+      say(`${done}すべての箇所を選びました。`);
+    } else {
+      setAt(after);
+      say(`${done}次は${conflictPlace(places[after])}です。`);
     }
     headRef.current?.focus();
   };
@@ -134,7 +155,7 @@ export function VersionPickerDialog({
       open
       size="lg"
       title="別の端末で更新されたバージョンを見比べる"
-      onClose={onClose}
+      onClose={busy ? () => undefined : onClose}
     >
       <div className={styles.placeHead}>
         <h3
@@ -191,7 +212,9 @@ export function VersionPickerDialog({
               ) : (
                 <Button
                   variant={i === 0 ? 'secondary' : 'primary'}
-                  disabled={busy || chosen[c.id] !== undefined}
+                  // Not `disabled` while busy: focus stays to try again.
+                  aria-disabled={busy || undefined}
+                  disabled={chosen[c.id] !== undefined}
                   aria-label={`${title}にする`}
                   onClick={() => void choose(i)}
                 >
@@ -206,6 +229,7 @@ export function VersionPickerDialog({
       <p className={styles.note}>
         選ばなかったバージョンは消えます。両方を合わせたいときは、片方を選んでからエディタで直してください。
       </p>
+      {chosen[c.id] === STALE && <p className={styles.error}>{STALE_TEXT}</p>}
       {error && <p className={styles.error}>{error}</p>}
 
       <details className={styles.raw}>
@@ -228,11 +252,11 @@ export function VersionPickerDialog({
       </details>
 
       <div className={styles.footer}>
-        <Button disabled={at === 0} onClick={() => setAt(at - 1)}>
+        <Button disabled={busy || at === 0} onClick={() => setAt(at - 1)}>
           ‹ 前の箇所
         </Button>
         <Button
-          disabled={at === places.length - 1}
+          disabled={busy || at === places.length - 1}
           onClick={() => setAt(at + 1)}
         >
           次の箇所 ›
@@ -243,6 +267,7 @@ export function VersionPickerDialog({
         </span>
         <Button
           variant={left === 0 ? 'primary' : 'secondary'}
+          disabled={busy}
           onClick={onClose}
         >
           {left === 0 ? '閉じる' : 'あとで決める'}

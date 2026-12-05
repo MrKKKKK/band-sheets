@@ -285,7 +285,8 @@ describe('DeviceSync', () => {
     const mine = c.candidates.find((t) => t.includes('from a'))!;
     const shown = await a.viewText();
 
-    const view = await a.choose(c.id, mine, shown);
+    const { view, result } = await a.choose(c.id, mine, shown);
+    expect(result).toBe('chosen');
     expect(view).toBe(fromA);
     expect(await a.conflicts()).toEqual([]);
     expect(await a.viewFor(view)).toBeNull(); // the base of the next edit
@@ -293,6 +294,10 @@ describe('DeviceSync', () => {
     await b.pull();
     expect(await b.conflicts()).toEqual([]);
     expect(await b.viewText()).toBe(fromA);
-    await expect(a.choose(c.id, mine, view)).rejects.toThrow();
+    // Settled meanwhile: nothing to choose any more.
+    expect(await a.choose(c.id, mine, view)).toEqual({
+      view: fromA,
+      result: 'stale',
+    });
   });
 });

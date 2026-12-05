@@ -262,7 +262,11 @@ describe('useDeviceSync', () => {
 
     const [c] = a.hook.result.current.conflicts;
     const theirs = c.candidates.find((t) => t.includes('from b'))!;
-    await act(() => a.hook.result.current.choose(c.id, theirs));
+    let result = '';
+    await act(async () => {
+      result = await a.hook.result.current.choose(c.id, theirs);
+    });
+    expect(result).toBe('chosen');
     expect(a.incoming.at(-1)).toBe(fromB);
     expect(a.hook.result.current.conflicts).toEqual([]);
     b.hook.unmount();

@@ -36,7 +36,7 @@ const meta = {
   parameters: { a11y: { test: 'error' }, layout: 'fullscreen' },
   args: {
     conflicts: [CHART, META],
-    onChoose: fn(() => Promise.resolve()),
+    onChoose: fn(() => Promise.resolve('chosen' as const)),
     onClose: fn(),
   },
 } satisfies Meta<typeof VersionPickerDialog>;

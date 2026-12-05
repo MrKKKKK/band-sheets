@@ -1,8 +1,11 @@
-import { render, screen, within } from '@testing-library/react';
+import { act, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
-import { VersionPickerDialog } from './VersionPickerDialog';
+import {
+  VersionPickerDialog,
+  type VersionPickerDialogProps,
+} from './VersionPickerDialog';
 
 const CONFLICTS: SyncConflict[] = [
   {
@@ -21,7 +24,11 @@ const CONFLICTS: SyncConflict[] = [
   },
 ];
 
-function setup(onChoose = vi.fn(() => Promise.resolve())) {
+function setup(
+  onChoose: VersionPickerDialogProps['onChoose'] = vi.fn(() =>
+    Promise.resolve('chosen' as const),
+  ),
+) {
   const onClose = vi.fn();
   render(
     <VersionPickerDialog
@@ -88,17 +95,68 @@ describe('VersionPickerDialog', () => {
     ).toBeDisabled();
   });
 
-  it('keeps the place when choosing fails', async () => {
+  it('keeps the place when choosing fails, says so and keeps focus', async () => {
     const { dialog } = setup(vi.fn(() => Promise.reject(new Error('x'))));
+    const button = within(dialog).getByRole('button', {
+      name: 'もう一方のバージョンにする',
+    });
+    await userEvent.click(button);
+    expect(
+      within(dialog).getAllByText('選べませんでした。もう一度お試しください。'),
+    ).toHaveLength(2); // shown, and said in the live region
+    expect(within(dialog).getByRole('status')).toHaveTextContent(
+      '選べませんでした。もう一度お試しください。',
+    );
+    expect(button).toHaveFocus();
+    expect(within(dialog).getByText('1 / 2 か所')).toBeInTheDocument();
+  });
+
+  it('cannot be closed or moved while a choice is running', async () => {
+    let finish: (r: 'chosen') => void = () => {};
+    const { dialog, onClose } = setup(
+      vi.fn(() => new Promise<'chosen'>((r) => (finish = r))),
+    );
     await userEvent.click(
       within(dialog).getByRole('button', {
         name: 'もう一方のバージョンにする',
       }),
     );
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).not.toHaveBeenCalled();
     expect(
-      within(dialog).getByText('選べませんでした。もう一度お試しください。'),
-    ).toBeInTheDocument();
+      within(dialog).getByRole('button', { name: 'あとで決める' }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole('button', { name: '次の箇所 ›' }),
+    ).toBeDisabled();
+    await act(async () => finish('chosen'));
+    expect(within(dialog).getByText('2 / 2 か所')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('a place that changed meanwhile says so and counts as done', async () => {
+    const { dialog } = setup(vi.fn(() => Promise.resolve('stale' as const)));
+    await userEvent.click(
+      within(dialog).getByRole('button', {
+        name: 'もう一方のバージョンにする',
+      }),
+    );
+    const text =
+      'この箇所は、開いている間にほかの変更で変わりました。エディタに出ている内容が今のものです。';
+    expect(within(dialog).getAllByText(text, { exact: false })).toHaveLength(2);
+    expect(within(dialog).getByRole('status')).toHaveTextContent(
+      `サビ: ${text}`,
+    );
     expect(within(dialog).getByText('1 / 2 か所')).toBeInTheDocument();
+    expect(
+      within(dialog).getByText('まだ選んでいない箇所: 1'),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', {
+        name: 'いま表示しているバージョンにする',
+      }),
+    ).toBeDisabled();
   });
 
   it('Esc and 「あとで決める」 close it', async () => {

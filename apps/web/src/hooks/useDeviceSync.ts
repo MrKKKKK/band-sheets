@@ -15,6 +15,7 @@ import {
   DeviceSync,
   ensureSyncFolder,
   newDeviceId,
+  type ChooseResult,
 } from '../lib/sync/deviceSync';
 import type { SyncConflict, SyncCore } from '../lib/sync/syncTypes';
 import type { SaveState } from '../lib/syncTypes';
@@ -70,8 +71,9 @@ export interface DeviceSyncView {
   /**
    * Settles conflict `id` to `text`, one of its candidates (the picker,
    * #149): the editor gets the new view through `onIncoming` at once.
+   * `stale`: the place had changed meanwhile and nothing was chosen.
    */
-  choose(id: string, text: string): Promise<void>;
+  choose(id: string, text: string): Promise<ChooseResult>;
 }
 
 export interface DeviceSyncOptions {
@@ -133,8 +135,8 @@ export function useDeviceSync(
   const cadenceRef = useRef<SaveCadence | null>(null);
   /** Ctrl+S / the save button: save now even without a pending edit. */
   const flushNow = useRef<() => void>(() => {});
-  const chooseNow = useRef<(id: string, text: string) => Promise<void>>(
-    async () => {},
+  const chooseNow = useRef<(id: string, text: string) => Promise<ChooseResult>>(
+    async () => 'stale',
   );
 
   useEffect(() => {
@@ -331,18 +333,19 @@ export function useDeviceSync(
       cadence.flush();
     };
     chooseNow.current = async (id, text) => {
-      if (!sync || stopped) return;
+      if (!sync || stopped) return 'stale';
       const current = textRef.current;
-      const view = await sync.choose(id, text, current);
-      if (stopped) return;
+      const { view, result } = await sync.choose(id, text, current);
+      if (stopped) return result;
       // The dialog is modal: nothing was typed meanwhile.
       if (view !== current && textRef.current === current) {
         textRef.current = view;
         live.current.o.onIncoming(view);
       }
-      log('chose a version', songId, id);
+      log('chose a version', songId, id, result);
       await refreshConflicts();
       cadence.touch();
+      return result;
     };
     const onHidden = () => {
       if (document.visibilityState === 'hidden') flush();
@@ -370,7 +373,7 @@ export function useDeviceSync(
       syncRef.current = null;
       cadenceRef.current = null;
       flushNow.current = () => {};
-      chooseNow.current = async () => {};
+      chooseNow.current = async () => 'stale';
     };
   }, [wanted, client, storage, songId, loadCore]);
 
