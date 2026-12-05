@@ -7,6 +7,12 @@
  *
  * Viewing (「閲覧モード」) stays inside `App` (the editor tree is kept,
  * hidden); the caller owns the URL and passes `viewing`.
+ *
+ * Device sync (issue #144, signed in): the song is saved into this device's
+ * file (`useDeviceSync`) instead of the M7 `.bandsheet` flow — no open
+ * dialog (a draft is merged as an edit), no conflict dialog, no leave
+ * confirm; other devices' changes arrive as App's `incoming`, and 案A/案B
+ * blocks show `SyncConflictNotice`.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -18,12 +24,18 @@ import { ConflictDialog } from '../components/ConflictDialog/ConflictDialog';
 import { OpenDraftDialog } from '../components/OpenDraftDialog/OpenDraftDialog';
 import { SaveStatus } from '../components/SaveStatus/SaveStatus';
 import type { DriveSession, FailReason } from '../hooks/useDriveSession';
+import { useDeviceSync } from '../hooks/useDeviceSync';
 import { useSongDocument } from '../hooks/useSongDocument';
-import { useShadowSync } from '../hooks/useShadowSync';
 import { findEntry, textFields, upsertEntry } from '../hooks/useSongLibrary';
-import { loadDraftRecord, saveDraftRecord } from '../lib/storage';
+import {
+  deviceSyncEnabled,
+  loadDraftRecord,
+  saveDraftRecord,
+} from '../lib/storage';
+import type { SyncCore } from '../lib/sync/syncTypes';
 import styles from './EditorScreen.module.css';
 import { StaleNotice } from './StaleNotice';
+import { SyncConflictNotice } from './SyncConflictNotice';
 
 export type EditorScreenProps = {
   session: DriveSession;
@@ -42,6 +54,8 @@ export type EditorScreenProps = {
   /** Tests / stories. */
   now?: () => Date;
   newId?: () => string;
+  /** Tests: the sync core (default: the Worker, loaded on first use). Stable. */
+  loadCore?: () => Promise<SyncCore>;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -69,15 +83,31 @@ export function EditorScreen({
   analysisClient,
   now,
   newId,
+  loadCore,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
-  // Issue #142: developer opt-in; never changes what the editor shows.
-  useShadowSync(session, songId, doc.phase === 'ready' ? doc.text : null);
+  const [incoming, setIncoming] = useState<{ text: string }>();
+  const sync = useDeviceSync(session, songId, doc.syncOpen, {
+    loadCore,
+    now,
+    onIncoming: (text) => {
+      doc.onTextChange(text);
+      setIncoming({ text });
+    },
+  });
   const [confirmLeave, setConfirmLeave] = useState(false);
   const { storage } = session;
+  const syncOn = deviceSyncEnabled(storage) && session.status === 'signedIn';
+
+  // With device sync a draft is merged as an edit: no B/C question.
+  const { ask, opening, answerOpen } = doc;
+  useEffect(() => {
+    if (syncOn && ask && !opening) void answerOpen('resumeDraft');
+  }, [syncOn, ask, opening, answerOpen]);
 
   const onTextChange = (text: string) => {
     doc.onTextChange(text);
+    sync.noteEdit(text);
     // A new song is listed (as device-only) from its first edit. Write the
     // draft first: a list re-read drops device-only entries without one
     // (the autosave's own write is debounced).
@@ -96,6 +126,11 @@ export function EditorScreen({
   };
 
   const leave = () => {
+    if (sync.active) {
+      sync.flush(); // and once more when the editor unmounts
+      onBackToList();
+      return;
+    }
     if (session.configured && doc.phase === 'ready' && doc.dirty) {
       setConfirmLeave(true);
       return;
@@ -115,9 +150,9 @@ export function EditorScreen({
   // Ctrl+S / ⌘S. Capture phase on window so editors that handle keys
   // themselves can't swallow it; save() runs synchronously in the handler
   // (user gesture for the GIS popup).
-  const live = useRef({ doc, viewing, confirmLeave });
+  const live = useRef({ doc, sync, viewing, confirmLeave });
   useEffect(() => {
-    live.current = { doc, viewing, confirmLeave };
+    live.current = { doc, sync, viewing, confirmLeave };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -131,7 +166,8 @@ export function EditorScreen({
         s.doc.ask !== null ||
         s.doc.missing;
       if (dialog || s.doc.phase !== 'ready') return;
-      void s.doc.save();
+      if (s.sync.active) s.sync.flush();
+      else void s.doc.save();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -196,9 +232,9 @@ export function EditorScreen({
 
   const saveUi = session.configured ? (
     <SaveStatus
-      state={doc.saveState}
+      state={sync.active ? sync.saveState : doc.saveState}
       signedIn={session.connected}
-      onSave={() => void doc.save()}
+      onSave={() => (sync.active ? sync.flush() : void doc.save())}
       shortcutLabel={shortcutLabel}
     />
   ) : (
@@ -216,6 +252,9 @@ export function EditorScreen({
           error={doc.reconnectError}
         />
       )}
+      {sync.active && !viewing && (
+        <SyncConflictNotice conflicts={sync.conflicts} />
+      )}
       <App
         key={doc.editorKey}
         storage={storage}
@@ -223,6 +262,7 @@ export function EditorScreen({
         initialText={doc.initialText}
         baseVersion={doc.baseVersion}
         onTextChange={onTextChange}
+        incoming={incoming}
         viewing={viewing}
         touchOnly={touchOnly}
         analysisClient={analysisClient}

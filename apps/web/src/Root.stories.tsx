@@ -12,6 +12,7 @@ import {
 import {
   baseKey,
   createMemoryStorage,
+  DEVICE_SYNC_KEY,
   draftKey,
   INDEX_KEY,
 } from './lib/storage';
@@ -85,7 +86,9 @@ function Demo({
     return {
       auth: createFakeAuth(status),
       drive,
-      storage: createMemoryStorage(init),
+      // M7's `.bandsheet` screens: device sync (issue #144) off; the sync
+      // path is covered by Root.test.tsx and e2e/sync.spec.ts.
+      storage: createMemoryStorage({ [DEVICE_SYNC_KEY]: '0', ...init }),
     };
   });
   return (

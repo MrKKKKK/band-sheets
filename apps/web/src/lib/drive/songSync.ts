@@ -250,6 +250,41 @@ export function saveSong(
   });
 }
 
+export type ExportResult =
+  | { kind: 'saved'; base: BaseRecord }
+  /** The song's file is gone (trashed, deleted, access lost): nothing written. */
+  | { kind: 'missing' };
+
+/**
+ * Writes the mainline text as the song's `.bandsheet` (issue #144: the
+ * device files are the truth, this file is their export). No version check:
+ * whatever is there is replaced. No `fileId` → a new file; a file that is
+ * gone is NOT re-created (the song may have been deleted from the list).
+ */
+export function exportSong(
+  c: DriveClient,
+  a: {
+    songId: string;
+    folderId: string;
+    fileId: string | null;
+    text: string;
+    device: string;
+  },
+): Promise<ExportResult> {
+  return guard(async () => {
+    if (a.fileId === null) {
+      return { kind: 'saved', base: await createSongFile(c, a) };
+    }
+    if ((await metaOrNull(c, a.fileId)) === null) return { kind: 'missing' };
+    const written = await c.update(a.fileId, {
+      name: fileNameForTitle(titleOf(a.text)),
+      text: a.text,
+      appProperties: songProperties(a.songId, a.device),
+    });
+    return { kind: 'saved', base: baseFromWrite(written, a.text, a.device) };
+  });
+}
+
 export type ConflictResolution =
   | { kind: 'saved'; base: BaseRecord; copy?: undefined }
   | {

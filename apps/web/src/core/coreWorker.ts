@@ -86,6 +86,8 @@ async function handle(req: CoreRequest): Promise<unknown> {
       return project(req.project).viewText();
     case 'syncMainlineText':
       return project(req.project).mainlineText();
+    case 'syncConflicts':
+      return JSON.parse(project(req.project).conflictsJson());
     case 'syncStatus':
       return JSON.parse(project(req.project).statusJson());
     case 'syncDispose':

@@ -42,6 +42,7 @@ export type CoreRequest =
   | { method: 'syncSave'; project: number }
   | { method: 'syncViewText'; project: number }
   | { method: 'syncMainlineText'; project: number }
+  | { method: 'syncConflicts'; project: number }
   | { method: 'syncStatus'; project: number }
   | { method: 'syncDispose'; project: number };
 

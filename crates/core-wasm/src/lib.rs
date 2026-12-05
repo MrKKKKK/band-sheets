@@ -9,7 +9,7 @@
 //!
 //! Structured values cross the boundary as JSON strings.
 
-use band_sheets_core::{MemStore, Project, SongDoc, kind_key, split};
+use band_sheets_core::{BlockKind, Conflict, MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -122,6 +122,45 @@ struct StatusJson<'a> {
     mainline_writers: Vec<WriterJson<'a>>,
 }
 
+/// A conflicting block of the view, with where it is in the song (the
+/// first candidate's kind) for the editor's notice.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ViewConflictJson<'a> {
+    id: &'a str,
+    /// `meta` / `chart` / `section` / `part` / `end` / `trivia`.
+    place: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    label: Option<String>,
+    candidates: &'a [String],
+}
+
+fn view_conflict(c: &Conflict) -> ViewConflictJson<'_> {
+    let kind = c
+        .candidates
+        .first()
+        .and_then(|t| split(t).into_iter().next())
+        .map(|b| b.kind)
+        .unwrap_or(BlockKind::Trivia);
+    let (place, part, label) = match kind {
+        BlockKind::Trivia => ("trivia", None, None),
+        BlockKind::Meta { .. } => ("meta", None, None),
+        BlockKind::Chart { label, .. } => ("chart", None, Some(label)),
+        BlockKind::PartPreamble { part } => ("part", Some(part), None),
+        BlockKind::PartSection { part, label } => ("section", Some(part), Some(label)),
+        BlockKind::PartEnd { part } => ("end", Some(part), None),
+    };
+    ViewConflictJson {
+        id: &c.id,
+        place,
+        part,
+        label,
+        candidates: &c.candidates,
+    }
+}
+
 #[wasm_bindgen]
 impl SyncProject {
     /// Founds a project: `device` for `person`. Upload
@@ -211,6 +250,14 @@ impl SyncProject {
     #[wasm_bindgen(js_name = viewText)]
     pub fn view_text(&self) -> String {
         self.inner.view().text()
+    }
+
+    /// My view's 案A/案B blocks: `[{ id, place, part?, label?, candidates }]`.
+    #[wasm_bindgen(js_name = conflictsJson)]
+    pub fn conflicts_json(&self) -> String {
+        let conflicts = self.inner.view().conflicts();
+        let json: Vec<ViewConflictJson> = conflicts.iter().map(view_conflict).collect();
+        serde_json::to_string(&json).expect("conflicts serialize")
     }
 
     #[wasm_bindgen(js_name = mainlineText)]

@@ -1,8 +1,9 @@
 /**
- * Shadow sync (issue #142): the song's device files on Drive, written and
- * read alongside the `.bandsheet` file, which stays the truth. Nothing here
- * changes what the editor shows; it exercises the sync layer's Drive I/O in
- * real use before the truth moves to the device files.
+ * Device sync (issues #142, #144): the song's device files on Drive are the
+ * truth. The editor shows my view (mainline + my layer, `takeView`); its
+ * edits go into my layer (`edit`); my file is uploaded by `save`, the other
+ * devices' files are read by `pull`. The `.bandsheet` file is an export of
+ * the mainline, written by the caller (`exportSong`).
  *
  * Layout (one folder for every song, so a song's files are one query):
  *
@@ -21,7 +22,12 @@
 
 import type { DriveClient } from '../drive/driveClient';
 import type { DriveFileMeta } from '../syncTypes';
-import type { SyncCore, SyncProjectApi, SyncStatus } from './syncTypes';
+import type {
+  SyncConflict,
+  SyncCore,
+  SyncProjectApi,
+  SyncStatus,
+} from './syncTypes';
 
 export const SYNC_FOLDER_NAME = 'sync';
 export const KIND_PROJECT = 'project';
@@ -46,7 +52,7 @@ export function newDeviceId(random: () => number = Math.random): string {
   return s;
 }
 
-export interface ShadowStats {
+export interface SyncStats {
   writes: number;
   bytesWritten: number;
   downloads: number;
@@ -55,7 +61,7 @@ export interface ShadowStats {
   registered: string[];
 }
 
-export interface ShadowSyncOptions {
+export interface DeviceSyncOptions {
   client: DriveClient;
   core: SyncCore;
   /** The `sync` folder's id. */
@@ -69,18 +75,40 @@ const deviceOf = (f: DriveFileMeta) => f.appProperties?.device ?? '';
 const isKind = (f: DriveFileMeta, kind: string) =>
   f.appProperties?.kind === kind;
 
-export class ShadowSync {
-  private readonly o: ShadowSyncOptions;
+/** What the editor holds when sync starts. */
+export interface StartText {
+  /** The editor's text. */
+  text: string;
+  /**
+   * The text holds edits not in the device files yet (a draft): imported as
+   * an edit from `base`. False: the editor shows a copy of the song (the
+   * `.bandsheet` text) and nothing is imported; the view replaces it.
+   */
+  draft: boolean;
+  /**
+   * The text the draft was edited from: the text last saved into the device
+   * file (`savedText`), else the `.bandsheet` text it was opened from. Null:
+   * unknown, my view is used (the draft's differences count as my edits).
+   */
+  base: string | null;
+}
+
+export class DeviceSync {
+  private readonly o: DeviceSyncOptions;
   private project: SyncProjectApi | null = null;
   private me = '';
   private ownFileId: string | null = null;
   /** Device files already put in the project: file id → modifiedTime. */
   private readonly seen = new Map<string, string>();
-  /** The editor text last imported (the base of the next edit). */
+  /**
+   * The editor text the device files know: the base of the next edit (or the
+   * view the editor was given). Null before `start`.
+   */
   private imported: string | null = null;
+  private savedImported: string | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
-  readonly stats: ShadowStats = {
+  readonly stats: SyncStats = {
     writes: 0,
     bytesWritten: 0,
     downloads: 0,
@@ -89,33 +117,50 @@ export class ShadowSync {
     registered: [],
   };
 
-  constructor(o: ShadowSyncOptions) {
+  constructor(o: DeviceSyncOptions) {
     this.o = o;
   }
 
   private run<T>(fn: () => Promise<T>): Promise<T> {
     const p = this.queue.then(() => {
-      if (this.disposed) throw new Error('shadow sync disposed');
+      if (this.disposed) throw new Error('device sync disposed');
       return fn();
     });
     this.queue = p.catch(() => undefined);
     return p;
   }
 
-  /** Opens (or founds) the song's project, reads every device file and imports `text`. */
-  start(text: string): Promise<void> {
+  /**
+   * Opens the song's project, or founds it from `start.text` (the first
+   * device to sync a song, issue #144's migration), reads every device file
+   * and imports a draft.
+   */
+  start(start: StartText): Promise<void> {
     return this.run(async () => {
       if (this.project) return;
       const { client, folderId, songId } = this.o;
       this.me = await client.whoAmI();
       const files = await client.findFiles(folderId, { songId });
       const projects = files.filter((f) => isKind(f, KIND_PROJECT));
-      this.project = projects.length
-        ? await this.openFrom(projects[0], files)
-        : await this.found();
+      const founded = projects.length === 0;
+      this.project = founded
+        ? await this.found()
+        : await this.openFrom(projects[0], files);
       await this.readFiles(await client.findFiles(folderId, { songId }));
-      await this.applyText(text);
+      const project = this.need();
+      if (founded) await project.importText(start.text);
+      else if (start.draft) {
+        const base = start.base ?? (await project.viewText());
+        if (base !== start.text) await project.importEdit(base, start.text);
+      }
+      this.imported = start.text;
+      await this.adoptIfMainline();
     });
+  }
+
+  private async adoptIfMainline(): Promise<void> {
+    const project = this.need();
+    if ((await project.status()).isMainline) await project.adoptOwn();
   }
 
   private async openFrom(
@@ -200,15 +245,15 @@ export class ShadowSync {
 
   private async applyText(text: string): Promise<void> {
     const project = this.need();
+    if (this.imported === null) throw new Error('device sync not started');
     if (text === this.imported) return;
-    if (this.imported === null) await project.importText(text);
-    else await project.importEdit(this.imported, text);
+    await project.importEdit(this.imported, text);
     this.imported = text;
-    if ((await project.status()).isMainline) await project.adoptOwn();
+    await this.adoptIfMainline();
   }
 
   private need(): SyncProjectApi {
-    if (!this.project) throw new Error('shadow sync not started');
+    if (!this.project) throw new Error('device sync not started');
     return this.project;
   }
 
@@ -225,11 +270,46 @@ export class ShadowSync {
     });
   }
 
+  /**
+   * The view, when it differs from `current` and the editor has nothing
+   * waiting to be imported (`current` is what the device files know); null
+   * otherwise. An editor that shows it calls `accept` at once.
+   */
+  viewFor(current: string): Promise<string | null> {
+    return this.run(async () => {
+      if (current !== this.imported) return null;
+      const view = await this.need().viewText();
+      return view === current ? null : view;
+    });
+  }
+
+  /**
+   * The editor now shows `view` instead of `from` (`viewFor`): the base of
+   * the next edit. Ignored when an edit was imported meanwhile.
+   */
+  accept(view: string, from: string): Promise<void> {
+    return this.run(async () => {
+      if (this.imported === from) this.imported = view;
+    });
+  }
+
+  /**
+   * The editor text my device file on Drive holds (after the last `save`),
+   * or null: the base of a draft on the next open.
+   */
+  get savedText(): string | null {
+    return this.savedImported;
+  }
+
   /** Uploads this device's file if it lacks anything. Returns whether it wrote. */
   save(): Promise<boolean> {
     return this.run(async () => {
+      const imported = this.imported;
       const bytes = await this.need().save();
-      if (!bytes) return false;
+      if (!bytes) {
+        if (this.ownFileId) this.savedImported = imported;
+        return false;
+      }
       const { client, folderId, songId, device } = this.o;
       const meta = this.ownFileId
         ? await client.updateBytes(this.ownFileId, bytes)
@@ -244,6 +324,7 @@ export class ShadowSync {
       this.stats.writes += 1;
       this.stats.bytesWritten += bytes.byteLength;
       this.stats.lastFileSize = bytes.byteLength;
+      this.savedImported = imported;
       return true;
     });
   }
@@ -258,6 +339,10 @@ export class ShadowSync {
 
   mainlineText(): Promise<string> {
     return this.run(() => this.need().mainlineText());
+  }
+
+  conflicts(): Promise<SyncConflict[]> {
+    return this.run(() => this.need().conflicts());
   }
 
   /** Waits for queued work, then frees the project. */

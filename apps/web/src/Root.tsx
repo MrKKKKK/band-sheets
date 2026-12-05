@@ -45,6 +45,7 @@ import {
 } from './lib/storage';
 import type { SortOrder } from './lib/syncTypes';
 import { EditorScreen } from './screens/EditorScreen';
+import type { SyncCore } from './lib/sync/syncTypes';
 import { ViewerScreen } from './screens/ViewerScreen';
 
 // 「録音から新しい曲」: its own chunk, and it loads the analysis client itself,
@@ -69,6 +70,8 @@ export type RootProps = {
   clock?: ViewerClock;
   /** Audio analysis for 「録音から新しい曲」 (tests). Default: the real one, loaded lazily. */
   analysisClient?: AnalysisClient;
+  /** The device sync core (tests). Default: the Worker, loaded on first use. */
+  loadCore?: () => Promise<SyncCore>;
 };
 
 /** Edit/view routes only: 'new' is resolved to an id before it is stored. */
@@ -135,6 +138,7 @@ export function Root({
   now,
   clock,
   analysisClient,
+  loadCore,
 }: RootProps) {
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
@@ -378,6 +382,7 @@ export function Root({
         analysisClient={analysisClient}
         now={now}
         newId={newId}
+        loadCore={loadCore}
       />
     );
   } else if (route.screen === 'view') {

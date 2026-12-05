@@ -61,6 +61,7 @@ import {
   type DriveSession,
   type FailReason,
 } from './useDriveSession';
+import type { SyncOpen } from './useDeviceSync';
 import {
   entryFor,
   findEntry,
@@ -152,6 +153,8 @@ export interface SongDocument {
    * 'notFound' (the Drive file is gone or the app lost access, R19).
    */
   unavailable: 'network' | 'notFound' | null;
+  /** How the editor opened, for device sync (issue #144); null until ready. */
+  syncOpen: SyncOpen | null;
 }
 
 interface DocState {
@@ -167,6 +170,8 @@ interface DocState {
   initialText: string;
   /** Time of the draft (null = no draft for this song). */
   draftAt: string | null;
+  /** The editor opened a draft (`initialText` is one). */
+  openedDraft: boolean;
   editorKey: number;
   saving: boolean;
   failed: SaveState | null;
@@ -193,6 +198,7 @@ function emptyState(songId: string): DocState {
     text: '',
     initialText: '',
     draftAt: null,
+    openedDraft: false,
     editorKey: 0,
     saving: false,
     failed: null,
@@ -266,6 +272,7 @@ function ready(
     text,
     initialText: text,
     draftAt,
+    openedDraft: draftAt !== null,
     opening: false,
     openError: null,
   };
@@ -973,6 +980,16 @@ export function useSongDocument(
     reconnecting: st.reconnecting,
     reconnectError: st.reconnectError,
     unavailable: st.phase === 'unavailable' ? st.unavailable : null,
+    syncOpen:
+      st.phase === 'ready'
+        ? {
+            text: st.initialText,
+            draft: st.openedDraft,
+            // '' = a provisional base whose text was never downloaded.
+            driveText: st.base?.text || null,
+            fileId: st.base?.fileId ?? null,
+          }
+        : null,
   };
 }
 

@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import init, { SyncProject } from '../pkg/core.js';
 import type {
+  SyncConflict,
   SyncCore,
   SyncProjectApi,
   SyncPulled,
@@ -35,6 +36,7 @@ function wrap(p: SyncProject): SyncProjectApi {
     save: async () => p.save(),
     viewText: async () => p.viewText(),
     mainlineText: async () => p.mainlineText(),
+    conflicts: async () => JSON.parse(p.conflictsJson()) as SyncConflict[],
     status: async () => JSON.parse(p.statusJson()) as SyncStatus,
     dispose: async () => p.free(),
   };
