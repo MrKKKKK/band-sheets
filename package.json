@@ -22,7 +22,7 @@
     "tauri": "tauri"
   },
   "dependencies": {
-    "@coderline/alphatab": "1.8.4",
+    "@coderline/alphatab": "1.9.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/noto-sans-jp": "^5.3.1",
     "fft.js": "4.0.4",
