@@ -23,7 +23,7 @@ test('tablet: sign in → list → open for viewing only (no draft is created)',
   await expect(page.getByTestId('tablet-song-list')).toBeVisible();
   await expect(page.getByTestId('song-row-song-a')).toBeVisible();
   await expect(page.getByTestId('song-row-song-b')).toBeVisible();
-  await page.screenshot({ path: 'docs/m7-tablet-list.png' });
+  await page.screenshot({ path: '../../docs/m7-tablet-list.png' });
 
   await page.getByTestId('song-row-song-a').tap();
   await expect(page).toHaveURL(/#\/view\/song-a$/);

@@ -35,12 +35,13 @@ https://mrkkkkk.github.io/band-sheets/
 
 ```sh
 npm install
-cp .env.example .env.local   # Google Drive を使う場合は VITE_GOOGLE_CLIENT_ID を設定（docs/m7-google-setup.md）
+cp apps/web/.env.example apps/web/.env.local   # Google Drive を使う場合は VITE_GOOGLE_CLIENT_ID を設定（docs/m7-google-setup.md）
 npm run dev
 ```
 
-- Storybook のテストと E2E（Playwright）は、Dev Container の中で実行します。
-- 要件と設計のメモは [docs/](docs/) にあります（[docs/requirements.md](docs/requirements.md) から読むのがおすすめです）。開発の約束事は [CLAUDE.md](CLAUDE.md) にあります。
+- リポジトリはモノレポです。Web アプリは [apps/web/](apps/web/)、Windows デスクトップ版は [apps/desktop/](apps/desktop/) にあります。`npm install` と `npm run …` はリポジトリの直下で実行します。
+- Storybook のテストと E2E（Playwright）は、Dev Container の中（または Playwright の Chromium を入れた環境）で実行します。
+- 要件と設計のメモは [docs/](docs/) にあります（[docs/requirements.md](docs/requirements.md) から読むのがおすすめです）。開発の約束事は [CLAUDE.md](CLAUDE.md) と [apps/web/CLAUDE.md](apps/web/CLAUDE.md) にあります。
 
 ### Windows デスクトップ版（Tauri、試作）
 
@@ -48,7 +49,7 @@ npm run dev
 
 ```sh
 npm run tauri dev            # Vite の開発サーバー（5173）を立ち上げ、アプリのウィンドウで開く
-npm run tauri build          # dist/ を埋め込んだ exe と NSIS インストーラーを src-tauri/target/release/ に作る
+npm run tauri build          # apps/web/dist/ を埋め込んだ exe と NSIS インストーラーを target/release/ に作る
 ```
 
 いまはフロントエンドを表示するだけで、ネイティブの機能はまだありません。Google Drive への保存はデスクトップ版では未対応です（ログインせず、この端末だけで使えます）。
@@ -57,4 +58,4 @@ npm run tauri build          # dist/ を埋め込んだ exe と NSIS インス�
 
 MIT（[LICENSE](LICENSE)）。依存ライブラリはそれぞれのライセンスに従います（alphaTab は MPL-2.0、楽譜フォント Bravura は SIL Open Font License 1.1）。
 
-音声解析のコードには、librosa 0.11.0 の実装を移植した部分（ISC ライセンス）が含まれ、FFT には fft.js（MIT）を使っています。表示義務のある著作権表示とライセンス全文は [src/lib/analysis/THIRD_PARTY.md](src/lib/analysis/THIRD_PARTY.md) にあります。
+音声解析のコードには、librosa 0.11.0 の実装を移植した部分（ISC ライセンス）が含まれ、FFT には fft.js（MIT）を使っています。表示義務のある著作権表示とライセンス全文は [apps/web/src/lib/analysis/THIRD_PARTY.md](apps/web/src/lib/analysis/THIRD_PARTY.md) にあります。

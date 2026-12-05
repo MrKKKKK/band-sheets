@@ -27,13 +27,14 @@ jobs:
       # The site is served from https://<user>.github.io/band-sheets/, so the
       # base path is set here only; dev server and e2e keep base "/".
       - run: npx tsc -b && npx vite build --base=/band-sheets/
+        working-directory: apps/web
         env:
           # Not a secret: the OAuth client ID ends up in the public bundle anyway.
           VITE_GOOGLE_CLIENT_ID: ${{ vars.VITE_GOOGLE_CLIENT_ID }}
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
-          path: dist
+          path: apps/web/dist
 
   deploy:
     needs: build

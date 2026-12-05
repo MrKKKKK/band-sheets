@@ -116,8 +116,7 @@ export default defineConfig({
     watch: {
       // Nested git worktrees (.worktrees/<name>, another full checkout with spikes / data) must not be watched:
       // chokidar walking them grew the dev server past its heap limit and crashed e2e's server.
-      // src-tauri/ (the desktop shell): its Cargo target/ grows to GBs during `tauri dev` / `tauri build`.
-      ignored: ['**/.worktrees/**', '**/src-tauri/**'],
+      ignored: ['**/.worktrees/**'],
     },
   },
   test: {
