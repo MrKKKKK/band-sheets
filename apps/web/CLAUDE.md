@@ -1,6 +1,6 @@
 # band-sheets web app (`apps/web/`)
 
-The React + Vite web app. Repository layout, Git workflow, verification and the Tauri shell are in the root `CLAUDE.md`; read `docs/requirements.md` (root `docs/`, i.e. `../../docs/` from here) first. This file is the app's conventions/gotchas; paths below are relative to `apps/web/` except `docs/…`, which is the root `docs/`.
+The React + Vite web app. Repository layout, Git workflow, verification and the Tauri shell are in the root `CLAUDE.md`; read `docs/ice-decisions.md` and `docs/requirements.md` (root `docs/`, i.e. `../../docs/` from here) first. This file is the app's conventions/gotchas; paths below are relative to `apps/web/` except `docs/…`, which is the root `docs/`.
 
 ## Stack conventions
 
