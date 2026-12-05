@@ -127,7 +127,7 @@ test('viewer: typed song, page flip by tap and keys, layouts, zoom, persistence,
   await page.getByTestId('tap-prev').tap();
   await expect(pageCount(page)).toHaveText(`1 / ${total}`);
 
-  await page.screenshot({ path: 'docs/m6-app-part.png' });
+  await page.screenshot({ path: '../../docs/m6-app-part.png' });
 
   // Score layout; hide a part through the 「パート ▾」 popover.
   await page.getByRole('button', { name: 'スコア', exact: true }).tap();
@@ -151,7 +151,7 @@ test('viewer: typed song, page flip by tap and keys, layouts, zoom, persistence,
   expect(
     await page.evaluate((k) => localStorage.getItem(k), viewerKey(songId)),
   ).toContain('Bass');
-  await page.screenshot({ path: 'docs/m6-app-score.png' });
+  await page.screenshot({ path: '../../docs/m6-app-score.png' });
 
   // Zoom keeps the reading position: go to page 2, A＋, the same section
   // stays at the top of the viewport (within a screen).
@@ -224,7 +224,7 @@ test('viewer: play mode enter / exit', async ({ page }) => {
   const viewer = page.getByTestId('viewer');
   await expect(viewer).toHaveAttribute('data-play-mode', 'true');
   await expect(page.getByRole('banner', { name: '閲覧の操作' })).toHaveCount(0);
-  await page.screenshot({ path: 'docs/m6-app-play-mode.png' });
+  await page.screenshot({ path: '../../docs/m6-app-play-mode.png' });
 
   // Pedal key still turns pages; the top edge brings the bar back.
   await page.keyboard.press('PageDown');
@@ -263,7 +263,7 @@ test('viewer: auto scroll start / pause / speed', async ({ page }) => {
   await page.clock.runFor(600);
   const s1 = await scrollTop(page);
   expect(s1).toBeGreaterThan(0);
-  await page.screenshot({ path: 'docs/m6-app-auto.png' });
+  await page.screenshot({ path: '../../docs/m6-app-auto.png' });
 
   // Pause: the position holds.
   await bar.getByRole('button', { name: '一時停止' }).tap();

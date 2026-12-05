@@ -32,5 +32,6 @@ jobs:
         run: npm test
       - name: Build
         run: npx vite build
+        working-directory: apps/web
       - name: Bundle check (no analysis code in the first load, Worker notices, size)
         run: npm run check-bundle

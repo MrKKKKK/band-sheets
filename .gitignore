@@ -27,20 +27,20 @@ dist-ssr
 storybook-static
 
 # Playwright
-/test-results/
-/playwright-report/
-/blob-report/
-/playwright/.cache/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
 
 # Vitest
-/coverage
+coverage/
 __screenshots__/
 
-/out/
+out/
 
 # Nested git worktrees (also keeps Prettier, which reads .gitignore, out of them)
 /.worktrees/
 
-# Tauri desktop shell build output (also in src-tauri/.gitignore; repeated here so Prettier skips it)
-/src-tauri/target/
-/src-tauri/gen/
+# Cargo workspace build output and Tauri's generated files (Prettier reads only this file)
+/target/
+/apps/desktop/gen/

@@ -48,7 +48,7 @@ test('sign in → empty list → new song → Ctrl+S saves → reload shows it s
   page,
 }) => {
   const drive = await startSignedIn(page);
-  await page.screenshot({ path: 'docs/m7-list-empty.png' });
+  await page.screenshot({ path: '../../docs/m7-list-empty.png' });
 
   await page.getByRole('button', { name: '新しい曲', exact: true }).click();
   await expect(page).toHaveURL(/#\/edit\//);
@@ -58,21 +58,21 @@ test('sign in → empty list → new song → Ctrl+S saves → reload shows it s
   // Never saved to Drive yet: "この端末だけに保存".
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'local');
   await page.screenshot({
-    path: 'docs/m7-editor-local.png',
+    path: '../../docs/m7-editor-local.png',
     clip: { x: 0, y: 0, width: 1280, height: 90 },
   });
 
   await page.keyboard.press('Control+s');
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'saved');
   await page.screenshot({
-    path: 'docs/m7-editor-saved.png',
+    path: '../../docs/m7-editor-saved.png',
     clip: { x: 0, y: 0, width: 1280, height: 90 },
   });
 
   // Edited after saving: unsaved changes.
   await editMore(page, songText('きらきら星', 'ひかるよ'));
   await page.screenshot({
-    path: 'docs/m7-editor-dirty.png',
+    path: '../../docs/m7-editor-dirty.png',
     clip: { x: 0, y: 0, width: 1280, height: 90 },
   });
   await page.keyboard.press('Control+s');
@@ -90,7 +90,7 @@ test('sign in → empty list → new song → Ctrl+S saves → reload shows it s
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await expect(row(page, songId)).toHaveAttribute('data-status', 'synced');
   await expect(row(page, songId)).toContainText('きらきら星');
-  await page.screenshot({ path: 'docs/m7-list.png' });
+  await page.screenshot({ path: '../../docs/m7-list.png' });
 
   // A fresh reload of the list keeps it (cache + Drive).
   await page.reload();
@@ -106,7 +106,7 @@ test('failed save → failed state → retry succeeds', async ({ page }) => {
   await page.keyboard.press('Control+s');
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'failed');
   await page.screenshot({
-    path: 'docs/m7-editor-failed.png',
+    path: '../../docs/m7-editor-failed.png',
     clip: { x: 0, y: 0, width: 1280, height: 90 },
   });
   expect(drive.songs()[0].text).toContain('あいうえお');
@@ -134,7 +134,7 @@ async function conflictSetup(page: Page) {
 
 test('conflict: overwrite', async ({ page }) => {
   const { drive, dialog } = await conflictSetup(page);
-  await page.screenshot({ path: 'docs/m7-conflict.png' });
+  await page.screenshot({ path: '../../docs/m7-conflict.png' });
   await dialog.getByRole('radio', { name: /^上書きする/ }).check();
   await dialog.getByRole('button', { name: '上書きして保存' }).click();
   await expect(dialog).toBeHidden();
@@ -208,7 +208,7 @@ test('open with a newer local draft (B): resume the draft', async ({
     name: '保存していない下書きが残っています',
   });
   await expect(dialog).toBeVisible();
-  await page.screenshot({ path: 'docs/m7-open-draft.png' });
+  await page.screenshot({ path: '../../docs/m7-open-draft.png' });
   await dialog.getByRole('button', { name: '下書きから続ける' }).click();
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'dirty');
   await expect(songTextarea(page)).toHaveValue(/PCの下書き/);
@@ -340,7 +340,7 @@ test('expired sign-in at startup: 「前回読み込んだ版です」, 未確�
   const notice = page.getByTestId('stale-notice');
   await expect(notice).toContainText('前回読み込んだ版です');
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'unconfirmed');
-  await page.screenshot({ path: 'docs/m7-editor-unconfirmed.png' });
+  await page.screenshot({ path: '../../docs/m7-editor-unconfirmed.png' });
   const before = await drive.gisCalls(page);
   await notice.getByRole('button', { name: 'Drive に再接続' }).click();
   await expect(notice).toBeHidden();
