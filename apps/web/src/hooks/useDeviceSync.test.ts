@@ -22,7 +22,7 @@ import {
   loadSyncBase,
   type KeyValueStorage,
 } from '../lib/storage';
-import type { SyncCore } from '../lib/sync/syncTypes';
+import type { SyncCore, SyncProjectApi } from '../lib/sync/syncTypes';
 import { useDeviceSync, type SyncOpen } from './useDeviceSync';
 import { useDriveSession } from './useDriveSession';
 
@@ -30,8 +30,21 @@ const SONG = '{title: t}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n';
 
 let core: SyncCore;
 const loadCore = () => Promise.resolve(core);
+/** Editor texts imported into the sync history (`importEdit` calls). */
+let imports = 0;
+const counting = (p: SyncProjectApi): SyncProjectApi => ({
+  ...p,
+  importEdit: (base, text) => {
+    imports += 1;
+    return p.importEdit(base, text);
+  },
+});
 beforeAll(async () => {
-  core = await directCore();
+  const direct = await directCore();
+  core = {
+    createProject: async (...a) => counting(await direct.createProject(...a)),
+    openProject: async (...a) => counting(await direct.openProject(...a)),
+  };
 });
 let warn: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
@@ -117,6 +130,36 @@ describe('useDeviceSync', () => {
     expect(loadBase(storage, 'song-1')?.text).toBe(edited);
     expect(loadSyncBase(storage, 'song-1')).toBe(edited);
     expect(storage.getItem(SYNC_DEVICE_KEY)).toMatch(/^w[a-z0-9]{12}$/);
+  });
+
+  it('imports the typing of one save as one change, not per keystroke', async () => {
+    const drive = createFakeDriveClient();
+    const { hook } = device(drive, {}, fresh(SONG));
+    act(() => hook.result.current.noteEdit(SONG.replace('[C]a', '[C]a!')));
+    await waitFor(() =>
+      expect(hook.result.current.saveState.kind).toBe('saved'),
+    );
+    act(() => hook.result.current.flush());
+    await waitFor(() => expect(deviceFiles(drive)).toHaveLength(1));
+    await waitFor(() =>
+      expect(hook.result.current.saveState.kind).toBe('saved'),
+    );
+
+    imports = 0;
+    let text = SONG;
+    for (let i = 0; i < 20; i++) {
+      text = text.replace('[C]a', '[C]ab');
+      const typed = text;
+      act(() => hook.result.current.noteEdit(typed));
+    }
+    await new Promise((r) => setTimeout(r, 30));
+    expect(imports).toBe(0); // nothing imported while typing
+    act(() => hook.result.current.flush());
+    await waitFor(() =>
+      expect(textOf(drive, songFiles(drive)[0].meta.id)).toBe(text),
+    );
+    expect(imports).toBe(1);
+    hook.unmount();
   });
 
   it('leaving the song saves and exports the last edit', async () => {

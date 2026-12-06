@@ -94,7 +94,9 @@ const sameConflicts = (a: SyncConflict[], b: SyncConflict[]) =>
 /**
  * Issue #144: the open song saved into this device's file on Drive and kept
  * in step with the other devices' files. Writes at the `SaveCadence` (and at
- * once on `flush`, pagehide, a hidden tab, leaving the song); reads on
+ * once on `flush`, pagehide, a hidden tab, leaving the song), importing the
+ * editor's text only then: one change in the sync history per save, not
+ * per keystroke (#153; undo stays the editor's own); reads on
  * open, every 30 s, on focus and when back online; gives the editor the
  * view when the user has not typed for `QUIET_MS`. The mainline is exported
  * to the song's `.bandsheet` after each save on a mainline device.
@@ -230,12 +232,17 @@ export function useDeviceSync(
       const s = sync;
       setSave({ kind: 'saving' });
       try {
+        // One change in the sync history per save, not per keystroke
+        // (#153): the editor's text is imported only now.
+        await s.edit(textRef.current);
         const wrote = await s.save();
         if (wrote) log('saved', songId, { ...s.stats });
         if (s.savedText !== null) saveSyncBase(storage, songId, s.savedText);
         await exportMainline();
         await refreshConflicts();
         if (!cadence.pending) setSave({ kind: 'saved', at: now() });
+        // Other devices' changes wait while edits are not imported.
+        await offer();
       } catch (e) {
         fail(e);
         setSave({ kind: 'failed', reason: failReason(e) });
@@ -305,17 +312,15 @@ export function useDeviceSync(
         sync = s;
         syncRef.current = s;
         startedOnce.current = true;
-        // Typed while starting: import it now.
-        if (textRef.current !== startText.text)
-          void s.edit(textRef.current).catch(fail);
         log('started', songId, {
           ...(await s.status()),
           outside: first && outside,
         });
         setSave({ kind: 'saved', at: now() });
         await refreshConflicts();
-        // The first save writes this device's file if it lacks anything
-        // and exports a song that is not on Drive yet.
+        // The first save imports what was typed while starting, writes
+        // this device's file if it lacks anything and exports a song that
+        // is not on Drive yet.
         cadence.touch();
         if (saveWanted) cadence.flush();
         await offer();
@@ -383,9 +388,8 @@ export function useDeviceSync(
       textRef.current = text;
       lastEditAt.current = Date.now();
       setEdited(true);
-      const sync = syncRef.current;
-      if (!sync) return; // imported by start
-      void sync.edit(text).catch(warn);
+      // Imported when the cadence saves (or by start), not per keystroke.
+      if (!syncRef.current) return;
       setState((s) =>
         s.saveState.kind === 'saving' || s.saveState.kind === 'failed'
           ? s
