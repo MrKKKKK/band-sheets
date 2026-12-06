@@ -43,10 +43,22 @@ describe('tauriInvoke / desktopCommands', () => {
     expect(await c.save('s1')).toEqual({ wrote: true, size: 3 });
     await c.importEdit('s1', 'a', 'b');
     await c.setRoot(null);
+    await c.pickFolder();
+    await c.setProfile('自宅', 'MrK');
+    await c.setIncludeOwn(false);
+    await c.devices();
+    await c.registerOwn('db');
+    await c.unregisterOwn('db');
     expect(seen).toEqual([
       ['sync_save', { song: 's1' }],
       ['sync_import_edit', { song: 's1', base: 'a', text: 'b' }],
       ['sync_set_root', { root: null }],
+      ['sync_pick_folder', undefined],
+      ['sync_set_profile', { name: '自宅', owner: 'MrK' }],
+      ['sync_set_include_own', { on: false }],
+      ['sync_devices', undefined],
+      ['sync_register_own', { device: 'db' }],
+      ['sync_unregister_own', { device: 'db' }],
     ]);
   });
 });

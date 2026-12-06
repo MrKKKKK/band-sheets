@@ -14,6 +14,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
 } from 'react';
@@ -28,6 +29,7 @@ import type { ViewerClock } from './components/Viewer/viewerClock';
 import { useDriveSession, type FailReason } from './hooks/useDriveSession';
 import {
   addLocalSong,
+  notifyIndexChanged,
   useSongLibrary,
   type ActionResult,
   type SongLibrary,
@@ -50,7 +52,10 @@ import {
   desktopCommands,
   tauriInvoke,
   type DesktopCommands,
+  type DesktopSettings,
 } from './lib/sync/desktopSync';
+import { applyDesktopList } from './lib/sync/desktopLibrary';
+import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
 
 // 「録音から新しい曲」: its own chunk, and it loads the analysis client itself,
@@ -88,19 +93,22 @@ export type RootProps = {
 type Screen = Exclude<Route, { screen: 'new' }>;
 
 /**
- * The desktop app's sync commands once its settings name a sync folder
- * (#156); null in a browser or until a folder is set (choosing one is a
- * later screen; until then `sync_set_root` from the console).
+ * The desktop app's sync commands and settings (#156): `commands` in the
+ * desktop app (null in a browser), `active` only while a sync folder is set
+ * (a new object per folder, so the song list reads the new folder).
  */
-function useDesktopSync(
-  injected: DesktopCommands | null | undefined,
-): DesktopCommands | null {
+function useDesktop(injected: DesktopCommands | null | undefined): {
+  commands: DesktopCommands | null;
+  settings: DesktopSettings | null;
+  setSettings: (s: DesktopSettings) => void;
+  active: DesktopCommands | null;
+} {
   const [commands] = useState(() => {
     if (injected !== undefined) return injected;
     const invoke = tauriInvoke();
     return invoke ? desktopCommands(invoke) : null;
   });
-  const [ready, setReady] = useState<DesktopCommands | null>(null);
+  const [settings, setSettings] = useState<DesktopSettings | null>(null);
   useEffect(() => {
     if (!commands) return;
     let cancelled = false;
@@ -108,14 +116,19 @@ function useDesktopSync(
       .settings()
       .then((s) => {
         console.info('[device-sync] desktop', s);
-        if (!cancelled && s.root) setReady(commands);
+        if (!cancelled) setSettings(s);
       })
       .catch((e: unknown) => console.warn('[device-sync]', e));
     return () => {
       cancelled = true;
     };
   }, [commands]);
-  return ready;
+  const root = settings?.root ?? null;
+  const active = useMemo(
+    () => (commands && root ? { ...commands } : null),
+    [commands, root],
+  );
+  return { commands, settings, setSettings, active };
 }
 
 function defaultNewId(): string {
@@ -191,7 +204,8 @@ export function Root({
   );
 
   const session = useDriveSession({ auth, storage, client, detectDevice });
-  const desktop = useDesktopSync(desktopProp);
+  const desktopApp = useDesktop(desktopProp);
+  const desktop = desktopApp.active;
   const library = useSongLibrary(session, { now, newId, desktop });
 
   // Ids made by `#/new` in this tab: the only unknown ids that may open as
@@ -290,6 +304,15 @@ export function Root({
   }, [route.screen, reload]);
 
   const [message, setMessage] = useState<string | null>(null);
+  const [desktopSettingsOpen, setDesktopSettingsOpen] = useState(false);
+  const changeDesktopSettings = (next: DesktopSettings) => {
+    // Sync stopped: the folder's songs leave the list (their files stay).
+    if (desktopApp.settings?.root && !next.root) {
+      if (applyDesktopList(storage, [], now?.() ?? new Date()))
+        notifyIndexChanged(storage);
+    }
+    desktopApp.setSettings(next);
+  };
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<SortOrder>('modified');
 
@@ -441,6 +464,8 @@ export function Root({
     );
   } else if (
     library.songs.length === 0 &&
+    // The desktop app has no Drive sign-in: its list tells about the folder.
+    !desktopApp.commands &&
     session.status !== 'signedIn' &&
     session.status !== 'expired'
   ) {
@@ -512,6 +537,14 @@ export function Root({
         order={order}
         onOrderChange={setOrder}
         now={now?.()}
+        desktopFolder={
+          desktopApp.commands && desktopApp.settings
+            ? {
+                root: desktopApp.settings.root,
+                onOpenSettings: () => setDesktopSettingsOpen(true),
+              }
+            : undefined
+        }
       />
     );
   }
@@ -521,6 +554,17 @@ export function Root({
   return (
     <>
       {screen}
+      {listShown &&
+      desktopSettingsOpen &&
+      desktopApp.commands &&
+      desktopApp.settings ? (
+        <DesktopSettingsScreen
+          commands={desktopApp.commands}
+          settings={desktopApp.settings}
+          onSettings={changeDesktopSettings}
+          onClose={() => setDesktopSettingsOpen(false)}
+        />
+      ) : null}
       {listShown && (message || (signInError && library.songs.length > 0)) && (
         <div className={styles.toast} role="alert" data-testid="root-message">
           <span>{message ?? signInError}</span>

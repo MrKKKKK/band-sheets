@@ -58,6 +58,11 @@ export type SongListProps = {
   onOrderChange?: (order: SortOrder) => void;
   /** For 「今日」/「昨日」 in the modified column (tests). */
   now?: Date;
+  /**
+   * The desktop app (#156): songs live in a sync folder, not on Drive (no
+   * sign-in); `root` null = no folder chosen yet.
+   */
+  desktopFolder?: { root: string | null; onOpenSettings: () => void };
 };
 
 const STATUS_LABEL: Record<SongStatus, string> = {
@@ -109,6 +114,7 @@ export function SongList({
   order: orderProp,
   onOrderChange,
   now,
+  desktopFolder,
 }: SongListProps) {
   const [query, setQuery] = useState('');
   const [orderState, setOrderState] = useState<SortOrder>('modified');
@@ -163,22 +169,30 @@ export function SongList({
           >
             <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
           </svg>
-          {signedIn ? 'マイドライブ / band-sheets' : 'この端末の曲'}
+          {desktopFolder
+            ? (desktopFolder.root ?? 'このパソコンの曲')
+            : signedIn
+              ? 'マイドライブ / band-sheets'
+              : 'この端末の曲'}
         </p>
         <div className={styles.spacer} />
-        {signedIn && onRefresh ? (
+        {(desktopFolder ? desktopFolder.root : signedIn) && onRefresh ? (
           <Button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? '更新中…' : '最新の状態に更新'}
           </Button>
         ) : null}
-        <AccountMenu
-          signedIn={signedIn}
-          accountName={accountName}
-          onSignIn={onSignIn}
-          onSignOut={onSignOut}
-          busy={signingIn}
-          configured={configured}
-        />
+        {desktopFolder ? (
+          <Button onClick={desktopFolder.onOpenSettings}>同期・端末</Button>
+        ) : (
+          <AccountMenu
+            signedIn={signedIn}
+            accountName={accountName}
+            onSignIn={onSignIn}
+            onSignOut={onSignOut}
+            busy={signingIn}
+            configured={configured}
+          />
+        )}
       </header>
 
       {connection ? <ConnectionBanner {...connection} /> : null}
@@ -259,7 +273,21 @@ export function SongList({
           </Button>
         </div>
 
-        {!signedIn && songs.length > 0 ? (
+        {desktopFolder && !desktopFolder.root ? (
+          <div
+            className={`${styles.note} ${styles.noteRow}`}
+            data-testid="no-folder-note"
+          >
+            <p>
+              同期フォルダが選ばれていません。曲はこのパソコンだけに保存されています。同期フォルダを選ぶと、同じフォルダを同期しているほかのパソコンでも使えます。
+            </p>
+            <Button onClick={desktopFolder.onOpenSettings}>
+              同期フォルダを選ぶ
+            </Button>
+          </div>
+        ) : null}
+
+        {!desktopFolder && !signedIn && songs.length > 0 ? (
           <p className={styles.note} data-testid="signed-out-note">
             ログインしていません。曲はこの端末だけに保存されています。ログインすると
             Drive に保存して、ほかの端末でも使えます。
@@ -270,9 +298,13 @@ export function SongList({
           <div className={styles.empty} data-testid="song-list-empty">
             <h3>まだ曲がありません</h3>
             <p>
-              {signedIn
-                ? '「新しい曲」から作ると、Drive の「band-sheets」フォルダに保存されます。ほかの端末で保存した曲は、「最新の状態に更新」で読み込めます。'
-                : '「新しい曲」から作ると、この端末に保存されます。ログインすると Drive にも保存できます。'}
+              {desktopFolder
+                ? desktopFolder.root
+                  ? '「新しい曲」から作ると、同期フォルダに保存されます。ほかのパソコンで保存した曲は、同期アプリが届けると一覧に出ます。'
+                  : '「新しい曲」から作ると、このパソコンに保存されます。'
+                : signedIn
+                  ? '「新しい曲」から作ると、Drive の「band-sheets」フォルダに保存されます。ほかの端末で保存した曲は、「最新の状態に更新」で読み込めます。'
+                  : '「新しい曲」から作ると、この端末に保存されます。ログインすると Drive にも保存できます。'}
             </p>
             <Button variant="primary" onClick={onNew}>
               新しい曲を作る
@@ -329,7 +361,9 @@ export function SongList({
                     <td>
                       <span className={`${styles.chip} ${styles[st]}`}>
                         <span className={styles.dot} aria-hidden="true" />
-                        {STATUS_LABEL[st]}
+                        {desktopFolder && st === 'synced'
+                          ? '保存済み'
+                          : STATUS_LABEL[st]}
                       </span>
                     </td>
                     <td>

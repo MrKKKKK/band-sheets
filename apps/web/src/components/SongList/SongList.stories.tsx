@@ -442,3 +442,38 @@ export const ImportEntry: Story = {
     expect(args.onImport).toHaveBeenCalledTimes(1);
   },
 };
+
+/** The desktop app without a sync folder (#156): no sign-in, a note instead. */
+export const DesktopNoFolder: Story = {
+  args: {
+    signedIn: false,
+    statuses: {},
+    desktopFolder: { root: null, onOpenSettings: fn() },
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(c.queryByTestId('account-menu')).toBeNull();
+    expect(c.queryByTestId('signed-out-note')).toBeNull();
+    await userEvent.click(
+      c.getByRole('button', { name: '同期フォルダを選ぶ' }),
+    );
+    expect(args.desktopFolder!.onOpenSettings).toHaveBeenCalledTimes(1);
+  },
+};
+
+/** The desktop app with a sync folder: saved songs say 「保存済み」. */
+export const DesktopFolder: Story = {
+  args: {
+    signedIn: false,
+    desktopFolder: { root: 'G:\\マイドライブ\\ICE', onOpenSettings: fn() },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    expect(c.getByTestId('song-list-location')).toHaveTextContent(
+      'G:\\マイドライブ\\ICE',
+    );
+    expect(c.getAllByText('保存済み').length).toBeGreaterThan(0);
+    expect(c.queryByText('同期済み')).toBeNull();
+    expect(c.getByRole('button', { name: '同期・端末' })).toBeVisible();
+  },
+};
