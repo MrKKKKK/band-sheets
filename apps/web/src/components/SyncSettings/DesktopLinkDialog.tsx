@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { normalizeCode, type DesktopLink } from '../../lib/sync/desktopLink';
+import {
+  normalizeCode,
+  type DesktopLink,
+  type LinkProgress,
+} from '../../lib/sync/desktopLink';
 import { Button } from '../Button/Button';
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
 import { Dialog } from '../Dialog/Dialog';
@@ -15,6 +19,8 @@ export type DesktopLinkDialogProps = {
   /** When the links were last read (the waiting view shows it). */
   checkedAt: Date | null;
   busy?: boolean;
+  /** What 「つなぐ」/「つなぐのをやめる」 is doing, while it runs. */
+  progress?: LinkProgress | null;
   error?: string | null;
   /** Each resolves true when it worked (else `error` says why). */
   onCreate: (code: string) => Promise<boolean>;
@@ -32,6 +38,38 @@ type View =
   | { kind: 'link'; code: string };
 
 const FOLDER = 'マイドライブ › band-sheets';
+
+const STEP_TEXT: Record<LinkProgress['step'], string> = {
+  prepare: '曲の同期を準備しています',
+  register: 'デスクトップを本線の書き手に登録しています',
+  places: 'デスクトップ用の置き場所を作っています',
+  unregister: 'デスクトップを本線の書き手から外しています',
+};
+
+function progressText(p: LinkProgress): string {
+  return `${STEP_TEXT[p.step]}（${p.done} / ${p.total} 曲）`;
+}
+
+/** The running action's step and count (a bar and a status line). */
+function ProgressLine({ progress }: { progress: LinkProgress | null }) {
+  return (
+    <div className={styles.progress} role="status">
+      {progress ? (
+        <>
+          <span>{progressText(progress)}</span>
+          <progress
+            max={Math.max(progress.total, 1)}
+            value={progress.done}
+            aria-hidden
+          />
+          <span className={styles.hint}>
+            曲が多いと数分かかります。この画面を閉じずにお待ちください。
+          </span>
+        </>
+      ) : null}
+    </div>
+  );
+}
 
 function time(d: Date | null): string {
   if (!d) return '';
@@ -57,6 +95,7 @@ export function DesktopLinkDialog({
   songCount,
   checkedAt,
   busy = false,
+  progress = null,
   error,
   onCreate,
   onConfirm,
@@ -135,8 +174,12 @@ export function DesktopLinkDialog({
           setView({ kind: 'list' });
         }
       }}
-      onCancel={() => setRemoving(null)}
-    />
+      onCancel={() => {
+        if (!busy) setRemoving(null);
+      }}
+    >
+      {busy ? <ProgressLine progress={progress} /> : null}
+    </ConfirmDialog>
   ) : null;
 
   if (view.kind === 'code') {
@@ -275,6 +318,7 @@ export function DesktopLinkDialog({
             />
             名前とコードが、デスクトップ版の「同期・端末」の表示と同じことを確かめた
           </label>
+          {busy ? <ProgressLine progress={progress} /> : null}
         </Dialog>
       </>
     );

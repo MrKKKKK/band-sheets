@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
-import type { DesktopLink } from '../../lib/sync/desktopLink';
+import { useState } from 'react';
+import type { DesktopLink, LinkProgress } from '../../lib/sync/desktopLink';
 import { DesktopLinkDialog } from './DesktopLinkDialog';
 
 const waiting: DesktopLink = {
@@ -129,6 +130,83 @@ export const LinkedDesktops: Story = {
       within(ask).getByRole('button', { name: 'つなぐのをやめる' }),
     );
     expect(args.onRemove).toHaveBeenCalledWith(linked);
+  },
+};
+
+/** While 「つなぐ」 runs, the dialog says which step and how many songs. */
+export const LinkingShowsProgress: Story = {
+  args: { links: [answered], songCount: 36 },
+  render: function Render(args) {
+    const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState<LinkProgress | null>(null);
+    return (
+      <DesktopLinkDialog
+        {...args}
+        busy={busy}
+        progress={progress}
+        onConfirm={async () => {
+          setBusy(true);
+          setProgress({ step: 'prepare', done: 12, total: 36 });
+          return new Promise<boolean>(() => {});
+        }}
+      />
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const list = within(await dialogOf(canvasElement));
+    await userEvent.click(list.getByRole('button', { name: '確かめてつなぐ' }));
+    const dialog = within(await dialogOf(canvasElement));
+    await userEvent.click(dialog.getByRole('checkbox'));
+    await userEvent.click(dialog.getByRole('button', { name: 'つなぐ' }));
+    expect(
+      await dialog.findByText('曲の同期を準備しています（12 / 36 曲）'),
+    ).toBeVisible();
+    expect(
+      dialog.getByRole('button', { name: 'つないでいます…' }),
+    ).toBeDisabled();
+  },
+};
+
+/** While 「つなぐのをやめる」 runs, the same count; cancel waits. */
+export const UnlinkingShowsProgress: Story = {
+  args: { links: [linked], songCount: 36 },
+  render: function Render(args) {
+    const [busy, setBusy] = useState(false);
+    const [progress, setProgress] = useState<LinkProgress | null>(null);
+    return (
+      <DesktopLinkDialog
+        {...args}
+        busy={busy}
+        progress={progress}
+        onRemove={async () => {
+          setBusy(true);
+          setProgress({ step: 'unregister', done: 18, total: 36 });
+          return new Promise<boolean>(() => {});
+        }}
+      />
+    );
+  },
+  play: async ({ canvasElement }) => {
+    const dialog = within(await dialogOf(canvasElement));
+    await userEvent.click(
+      dialog.getByRole('button', { name: 'つなぐのをやめる…' }),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    const ask = within(
+      await body.findByRole('dialog', {
+        name: '「仕事部屋のPC」とつなぐのをやめますか？',
+      }),
+    );
+    await userEvent.click(
+      ask.getByRole('button', { name: 'つなぐのをやめる' }),
+    );
+    expect(
+      await ask.findByText(
+        'デスクトップを本線の書き手から外しています（18 / 36 曲）',
+      ),
+    ).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    expect(ask.getByRole('status')).toBeVisible();
   },
 };
 

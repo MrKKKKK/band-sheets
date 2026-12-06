@@ -739,6 +739,7 @@ export function Root({
           songCount={library.songs.length}
           checkedAt={links.checkedAt}
           busy={links.busy}
+          progress={links.progress}
           error={links.error}
           onCreate={links.create}
           onConfirm={(link) =>

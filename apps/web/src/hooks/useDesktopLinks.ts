@@ -16,6 +16,7 @@ import {
   type DesktopLink,
   type DriveSong,
   type LinkContext,
+  type LinkProgress,
 } from '../lib/sync/desktopLink';
 import { ensureSyncFolder, newDeviceId } from '../lib/sync/deviceSync';
 import type { SyncCore } from '../lib/sync/syncTypes';
@@ -53,6 +54,8 @@ export interface DesktopLinks {
   /** When the link files were last read. */
   checkedAt: Date | null;
   busy: boolean;
+  /** What 「つなぐ」/「つなぐのをやめる」 is doing, while it runs. */
+  progress: LinkProgress | null;
   error: string | null;
   /** Reads the links, serves the linked desktops, receives their songs. */
   refresh(): Promise<void>;
@@ -91,6 +94,7 @@ export function useDesktopLinks(
   const [links, setLinks] = useState<DesktopLink[]>([]);
   const [checkedAt, setCheckedAt] = useState<Date | null>(null);
   const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<LinkProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [received, setReceived] = useState(0);
   const [fromDesktop, setFromDesktop] = useState<string[]>(() =>
@@ -175,6 +179,7 @@ export function useDesktopLinks(
         return false;
       } finally {
         setBusy(false);
+        setProgress(null);
       }
     },
     [read],
@@ -187,14 +192,15 @@ export function useDesktopLinks(
   const confirm = useCallback(
     (link: DesktopLink, songs: readonly DriveSong[]) =>
       act(async () => {
-        await confirmLink(await withCore(), link, songs);
+        await confirmLink(await withCore(), link, songs, setProgress);
         // Songs it founded may already be here: receive them now.
         void Promise.resolve().then(refresh);
       }),
     [act, withCore, refresh],
   );
   const remove = useCallback(
-    (link: DesktopLink) => act(async () => removeLink(await withCore(), link)),
+    (link: DesktopLink) =>
+      act(async () => removeLink(await withCore(), link, setProgress)),
     [act, withCore],
   );
 
@@ -215,6 +221,7 @@ export function useDesktopLinks(
     links: available ? links : [],
     checkedAt,
     busy,
+    progress,
     error,
     refresh,
     poll,

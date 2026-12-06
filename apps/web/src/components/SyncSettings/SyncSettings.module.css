@@ -239,3 +239,12 @@
   cursor: pointer;
   color: var(--accent);
 }
+
+.progress {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.progress progress {
+  width: 100%;
+}

@@ -11,6 +11,7 @@ import {
   KIND_LINK,
   confirmLink,
   createLink,
+  foundMissing,
   listLinks,
   normalizeCode,
   readLink,
@@ -18,6 +19,7 @@ import {
   removeLink,
   serveLink,
   type LinkContext,
+  type LinkProgress,
 } from './desktopLink';
 import type { SyncCore } from './syncTypes';
 
@@ -168,6 +170,27 @@ describe('readLink', () => {
 });
 
 describe('linking a desktop', () => {
+  it('prepares many songs a few at a time and counts them', async () => {
+    const { drive, ctx } = await setup();
+    const songs = [];
+    for (let i = 0; i < 6; i++) {
+      const f = await drive.create({
+        folderId: ctx.appFolderId,
+        name: `s${i}.bandsheet`,
+        text: SONG,
+        appProperties: { songId: `s${i}` },
+      });
+      songs.push({ songId: `s${i}`, fileId: f.id });
+    }
+    const steps: LinkProgress[] = [];
+    const made = await foundMissing(ctx, songs, (p) => steps.push(p));
+    expect(made).toEqual(songs.map((s) => s.songId));
+    expect(steps.map((p) => p.done)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(steps.every((p) => p.step === 'prepare' && p.total === 6)).toBe(
+      true,
+    );
+  });
+
   it('links, registers, makes places, receives its songs and unlinks', async () => {
     const { drive, ctx } = await setup();
     await webFounds(ctx, 'song-a');
@@ -202,7 +225,14 @@ describe('linking a desktop', () => {
       owner: 'けい',
     });
 
-    const served = await confirmLink(ctx, link);
+    const steps: LinkProgress[] = [];
+    const served = await confirmLink(ctx, link, [], (p) => steps.push(p));
+    // Each step counts up to its total.
+    expect(steps.filter((p) => p.done === p.total)).toEqual([
+      { step: 'prepare', done: 0, total: 0 },
+      { step: 'register', done: 1, total: 1 },
+      { step: 'places', done: 2, total: 2 },
+    ]);
     expect(served).toEqual({
       placed: ['song-a', 'song-b'],
       founded: ['song-b'],
@@ -262,7 +292,11 @@ describe('linking a desktop', () => {
     await desk.dispose();
 
     // つなぐのをやめる: off the mainline, link file in the trash, places stay.
-    await removeLink(ctx, (await listLinks(drive, ctx.syncFolderId))[0]);
+    const off: LinkProgress[] = [];
+    await removeLink(ctx, (await listLinks(drive, ctx.syncFolderId))[0], (p) =>
+      off.push(p),
+    );
+    expect(off.at(-1)).toEqual({ step: 'unregister', done: 2, total: 2 });
     expect(await writersOf(ctx, 'song-a')).not.toContain(`${DESK}.main`);
     expect(await listLinks(drive, ctx.syncFolderId)).toEqual([]);
     expect(

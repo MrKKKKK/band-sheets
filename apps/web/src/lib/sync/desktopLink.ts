@@ -30,6 +30,55 @@ export const LINK_FORMAT = 'band-sheets-link-1';
 /** `appProperties.from` of a `project.json` made from a desktop's answer. */
 export const FROM_DESKTOP = 'desktop';
 
+/**
+ * What a long link action is doing (the dialog shows 「12 / 36 曲」):
+ * `prepare` founds songs' sync projects, `register` / `unregister` change
+ * the mainline writers, `places` makes the desktop's places.
+ */
+export type LinkStep = 'prepare' | 'register' | 'places' | 'unregister';
+export interface LinkProgress {
+  step: LinkStep;
+  done: number;
+  total: number;
+}
+export type OnLinkProgress = (p: LinkProgress) => void;
+
+/** Songs handled at once (each is a few Drive requests and a core build). */
+export const LINK_PARALLEL = 4;
+
+/**
+ * Runs `f` on every item, `LINK_PARALLEL` at a time, reporting each one
+ * done. The first failure stops taking new items and is thrown.
+ */
+async function eachSong<T>(
+  items: readonly T[],
+  step: LinkStep,
+  onProgress: OnLinkProgress | undefined,
+  f: (item: T, index: number) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  let done = 0;
+  let failed = false;
+  const total = items.length;
+  onProgress?.({ step, done, total });
+  const worker = async () => {
+    while (!failed && next < total) {
+      const i = next++;
+      try {
+        await f(items[i], i);
+      } catch (e) {
+        failed = true;
+        throw e;
+      }
+      done += 1;
+      onProgress?.({ step, done, total });
+    }
+  };
+  await Promise.all(
+    Array.from({ length: Math.min(LINK_PARALLEL, total) }, worker),
+  );
+}
+
 /** Code characters (crates/core `device_code`): no 0/O, 1/I. */
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const SONG_ID = /^[A-Za-z0-9_-]{1,59}$/;
@@ -236,26 +285,33 @@ export interface Served {
   founded: string[];
 }
 
-/** Makes the places a linked desktop asked for (and registers it there). */
+/**
+ * Makes the places a linked desktop asked for (and registers it there,
+ * except on the songs in `registered`, done already).
+ */
 export async function serveLink(
   ctx: LinkContext,
   link: DesktopLink,
+  onProgress?: OnLinkProgress,
+  registered: ReadonlySet<string> = new Set(),
 ): Promise<Served> {
-  const out: Served = { placed: [], founded: [] };
   const device = link.device;
-  if (link.state !== 'linked' || !device) return out;
+  if (link.state !== 'linked' || !device) return { placed: [], founded: [] };
   const { client: c, syncFolderId } = ctx;
-  for (const { song, project } of link.songs) {
+  const placed: boolean[] = [];
+  const founded: boolean[] = [];
+  await eachSong(link.songs, 'places', onProgress, async (s, i) => {
+    const { song, project } = s;
     const files = await c.findFiles(syncFolderId, { songId: song });
     if (!files.some((f) => isKind(f, KIND_PROJECT))) {
-      if (!project) continue;
+      if (!project) return;
       await c.createBytes({
         folderId: syncFolderId,
         name: `${song}.project.json`,
         bytes: new TextEncoder().encode(project),
         appProperties: { songId: song, kind: KIND_PROJECT, from: FROM_DESKTOP },
       });
-      out.founded.push(song);
+      founded[i] = true;
     }
     if (!files.some((f) => isKind(f, KIND_DEVICE) && deviceOf(f) === device)) {
       await c.createBytes({
@@ -264,11 +320,21 @@ export async function serveLink(
         bytes: new Uint8Array(0),
         appProperties: { songId: song, kind: KIND_DEVICE, device },
       });
-      out.placed.push(song);
-      await registerOn(ctx, song, device);
+      placed[i] = true;
+      if (!registered.has(song)) await registerOn(ctx, song, device);
     }
-  }
-  return out;
+  });
+  const songs = (marks: boolean[]) =>
+    link.songs.filter((_, i) => marks[i]).map((s) => s.song);
+  return { placed: songs(placed), founded: songs(founded) };
+}
+
+/** Every song with a sync project in `sync/`. */
+async function projectSongs(ctx: LinkContext): Promise<string[]> {
+  const projects = await ctx.client.findFiles(ctx.syncFolderId, {
+    kind: KIND_PROJECT,
+  });
+  return [...new Set(projects.flatMap((f) => f.appProperties?.songId ?? []))];
 }
 
 /** A song on Drive (the list's entry) that may have no sync project yet. */
@@ -286,41 +352,47 @@ export interface DriveSong {
 export async function foundMissing(
   ctx: LinkContext,
   songs: readonly DriveSong[],
+  onProgress?: OnLinkProgress,
 ): Promise<string[]> {
   const { client: c, syncFolderId } = ctx;
-  const out: string[] = [];
-  for (const { songId, fileId } of songs) {
-    if (!/^[A-Za-z0-9_-]{1,59}$/.test(songId)) continue;
-    const there = await c.findFiles(syncFolderId, {
-      songId,
-      kind: KIND_PROJECT,
-    });
-    if (there.length > 0) continue;
-    const text = await c.download(fileId);
-    const s = new DeviceSync({
-      client: c,
-      core: ctx.core,
-      folderId: syncFolderId,
-      songId,
-      device: ctx.device,
-    });
-    try {
-      await s.start({ text, draft: false, base: null });
-      await s.save();
-      // The .bandsheet now exports the mainline (its sync hash).
-      await exportSong(c, {
+  const made: boolean[] = [];
+  await eachSong(
+    songs,
+    'prepare',
+    onProgress,
+    async ({ songId, fileId }, i) => {
+      if (!SONG_ID.test(songId)) return;
+      const there = await c.findFiles(syncFolderId, {
         songId,
-        folderId: ctx.appFolderId,
-        fileId,
-        text: await s.mainlineText(),
+        kind: KIND_PROJECT,
+      });
+      if (there.length > 0) return;
+      const text = await c.download(fileId);
+      const s = new DeviceSync({
+        client: c,
+        core: ctx.core,
+        folderId: syncFolderId,
+        songId,
         device: ctx.device,
       });
-    } finally {
-      await s.dispose();
-    }
-    out.push(songId);
-  }
-  return out;
+      try {
+        await s.start({ text, draft: false, base: null });
+        await s.save();
+        // The .bandsheet now exports the mainline (its sync hash).
+        await exportSong(c, {
+          songId,
+          folderId: ctx.appFolderId,
+          fileId,
+          text: await s.mainlineText(),
+          device: ctx.device,
+        });
+      } finally {
+        await s.dispose();
+      }
+      made[i] = true;
+    },
+  );
+  return songs.filter((_, i) => made[i]).map((s) => s.songId);
 }
 
 /**
@@ -334,22 +406,18 @@ export async function confirmLink(
   ctx: LinkContext,
   link: DesktopLink,
   songs: readonly DriveSong[] = [],
+  onProgress?: OnLinkProgress,
 ): Promise<Served> {
-  if (!link.device) throw new Error('the desktop has not answered yet');
-  await foundMissing(ctx, songs);
-  await ctx.client.setAppProperties(link.fileId, {
-    linked: '1',
-    device: link.device,
-  });
+  const device = link.device;
+  if (!device) throw new Error('the desktop has not answered yet');
+  await foundMissing(ctx, songs, onProgress);
+  await ctx.client.setAppProperties(link.fileId, { linked: '1', device });
   const linked: DesktopLink = { ...link, state: 'linked' };
-  const projects = await ctx.client.findFiles(ctx.syncFolderId, {
-    kind: KIND_PROJECT,
-  });
-  for (const f of projects) {
-    const song = f.appProperties?.songId;
-    if (song) await registerOn(ctx, song, link.device);
-  }
-  return serveLink(ctx, linked);
+  const registered = await projectSongs(ctx);
+  await eachSong(registered, 'register', onProgress, (song) =>
+    registerOn(ctx, song, device).then(() => undefined),
+  );
+  return serveLink(ctx, linked, onProgress, new Set(registered));
 }
 
 /**
@@ -360,15 +428,13 @@ export async function confirmLink(
 export async function removeLink(
   ctx: LinkContext,
   link: DesktopLink,
+  onProgress?: OnLinkProgress,
 ): Promise<void> {
-  if (link.state === 'linked' && link.device) {
-    const projects = await ctx.client.findFiles(ctx.syncFolderId, {
-      kind: KIND_PROJECT,
-    });
-    for (const f of projects) {
-      const song = f.appProperties?.songId;
-      if (song) await unregisterOn(ctx, song, link.device);
-    }
+  const device = link.device;
+  if (link.state === 'linked' && device) {
+    await eachSong(await projectSongs(ctx), 'unregister', onProgress, (song) =>
+      unregisterOn(ctx, song, device).then(() => undefined),
+    );
   }
   await ctx.client.trash(link.fileId);
 }
