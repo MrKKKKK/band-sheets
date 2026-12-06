@@ -296,7 +296,8 @@ function applyDecision(
     case 'draftOnly':
       return ready(
         st,
-        draft?.text ?? newSongText(),
+        // No draft but a base: a song in the desktop's sync folder (#156).
+        draft?.text ?? base?.text ?? newSongText(),
         baseForDraft(storage, s.songId, draft, base),
         draft ? draft.savedAt : null,
       );

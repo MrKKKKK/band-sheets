@@ -44,13 +44,16 @@ describe('CSP_DIRECTIVES', () => {
     expect(p['default-src']).toEqual(["'self'"]);
   });
 
-  it('lets the token reach only Drive v3, GIS and the revoke endpoint', () => {
+  it('lets the token reach only Drive v3, GIS, the revoke endpoint and the desktop IPC', () => {
     expect(p['connect-src']).toEqual([
       "'self'",
       'https://www.googleapis.com/drive/v3/',
       'https://www.googleapis.com/upload/drive/v3/',
       'https://accounts.google.com/gsi/',
       'https://oauth2.googleapis.com/revoke',
+      // Tauri 2 (#156): no remote host; a https page cannot reach http: anyway.
+      'ipc:',
+      'http://ipc.localhost',
     ]);
   });
 

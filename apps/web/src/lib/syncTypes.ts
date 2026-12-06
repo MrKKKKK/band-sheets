@@ -38,6 +38,8 @@ export interface SongEntry {
   modifiedTime?: string; // Drive の更新時刻（この端末だけの曲は下書きの時刻）
   device?: string; // 最後に保存した端末
   version?: string; // Drive の今のバージョン（一覧を取ったとき）
+  /** デスクトップ版の同期フォルダにある曲（#156）。本文は base に持つ */
+  inFolder?: boolean;
 }
 
 export interface SongIndex {

@@ -35,6 +35,7 @@ import {
   saveDraftRecord,
 } from '../lib/storage';
 import type { SyncCore } from '../lib/sync/syncTypes';
+import type { DesktopCommands } from '../lib/sync/desktopSync';
 import styles from './EditorScreen.module.css';
 import { StaleNotice } from './StaleNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
@@ -58,6 +59,8 @@ export type EditorScreenProps = {
   newId?: () => string;
   /** Tests: the sync core (default: the Worker, loaded on first use). Stable. */
   loadCore?: () => Promise<SyncCore>;
+  /** The desktop app with a sync folder (#156): sync through its commands. Stable. */
+  desktop?: DesktopCommands | null;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -86,12 +89,14 @@ export function EditorScreen({
   now,
   newId,
   loadCore,
+  desktop,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
   const [incoming, setIncoming] = useState<{ text: string }>();
   const sync = useDeviceSync(session, songId, doc.syncOpen, {
     loadCore,
     now,
+    desktop,
     onIncoming: (text) => {
       doc.onTextChange(text);
       setIncoming({ text });
@@ -105,7 +110,9 @@ export function EditorScreen({
       )
     : undefined;
   const { storage } = session;
-  const syncOn = deviceSyncEnabled(storage) && session.status === 'signedIn';
+  const syncOn =
+    Boolean(desktop) ||
+    (deviceSyncEnabled(storage) && session.status === 'signedIn');
 
   // With device sync a draft is merged as an edit: no B/C question.
   const { ask, opening, answerOpen } = doc;
@@ -238,18 +245,20 @@ export function EditorScreen({
     );
   }
 
-  const saveUi = session.configured ? (
-    <SaveStatus
-      state={sync.active ? sync.saveState : doc.saveState}
-      signedIn={session.connected}
-      onSave={() => (sync.active ? sync.flush() : void doc.save())}
-      shortcutLabel={shortcutLabel}
-    />
-  ) : (
-    <span className={styles.localOnly} data-testid="save-status-unconfigured">
-      この端末だけに保存（Drive 未設定）
-    </span>
-  );
+  // The desktop app syncs without Drive (#156): its save state shows too.
+  const saveUi =
+    session.configured || sync.active ? (
+      <SaveStatus
+        state={sync.active ? sync.saveState : doc.saveState}
+        signedIn={session.connected}
+        onSave={() => (sync.active ? sync.flush() : void doc.save())}
+        shortcutLabel={shortcutLabel}
+      />
+    ) : (
+      <span className={styles.localOnly} data-testid="save-status-unconfigured">
+        この端末だけに保存（Drive 未設定）
+      </span>
+    );
 
   return (
     <>

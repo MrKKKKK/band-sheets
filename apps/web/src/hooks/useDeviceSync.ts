@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { ensureFolder, exportSong, textHash } from '../lib/drive/songSync';
 import {
   deviceSyncEnabled,
+  loadBase,
   loadDraftRecord,
   loadIndex,
   loadSyncBase,
@@ -17,6 +18,9 @@ import {
   newDeviceId,
   type ChooseResult,
 } from '../lib/sync/deviceSync';
+import { DesktopSync, type DesktopCommands } from '../lib/sync/desktopSync';
+import { folderBase, folderEntry } from '../lib/sync/desktopLibrary';
+import type { EditorSync } from '../lib/sync/editorSync';
 import type { SyncConflict, SyncCore } from '../lib/sync/syncTypes';
 import type { SaveState } from '../lib/syncTypes';
 import { failReason, type DriveSession } from './useDriveSession';
@@ -86,6 +90,12 @@ export interface DeviceSyncOptions {
    */
   onIncoming(text: string): void;
   now?: () => Date;
+  /**
+   * The desktop app with a sync folder (#156): the song syncs through the
+   * app's commands instead of Drive (no sign-in, no `.bandsheet` export).
+   * Pass a stable object or the effect restarts.
+   */
+  desktop?: DesktopCommands | null;
 }
 
 const sameConflicts = (a: SyncConflict[], b: SyncConflict[]) =>
@@ -103,6 +113,11 @@ const sameConflicts = (a: SyncConflict[], b: SyncConflict[]) =>
  *
  * `open` is null until the song is open; sync starts once the song is on
  * Drive or was edited (an untouched new song makes no files).
+ *
+ * In the desktop app with a sync folder (`o.desktop`, #156) the same flow
+ * runs through the app's commands (`DesktopSync`): the song syncs once it
+ * is in the folder or was edited, and each save records the saved text as
+ * the song's base and list entry instead of exporting a `.bandsheet`.
  */
 export function useDeviceSync(
   session: DriveSession,
@@ -111,10 +126,29 @@ export function useDeviceSync(
   o: DeviceSyncOptions,
 ): DeviceSyncView {
   const { storage, client, status } = session;
-  const active =
-    deviceSyncEnabled(storage) && status === 'signedIn' && open !== null;
+  const desktop = o.desktop ?? null;
+  const active = desktop
+    ? open !== null
+    : deviceSyncEnabled(storage) && status === 'signedIn' && open !== null;
   const [edited, setEdited] = useState(false);
-  const wanted = active && (open?.fileId != null || edited);
+  /** The song is in the desktop's sync folder (#156). */
+  const [inFolder, setInFolder] = useState(false);
+  const synced = desktop ? inFolder : open?.fileId != null;
+  const wanted = active && (synced || edited);
+
+  useEffect(() => {
+    if (!desktop || !active) return;
+    let cancelled = false;
+    desktop
+      .songs()
+      .then((songs) => {
+        if (!cancelled && songs.includes(songId)) setInFolder(true);
+      })
+      .catch(warn);
+    return () => {
+      cancelled = true;
+    };
+  }, [desktop, active, songId]);
 
   const loadCore = o.loadCore ?? appCore;
   const live = useRef({ o, open, device: session.device });
@@ -133,7 +167,7 @@ export function useDeviceSync(
   const lastEditAt = useRef(0);
   /** Sync started once in this editor: a restart imports the current text. */
   const startedOnce = useRef(false);
-  const syncRef = useRef<DeviceSync | null>(null);
+  const syncRef = useRef<EditorSync | null>(null);
   const cadenceRef = useRef<SaveCadence | null>(null);
   /** Ctrl+S / the save button: save now even without a pending edit. */
   const flushNow = useRef<() => void>(() => {});
@@ -152,7 +186,7 @@ export function useDeviceSync(
     if (lastEditAt.current === 0 && !startedOnce.current)
       textRef.current = opened.text;
     let stopped = false;
-    let sync: DeviceSync | null = null;
+    let sync: EditorSync | null = null;
     let starting: Promise<void> | null = null;
     let appFolder = '';
     let fileId = opened.fileId;
@@ -202,8 +236,23 @@ export function useDeviceSync(
       cadence.touch();
     };
 
+    /** Desktop: the list shows the song as saved (no `.bandsheet` file). */
+    const recordInList = (text: string) => {
+      if (loadBase(storage, songId)?.text === text) return;
+      const at = now();
+      saveBase(storage, songId, folderBase(text, at));
+      upsertEntry(storage, folderEntry(songId, text, at));
+      const draft = loadDraftRecord(storage, songId);
+      if (draft && draft.text === text) removeDraft(storage, songId);
+    };
+
     const exportMainline = async () => {
-      if (!sync || !(await sync.status()).isMainline) return;
+      if (!sync) return;
+      if (desktop) {
+        if (sync.savedText !== null) recordInList(sync.savedText);
+        return;
+      }
+      if (!(await sync.status()).isMainline) return;
       const text = await sync.mainlineText();
       if (text === exported) return;
       const r = await exportSong(client, {
@@ -276,17 +325,21 @@ export function useDeviceSync(
 
     const start = () => {
       starting ??= (async () => {
-        const core = await loadCore();
-        appFolder = await ensureFolder(client, loadIndex(storage).folderId);
-        const folderId = await ensureSyncFolder(client, appFolder);
-        if (stopped) return;
-        const s = new DeviceSync({
-          client,
-          core,
-          folderId,
-          songId,
-          device: loadSyncDeviceId(storage, () => newDeviceId()),
-        });
+        let s: EditorSync;
+        if (desktop) s = new DesktopSync({ commands: desktop, songId });
+        else {
+          const core = await loadCore();
+          appFolder = await ensureFolder(client, loadIndex(storage).folderId);
+          const folderId = await ensureSyncFolder(client, appFolder);
+          if (stopped) return;
+          s = new DeviceSync({
+            client,
+            core,
+            folderId,
+            songId,
+            device: loadSyncDeviceId(storage, () => newDeviceId()),
+          });
+        }
         const savedBase = loadSyncBase(storage, songId);
         // Written outside device sync (M7 saving, an older app, a project
         // left behind by #142's shadow sync): the file's text is my edit.
@@ -380,7 +433,7 @@ export function useDeviceSync(
       flushNow.current = () => {};
       chooseNow.current = async () => 'stale';
     };
-  }, [wanted, client, storage, songId, loadCore]);
+  }, [wanted, client, storage, songId, loadCore, desktop]);
 
   const noteEdit = useCallback(
     (text: string) => {

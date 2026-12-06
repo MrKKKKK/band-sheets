@@ -39,6 +39,11 @@
  *   length with an <audio> element on a `URL.createObjectURL(file)` blob: URL
  *   (src/hooks/useAudioPlayer.ts, src/analysis/probeDuration.ts): media-src blob:.
  *
+ * - The desktop app (apps/desktop, Tauri 2, issue #156) serves this same build
+ *   and calls its Rust side through IPC: `invoke` sends to `ipc:` or
+ *   `http://ipc.localhost` (without them Tauri falls back to a slower
+ *   postMessage channel and logs a CSP error).
+ *
  * Not usable in a meta CSP (ignored by browsers): frame-ancestors,
  * report-uri / report-to, sandbox.
  */
@@ -67,6 +72,11 @@ export const CSP_DIRECTIVES: Readonly<Record<string, readonly string[]>> = {
     'https://www.googleapis.com/upload/drive/v3/',
     'https://accounts.google.com/gsi/',
     'https://oauth2.googleapis.com/revoke',
+    // The desktop app's IPC (Tauri 2 on Windows posts to http://ipc.localhost,
+    // elsewhere ipc:), for its sync commands (#156). In a browser nothing
+    // answers there (and a https page cannot reach http: anyway).
+    'ipc:',
+    'http://ipc.localhost',
   ],
   // GIS iframes (per guidance; the token popup itself is a window, not a frame).
   'frame-src': ['https://accounts.google.com/gsi/'],

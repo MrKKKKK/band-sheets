@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use band_sheets_core::report::{Status, ViewConflict};
-use band_sheets_core::{DirStore, Library, Project, Pulled};
+use band_sheets_core::{DirStore, Library, Project, ProjectStore, Pulled};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -94,6 +94,31 @@ struct Inner {
 pub struct Opened {
     /// Founded here: the caller imports the song's text.
     pub founded: bool,
+    /// This device has a file for the song (it holds what was imported).
+    pub own_file: bool,
+}
+
+/// `sync_save`'s answer.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Saved {
+    pub wrote: bool,
+    /// The size of this device's file after writing.
+    pub size: Option<usize>,
+}
+
+/// One song of `sync_list`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Listed {
+    pub song: String,
+    /// My view of the song; `None` when its files cannot be read now (still
+    /// arriving, or broken).
+    pub text: Option<String>,
+}
+
+fn own_file(project: &Project<DirStore>) -> Result<Option<Vec<u8>>, String> {
+    project.store().read(project.device()).map_err(err)
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -160,14 +185,52 @@ impl Sync {
         let mut inner = self.lock()?;
         if let Some(project) = inner.songs.get_mut(song) {
             project.pull().map_err(err)?;
-            return Ok(Opened { founded: false });
+            let own_file = own_file(project)?.is_some();
+            return Ok(Opened {
+                founded: false,
+                own_file,
+            });
         }
         let lib = Self::library(&inner)?;
         let (project, founded) = lib
             .open_or_found(song, &inner.settings.device, &inner.settings.person)
             .map_err(err)?;
+        let own_file = own_file(&project)?.is_some();
         inner.songs.insert(song.to_string(), project);
-        Ok(Opened { founded })
+        Ok(Opened { founded, own_file })
+    }
+
+    /// Every song in the root with my view of it (an open song's as it is
+    /// now; the others are read without writing anything).
+    pub fn list(&self) -> Result<Vec<Listed>, String> {
+        let inner = self.lock()?;
+        let lib = Self::library(&inner)?;
+        let device = &inner.settings.device;
+        let mut out = Vec::new();
+        for song in lib.songs().map_err(err)? {
+            let text = match inner.songs.get(&song) {
+                Some(project) => Some(project.view().text()),
+                None => lib
+                    .store(&song)
+                    .and_then(|store| Project::open(store, device))
+                    .map(|project| project.view().text())
+                    .ok(),
+            };
+            out.push(Listed { song, text });
+        }
+        Ok(out)
+    }
+
+    /// Writes this device's file of the open song if it lacks anything.
+    pub fn save(&self, song: &str) -> Result<Saved, String> {
+        let mut inner = self.lock()?;
+        let project = inner
+            .songs
+            .get_mut(song)
+            .ok_or_else(|| format!("song {song:?} is not open"))?;
+        let wrote = project.save().map_err(err)?;
+        let size = own_file(project)?.map(|b| b.len());
+        Ok(Saved { wrote, size })
     }
 
     pub fn close(&self, song: &str) -> Result<(), String> {
@@ -211,6 +274,11 @@ pub fn sync_set_root(sync: State<'_, Sync>, root: Option<PathBuf>) -> Result<Set
 #[tauri::command(async)]
 pub fn sync_songs(sync: State<'_, Sync>) -> Result<Vec<String>, String> {
     sync.songs()
+}
+
+#[tauri::command(async)]
+pub fn sync_list(sync: State<'_, Sync>) -> Result<Vec<Listed>, String> {
+    sync.list()
 }
 
 #[tauri::command(async)]
@@ -268,10 +336,9 @@ pub fn sync_register(
     sync.with(&song, |p| p.register(&writer, &person))
 }
 
-/// Writes this device's file if it lacks anything; whether it wrote.
 #[tauri::command(async)]
-pub fn sync_save(sync: State<'_, Sync>, song: String) -> Result<bool, String> {
-    sync.with(&song, |p| p.save())
+pub fn sync_save(sync: State<'_, Sync>, song: String) -> Result<Saved, String> {
+    sync.save(&song)
 }
 
 #[tauri::command(async)]
@@ -333,13 +400,19 @@ mod tests {
         assert!(sync.set_root(Some(dir.join("missing"))).is_err());
         sync.set_root(Some(root.clone())).unwrap();
 
-        assert!(sync.open("song-1").unwrap().founded);
+        let opened = sync.open("song-1").unwrap();
+        assert!(opened.founded && !opened.own_file);
         let text = "{title: t}\n";
         sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
             .unwrap();
         sync.with("song-1", |p| p.adopt_own()).unwrap();
-        assert!(sync.with("song-1", |p| p.save()).unwrap());
+        let saved = sync.save("song-1").unwrap();
+        assert!(saved.wrote && saved.size.unwrap() > 0);
+        assert!(!sync.save("song-1").unwrap().wrote);
         assert_eq!(sync.songs().unwrap(), vec!["song-1"]);
+        let listed = sync.list().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].text.as_deref(), Some(text));
 
         // Opening it again keeps it (nothing is lost before a save).
         assert!(!sync.open("song-1").unwrap().founded);
