@@ -334,6 +334,101 @@ async function picker(folders: boolean, fileIds = ''): Promise<any[]> {
   });
 }
 
+// --- 5. receiving file (#162) ------------------------------------------------------
+
+const MAILBOX = 'mailbox-probe.bin';
+const MAILBOX_PROPS = {
+  songId: 'mailbox-probe',
+  kind: 'mailbox',
+  device: 'dprobe',
+};
+
+/** The app's own `band-sheets/sync` folder (made by the app, so visible here). */
+async function syncFolder(): Promise<string | undefined> {
+  const q = encodeURIComponent(
+    `name = 'band-sheets' and mimeType = '${FOLDER}' and 'root' in parents and trashed = false`,
+  );
+  const r = await drive(`/files?q=${q}&fields=files(id)`);
+  const app = r.body?.files?.[0]?.id as string | undefined;
+  return app ? childFolder(app, 'sync') : undefined;
+}
+
+/** Creates the receiving file with appProperties, as the web app would for a linked desktop. */
+async function createMailbox() {
+  const sync = await syncFolder();
+  if (!sync)
+    return out('mailbox create', false, 'band-sheets/sync が見つからない');
+  const boundary = 'probe' + Math.random().toString(36).slice(2);
+  const content = `web 1 ${new Date().toISOString()}`;
+  const body =
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n` +
+    JSON.stringify({
+      name: MAILBOX,
+      parents: [sync],
+      appProperties: MAILBOX_PROPS,
+    }) +
+    `\r\n--${boundary}\r\nContent-Type: application/octet-stream\r\n\r\n${content}\r\n--${boundary}--`;
+  const r = await drive(
+    '/files?uploadType=multipart&fields=id,name,appProperties,version',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/related; boundary=${boundary}` },
+      body,
+    },
+    UPLOAD,
+  );
+  out(
+    'mailbox create',
+    r.status === 200,
+    r.status === 200 ? r.body : errorOf(r),
+  );
+  if (r.status === 200) $<HTMLInputElement>('mbfile').value = r.body.id;
+}
+
+/** Reads it back: same id? appProperties kept? new content? still found by appProperties? */
+async function readMailbox(fileId: string) {
+  if (!fileId) return out('mailbox read', false, 'ファイル ID が空');
+  const meta = await drive(
+    `/files/${fileId}?fields=id,name,appProperties,size,md5Checksum,modifiedTime,version,trashed,parents`,
+  );
+  out(
+    'mailbox meta',
+    meta.status === 200,
+    meta.status === 200 ? meta.body : errorOf(meta),
+  );
+  const media = await drive(`/files/${fileId}?alt=media`);
+  out(
+    'mailbox content',
+    media.status === 200,
+    media.status === 200 ? String(media.body).slice(0, 200) : errorOf(media),
+  );
+  const q = encodeURIComponent(
+    "appProperties has { key='kind' and value='mailbox' } and trashed = false",
+  );
+  const found = await drive(
+    `/files?q=${q}&fields=files(id,name,appProperties)`,
+  );
+  out(
+    'mailbox found by appProperties',
+    found.status === 200 &&
+      (found.body.files as any[]).some((f) => f.id === fileId),
+    found.status === 200 ? found.body.files : errorOf(found),
+  );
+  const sync = await syncFolder();
+  if (sync) {
+    const kids = await children(sync);
+    out(
+      'files named like it in sync/',
+      kids.status === 200,
+      kids.status === 200
+        ? (kids.body.files as any[])
+            .filter((f) => f.name.startsWith('mailbox-probe'))
+            .map((f) => ({ id: f.id, name: f.name }))
+        : errorOf(kids),
+    );
+  }
+}
+
 // --- wiring -----------------------------------------------------------------------
 
 const guard = (step: string, fn: () => Promise<unknown>) => async () => {
@@ -394,3 +489,7 @@ $('copy').onclick = async () => {
   await navigator.clipboard.writeText(JSON.stringify(report, null, 2));
   $('copy').textContent = 'コピーしました';
 };
+$('mbcreate').onclick = guard('mailbox create', createMailbox);
+$('mbread').onclick = guard('mailbox read', () =>
+  readMailbox($<HTMLInputElement>('mbfile').value.trim()),
+);
