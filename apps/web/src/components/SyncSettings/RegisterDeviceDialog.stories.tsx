@@ -50,3 +50,14 @@ export const NoSongsYet: Story = {
     device: { device: 'dx', code: 'D-AAAA-AA', name: null, owner: null },
   },
 };
+
+/** While registering, it cannot be left. */
+export const Registering: Story = {
+  args: { busy: true },
+  play: async ({ canvasElement, args }) => {
+    const dialog = within(await dialogOf(canvasElement));
+    expect(dialog.getByRole('button', { name: '登録しない' })).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(args.onCancel).not.toHaveBeenCalled();
+  },
+};

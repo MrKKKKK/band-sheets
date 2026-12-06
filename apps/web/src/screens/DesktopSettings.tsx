@@ -43,19 +43,32 @@ export function DesktopSettings({
   const [registering, setRegistering] = useState<DesktopDevice | null>(null);
   const root = settings.root;
 
-  const load = useCallback(async () => {
-    const [d, l] = await Promise.all([
-      commands.devices(),
-      root ? commands.list() : Promise.resolve([]),
-    ]);
+  const read = useCallback(
+    () =>
+      Promise.all([
+        commands.devices(),
+        root ? commands.list() : Promise.resolve([]),
+      ]),
+    [commands, root],
+  );
+  const load = async () => {
+    const [d, l] = await read();
     setDevices(d);
     setListed(l);
-  }, [commands, root]);
+  };
 
   useEffect(() => {
     let cancelled = false;
+    // A read answered after the folder changed (or the dialog closed) is
+    // dropped: the next read is the folder's now.
     void Promise.resolve()
-      .then(() => (cancelled ? undefined : load()))
+      .then(async () => {
+        if (cancelled) return;
+        const [d, l] = await read();
+        if (cancelled) return;
+        setDevices(d);
+        setListed(l);
+      })
       .catch((e: unknown) => {
         console.warn('[device-sync]', e);
         if (!cancelled) setError('同期フォルダを読めませんでした。');
@@ -63,7 +76,7 @@ export function DesktopSettings({
     return () => {
       cancelled = true;
     };
-  }, [load]);
+  }, [read]);
 
   /** Runs one command; `failed` is said when it throws. */
   const run = async (failed: string, f: () => Promise<string | null>) => {

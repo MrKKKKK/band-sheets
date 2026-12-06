@@ -40,16 +40,22 @@ export function RegisterDeviceDialog({
 }: RegisterDeviceDialogProps) {
   const [checked, setChecked] = useState(false);
   const me = owner.trim() ? `自分（${owner.trim()}）` : '自分';
+  // While registering, the dialog stays (Esc and 「登録しない」 do nothing).
+  const cancel = () => {
+    if (!busy) onCancel();
+  };
   return (
     <Dialog
       open={open}
-      onClose={onCancel}
+      onClose={cancel}
       title="未登録の端末を登録する"
       description="同期フォルダからは、ファイルを書いたのが誰かは分かりません。新しい端末の画面に出ている端末コードと照らし合わせてから登録します。"
       size="md"
       footer={
         <>
-          <Button onClick={onCancel}>登録しない</Button>
+          <Button onClick={cancel} disabled={busy}>
+            登録しない
+          </Button>
           <Button
             variant="primary"
             disabled={busy || !checked}
