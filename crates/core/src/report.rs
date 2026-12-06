@@ -35,6 +35,51 @@ impl Status {
     }
 }
 
+/// One song in the desktop's song list (issue #156 C): this device's
+/// standing and what needs a look.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongSummary {
+    /// 「本線を書ける」 (else 「提案だけ送れる」).
+    pub is_mainline: bool,
+    /// Blocks with 案A/案B in my view.
+    pub conflicts: usize,
+    /// Layers with changes the mainline does not have (the inbox), counted
+    /// on a mainline device only.
+    pub proposals: usize,
+    /// 「新しい本線あり」: my pinned base is behind the mainline.
+    pub has_newer_mainline: bool,
+    pub mainline_writers: Vec<MainlineWriter>,
+}
+
+impl SongSummary {
+    pub fn of<S: ProjectStore>(project: &mut Project<S>) -> Self {
+        let is_mainline = project.is_mainline();
+        let mine = project.device().to_string();
+        let proposals = if is_mainline {
+            project
+                .layers()
+                .into_iter()
+                .filter(|w| *w != mine)
+                .filter(|w| {
+                    project
+                        .proposal_changes(w)
+                        .is_ok_and(|changes| !changes.is_empty())
+                })
+                .count()
+        } else {
+            0
+        };
+        Self {
+            is_mainline,
+            conflicts: project.view().conflicts().len(),
+            proposals,
+            has_newer_mainline: project.has_newer_mainline(),
+            mainline_writers: project.mainline_writers(),
+        }
+    }
+}
+
 /// `SyncConflict`: a block with 案A/案B, with where it is in the song (the
 /// first candidate's kind) for the editor's notice.
 #[derive(Debug, Clone, Serialize)]

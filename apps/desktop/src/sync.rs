@@ -12,14 +12,25 @@
 //! and this installation's random device id and person id. A device id must
 //! never be used by two processes at once: one app instance per
 //! installation.
+//!
+//! Devices (#156 C, decided 2026-12-06): each device announces itself in
+//! the root (`.ice/devices/<device>.json`: its name, its owner's, its person
+//! id, the devices it knows as its owner's). A mainline device registers
+//! another of its owner's devices on every song it may write the mainline
+//! of, after the people compared the device's code by eye; the new device,
+//! once it finds its writer in a registry, takes that person id as its own.
+//! Songs founded here get the owner's known devices as mainline writers.
 
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use band_sheets_core::report::{Status, ViewConflict};
-use band_sheets_core::{DirStore, Library, Project, ProjectStore, Pulled};
+use band_sheets_core::report::{SongSummary, Status, ViewConflict};
+use band_sheets_core::{
+    DeviceCard, DirStore, Library, MainlineWriter, Project, ProjectStore, Pulled, device_code,
+    main_writer,
+};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
 
@@ -33,8 +44,29 @@ pub struct Settings {
     pub device: String,
     /// This installation's person in the mainline registry, until people
     /// are linked across devices (the sync folder does not tell who owns a
-    /// file): `p` + 12 of a–z0–9.
+    /// file): `p` + 12 of a–z0–9. Taken from a registry once another of
+    /// the owner's devices registers this one.
     pub person: String,
+    /// This device's name for people (「自宅のデスクトップ」).
+    #[serde(default = "default_name")]
+    pub name: String,
+    /// The owner's name, shown with the mainline writers.
+    #[serde(default)]
+    pub owner: String,
+    /// The owner's other devices, as registered (device ids).
+    #[serde(default)]
+    pub own: Vec<String>,
+    /// 「新しく作る曲にも、自分の端末をすべて本線の書き手として入れる」
+    #[serde(default = "yes")]
+    pub include_own_in_new: bool,
+}
+
+fn default_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_else(|_| "このパソコン".into())
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn random_id(prefix: char) -> Result<String, String> {
@@ -59,6 +91,10 @@ impl Settings {
                     root: None,
                     device: random_id('d')?,
                     person: random_id('p')?,
+                    name: default_name(),
+                    owner: String::new(),
+                    own: Vec::new(),
+                    include_own_in_new: true,
                 };
                 settings.write(path)?;
                 Ok(settings)
@@ -115,6 +151,57 @@ pub struct Listed {
     /// My view of the song; `None` when its files cannot be read now (still
     /// arriving, or broken).
     pub text: Option<String>,
+    /// This device's standing and what needs a look (with `text`).
+    pub summary: Option<SongSummary>,
+}
+
+/// A device as the settings screen shows it.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub device: String,
+    pub code: String,
+    /// From its card (`None`: no card read).
+    pub name: Option<String>,
+    pub owner: Option<String>,
+}
+
+/// `sync_devices`.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Devices {
+    pub me: DeviceInfo,
+    /// The owner's other devices, registered.
+    pub own: Vec<DeviceInfo>,
+    /// Devices with a card that are neither: someone's new device, or a
+    /// member's.
+    pub unregistered: Vec<DeviceInfo>,
+}
+
+/// `sync_register_own` / `sync_unregister_own`: songs changed.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Registered {
+    pub songs: usize,
+}
+
+fn card_of(s: &Settings) -> DeviceCard {
+    DeviceCard::new(&s.device, &s.name, &s.owner, &s.person, s.own.clone())
+}
+
+fn info(device: &str, cards: &[DeviceCard]) -> DeviceInfo {
+    let card = cards.iter().find(|c| c.device == device);
+    DeviceInfo {
+        device: device.into(),
+        code: device_code(device),
+        name: card.map(|c| c.name.clone()),
+        owner: card.map(|c| c.owner.clone()),
+    }
+}
+
+/// The device of a mainline writer (`<device>.main`).
+fn device_of(writer: &str) -> Option<&str> {
+    writer.strip_suffix(".main")
 }
 
 fn own_file(project: &Project<DirStore>) -> Result<Option<Vec<u8>>, String> {
@@ -166,7 +253,184 @@ impl Sync {
         next.write(&self.path)?;
         inner.settings = next;
         inner.songs.clear();
+        Self::announce(&inner)?;
         Ok(inner.settings.clone())
+    }
+
+    /// Writes this device's card into the root (when there is one).
+    fn announce(inner: &Inner) -> Result<(), String> {
+        if inner.settings.root.is_none() {
+            return Ok(());
+        }
+        Self::library(inner)?
+            .write_card(&card_of(&inner.settings))
+            .map_err(err)
+    }
+
+    /// Writes this device's card at start (the root may be offline: ignored).
+    pub fn announce_now(&self) {
+        if let Ok(inner) = self.lock() {
+            let _ = Self::announce(&inner);
+        }
+    }
+
+    fn change(&self, inner: &mut Inner, f: impl FnOnce(&mut Settings)) -> Result<(), String> {
+        let mut next = inner.settings.clone();
+        f(&mut next);
+        if next == inner.settings {
+            return Ok(());
+        }
+        next.write(&self.path)?;
+        inner.settings = next;
+        Self::announce(inner)
+    }
+
+    /// This device's name and its owner's.
+    pub fn set_profile(&self, name: &str, owner: &str) -> Result<Settings, String> {
+        let name = name.trim();
+        let owner = owner.trim();
+        if name.is_empty() || name.chars().count() > 100 || owner.chars().count() > 100 {
+            return Err("names are 1–100 characters (the owner's may be empty)".into());
+        }
+        let mut inner = self.lock()?;
+        self.change(&mut inner, |s| {
+            s.name = name.into();
+            s.owner = owner.into();
+        })?;
+        Ok(inner.settings.clone())
+    }
+
+    pub fn set_include_own(&self, on: bool) -> Result<Settings, String> {
+        let mut inner = self.lock()?;
+        self.change(&mut inner, |s| s.include_own_in_new = on)?;
+        Ok(inner.settings.clone())
+    }
+
+    /// Takes my person id from a registry that has my mainline writer (another
+    /// of my owner's devices registered me), and learns the owner's devices
+    /// from it.
+    fn adopt(&self, inner: &mut Inner, writers: &[MainlineWriter]) -> Result<(), String> {
+        let mine = main_writer(&inner.settings.device);
+        let person = match writers.iter().find(|w| w.writer == mine) {
+            Some(w) => w.person.clone(),
+            None => inner.settings.person.clone(),
+        };
+        let me = inner.settings.device.clone();
+        let mut own = inner.settings.own.clone();
+        for w in writers {
+            if w.person == person
+                && let Some(d) = device_of(&w.writer)
+                && d != me
+                && !own.iter().any(|o| o == d)
+            {
+                own.push(d.to_string());
+            }
+        }
+        self.change(inner, |s| {
+            s.person = person;
+            s.own = own;
+        })
+    }
+
+    pub fn devices(&self) -> Result<Devices, String> {
+        let inner = self.lock()?;
+        let s = &inner.settings;
+        let cards = match &s.root {
+            Some(_) => Self::library(&inner)?.cards().map_err(err)?,
+            None => Vec::new(),
+        };
+        let own: Vec<DeviceInfo> = s.own.iter().map(|d| info(d, &cards)).collect();
+        let unregistered = cards
+            .iter()
+            .filter(|c| c.device != s.device && !s.own.contains(&c.device))
+            .map(|c| info(&c.device, &cards))
+            .collect();
+        Ok(Devices {
+            me: DeviceInfo {
+                device: s.device.clone(),
+                code: device_code(&s.device),
+                name: Some(s.name.clone()),
+                owner: Some(s.owner.clone()),
+            },
+            own,
+            unregistered,
+        })
+    }
+
+    /// Runs `f` on every song (the open instance when it is open, else a
+    /// fresh one) and saves those it changed. Returns how many changed.
+    fn each_song(
+        &self,
+        inner: &mut Inner,
+        mut f: impl FnMut(&mut Project<DirStore>) -> Result<bool, band_sheets_core::Error>,
+    ) -> Result<usize, String> {
+        let lib = Self::library(inner)?;
+        let device = inner.settings.device.clone();
+        let mut changed = 0;
+        for song in lib.songs().map_err(err)? {
+            let mut fresh;
+            let project = match inner.songs.get_mut(&song) {
+                Some(p) => p,
+                None => {
+                    match lib.store(&song).and_then(|st| Project::open(st, &device)) {
+                        Ok(p) => fresh = p,
+                        Err(_) => continue, // unreadable now: not this time
+                    }
+                    &mut fresh
+                }
+            };
+            if f(project).map_err(err)? {
+                project.save().map_err(err)?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Registers `device` as my owner's on every song I may write the
+    /// mainline of (after the people compared its code).
+    pub fn register_own(&self, device: &str) -> Result<Registered, String> {
+        band_sheets_core::validate_device(device).map_err(err)?;
+        let mut inner = self.lock()?;
+        if device == inner.settings.device {
+            return Err("this device".into());
+        }
+        let writer = main_writer(device);
+        let person = inner.settings.person.clone();
+        let songs = self.each_song(&mut inner, |p| {
+            let known = p.mainline_writers().iter().any(|w| w.writer == writer);
+            if !p.is_mainline() || known {
+                return Ok(false);
+            }
+            p.register(&writer, &person)?;
+            Ok(true)
+        })?;
+        let d = device.to_string();
+        self.change(&mut inner, |s| {
+            if !s.own.contains(&d) {
+                s.own.push(d);
+            }
+        })?;
+        Ok(Registered { songs })
+    }
+
+    /// 「本線から外す」: takes `device` off every mainline I may write.
+    pub fn unregister_own(&self, device: &str) -> Result<Registered, String> {
+        let mut inner = self.lock()?;
+        let writer = main_writer(device);
+        let songs = self.each_song(&mut inner, |p| {
+            let known = p
+                .mainline_writers()
+                .iter()
+                .any(|w| w.writer == writer && !w.founder);
+            if !p.is_mainline() || !known {
+                return Ok(false);
+            }
+            p.unregister(&writer)?;
+            Ok(true)
+        })?;
+        self.change(&mut inner, |s| s.own.retain(|o| o != device))?;
+        Ok(Registered { songs })
     }
 
     fn library(inner: &Inner) -> Result<Library, String> {
@@ -192,12 +456,34 @@ impl Sync {
             });
         }
         let lib = Self::library(&inner)?;
-        let (project, founded) = lib
+        let (mut project, founded) = lib
             .open_or_found(song, &inner.settings.device, &inner.settings.person)
             .map_err(err)?;
+        if founded && inner.settings.include_own_in_new {
+            for d in &inner.settings.own {
+                project
+                    .register(&main_writer(d), &inner.settings.person)
+                    .map_err(err)?;
+            }
+        }
+        let writers = project.mainline_writers();
         let own_file = own_file(&project)?.is_some();
         inner.songs.insert(song.to_string(), project);
+        self.adopt(&mut inner, &writers)?;
         Ok(Opened { founded, own_file })
+    }
+
+    /// Reads the other devices' files of the open song.
+    pub fn pull(&self, song: &str) -> Result<Pulled, String> {
+        let mut inner = self.lock()?;
+        let project = inner
+            .songs
+            .get_mut(song)
+            .ok_or_else(|| format!("song {song:?} is not open"))?;
+        let pulled = project.pull().map_err(err)?;
+        let writers = project.mainline_writers();
+        self.adopt(&mut inner, &writers)?;
+        Ok(pulled)
     }
 
     /// Every song in the root with my view of it (an open song's as it is
@@ -207,26 +493,36 @@ impl Sync {
     /// files does not block the editor's commands.
     pub fn list(&self) -> Result<Vec<Listed>, String> {
         let (lib, device, mut open) = {
-            let inner = self.lock()?;
-            let open: HashMap<String, String> = inner
+            let mut inner = self.lock()?;
+            let open: HashMap<String, (String, SongSummary)> = inner
                 .songs
-                .iter()
-                .map(|(song, project)| (song.clone(), project.view().text()))
+                .iter_mut()
+                .map(|(song, p)| (song.clone(), (p.view().text(), SongSummary::of(p))))
                 .collect();
             let device = inner.settings.device.clone();
             (Self::library(&inner)?, device, open)
         };
         let mut out = Vec::new();
         for song in lib.songs().map_err(err)? {
-            let text = match open.remove(&song) {
-                Some(text) => Some(text),
+            let read = match open.remove(&song) {
+                Some(read) => Some(read),
                 None => lib
                     .store(&song)
                     .and_then(|store| Project::open(store, &device))
-                    .map(|project| project.view().text())
+                    .map(|mut p| (p.view().text(), SongSummary::of(&mut p)))
                     .ok(),
             };
-            out.push(Listed { song, text });
+            let (text, summary) = read.unzip();
+            out.push(Listed {
+                song,
+                text,
+                summary,
+            });
+        }
+        // Registered by another of my owner's devices: take its person id.
+        let mut inner = self.lock()?;
+        for s in out.iter().filter_map(|l| l.summary.as_ref()) {
+            self.adopt(&mut inner, &s.mainline_writers)?;
         }
         Ok(out)
     }
@@ -266,7 +562,9 @@ impl Sync {
 /// Builds the state from the app's config folder.
 pub fn state(app: &AppHandle) -> Result<Sync, String> {
     let dir = app.path().app_config_dir().map_err(err)?;
-    Sync::new(dir.join("sync.json"))
+    let sync = Sync::new(dir.join("sync.json"))?;
+    sync.announce_now();
+    Ok(sync)
 }
 
 // The commands. `async` so file I/O never blocks the window's thread.
@@ -303,7 +601,48 @@ pub fn sync_close(sync: State<'_, Sync>, song: String) -> Result<(), String> {
 
 #[tauri::command(async)]
 pub fn sync_pull(sync: State<'_, Sync>, song: String) -> Result<Pulled, String> {
-    sync.with(&song, |p| p.pull())
+    sync.pull(&song)
+}
+
+/// The OS folder picker (`None`: cancelled). Does not change the root.
+#[tauri::command(async)]
+pub fn sync_pick_folder(app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .file()
+        .set_title("同期フォルダを選ぶ")
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string())
+}
+
+#[tauri::command(async)]
+pub fn sync_set_profile(
+    sync: State<'_, Sync>,
+    name: String,
+    owner: String,
+) -> Result<Settings, String> {
+    sync.set_profile(&name, &owner)
+}
+
+#[tauri::command(async)]
+pub fn sync_set_include_own(sync: State<'_, Sync>, on: bool) -> Result<Settings, String> {
+    sync.set_include_own(on)
+}
+
+#[tauri::command(async)]
+pub fn sync_devices(sync: State<'_, Sync>) -> Result<Devices, String> {
+    sync.devices()
+}
+
+#[tauri::command(async)]
+pub fn sync_register_own(sync: State<'_, Sync>, device: String) -> Result<Registered, String> {
+    sync.register_own(&device)
+}
+
+#[tauri::command(async)]
+pub fn sync_unregister_own(sync: State<'_, Sync>, device: String) -> Result<Registered, String> {
+    sync.unregister_own(&device)
 }
 
 #[tauri::command(async)]
@@ -470,6 +809,72 @@ mod tests {
         assert!(!sync.open("song-1").unwrap().founded);
         assert_eq!(sync.with("song-1", |p| Ok(p.view().text())).unwrap(), text);
         assert!(sync.open("../x").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_new_device_is_registered_on_every_song_and_takes_the_person() {
+        let dir = scratch("devices");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let a = Sync::new(dir.join("a").join("sync.json")).unwrap();
+        let b = Sync::new(dir.join("b").join("sync.json")).unwrap();
+        a.set_root(Some(root.clone())).unwrap();
+        a.set_profile("自宅のデスクトップ", "MrK").unwrap();
+        assert!(a.set_profile(" ", "MrK").is_err());
+        let text = "{title: t}
+";
+        assert!(a.open("song-1").unwrap().founded);
+        a.with("song-1", |p| p.edit(|s| s.import_text(text)))
+            .unwrap();
+        a.with("song-1", |p| p.adopt_own()).unwrap();
+        a.save("song-1").unwrap();
+
+        // B announces itself; A sees it, unregistered, with its code.
+        b.set_root(Some(root.clone())).unwrap();
+        b.set_profile("仕事部屋のPC", "MrK").unwrap();
+        let bs = b.settings().unwrap();
+        let seen = a.devices().unwrap();
+        assert_eq!(seen.unregistered.len(), 1);
+        let new = &seen.unregistered[0];
+        assert_eq!(new.device, bs.device);
+        assert_eq!(new.name.as_deref(), Some("仕事部屋のPC"));
+        assert_eq!(new.code, device_code(&bs.device));
+        assert!(!b.list().unwrap()[0].summary.as_ref().unwrap().is_mainline);
+
+        // A registers B on every song it writes the mainline of.
+        assert_eq!(a.register_own(&bs.device).unwrap().songs, 1);
+        assert!(a.register_own(&a.settings().unwrap().device).is_err());
+        let seen = a.devices().unwrap();
+        assert!(seen.unregistered.is_empty());
+        assert_eq!(seen.own[0].device, bs.device);
+
+        // B finds its writer in the registry: same person, knows A.
+        let listed = b.list().unwrap();
+        assert!(listed[0].summary.as_ref().unwrap().is_mainline);
+        let (sa, sb) = (a.settings().unwrap(), b.settings().unwrap());
+        assert_eq!(sb.person, sa.person);
+        assert_eq!(sb.own, vec![sa.device.clone()]);
+
+        // A new song founded on A has B as a mainline writer too.
+        assert!(a.open("song-2").unwrap().founded);
+        let writers = a.with("song-2", |p| Ok(p.mainline_writers())).unwrap();
+        assert!(writers.iter().any(|w| w.writer == main_writer(&sb.device)));
+        a.save("song-2").unwrap();
+        // ...unless the owner turned that off.
+        a.set_include_own(false).unwrap();
+        a.open("song-3").unwrap();
+        assert_eq!(
+            a.with("song-3", |p| Ok(p.mainline_writers()))
+                .unwrap()
+                .len(),
+            1
+        );
+        a.save("song-3").unwrap();
+
+        // 「本線から外す」
+        assert_eq!(a.unregister_own(&sb.device).unwrap().songs, 2);
+        assert!(a.settings().unwrap().own.is_empty());
         let _ = fs::remove_dir_all(dir);
     }
 }

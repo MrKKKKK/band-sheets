@@ -10,9 +10,11 @@
 //!   from everyone's changes (adoption, registry, pinned base).
 //! - Issue #139: one file per device ([`ProjectStore`], [`DirStore`]).
 //! - Issue #156: a folder of song projects ([`Library`], the desktop app's
-//!   sync root) and the JSON the editor is told ([`report`]).
+//!   sync root) and the JSON the editor is told ([`report`]); devices
+//!   announce themselves there ([`DeviceCard`], [`device_code`]).
 
 mod blocks;
+mod devices;
 mod library;
 mod project;
 pub mod report;
@@ -22,6 +24,7 @@ mod syntax;
 
 pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
+pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
 pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer};
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
