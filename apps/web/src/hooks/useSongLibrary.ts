@@ -48,12 +48,17 @@ import {
 } from '../lib/songIndex';
 import type { SongEntry, SongIndex, SongStatus } from '../lib/syncTypes';
 import { applyDesktopList } from '../lib/sync/desktopLibrary';
-import type { DesktopCommands } from '../lib/sync/desktopSync';
+import type {
+  DesktopCommands,
+  DesktopSongSummary,
+} from '../lib/sync/desktopSync';
 import {
   failReason,
   type DriveSession,
   type FailReason,
 } from './useDriveSession';
+
+const NO_SUMMARIES: Readonly<Record<string, DesktopSongSummary>> = {};
 
 // --- Index helpers shared with useSongDocument / useDriveSession -----------
 
@@ -233,6 +238,11 @@ export interface SongLibrary {
   refreshing: boolean;
   /** The last refresh's failure (null after a success). */
   refreshError: FailReason | null;
+  /**
+   * The desktop app (#156): each song in the sync folder's standing, from
+   * the last `sync_list` (not stored; empty until it answers).
+   */
+  folderSummaries: Readonly<Record<string, DesktopSongSummary>>;
   /** Song with a running rename / duplicate / delete. */
   busyId: string | null;
   /** 「最新の状態に更新」/「もう一度つなぐ」: call from the click handler. */
@@ -287,6 +297,9 @@ export function useSongLibrary(
   const [rev, setRev] = useState(0);
   const [refreshing, setRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<FailReason | null>(null);
+  const [folderSummaries, setFolderSummaries] = useState<
+    Readonly<Record<string, DesktopSongSummary>>
+  >({});
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const alive = useRef(true);
@@ -408,6 +421,12 @@ export function useSongLibrary(
       const listed = await desktop.list();
       if (applyDesktopList(storage, listed, nowRef.current()))
         notifyIndexChanged(storage);
+      if (alive.current)
+        setFolderSummaries(
+          Object.fromEntries(
+            listed.flatMap((l) => (l.summary ? [[l.song, l.summary]] : [])),
+          ),
+        );
       if (alive.current) setRefreshError(null);
       return true;
     } catch (e) {
@@ -678,6 +697,7 @@ export function useSongLibrary(
     banner,
     refreshing,
     refreshError,
+    folderSummaries: desktop ? folderSummaries : NO_SUMMARIES,
     busyId,
     refresh,
     reload,

@@ -27,6 +27,8 @@ export type DesktopSettingsProps = {
   /** The settings after a command changed them. */
   onSettings: (s: Settings) => void;
   onClose: () => void;
+  /** Open on registering this device (the list's 「確かめて登録する」). */
+  register?: DesktopDevice | null;
 };
 
 export function DesktopSettings({
@@ -34,13 +36,16 @@ export function DesktopSettings({
   settings,
   onSettings,
   onClose,
+  register = null,
 }: DesktopSettingsProps) {
   const [devices, setDevices] = useState<DesktopDevices | null>(null);
   const [listed, setListed] = useState<DesktopSong[] | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
-  const [registering, setRegistering] = useState<DesktopDevice | null>(null);
+  const [registering, setRegistering] = useState<DesktopDevice | null>(
+    register,
+  );
   const root = settings.root;
 
   const read = useCallback(

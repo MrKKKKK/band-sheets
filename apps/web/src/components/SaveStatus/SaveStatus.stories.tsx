@@ -151,3 +151,27 @@ export const NoShortcut: Story = {
     ).toBeVisible();
   },
 };
+
+/** The desktop app's sync folder (#156): no Drive, and never 「同期」. */
+export const SavedToFolder: Story = {
+  args: { place: 'folder' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    expect(c.getByText('保存済み')).toBeVisible();
+    expect(c.getByText('14:32 に保存')).toBeVisible();
+    expect(c.queryByText(/Drive/)).toBeNull();
+  },
+};
+
+export const LocalOnlyInFolderApp: Story = {
+  args: {
+    place: 'folder',
+    signedIn: false,
+    state: { kind: 'localOnly', draftAt: '' },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    expect(c.getByRole('button', { name: /^保存/ })).toBeVisible();
+    expect(c.queryByText('ログインして保存')).toBeNull();
+  },
+};

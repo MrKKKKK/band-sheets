@@ -9,12 +9,17 @@ import './index.css';
 import { Root } from './Root.tsx';
 import { createGisAuth } from './lib/auth/gis.ts';
 import { getLocalStorage } from './lib/storage.ts';
+import { tauriInvoke } from './lib/sync/desktopSync.ts';
 
 const storage = getLocalStorage();
 // The real Google sign-in (GIS token model). Without VITE_GOOGLE_CLIENT_ID
 // (.env.local) the status is 'unconfigured' and the app works locally only.
+// The desktop app never signs in to Drive (its origin is not registered; it
+// syncs through a folder, #156), even when built with a client id.
 const auth = createGisAuth({
-  clientId: import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined,
+  clientId: tauriInvoke()
+    ? undefined
+    : (import.meta.env.VITE_GOOGLE_CLIENT_ID as string | undefined),
   storage,
 });
 

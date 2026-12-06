@@ -1,6 +1,7 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
 import { filterSongs, formatModified, sortSongs } from '../../lib/songIndex';
+import type { FolderRow } from '../../lib/sync/desktopFolder';
 import { AccountMenu } from '../AccountMenu/AccountMenu';
 import { Button } from '../Button/Button';
 import {
@@ -62,7 +63,17 @@ export type SongListProps = {
    * The desktop app (#156): songs live in a sync folder, not on Drive (no
    * sign-in); `root` null = no folder chosen yet.
    */
-  desktopFolder?: { root: string | null; onOpenSettings: () => void };
+  desktopFolder?: {
+    root: string | null;
+    onOpenSettings: () => void;
+    /**
+     * The desktop columns of a song (この端末の立場 / 状態 / 本線の書き手);
+     * without it the table keeps the web columns.
+     */
+    rowOf?: (songId: string, status: SongStatus) => FolderRow;
+    /** Bands under the top bar (an unregistered device, this device waiting). */
+    band?: ReactNode;
+  };
 };
 
 const STATUS_LABEL: Record<SongStatus, string> = {
@@ -86,6 +97,30 @@ function statusOf(
   statuses: SongListProps['statuses'],
 ): SongStatus {
   return statuses?.[s.songId] ?? (s.fileId ? 'synced' : 'localOnly');
+}
+
+/** The desktop columns of one song (#156). */
+function FolderCells({ row, modified }: { row: FolderRow; modified: string }) {
+  return (
+    <>
+      <td
+        className={row.standing === '本線を書ける' ? undefined : styles.muted}
+      >
+        {row.standing ?? '—'}
+      </td>
+      <td>
+        <span className={styles.chips}>
+          {row.chips.map((c) => (
+            <span key={c.label} className={`${styles.chip} ${styles[c.tone]}`}>
+              {c.label}
+            </span>
+          ))}
+        </span>
+      </td>
+      <td>{row.writers}</td>
+      <td className={styles.mono}>{modified || '—'}</td>
+    </>
+  );
 }
 
 /** 曲の一覧 (PC). Presentational: data and callbacks via props. */
@@ -124,6 +159,7 @@ export function SongList({
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const anchors = useRef(new Map<string, HTMLButtonElement | null>());
   const searchId = useId();
+  const rowOf = desktopFolder?.rowOf;
 
   const visible = useMemo(
     () => sortSongs(filterSongs(songs, query), order),
@@ -195,7 +231,11 @@ export function SongList({
         )}
       </header>
 
-      {connection ? <ConnectionBanner {...connection} /> : null}
+      {/* The desktop app has no Drive connection to tell about. */}
+      {connection && !desktopFolder ? (
+        <ConnectionBanner {...connection} />
+      ) : null}
+      {desktopFolder?.band}
 
       <main className={styles.main}>
         <div className={styles.toolbar}>
@@ -321,9 +361,20 @@ export function SongList({
             <thead>
               <tr>
                 <th scope="col">曲名</th>
-                <th scope="col">キー・テンポ・拍子</th>
-                <th scope="col">最終更新（端末）</th>
-                <th scope="col">状態</th>
+                {rowOf ? (
+                  <>
+                    <th scope="col">この端末の立場</th>
+                    <th scope="col">状態</th>
+                    <th scope="col">本線の書き手</th>
+                    <th scope="col">最後の保存</th>
+                  </>
+                ) : (
+                  <>
+                    <th scope="col">キー・テンポ・拍子</th>
+                    <th scope="col">最終更新（端末）</th>
+                    <th scope="col">状態</th>
+                  </>
+                )}
                 <th scope="col">
                   <span className={styles.srOnly}>操作</span>
                 </th>
@@ -351,21 +402,30 @@ export function SongList({
                         <div className={styles.sub}>{s.parts}</div>
                       ) : null}
                     </td>
-                    <td className={styles.muted}>{s.summary}</td>
-                    <td>
-                      <div>{modified}</div>
-                      {s.device ? (
-                        <div className={styles.sub}>{s.device}</div>
-                      ) : null}
-                    </td>
-                    <td>
-                      <span className={`${styles.chip} ${styles[st]}`}>
-                        <span className={styles.dot} aria-hidden="true" />
-                        {desktopFolder && st === 'synced'
-                          ? '保存済み'
-                          : STATUS_LABEL[st]}
-                      </span>
-                    </td>
+                    {rowOf ? (
+                      <FolderCells
+                        row={rowOf(s.songId, st)}
+                        modified={modified}
+                      />
+                    ) : (
+                      <>
+                        <td className={styles.muted}>{s.summary}</td>
+                        <td>
+                          <div>{modified}</div>
+                          {s.device ? (
+                            <div className={styles.sub}>{s.device}</div>
+                          ) : null}
+                        </td>
+                        <td>
+                          <span className={`${styles.chip} ${styles[st]}`}>
+                            <span className={styles.dot} aria-hidden="true" />
+                            {desktopFolder && st === 'synced'
+                              ? '保存済み'
+                              : STATUS_LABEL[st]}
+                          </span>
+                        </td>
+                      </>
+                    )}
                     <td>
                       <div className={styles.actions}>
                         <Button

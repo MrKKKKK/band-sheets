@@ -3,7 +3,12 @@
  * the devices (issue #156 C2). Pure: the screen gets the commands' answers.
  */
 
-import type { DesktopDevices, DesktopSong } from './desktopSync';
+import type { SongStatus } from '../syncTypes';
+import type {
+  DesktopDevices,
+  DesktopSong,
+  DesktopSongSummary,
+} from './desktopSync';
 
 export type CloudKind = 'googleDrive' | 'dropbox' | 'oneDrive';
 
@@ -75,4 +80,99 @@ export function announcedDevices(devices: DesktopDevices): number {
 /** A device's name for people: its card's, else its code. */
 export function deviceLabel(d: { name: string | null; code: string }): string {
   return d.name?.trim() ? d.name : d.code;
+}
+
+/** A chip in the desktop list's 状態 column. */
+export interface FolderChip {
+  label: string;
+  tone: 'warning' | 'info' | 'success' | 'muted';
+}
+
+/** One song's desktop columns (この端末の立場 / 状態 / 本線の書き手). */
+export interface FolderRow {
+  /** 「本線を書ける」 else 「提案だけ送れる」; null when not read. */
+  standing: string | null;
+  chips: FolderChip[];
+  writers: string;
+}
+
+/**
+ * The 状態 chips: what needs a look first (案A/案B, proposals, a newer
+ * mainline), then the save state the list already knows.
+ */
+export function folderChips(
+  summary: DesktopSongSummary | undefined,
+  status: SongStatus,
+): FolderChip[] {
+  const chips: FolderChip[] = [];
+  if (summary?.conflicts)
+    chips.push({ label: `案A/案B ${summary.conflicts}`, tone: 'warning' });
+  if (summary?.proposals)
+    chips.push({ label: `提案 ${summary.proposals}`, tone: 'info' });
+  if (summary?.hasNewerMainline)
+    chips.push({ label: '新しい本線あり', tone: 'success' });
+  if (status === 'dirty' || status === 'driveNewer')
+    chips.push({ label: '保存待ち', tone: 'warning' });
+  else if (status === 'localOnly')
+    chips.push({ label: 'この端末だけ', tone: 'muted' });
+  else if (chips.length === 0)
+    chips.push({ label: '保存済み', tone: 'success' });
+  return chips;
+}
+
+/**
+ * 「MrK（2台）」: the mainline writers grouped by person, named by the
+ * owner a card of theirs gives (mine: my owner name).
+ */
+export function writersLabel(
+  summary: DesktopSongSummary | undefined,
+  me: { device: string; person: string; owner: string },
+  devices: DesktopDevices | null,
+): string {
+  if (!summary) return '—';
+  const cards = devices
+    ? [devices.me, ...devices.own, ...devices.unregistered]
+    : [];
+  const groups = new Map<string, string[]>();
+  for (const w of summary.mainlineWriters) {
+    const device = w.writer.replace(/\.main$/, '');
+    groups.set(w.person, [...(groups.get(w.person) ?? []), device]);
+  }
+  return [...groups]
+    .map(([person, ds]) => {
+      const mine = person === me.person;
+      const owner = mine
+        ? me.owner.trim() || '自分'
+        : ds
+            .map((d) => cards.find((c) => c.device === d)?.owner?.trim())
+            .find((o) => o) || 'ほかの人';
+      const count =
+        mine && ds.length === 1 && ds[0] === me.device
+          ? 'この端末'
+          : `${ds.length}台`;
+      return `${owner}（${count}）`;
+    })
+    .join('、');
+}
+
+export function folderRow(
+  summary: DesktopSongSummary | undefined,
+  status: SongStatus,
+  me: { device: string; person: string; owner: string },
+  devices: DesktopDevices | null,
+): FolderRow {
+  return {
+    standing: summary
+      ? summary.isMainline
+        ? '本線を書ける'
+        : '提案だけ送れる'
+      : status === 'localOnly'
+        ? '本線を書ける'
+        : null,
+    chips: folderChips(summary, status),
+    writers:
+      summary || status !== 'localOnly'
+        ? writersLabel(summary, me, devices)
+        : `${me.owner.trim() || '自分'}（この端末）`,
+  };
 }

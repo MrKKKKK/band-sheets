@@ -779,7 +779,7 @@ describe('Root editor with device sync (issue #144)', () => {
 describe('Root in the desktop app (#156)', () => {
   it('lists the folder, chooses one and leaves it', async () => {
     const folder = fakeFolder();
-    const other = fakeDesktop(core, folder, 'dother');
+    const other = fakeDesktop(core, folder, 'dother', 'p-other');
     await other.open('s-folder');
     await other.importText('s-folder', '{title: フォルダの曲}\n');
     await other.adoptOwn('s-folder');
@@ -805,6 +805,13 @@ describe('Root in the desktop app (#156)', () => {
     const row = await screen.findByTestId('song-row-s-folder');
     expect(row).toHaveTextContent('フォルダの曲');
     expect(row).toHaveTextContent('保存済み');
+    // Founded on the other desktop: this one only sends proposals, and the
+    // settings tell how to get registered.
+    expect(row).toHaveTextContent('提案だけ送れる');
+    expect(row).toHaveTextContent('ほかの人（1台）');
+    expect(
+      await within(dialog).findByTestId('sync-waiting'),
+    ).toBeInTheDocument();
     expect(screen.queryByTestId('no-folder-note')).toBeNull();
 
     await user.click(
@@ -819,5 +826,49 @@ describe('Root in the desktop app (#156)', () => {
       expect(screen.queryByTestId('song-row-s-folder')).toBeNull(),
     );
     expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
+  });
+
+  it('tells about an unregistered device and registers it from the band', async () => {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.setProfile('自宅', 'MrK');
+    await desktop.open('s-mine');
+    await desktop.importText('s-mine', '{title: 自分の曲}\n');
+    await desktop.adoptOwn('s-mine');
+    await desktop.save('s-mine');
+    const other = fakeDesktop(core, folder, 'dwork');
+    await other.setProfile('仕事部屋のPC', 'MrK');
+    const { user } = setup({ status: 'unconfigured', desktop });
+
+    const row = await screen.findByTestId('song-row-s-mine');
+    await waitFor(() => expect(row).toHaveTextContent('本線を書ける'));
+    expect(row).toHaveTextContent('MrK（この端末）');
+    const band = await screen.findByTestId('device-band-unregistered');
+    expect(band).toHaveTextContent('「仕事部屋のPC」');
+
+    // 「あとで」 hides it; 「確かめて登録する」 opens the register dialog.
+    await user.click(within(band).getByRole('button', { name: 'あとで' }));
+    expect(screen.queryByTestId('device-band-unregistered')).toBeNull();
+    await user.click(screen.getByRole('button', { name: '同期・端末' }));
+    const settings = screen.getByRole('dialog', { name: '同期・端末' });
+    await user.click(
+      await within(settings).findByRole('button', { name: '確かめて登録する' }),
+    );
+    const dialog = screen.getByRole('dialog', {
+      name: '未登録の端末を登録する',
+    });
+    await user.click(
+      within(dialog).getByRole('checkbox', {
+        name: '同じコードであることを確かめた',
+      }),
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: '1曲に登録する' }),
+    );
+    await waitFor(async () =>
+      expect((await desktop.settings()).own).toEqual(['dwork']),
+    );
+    await user.click(screen.getByRole('button', { name: '閉じる' }));
+    await waitFor(() => expect(row).toHaveTextContent('MrK（2台）'));
   });
 });

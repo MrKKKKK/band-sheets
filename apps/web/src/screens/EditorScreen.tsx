@@ -61,6 +61,8 @@ export type EditorScreenProps = {
   loadCore?: () => Promise<SyncCore>;
   /** The desktop app with a sync folder (#156): sync through its commands. Stable. */
   desktop?: DesktopCommands | null;
+  /** Running in the desktop app (with or without a sync folder): no Drive words. */
+  desktopApp?: boolean;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -90,6 +92,7 @@ export function EditorScreen({
   newId,
   loadCore,
   desktop,
+  desktopApp = false,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
   const [incoming, setIncoming] = useState<{ text: string }>();
@@ -247,16 +250,19 @@ export function EditorScreen({
 
   // The desktop app syncs without Drive (#156): its save state shows too.
   const saveUi =
-    session.configured || sync.active ? (
+    sync.active || (session.configured && !desktopApp) ? (
       <SaveStatus
         state={sync.active ? sync.saveState : doc.saveState}
         signedIn={session.connected}
         onSave={() => (sync.active ? sync.flush() : void doc.save())}
         shortcutLabel={shortcutLabel}
+        place={desktop ? 'folder' : 'drive'}
       />
     ) : (
       <span className={styles.localOnly} data-testid="save-status-unconfigured">
-        この端末だけに保存（Drive 未設定）
+        {desktopApp
+          ? 'このパソコンだけに保存（同期フォルダ未設定）'
+          : 'この端末だけに保存（Drive 未設定）'}
       </span>
     );
 

@@ -300,3 +300,34 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+
+/* The desktop columns (#156). */
+.chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+.warning {
+  border: 1px solid var(--warning-border);
+  background: var(--warning-bg);
+  color: var(--warning);
+}
+
+.info {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+
+.success {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.mono {
+  font-family: var(--font-chord);
+}
+
+.chips .muted {
+  background: var(--surface-2);
+}
