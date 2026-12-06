@@ -5,8 +5,8 @@ use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use band_sheets_core::report::{Status, ViewConflict};
-use band_sheets_core::{Error, Library, validate_song};
+use band_sheets_core::report::{SongSummary, Status, ViewConflict};
+use band_sheets_core::{DeviceCard, Error, Library, device_code, validate_song};
 
 const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n";
 const ID: &str = "0b6f3c1e-4c1a-4d8e-9a57-1f0e2d3c4b5a";
@@ -135,4 +135,69 @@ fn song_ids_never_leave_the_root() {
     validate_song(ID).unwrap();
     validate_song("console").unwrap();
     validate_song("COM10").unwrap();
+}
+
+#[test]
+fn devices_announce_themselves_with_a_card() {
+    let root = Root::new("cards");
+    let lib = root.library();
+    assert_eq!(lib.cards().unwrap(), vec![]);
+    let b = DeviceCard::new("d-b", "仕事部屋のPC", "MrK", "p-b", vec![]);
+    let a = DeviceCard::new(
+        "d-a",
+        "自宅のデスクトップ",
+        "MrK",
+        "p-a",
+        vec!["d-c".into()],
+    );
+    lib.write_card(&b).unwrap();
+    lib.write_card(&a).unwrap();
+    // A card still arriving, one named for another device, a stray file.
+    let dir = root.0.join(".ice").join("devices");
+    fs::write(dir.join("d-c.json"), b"{\"format\":").unwrap();
+    fs::write(dir.join("d-x.json"), serde_json::to_vec(&a).unwrap()).unwrap();
+    fs::write(dir.join("notes.txt"), b"").unwrap();
+    assert_eq!(lib.cards().unwrap(), vec![a.clone(), b]);
+    // Songs are not cards, and the card folder is not a song.
+    lib.open_or_found("song-1", "d-a", "p-a").unwrap();
+    assert_eq!(lib.songs().unwrap(), vec!["song-1"]);
+    assert!(
+        lib.write_card(&DeviceCard::new("../x", "", "", "p", vec![]))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_device_code_is_short_stable_and_unambiguous() {
+    let code = device_code("d9q91ozk6oaff");
+    assert_eq!(code, device_code("d9q91ozk6oaff"));
+    assert_ne!(code, device_code("d9q91ozk6oafg"));
+    assert_eq!(code.len(), 9);
+    assert!(code.starts_with("D-") && code.as_bytes()[6] == b'-');
+    assert!(!code[2..].contains(['0', 'O', '1', 'I']));
+}
+
+#[test]
+fn a_song_summary_tells_the_standing_and_what_needs_a_look() {
+    let root = Root::new("summary");
+    let lib = root.library();
+    let (mut a, _) = lib.open_or_found(ID, "d-a", "person-a").unwrap();
+    a.edit(|s| s.import_text(SONG)).unwrap();
+    a.adopt_own().unwrap();
+    a.save().unwrap();
+    // A member proposes a change.
+    let (mut m, _) = lib.open_or_found(ID, "d-m", "person-m").unwrap();
+    let from = m.view().text();
+    m.edit(|s| s.import_edit(&from, &SONG.replace("[C]a", "[C]m")))
+        .unwrap();
+    m.save().unwrap();
+    a.pull().unwrap();
+
+    let s = SongSummary::of(&mut a);
+    assert!(s.is_mainline);
+    assert_eq!((s.conflicts, s.proposals), (0, 1));
+    assert_eq!(s.mainline_writers.len(), 1);
+    let s = SongSummary::of(&mut m);
+    assert!(!s.is_mainline);
+    assert_eq!(s.proposals, 0);
 }

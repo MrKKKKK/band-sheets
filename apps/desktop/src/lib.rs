@@ -5,6 +5,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -34,6 +35,12 @@ pub fn run() {
             sync::sync_mainline_text,
             sync::sync_conflicts,
             sync::sync_status,
+            sync::sync_set_profile,
+            sync::sync_set_include_own,
+            sync::sync_devices,
+            sync::sync_register_own,
+            sync::sync_unregister_own,
+            sync::sync_pick_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
