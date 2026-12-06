@@ -121,7 +121,11 @@ fn only_song_folders_with_a_project_are_listed() {
 
 #[test]
 fn song_ids_never_leave_the_root() {
-    for bad in ["", "..", "a/b", "a\\b", "a.b", "C:", &"x".repeat(60)] {
+    let long = "x".repeat(60);
+    let bad = [
+        "", "..", "a/b", "a\\b", "a.b", "C:", &long, "CON", "nul", "Com1", "LPT9",
+    ];
+    for bad in bad {
         assert!(
             matches!(validate_song(bad), Err(Error::InvalidSong(_))),
             "{bad:?}"
@@ -129,4 +133,6 @@ fn song_ids_never_leave_the_root() {
         assert!(Library::new("root").store(bad).is_err(), "{bad:?}");
     }
     validate_song(ID).unwrap();
+    validate_song("console").unwrap();
+    validate_song("COM10").unwrap();
 }

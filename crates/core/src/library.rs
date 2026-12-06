@@ -15,15 +15,26 @@ use crate::Error;
 use crate::project::Project;
 use crate::store::{DirStore, ProjectStore};
 
+/// Names Windows keeps for devices, in any case (`CON`, `COM1`, …): a
+/// folder cannot have them.
+fn reserved_on_windows(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.len() == 4
+            && upper.as_bytes()[3].is_ascii_digit())
+}
+
 /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -` (no `.`, so no `..`
-/// and no name Windows would cut a trailing dot from). The web app's song
-/// ids are UUIDs.
+/// and no name Windows would cut a trailing dot from), and not a name
+/// Windows keeps for devices. The web app's song ids are UUIDs.
 pub fn validate_song(song: &str) -> Result<(), Error> {
     let ok = !song.is_empty()
         && song.len() <= 59
         && song
             .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && !reserved_on_windows(song);
     if ok {
         Ok(())
     } else {

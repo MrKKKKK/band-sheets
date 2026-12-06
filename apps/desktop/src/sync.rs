@@ -122,7 +122,8 @@ impl Sync {
         Ok(self.lock()?.settings.clone())
     }
 
-    /// Changes the sync root (`None`: no sync). Closes the open songs.
+    /// Changes the sync root (`None`: no sync). Saves and closes the open
+    /// songs first; if one cannot be saved, nothing changes.
     pub fn set_root(&self, root: Option<PathBuf>) -> Result<Settings, String> {
         if let Some(dir) = &root
             && !dir.is_dir()
@@ -130,6 +131,11 @@ impl Sync {
             return Err(format!("{} is not a folder", dir.display()));
         }
         let mut inner = self.lock()?;
+        for (song, project) in inner.songs.iter_mut() {
+            project
+                .save()
+                .map_err(|e| format!("song {song:?} could not be saved: {e}"))?;
+        }
         let mut next = inner.settings.clone();
         next.root = root;
         next.write(&self.path)?;
@@ -348,6 +354,30 @@ mod tests {
         .unwrap();
         assert!(!sync.open("song-1").unwrap().founded);
         assert!(sync.with("song-1", |p| Ok(p.needs_save())).unwrap());
+        sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
+            .unwrap();
+        sync.with("song-1", |p| p.save()).unwrap();
+
+        // Changing the root saves what is open first.
+        sync.with("song-1", |p| {
+            p.edit(|s| {
+                s.import_text(
+                    "{title: v}
+",
+                )
+            })
+        })
+        .unwrap();
+        let other = dir.join("other");
+        fs::create_dir_all(&other).unwrap();
+        sync.set_root(Some(other)).unwrap();
+        sync.set_root(Some(root.clone())).unwrap();
+        assert!(!sync.open("song-1").unwrap().founded);
+        assert_eq!(
+            sync.with("song-1", |p| Ok(p.view().text())).unwrap(),
+            "{title: v}
+"
+        );
         sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
             .unwrap();
         sync.with("song-1", |p| p.save()).unwrap();
