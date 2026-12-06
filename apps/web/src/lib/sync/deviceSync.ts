@@ -16,21 +16,16 @@
  * mainline writer (decided 2026-12-05; `drive.file` only shows own files and
  * picked ones, so the owner is known on the web).
  *
- * Every operation runs in one queue, so the timers and the editor can call
- * in any order.
+ * The editor's side (the queue, imports, the view, choosing) is
+ * `EditorSync`'s, shared with the desktop app's `DesktopSync` (#156).
  */
 
 import type { DriveClient } from '../drive/driveClient';
 import type { DriveFileMeta } from '../syncTypes';
-import type {
-  SyncConflict,
-  SyncCore,
-  SyncProjectApi,
-  SyncStatus,
-} from './syncTypes';
+import { EditorSync, type EditorProject, type Written } from './editorSync';
+import type { SyncCore, SyncProjectApi } from './syncTypes';
 
-/** `DeviceSync.choose`: settled, or the place had changed meanwhile. */
-export type ChooseResult = 'chosen' | 'stale';
+export type { ChooseResult, StartText, SyncStats } from './editorSync';
 export const SYNC_FOLDER_NAME = 'sync';
 export const KIND_PROJECT = 'project';
 export const KIND_DEVICE = 'device';
@@ -54,15 +49,6 @@ export function newDeviceId(random: () => number = Math.random): string {
   return s;
 }
 
-export interface SyncStats {
-  writes: number;
-  bytesWritten: number;
-  downloads: number;
-  lastFileSize: number;
-  unreadable: string[];
-  registered: string[];
-}
-
 export interface DeviceSyncOptions {
   client: DriveClient;
   core: SyncCore;
@@ -77,92 +63,42 @@ const deviceOf = (f: DriveFileMeta) => f.appProperties?.device ?? '';
 const isKind = (f: DriveFileMeta, kind: string) =>
   f.appProperties?.kind === kind;
 
-/** What the editor holds when sync starts. */
-export interface StartText {
-  /** The editor's text. */
-  text: string;
-  /**
-   * The text holds edits not in the device files yet (a draft): imported as
-   * an edit from `base`. False: the editor shows a copy of the song (the
-   * `.bandsheet` text) and nothing is imported; the view replaces it.
-   */
-  draft: boolean;
-  /**
-   * The text the draft was edited from: the text last saved into the device
-   * file (`savedText`), else the `.bandsheet` text it was opened from. Null:
-   * unknown, my view is used (the draft's differences count as my edits).
-   */
-  base: string | null;
-}
-
-export class DeviceSync {
+export class DeviceSync extends EditorSync {
   private readonly o: DeviceSyncOptions;
-  private project: SyncProjectApi | null = null;
+  private api: SyncProjectApi | null = null;
   private me = '';
   private ownFileId: string | null = null;
   /** Device files already put in the project: file id → modifiedTime. */
   private readonly seen = new Map<string, string>();
-  /**
-   * The editor text the device files know: the base of the next edit (or the
-   * view the editor was given). Null before `start`.
-   */
-  private imported: string | null = null;
-  private savedImported: string | null = null;
-  private queue: Promise<unknown> = Promise.resolve();
-  private disposed = false;
-  readonly stats: SyncStats = {
-    writes: 0,
-    bytesWritten: 0,
-    downloads: 0,
-    lastFileSize: 0,
-    unreadable: [],
-    registered: [],
-  };
 
   constructor(o: DeviceSyncOptions) {
+    super();
     this.o = o;
   }
 
-  private run<T>(fn: () => Promise<T>): Promise<T> {
-    const p = this.queue.then(() => {
-      if (this.disposed) throw new Error('device sync disposed');
-      return fn();
-    });
-    this.queue = p.catch(() => undefined);
-    return p;
+  private needApi(): SyncProjectApi {
+    if (!this.api) throw new Error('device sync not started');
+    return this.api;
   }
 
-  /**
-   * Opens the song's project, or founds it from `start.text` (the first
-   * device to sync a song, issue #144's migration), reads every device file
-   * and imports a draft.
-   */
-  start(start: StartText): Promise<void> {
-    return this.run(async () => {
-      if (this.project) return;
-      const { client, folderId, songId } = this.o;
-      this.me = await client.whoAmI();
-      const files = await client.findFiles(folderId, { songId });
-      const projects = files.filter((f) => isKind(f, KIND_PROJECT));
-      const founded = projects.length === 0;
-      this.project = founded
-        ? await this.found()
-        : await this.openFrom(projects[0], files);
-      await this.readFiles(await client.findFiles(folderId, { songId }));
-      const project = this.need();
-      if (founded) await project.importText(start.text);
-      else if (start.draft) {
-        const base = start.base ?? (await project.viewText());
-        if (base !== start.text) await project.importEdit(base, start.text);
-      }
-      this.imported = start.text;
-      await this.adoptIfMainline();
-    });
+  protected async openProject(): Promise<{
+    project: EditorProject;
+    founded: boolean;
+  }> {
+    const { client, folderId, songId } = this.o;
+    this.me = await client.whoAmI();
+    const files = await client.findFiles(folderId, { songId });
+    const projects = files.filter((f) => isKind(f, KIND_PROJECT));
+    const founded = projects.length === 0;
+    this.api = founded
+      ? await this.found()
+      : await this.openFrom(projects[0], files);
+    return { project: this.api, founded };
   }
 
-  private async adoptIfMainline(): Promise<void> {
-    const project = this.need();
-    if ((await project.status()).isMainline) await project.adoptOwn();
+  protected async readOthers(): Promise<void> {
+    const { client, folderId, songId } = this.o;
+    await this.readFiles(await client.findFiles(folderId, { songId }));
   }
 
   private async openFrom(
@@ -210,7 +146,7 @@ export class DeviceSync {
 
   /** Puts the other devices' new or changed files, pulls, registers own-account devices. */
   private async readFiles(files: DriveFileMeta[]): Promise<void> {
-    const project = this.need();
+    const project = this.needApi();
     const devices = files.filter(
       (f) => isKind(f, KIND_DEVICE) && deviceOf(f) && f.id !== this.ownFileId,
     );
@@ -232,7 +168,7 @@ export class DeviceSync {
   }
 
   private async registerOwnDevices(devices: DriveFileMeta[]): Promise<void> {
-    const project = this.need();
+    const project = this.needApi();
     const status = await project.status();
     if (!status.isMainline) return;
     const known = new Set(status.mainlineWriters.map((w) => w.writer));
@@ -245,141 +181,23 @@ export class DeviceSync {
     }
   }
 
-  private async applyText(text: string): Promise<void> {
-    const project = this.need();
-    if (this.imported === null) throw new Error('device sync not started');
-    if (text === this.imported) return;
-    await project.importEdit(this.imported, text);
-    this.imported = text;
-    await this.adoptIfMainline();
-  }
-
-  private need(): SyncProjectApi {
-    if (!this.project) throw new Error('device sync not started');
-    return this.project;
-  }
-
-  /** The editor's text changed. */
-  edit(text: string): Promise<void> {
-    return this.run(() => this.applyText(text));
-  }
-
-  /** Reads the other devices' files that changed on Drive. */
-  pull(): Promise<void> {
-    return this.run(async () => {
-      const { client, folderId, songId } = this.o;
-      await this.readFiles(await client.findFiles(folderId, { songId }));
-    });
-  }
-
-  /**
-   * The view, when it differs from `current` and the editor has nothing
-   * waiting to be imported (`current` is what the device files know); null
-   * otherwise. An editor that shows it calls `accept` at once.
-   */
-  viewFor(current: string): Promise<string | null> {
-    return this.run(async () => {
-      if (current !== this.imported) return null;
-      const view = await this.need().viewText();
-      return view === current ? null : view;
-    });
-  }
-
-  /**
-   * The editor now shows `view` instead of `from` (`viewFor`): the base of
-   * the next edit. Ignored when an edit was imported meanwhile.
-   */
-  accept(view: string, from: string): Promise<void> {
-    return this.run(async () => {
-      if (this.imported === from) this.imported = view;
-    });
-  }
-
-  /**
-   * The editor text my device file on Drive holds (after the last `save`),
-   * or null: the base of a draft on the next open.
-   */
-  get savedText(): string | null {
-    return this.savedImported;
-  }
-
-  /** Uploads this device's file if it lacks anything. Returns whether it wrote. */
-  save(): Promise<boolean> {
-    return this.run(async () => {
-      const imported = this.imported;
-      const bytes = await this.need().save();
-      if (!bytes) {
-        if (this.ownFileId) this.savedImported = imported;
-        return false;
-      }
-      const { client, folderId, songId, device } = this.o;
-      const meta = this.ownFileId
-        ? await client.updateBytes(this.ownFileId, bytes)
-        : await client.createBytes({
-            folderId,
-            name: `${songId}.${device}.bin`,
-            bytes,
-            appProperties: { songId, kind: KIND_DEVICE, device },
-          });
-      this.ownFileId = meta.id;
-      this.seen.set(meta.id, meta.modifiedTime);
-      this.stats.writes += 1;
-      this.stats.bytesWritten += bytes.byteLength;
-      this.stats.lastFileSize = bytes.byteLength;
-      this.savedImported = imported;
-      return true;
-    });
-  }
-
-  status(): Promise<SyncStatus> {
-    return this.run(() => this.need().status());
-  }
-
-  viewText(): Promise<string> {
-    return this.run(() => this.need().viewText());
-  }
-
-  mainlineText(): Promise<string> {
-    return this.run(() => this.need().mainlineText());
-  }
-
-  conflicts(): Promise<SyncConflict[]> {
-    return this.run(() => this.need().conflicts());
-  }
-
-  /**
-   * Settles block `id`'s 案A/案B to `text` (one of its candidates, issue
-   * #149) after importing `current`, the editor's text. Returns the view,
-   * which becomes the base of the next edit (the editor shows it at once),
-   * and whether it chose: `stale` when `text` is no longer a candidate of
-   * `id` (an edit or another device settled or changed it meanwhile).
-   */
-  choose(
-    id: string,
-    text: string,
-    current: string,
-  ): Promise<{ view: string; result: ChooseResult }> {
-    return this.run(async () => {
-      await this.applyText(current);
-      const project = this.need();
-      const still = (await project.conflicts()).some(
-        (c) => c.id === id && c.candidates.includes(text),
-      );
-      if (still) await project.choose(id, text);
-      const view = await project.viewText();
-      this.imported = view;
-      return { view, result: still ? 'chosen' : 'stale' };
-    });
-  }
-
-  /** Waits for queued work, then frees the project. */
-  dispose(): Promise<void> {
-    const p = this.queue.then(async () => {
-      this.disposed = true;
-      await this.project?.dispose();
-      this.project = null;
-    });
-    this.queue = p.catch(() => undefined);
-    return p;
+  protected async writeOwn(): Promise<Written> {
+    const bytes = await this.needApi().save();
+    if (!bytes) return { wrote: false, holds: this.ownFileId !== null };
+    const { client, folderId, songId, device } = this.o;
+    const meta = this.ownFileId
+      ? await client.updateBytes(this.ownFileId, bytes)
+      : await client.createBytes({
+          folderId,
+          name: `${songId}.${device}.bin`,
+          bytes,
+          appProperties: { songId, kind: KIND_DEVICE, device },
+        });
+    this.ownFileId = meta.id;
+    this.seen.set(meta.id, meta.modifiedTime);
+    this.stats.writes += 1;
+    this.stats.bytesWritten += bytes.byteLength;
+    this.stats.lastFileSize = bytes.byteLength;
+    return { wrote: true, holds: true };
   }
 }

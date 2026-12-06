@@ -20,6 +20,7 @@ pub fn run() {
             sync::sync_settings,
             sync::sync_set_root,
             sync::sync_songs,
+            sync::sync_list,
             sync::sync_open,
             sync::sync_close,
             sync::sync_pull,

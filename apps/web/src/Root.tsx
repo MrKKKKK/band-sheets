@@ -46,6 +46,11 @@ import {
 import type { SortOrder } from './lib/syncTypes';
 import { EditorScreen } from './screens/EditorScreen';
 import type { SyncCore } from './lib/sync/syncTypes';
+import {
+  desktopCommands,
+  tauriInvoke,
+  type DesktopCommands,
+} from './lib/sync/desktopSync';
 import { ViewerScreen } from './screens/ViewerScreen';
 
 // 「録音から新しい曲」: its own chunk, and it loads the analysis client itself,
@@ -72,10 +77,46 @@ export type RootProps = {
   analysisClient?: AnalysisClient;
   /** The device sync core (tests). Default: the Worker, loaded on first use. */
   loadCore?: () => Promise<SyncCore>;
+  /**
+   * The desktop app's sync commands (#156). Default: Tauri's when running in
+   * the desktop app, else none. Used only once a sync folder is set.
+   */
+  desktop?: DesktopCommands | null;
 };
 
 /** Edit/view routes only: 'new' is resolved to an id before it is stored. */
 type Screen = Exclude<Route, { screen: 'new' }>;
+
+/**
+ * The desktop app's sync commands once its settings name a sync folder
+ * (#156); null in a browser or until a folder is set (choosing one is a
+ * later screen; until then `sync_set_root` from the console).
+ */
+function useDesktopSync(
+  injected: DesktopCommands | null | undefined,
+): DesktopCommands | null {
+  const [commands] = useState(() => {
+    if (injected !== undefined) return injected;
+    const invoke = tauriInvoke();
+    return invoke ? desktopCommands(invoke) : null;
+  });
+  const [ready, setReady] = useState<DesktopCommands | null>(null);
+  useEffect(() => {
+    if (!commands) return;
+    let cancelled = false;
+    commands
+      .settings()
+      .then((s) => {
+        console.info('[device-sync] desktop', s);
+        if (!cancelled && s.root) setReady(commands);
+      })
+      .catch((e: unknown) => console.warn('[device-sync]', e));
+    return () => {
+      cancelled = true;
+    };
+  }, [commands]);
+  return ready;
+}
 
 function defaultNewId(): string {
   return crypto.randomUUID();
@@ -139,6 +180,7 @@ export function Root({
   clock,
   analysisClient,
   loadCore,
+  desktop: desktopProp,
 }: RootProps) {
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
@@ -149,7 +191,8 @@ export function Root({
   );
 
   const session = useDriveSession({ auth, storage, client, detectDevice });
-  const library = useSongLibrary(session, { now, newId });
+  const desktop = useDesktopSync(desktopProp);
+  const library = useSongLibrary(session, { now, newId, desktop });
 
   // Ids made by `#/new` in this tab: the only unknown ids that may open as
   // an empty new song (m7-review.md R6).
@@ -383,6 +426,7 @@ export function Root({
         now={now}
         newId={newId}
         loadCore={loadCore}
+        desktop={desktop}
       />
     );
   } else if (route.screen === 'view') {

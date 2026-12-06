@@ -47,6 +47,8 @@ import {
   songSummary,
 } from '../lib/songIndex';
 import type { SongEntry, SongIndex, SongStatus } from '../lib/syncTypes';
+import { applyDesktopList } from '../lib/sync/desktopLibrary';
+import type { DesktopCommands } from '../lib/sync/desktopSync';
 import {
   failReason,
   type DriveSession,
@@ -165,7 +167,8 @@ export function clearDriveCache(storage: KeyValueStorage | null): void {
 
 /**
  * Device-only entries refreshed from their drafts (title / parts / time);
- * those without a draft any more are dropped (e.g. a new song never edited).
+ * those without a draft any more are dropped (e.g. a new song never edited),
+ * unless they are in the desktop's sync folder (`inFolder`, #156).
  */
 function refreshLocalEntries(
   storage: KeyValueStorage | null,
@@ -180,7 +183,9 @@ function refreshLocalEntries(
     }
     const draft = loadDraftRecord(storage, e.songId);
     if (!draft) {
-      changed = true;
+      // A song in the desktop's sync folder stays (its text is the base).
+      if (e.inFolder) songs.push(e);
+      else changed = true;
       continue;
     }
     const next: SongEntry = {
@@ -251,9 +256,18 @@ function defaultNewId(): string {
 
 export function useSongLibrary(
   session: DriveSession,
-  opts: { now?: () => Date; newId?: () => string } = {},
+  opts: {
+    now?: () => Date;
+    newId?: () => string;
+    /**
+     * The desktop app with a sync folder (#156): its songs join the list,
+     * read on mount, on focus and on `refresh`. Pass a stable object.
+     */
+    desktop?: DesktopCommands | null;
+  } = {},
 ): SongLibrary {
   const { storage, client, status } = session;
+  const desktop = opts.desktop ?? null;
   const nowRef = useRef(opts.now ?? (() => new Date()));
   const newIdRef = useRef(opts.newId ?? defaultNewId);
   useEffect(() => {
@@ -386,7 +400,41 @@ export function useSongLibrary(
     return p;
   }, [runFetch]);
 
+  /** The desktop's sync folder into the index (#156). */
+  const listFolder = useCallback(async (): Promise<boolean> => {
+    if (!desktop) return false;
+    if (alive.current) setRefreshing(true);
+    try {
+      const listed = await desktop.list();
+      if (applyDesktopList(storage, listed, nowRef.current()))
+        notifyIndexChanged(storage);
+      if (alive.current) setRefreshError(null);
+      return true;
+    } catch (e) {
+      console.warn('[device-sync]', e);
+      if (alive.current) setRefreshError('other');
+      return false;
+    } finally {
+      if (alive.current) setRefreshing(false);
+    }
+  }, [desktop, storage]);
+
+  useEffect(() => {
+    if (!desktop || typeof window === 'undefined') return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void listFolder();
+    });
+    const onFocus = () => void listFolder();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [desktop, listFolder]);
+
   const refresh = useCallback((): Promise<boolean> => {
+    if (desktop) return listFolder();
     const s = sessionRef.current;
     if (s.status === 'unconfigured') return Promise.resolve(false);
     // In the click handler, before any await (may open the GIS popup).
@@ -398,7 +446,7 @@ export function useSongLibrary(
         return false;
       },
     );
-  }, [startFetch]);
+  }, [startFetch, desktop, listFolder]);
 
   // Signed in (at startup, after sign-in or reconnect): fetch without popup.
   useEffect(() => {
@@ -442,7 +490,8 @@ export function useSongLibrary(
       if (
         e.fileId
           ? loadBase(storage, e.songId)
-          : loadDraftRecord(storage, e.songId)
+          : (loadDraftRecord(storage, e.songId) ??
+            (e.inFolder ? loadBase(storage, e.songId) : null))
       ) {
         ids.add(e.songId);
       }

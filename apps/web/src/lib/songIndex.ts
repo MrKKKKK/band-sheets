@@ -173,8 +173,10 @@ export function songStatus(
   draft: DraftRecord | null,
   base: BaseRecord | null,
 ): SongStatus {
-  if (!e.fileId) return 'localOnly';
+  if (!e.fileId && !e.inFolder) return 'localOnly';
   if (!draft || (base && draft.text === base.text)) return 'synced';
+  // A song in the desktop's sync folder has no Drive version.
+  if (!e.fileId) return 'dirty';
   if (
     draft.baseVersion !== null &&
     e.version !== undefined &&

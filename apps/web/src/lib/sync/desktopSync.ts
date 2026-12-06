@@ -1,0 +1,158 @@
+/**
+ * Desktop sync (issue #156): in the desktop app (Tauri), the song projects
+ * live in a sync root, a folder that Google Drive for desktop (or Dropbox,
+ * OneDrive) syncs, and the core runs natively on the app's Rust side
+ * (apps/desktop/src/sync.rs). The page calls its `sync_*` commands through
+ * Tauri IPC; they send the same JSON as the web Worker (crates/core
+ * `report`).
+ *
+ * Layout: `<root>/<songId>/project.json`, `<root>/<songId>/devices/<device>.bin`.
+ * No `.bandsheet` export and no automatic registration of one's other
+ * devices: the folder does not tell who owns a file (decided 2026-12-05).
+ */
+
+import { EditorSync, type EditorProject, type Written } from './editorSync';
+import type { SyncConflict, SyncPulled, SyncStatus } from './syncTypes';
+
+/** Tauri's `invoke`. */
+export type DesktopInvoke = (
+  cmd: string,
+  args?: Record<string, unknown>,
+) => Promise<unknown>;
+
+interface TauriInternals {
+  invoke: DesktopInvoke;
+}
+
+/** The desktop app's `invoke`, or null in a browser. */
+export function tauriInvoke(): DesktopInvoke | null {
+  const internals = (
+    globalThis as { __TAURI_INTERNALS__?: Partial<TauriInternals> }
+  ).__TAURI_INTERNALS__;
+  const invoke = internals?.invoke;
+  return typeof invoke === 'function' ? invoke.bind(internals) : null;
+}
+
+export interface DesktopSettings {
+  /** The sync root; null until one is chosen. */
+  root: string | null;
+  device: string;
+  person: string;
+}
+
+export interface DesktopSong {
+  song: string;
+  /** My view of it; null when its files cannot be read now. */
+  text: string | null;
+}
+
+export interface DesktopOpened {
+  founded: boolean;
+  ownFile: boolean;
+}
+
+export interface DesktopSaved {
+  wrote: boolean;
+  size: number | null;
+}
+
+/** The `sync_*` commands, typed. */
+export interface DesktopCommands {
+  settings(): Promise<DesktopSettings>;
+  setRoot(root: string | null): Promise<DesktopSettings>;
+  /** Song ids in the root (cheap: no file is read). */
+  songs(): Promise<string[]>;
+  /** Every song in the root with my view of it. */
+  list(): Promise<DesktopSong[]>;
+  open(song: string): Promise<DesktopOpened>;
+  close(song: string): Promise<void>;
+  pull(song: string): Promise<SyncPulled>;
+  importText(song: string, text: string): Promise<void>;
+  importEdit(song: string, base: string, text: string): Promise<void>;
+  adoptOwn(song: string): Promise<number>;
+  choose(song: string, id: string, text: string): Promise<void>;
+  register(song: string, writer: string, person: string): Promise<void>;
+  save(song: string): Promise<DesktopSaved>;
+  viewText(song: string): Promise<string>;
+  mainlineText(song: string): Promise<string>;
+  conflicts(song: string): Promise<SyncConflict[]>;
+  status(song: string): Promise<SyncStatus>;
+}
+
+export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
+  const call = <T>(cmd: string, args?: Record<string, unknown>) =>
+    invoke(`sync_${cmd}`, args) as Promise<T>;
+  return {
+    settings: () => call('settings'),
+    setRoot: (root) => call('set_root', { root }),
+    songs: () => call('songs'),
+    list: () => call('list'),
+    open: (song) => call('open', { song }),
+    close: (song) => call('close', { song }),
+    pull: (song) => call('pull', { song }),
+    importText: (song, text) => call('import_text', { song, text }),
+    importEdit: (song, base, text) => call('import_edit', { song, base, text }),
+    adoptOwn: (song) => call('adopt_own', { song }),
+    choose: (song, id, text) => call('choose', { song, id, text }),
+    register: (song, writer, person) =>
+      call('register', { song, writer, person }),
+    save: (song) => call('save', { song }),
+    viewText: (song) => call('view_text', { song }),
+    mainlineText: (song) => call('mainline_text', { song }),
+    conflicts: (song) => call('conflicts', { song }),
+    status: (song) => call('status', { song }),
+  };
+}
+
+export interface DesktopSyncOptions {
+  commands: DesktopCommands;
+  songId: string;
+}
+
+/** One song's sync in the desktop app: the files are the Rust side's. */
+export class DesktopSync extends EditorSync {
+  private readonly o: DesktopSyncOptions;
+  private hasOwnFile = false;
+
+  constructor(o: DesktopSyncOptions) {
+    super();
+    this.o = o;
+  }
+
+  protected async openProject(): Promise<{
+    project: EditorProject;
+    founded: boolean;
+  }> {
+    const { commands: c, songId: s } = this.o;
+    const opened = await c.open(s);
+    this.hasOwnFile = opened.ownFile;
+    const project: EditorProject = {
+      importText: (text) => c.importText(s, text),
+      importEdit: (base, text) => c.importEdit(s, base, text),
+      adoptOwn: () => c.adoptOwn(s),
+      viewText: () => c.viewText(s),
+      mainlineText: () => c.mainlineText(s),
+      conflicts: () => c.conflicts(s),
+      choose: (id, text) => c.choose(s, id, text),
+      status: () => c.status(s),
+      dispose: () => c.close(s),
+    };
+    return { project, founded: opened.founded };
+  }
+
+  protected async readOthers(): Promise<void> {
+    const pulled = await this.o.commands.pull(this.o.songId);
+    this.stats.unreadable = pulled.unreadable;
+  }
+
+  protected async writeOwn(): Promise<Written> {
+    const { wrote, size } = await this.o.commands.save(this.o.songId);
+    if (wrote) {
+      this.hasOwnFile = true;
+      this.stats.writes += 1;
+      this.stats.bytesWritten += size ?? 0;
+      this.stats.lastFileSize = size ?? 0;
+    }
+    return { wrote, holds: this.hasOwnFile };
+  }
+}

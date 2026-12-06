@@ -9,6 +9,11 @@ import {
   vi,
 } from 'vitest';
 import { directCore } from '../core/testing/directCore';
+import {
+  fakeDesktop,
+  fakeFolder,
+  type FakeDesktop,
+} from '../core/testing/fakeDesktop';
 import { createFakeAuth } from '../lib/auth/fakeAuth';
 import {
   createFakeDriveClient,
@@ -19,6 +24,7 @@ import {
   SYNC_DEVICE_KEY,
   createMemoryStorage,
   loadBase,
+  loadIndex,
   loadSyncBase,
   type KeyValueStorage,
 } from '../lib/storage';
@@ -314,5 +320,96 @@ describe('useDeviceSync', () => {
     expect(a.hook.result.current.conflicts).toEqual([]);
     b.hook.unmount();
     a.hook.unmount();
+  });
+});
+
+describe('useDeviceSync in the desktop app (#156)', () => {
+  function desktopDevice(
+    commands: FakeDesktop,
+    open: SyncOpen | null,
+    songId = 'song-1',
+  ) {
+    const storage: KeyValueStorage = createMemoryStorage();
+    const incoming: string[] = [];
+    // The desktop app has no Drive client id: not signed in.
+    const auth = createFakeAuth('unconfigured');
+    const drive = createFakeDriveClient();
+    const hook = renderHook(
+      ({ open }: { open: SyncOpen | null }) => {
+        const session = useDriveSession({
+          auth,
+          storage,
+          client: drive,
+          detectDevice: () => 'Windows PC',
+        });
+        return useDeviceSync(session, songId, open, {
+          loadCore,
+          desktop: commands,
+          onIncoming: (t) => incoming.push(t),
+        });
+      },
+      { initialProps: { open } },
+    );
+    return { storage, incoming, hook, drive };
+  }
+
+  it('saves into the sync folder without Drive and lists the saved text', async () => {
+    const folder = fakeFolder();
+    const a = desktopDevice(fakeDesktop(core, folder, 'da'), fresh(SONG));
+    expect(a.hook.result.current.active).toBe(true);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(folder.songs.size).toBe(0); // untouched: no files
+
+    const edited = SONG.replace('[C]a', '[C]a2');
+    act(() => a.hook.result.current.noteEdit(edited));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() =>
+      expect(folder.songs.get('song-1')?.devices.has('da')).toBe(true),
+    );
+    await waitFor(() =>
+      expect(a.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    expect(a.drive.calls).toEqual([]);
+    expect(loadBase(a.storage, 'song-1')?.text).toBe(edited);
+    expect(loadIndex(a.storage).songs[0]).toMatchObject({
+      songId: 'song-1',
+      inFolder: true,
+    });
+    a.hook.unmount();
+  });
+
+  it('opens a song already in the folder and takes the other desktop edits', async () => {
+    const folder = fakeFolder();
+    const ca = fakeDesktop(core, folder, 'da');
+    const a = desktopDevice(ca, fresh(SONG));
+    act(() => a.hook.result.current.noteEdit(SONG));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() =>
+      expect(folder.songs.get('song-1')?.devices.has('da')).toBe(true),
+    );
+
+    // The second desktop opens the listed song (its base text, no draft).
+    const b = desktopDevice(fakeDesktop(core, folder, 'db'), {
+      text: SONG,
+      draft: false,
+      driveText: SONG,
+      fileId: null,
+    });
+    await waitFor(() =>
+      expect(b.hook.result.current.saveState.kind).toBe('saved'),
+    );
+
+    const fromA = SONG.replace('[C]a', '[C]from a');
+    act(() => a.hook.result.current.noteEdit(fromA));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() =>
+      expect(loadBase(a.storage, 'song-1')?.text).toBe(fromA),
+    );
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+    await waitFor(() => expect(b.incoming).toEqual([fromA]));
+    a.hook.unmount();
+    b.hook.unmount();
   });
 });
