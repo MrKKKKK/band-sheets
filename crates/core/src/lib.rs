@@ -12,6 +12,8 @@
 //! - Issue #156: a folder of song projects ([`Library`], the desktop app's
 //!   sync root) and the JSON the editor is told ([`report`]); devices
 //!   announce themselves there ([`DeviceCard`], [`device_code`]).
+//! - Issue #162: a desktop shares the web app's folder ([`Library::web`],
+//!   [`WebStore`], link files).
 
 mod blocks;
 mod devices;
@@ -21,15 +23,19 @@ pub mod report;
 mod song_doc;
 mod store;
 mod syntax;
+mod web_folder;
 
 pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
-pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer};
+pub use project::{
+    Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer, validate_person,
+};
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
-pub use store::{DirStore, MemStore, ProjectStore};
+pub use store::{DirStore, MemStore, ProjectStore, SongStore};
 pub use syntax::{Directive, end_kind, parse_directive, section_header_label, start_kind};
+pub use web_folder::{LinkAnswer, LinkDevice, LinkFile, LinkSong, WebStore};
 
 /// Errors of the sync layer.
 #[derive(Debug)]

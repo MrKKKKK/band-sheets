@@ -6,6 +6,9 @@
 //! <root>/<songId>/project.json
 //! <root>/<songId>/devices/<device>.bin
 //! ```
+//!
+//! Or the web app's folder (#162, [`Library::web`]): every song in
+//! `<root>/sync/`, see [`crate::web_folder`].
 
 use std::fs;
 use std::io;
@@ -13,7 +16,8 @@ use std::path::{Path, PathBuf};
 
 use crate::Error;
 use crate::project::Project;
-use crate::store::{DirStore, ProjectStore};
+use crate::store::{DirStore, ProjectStore, SongStore};
+use crate::web_folder::WebStore;
 
 /// Names Windows keeps for devices, in any case (`CON`, `COM1`, …): a
 /// folder cannot have them.
@@ -45,26 +49,49 @@ pub fn validate_song(song: &str) -> Result<(), Error> {
 /// The sync root.
 pub struct Library {
     root: PathBuf,
+    /// The web app's folder: this installation's folder for what has no
+    /// place in `sync/` yet. `None`: one folder per song.
+    pending: Option<PathBuf>,
 }
 
 impl Library {
+    /// A folder of song folders.
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        Self::with_layout(root.into(), None)
+    }
+
+    pub(crate) fn with_layout(root: PathBuf, pending: Option<PathBuf>) -> Self {
+        Self { root, pending }
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The song's project folder.
-    pub fn store(&self, song: &str) -> Result<DirStore, Error> {
+    /// Whether this is the web app's folder ([`Library::web`]).
+    pub fn is_web(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub(crate) fn pending(&self) -> Option<&Path> {
+        self.pending.as_deref()
+    }
+
+    /// The song's store as `device` uses it.
+    pub fn store(&self, song: &str, device: &str) -> Result<SongStore, Error> {
         validate_song(song)?;
-        Ok(DirStore::new(self.root.join(song)))
+        Ok(match &self.pending {
+            None => SongStore::Dir(DirStore::new(self.root.join(song))),
+            Some(pending) => SongStore::Web(WebStore::new(self.sync_dir(), pending, song, device)?),
+        })
     }
 
     /// Songs with a `project.json`, sorted. Other folders and files (a
     /// cloud client's own, a song still arriving) are skipped.
     pub fn songs(&self) -> Result<Vec<String>, Error> {
+        if let Some(pending) = &self.pending {
+            return self.web_songs(pending);
+        }
         let entries = match fs::read_dir(&self.root) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -96,15 +123,15 @@ impl Library {
         song: &str,
         device: &str,
         person: &str,
-    ) -> Result<(Project<DirStore>, bool), Error> {
-        let store = self.store(song)?;
+    ) -> Result<(Project<SongStore>, bool), Error> {
+        let store = self.store(song, device)?;
         if store.read_project()?.is_some() {
             return Ok((Project::open(store, device)?, false));
         }
         match Project::create(store, device, person, song) {
             Ok(project) => Ok((project, true)),
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
-                Ok((Project::open(self.store(song)?, device)?, false))
+                Ok((Project::open(self.store(song, device)?, device)?, false))
             }
             Err(e) => Err(e),
         }

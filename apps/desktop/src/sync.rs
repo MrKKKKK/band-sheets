@@ -20,6 +20,15 @@
 //! of, after the people compared the device's code by eye; the new device,
 //! once it finds its writer in a registry, takes that person id as its own.
 //! Songs founded here get the owner's known devices as mainline writers.
+//!
+//! The web app's folder (#162, decided 2026-12-06): a root with a `sync/`
+//! folder (`band-sheets` as Drive for desktop syncs it) is read in the web
+//! app's layout (`Library::detect`). There the desktop never creates a file
+//! in `sync/`: what has no place yet waits in `pending/<root>/` in the config
+//! folder, and the desktop asks for places in the link file the web app
+//! made with its code (`Library::answer_link`, on every `sync_list`). Every
+//! device file in `sync/` is the same Drive account's, so a mainline desktop
+//! registers them all (as the web app registers its own account's files).
 
 use std::collections::HashMap;
 use std::fs;
@@ -28,8 +37,8 @@ use std::sync::Mutex;
 
 use band_sheets_core::report::{SongSummary, Status, ViewConflict};
 use band_sheets_core::{
-    DeviceCard, DirStore, Library, MainlineWriter, Project, ProjectStore, Pulled, device_code,
-    main_writer,
+    DeviceCard, Library, LinkDevice, MainlineWriter, Project, ProjectStore, Pulled, SongStore,
+    device_code, main_writer,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -121,7 +130,7 @@ pub struct Sync {
 
 struct Inner {
     settings: Settings,
-    songs: HashMap<String, Project<DirStore>>,
+    songs: HashMap<String, Project<SongStore>>,
 }
 
 /// `sync_open`'s answer.
@@ -204,12 +213,48 @@ fn device_of(writer: &str) -> Option<&str> {
     writer.strip_suffix(".main")
 }
 
-fn own_file(project: &Project<DirStore>) -> Result<Option<Vec<u8>>, String> {
+fn own_file(project: &Project<SongStore>) -> Result<Option<Vec<u8>>, String> {
     project.store().read(project.device()).map_err(err)
 }
 
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
+}
+
+/// A short stable name for a root path (FNV-1a), naming its pending folder.
+fn root_key(root: &Path) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in root.to_string_lossy().bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// In the web app's folder, registers on the mainline every device with a
+/// file of the song (all the same Drive account's). Returns whether any was.
+fn register_folder_devices(
+    lib: &Library,
+    project: &mut Project<SongStore>,
+    person: &str,
+) -> Result<bool, band_sheets_core::Error> {
+    if !lib.is_web() || !project.is_mainline() {
+        return Ok(false);
+    }
+    let known: Vec<String> = project
+        .mainline_writers()
+        .into_iter()
+        .map(|w| w.writer)
+        .collect();
+    let mut any = false;
+    for device in project.store().devices()? {
+        let writer = main_writer(&device);
+        if device != project.device() && !known.contains(&writer) {
+            project.register(&writer, person)?;
+            any = true;
+        }
+    }
+    Ok(any)
 }
 
 impl Sync {
@@ -253,16 +298,16 @@ impl Sync {
         next.write(&self.path)?;
         inner.settings = next;
         inner.songs.clear();
-        Self::announce(&inner)?;
+        self.announce(&inner)?;
         Ok(inner.settings.clone())
     }
 
     /// Writes this device's card into the root (when there is one).
-    fn announce(inner: &Inner) -> Result<(), String> {
+    fn announce(&self, inner: &Inner) -> Result<(), String> {
         if inner.settings.root.is_none() {
             return Ok(());
         }
-        Self::library(inner)?
+        self.library(inner)?
             .write_card(&card_of(&inner.settings))
             .map_err(err)
     }
@@ -270,7 +315,7 @@ impl Sync {
     /// Writes this device's card at start (the root may be offline: ignored).
     pub fn announce_now(&self) {
         if let Ok(inner) = self.lock() {
-            let _ = Self::announce(&inner);
+            let _ = self.announce(&inner);
         }
     }
 
@@ -282,7 +327,7 @@ impl Sync {
         }
         next.write(&self.path)?;
         inner.settings = next;
-        Self::announce(inner)
+        self.announce(inner)
     }
 
     /// This device's name and its owner's.
@@ -339,7 +384,7 @@ impl Sync {
         let inner = self.lock()?;
         let s = &inner.settings;
         let cards = match &s.root {
-            Some(_) => Self::library(&inner)?.cards().map_err(err)?,
+            Some(_) => self.library(&inner)?.cards().map_err(err)?,
             None => Vec::new(),
         };
         let own: Vec<DeviceInfo> = s.own.iter().map(|d| info(d, &cards)).collect();
@@ -365,9 +410,9 @@ impl Sync {
     fn each_song(
         &self,
         inner: &mut Inner,
-        mut f: impl FnMut(&mut Project<DirStore>) -> Result<bool, band_sheets_core::Error>,
+        mut f: impl FnMut(&mut Project<SongStore>) -> Result<bool, band_sheets_core::Error>,
     ) -> Result<usize, String> {
-        let lib = Self::library(inner)?;
+        let lib = self.library(inner)?;
         let device = inner.settings.device.clone();
         let mut changed = 0;
         for song in lib.songs().map_err(err)? {
@@ -375,7 +420,10 @@ impl Sync {
             let project = match inner.songs.get_mut(&song) {
                 Some(p) => p,
                 None => {
-                    match lib.store(&song).and_then(|st| Project::open(st, &device)) {
+                    match lib
+                        .store(&song, &device)
+                        .and_then(|st| Project::open(st, &device))
+                    {
                         Ok(p) => fresh = p,
                         Err(_) => continue, // unreadable now: not this time
                     }
@@ -440,14 +488,18 @@ impl Sync {
         Ok(Registered { songs })
     }
 
-    fn library(inner: &Inner) -> Result<Library, String> {
+    fn library(&self, inner: &Inner) -> Result<Library, String> {
         let root = inner.settings.root.as_ref().ok_or("no sync folder")?;
-        Ok(Library::new(root))
+        let config = self.path.parent().ok_or("no config folder")?;
+        Ok(Library::detect(
+            root,
+            config.join("pending").join(root_key(root)),
+        ))
     }
 
     pub fn songs(&self) -> Result<Vec<String>, String> {
         let inner = self.lock()?;
-        Self::library(&inner)?.songs().map_err(err)
+        self.library(&inner)?.songs().map_err(err)
     }
 
     /// Opens (or founds) `song`. A song already open stays open (with any
@@ -462,7 +514,7 @@ impl Sync {
                 own_file,
             });
         }
-        let lib = Self::library(&inner)?;
+        let lib = self.library(&inner)?;
         let (mut project, founded) = lib
             .open_or_found(song, &inner.settings.device, &inner.settings.person)
             .map_err(err)?;
@@ -473,6 +525,7 @@ impl Sync {
                     .map_err(err)?;
             }
         }
+        register_folder_devices(&lib, &mut project, &inner.settings.person).map_err(err)?;
         let writers = project.mainline_writers();
         let own_file = own_file(&project)?.is_some();
         inner.songs.insert(song.to_string(), project);
@@ -490,6 +543,10 @@ impl Sync {
         let pulled = project.pull().map_err(err)?;
         let writers = project.mainline_writers();
         self.adopt(&mut inner, &writers)?;
+        let lib = self.library(&inner)?;
+        let person = inner.settings.person.clone();
+        let project = inner.songs.get_mut(song).expect("open above");
+        register_folder_devices(&lib, project, &person).map_err(err)?;
         Ok(pulled)
     }
 
@@ -499,24 +556,38 @@ impl Sync {
     /// The lock is held only to read the open songs: reading the others'
     /// files does not block the editor's commands.
     pub fn list(&self) -> Result<Vec<Listed>, String> {
-        let (lib, device, mut open) = {
+        let (lib, device, person, mut open) = {
             let mut inner = self.lock()?;
+            let lib = self.library(&inner)?;
+            self.answer_link(&mut inner, &lib)?;
+            let person = inner.settings.person.clone();
             let open: HashMap<String, (String, SongSummary)> = inner
                 .songs
                 .iter_mut()
                 .map(|(song, p)| (song.clone(), (p.view().text(), SongSummary::of(p))))
                 .collect();
             let device = inner.settings.device.clone();
-            (Self::library(&inner)?, device, open)
+            (lib, device, person, open)
         };
         let mut out = Vec::new();
         for song in lib.songs().map_err(err)? {
             let read = match open.remove(&song) {
                 Some(read) => Some(read),
                 None => lib
-                    .store(&song)
+                    .store(&song, &device)
                     .and_then(|store| Project::open(store, &device))
-                    .map(|mut p| (p.view().text(), SongSummary::of(&mut p)))
+                    .and_then(|mut p| {
+                        // In the web app's folder: register its devices, and
+                        // move a file waiting for the place the web app made.
+                        // Never writes a song only read: saves only when a
+                        // device was registered or a file waits to move.
+                        if register_folder_devices(&lib, &mut p, &person)?
+                            || p.store().waits_for_place(&device)
+                        {
+                            p.save()?;
+                        }
+                        Ok((p.view().text(), SongSummary::of(&mut p)))
+                    })
                     .ok(),
             };
             let (text, summary) = read.unzip();
@@ -532,6 +603,37 @@ impl Sync {
             self.adopt(&mut inner, &s.mainline_writers)?;
         }
         Ok(out)
+    }
+
+    /// Answers this device's link file in the web app's folder (#162), and
+    /// takes the web app's person id (the user linked them on purpose).
+    fn answer_link(&self, inner: &mut Inner, lib: &Library) -> Result<(), String> {
+        let s = &inner.settings;
+        let me = LinkDevice {
+            device: &s.device,
+            name: &s.name,
+            owner: &s.owner,
+            person: &s.person,
+        };
+        let Some(answer) = lib.answer_link(&me).map_err(err)? else {
+            return Ok(());
+        };
+        if let Some(person) = answer.web_person
+            && person != inner.settings.person
+            && band_sheets_core::validate_person(&person).is_ok()
+        {
+            self.change(inner, |s| s.person = person)?;
+            // Tell the web app the person it now has.
+            let s = &inner.settings;
+            let me = LinkDevice {
+                device: &s.device,
+                name: &s.name,
+                owner: &s.owner,
+                person: &s.person,
+            };
+            lib.answer_link(&me).map_err(err)?;
+        }
+        Ok(())
     }
 
     /// Writes this device's file of the open song if it lacks anything.
@@ -555,7 +657,7 @@ impl Sync {
     pub fn with<T>(
         &self,
         song: &str,
-        f: impl FnOnce(&mut Project<DirStore>) -> Result<T, band_sheets_core::Error>,
+        f: impl FnOnce(&mut Project<SongStore>) -> Result<T, band_sheets_core::Error>,
     ) -> Result<T, String> {
         let mut inner = self.lock()?;
         let project = inner
@@ -853,6 +955,12 @@ mod tests {
         let listed = b.list().unwrap();
         let song1 = |l: Vec<Listed>| l.into_iter().find(|x| x.song == "song-1").unwrap();
         assert!(!song1(listed).summary.unwrap().is_mainline);
+        // Listing only reads: no file of B's for a song it never opened.
+        let b_file = root
+            .join("song-1")
+            .join("devices")
+            .join(format!("{}.bin", bs.device));
+        assert!(!b_file.exists());
 
         // A registers B on every song it writes the mainline of.
         assert_eq!(a.register_own(&bs.device).unwrap().songs, 1);
@@ -893,6 +1001,76 @@ mod tests {
         assert!(a.settings().unwrap().own.is_empty());
         assert!(a.unregister_own(&a.settings().unwrap().device).is_err());
         assert!(a.unregister_own("../x").is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn in_the_web_apps_folder_a_song_waits_for_its_place_and_links_by_code() {
+        let dir = scratch("web");
+        let root = dir.join("band-sheets");
+        let syncd = root.join("sync");
+        fs::create_dir_all(&syncd).unwrap();
+        let sync = Sync::new(dir.join("config").join("sync.json")).unwrap();
+        sync.set_root(Some(root.clone())).unwrap();
+        let me = sync.settings().unwrap();
+        let song = "0b6f3c1e-4c1a-4d8e-9a57-1f0e2d3c4b5a";
+        let text = "{title: t}
+";
+
+        assert!(sync.open(song).unwrap().founded);
+        sync.with(song, |p| p.edit(|s| s.import_text(text)))
+            .unwrap();
+        sync.with(song, |p| p.adopt_own()).unwrap();
+        assert!(sync.save(song).unwrap().wrote);
+        let in_sync = || {
+            let mut n: Vec<String> = fs::read_dir(&syncd)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .collect();
+            n.sort();
+            n
+        };
+        assert!(in_sync().is_empty(), "never creates a file in sync/");
+        assert_eq!(sync.songs().unwrap(), vec![song]);
+        sync.close(song).unwrap();
+
+        // The web app links this desktop by its code.
+        let link = syncd.join(format!("link-{}.json", device_code(&me.device)));
+        fs::write(
+            &link,
+            format!(
+                r#"{{"format":"band-sheets-link-1","code":"{}","webPerson":"perm-1"}}"#,
+                device_code(&me.device)
+            ),
+        )
+        .unwrap();
+        let listed = sync.list().unwrap();
+        assert_eq!(listed[0].text.as_deref(), Some(text));
+        assert_eq!(sync.settings().unwrap().person, "perm-1");
+        let answer: serde_json::Value = serde_json::from_slice(&fs::read(&link).unwrap()).unwrap();
+        assert_eq!(answer["device"], me.device.as_str());
+        assert_eq!(answer["person"], "perm-1");
+        let project = answer["songs"][0]["project"].as_str().unwrap().to_string();
+
+        // The web app creates the project, the desktop's place and its own
+        // file (copied here from the desktop's, as any device file would do).
+        fs::write(syncd.join(format!("{song}.project.json")), &project).unwrap();
+        fs::write(syncd.join(format!("{song}.{}.bin", me.device)), b"").unwrap();
+        sync.list().unwrap();
+        let mine = fs::read(syncd.join(format!("{song}.{}.bin", me.device))).unwrap();
+        assert!(
+            !mine.is_empty(),
+            "the next list moves the file to its place"
+        );
+        let answer: serde_json::Value = serde_json::from_slice(&fs::read(&link).unwrap()).unwrap();
+        assert!(answer["songs"].as_array().unwrap().is_empty());
+        fs::write(syncd.join(format!("{song}.wabcdefabcdef.bin")), &mine).unwrap();
+
+        // The web app's device is registered on the mainline (same account).
+        sync.open(song).unwrap();
+        let writers = sync.with(song, |p| Ok(p.mainline_writers())).unwrap();
+        assert!(writers.iter().any(|w| w.writer == "wabcdefabcdef.main"));
+        sync.save(song).unwrap();
         let _ = fs::remove_dir_all(dir);
     }
 }

@@ -79,7 +79,7 @@ pub fn main_writer(device: &str) -> String {
 }
 
 /// Person names in the registry: 1–100 characters, no control characters.
-fn validate_person(person: &str) -> Result<(), Error> {
+pub fn validate_person(person: &str) -> Result<(), Error> {
     let ok = !person.is_empty()
         && person.chars().count() <= 100
         && !person.chars().any(char::is_control);
@@ -732,6 +732,7 @@ impl<S: ProjectStore> Project<S> {
     /// Whether the pool has changes this device's file lacks.
     pub fn needs_save(&mut self) -> bool {
         self.pool.get_heads().into_iter().collect::<BTreeSet<_>>() != self.written
+            || self.store.waits_for_place(&self.device)
     }
 
     /// Rewrites this device's file with the whole pool, if it lacks

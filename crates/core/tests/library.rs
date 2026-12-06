@@ -130,7 +130,7 @@ fn song_ids_never_leave_the_root() {
             matches!(validate_song(bad), Err(Error::InvalidSong(_))),
             "{bad:?}"
         );
-        assert!(Library::new("root").store(bad).is_err(), "{bad:?}");
+        assert!(Library::new("root").store(bad, "d-a").is_err(), "{bad:?}");
     }
     validate_song(ID).unwrap();
     validate_song("console").unwrap();
