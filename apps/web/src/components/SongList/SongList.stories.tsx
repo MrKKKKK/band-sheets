@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import type { SongEntry, SongStatus } from '../../lib/syncTypes';
+import { folderRow } from '../../lib/sync/desktopFolder';
+import { DeviceBand } from '../SyncSettings/DeviceBand';
 import { SongList } from './SongList';
 
 const NOW = new Date(2026, 9, 6, 15, 0);
@@ -475,5 +477,60 @@ export const DesktopFolder: Story = {
     expect(c.getAllByText('保存済み').length).toBeGreaterThan(0);
     expect(c.queryByText('同期済み')).toBeNull();
     expect(c.getByRole('button', { name: '同期・端末' })).toBeVisible();
+  },
+};
+
+/** The desktop columns and the unregistered-device band (#156 C2). */
+export const DesktopColumns: Story = {
+  args: {
+    signedIn: false,
+    desktopFolder: {
+      root: 'G:\\マイドライブ\\ICE',
+      onOpenSettings: fn(),
+      band: (
+        <DeviceBand
+          kind="unregistered"
+          devices={[
+            {
+              device: 'dw',
+              code: 'D-9WQ1-HC',
+              name: '仕事部屋のPC',
+              owner: 'MrK',
+            },
+          ]}
+          onRegister={fn()}
+          onLater={fn()}
+        />
+      ),
+      rowOf: (id, st) =>
+        folderRow(
+          id === 's2'
+            ? undefined
+            : {
+                isMainline: id !== 's3',
+                conflicts: id === 's1' ? 1 : 0,
+                proposals: id === 's1' ? 2 : 0,
+                hasNewerMainline: false,
+                mainlineWriters: [
+                  { writer: 'da.main', person: 'p1', founder: true },
+                  { writer: 'db.main', person: 'p1', founder: false },
+                ],
+              },
+          st,
+          { device: 'da', person: 'p1', owner: 'MrK' },
+          null,
+        ),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    expect(
+      c.getByRole('columnheader', { name: 'この端末の立場' }),
+    ).toBeVisible();
+    const first = c.getByTestId('song-row-s1');
+    expect(first).toHaveTextContent('案A/案B 1');
+    expect(first).toHaveTextContent('提案 2');
+    expect(first).toHaveTextContent('MrK（2台）');
+    expect(c.getByTestId('device-band-unregistered')).toBeVisible();
   },
 };

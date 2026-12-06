@@ -1,0 +1,30 @@
+.band {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-2) var(--space-6);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--font-size-sm);
+}
+
+.band p {
+  flex: 1 1 360px;
+  margin: 0;
+  line-height: 1.6;
+}
+
+.warning {
+  background: var(--warning-bg);
+}
+
+.info {
+  background: var(--accent-bg);
+}
+
+.code {
+  color: var(--accent);
+  font-family: var(--font-chord);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}

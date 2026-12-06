@@ -52,8 +52,12 @@ import {
   desktopCommands,
   tauriInvoke,
   type DesktopCommands,
+  type DesktopDevice,
+  type DesktopDevices,
   type DesktopSettings,
 } from './lib/sync/desktopSync';
+import { folderRow } from './lib/sync/desktopFolder';
+import { DeviceBand } from './components/SyncSettings/DeviceBand';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
@@ -129,6 +133,35 @@ function useDesktop(injected: DesktopCommands | null | undefined): {
     [commands, root],
   );
   return { commands, settings, setSettings, active };
+}
+
+/**
+ * The devices of the desktop's sync folder (#156 C2), read while the list
+ * shows (at start, on focus, after the settings close); null otherwise.
+ */
+function useDesktopDevices(
+  desktop: DesktopCommands | null,
+  listing: boolean,
+): DesktopDevices | null {
+  const [devices, setDevices] = useState<DesktopDevices | null>(null);
+  useEffect(() => {
+    if (!desktop || !listing) return;
+    let cancelled = false;
+    const read = () =>
+      desktop
+        .devices()
+        .then((d) => {
+          if (!cancelled) setDevices(d);
+        })
+        .catch((e: unknown) => console.warn('[device-sync]', e));
+    void Promise.resolve().then(read);
+    window.addEventListener('focus', read);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', read);
+    };
+  }, [desktop, listing]);
+  return desktop ? devices : null;
 }
 
 function defaultNewId(): string {
@@ -304,7 +337,33 @@ export function Root({
   }, [route.screen, reload]);
 
   const [message, setMessage] = useState<string | null>(null);
-  const [desktopSettingsOpen, setDesktopSettingsOpen] = useState(false);
+  const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
+    false | { register: DesktopDevice | null }
+  >(false);
+  const desktopDevices = useDesktopDevices(
+    desktop,
+    route.screen === 'list' && !desktopSettingsOpen,
+  );
+  // Back on the desktop list (after editing): read the folder again, so a
+  // song just saved shows its standing and writers.
+  const listShownNow = route.screen === 'list';
+  const refreshLibrary = library.refresh;
+  const wasListShown = useRef(listShownNow);
+  useEffect(() => {
+    // The library reads the folder itself at start: only a return counts.
+    const back = listShownNow && !wasListShown.current;
+    wasListShown.current = listShownNow;
+    if (!desktop || !back) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshLibrary();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desktop, listShownNow, refreshLibrary]);
+  /** The unregistered devices the user said 「あとで」 to. */
+  const [laterFor, setLaterFor] = useState('');
   const changeDesktopSettings = (next: DesktopSettings) => {
     // Sync stopped: the folder's songs leave the list (their files stay).
     if (desktopApp.settings?.root && !next.root) {
@@ -450,6 +509,7 @@ export function Root({
         newId={newId}
         loadCore={loadCore}
         desktop={desktop}
+        desktopApp={desktopApp.commands !== null}
       />
     );
   } else if (route.screen === 'view') {
@@ -501,6 +561,26 @@ export function Root({
     const report =
       (what: '名前の変更' | '複製' | '削除') => (r: ActionResult) =>
         setMessage(actionError(r, what));
+    const summaries = Object.values(library.folderSummaries);
+    const waiting =
+      summaries.length > 0 && summaries.every((x) => !x.isMainline);
+    const unregistered = desktopDevices?.unregistered ?? [];
+    const unregisteredKey = unregistered.map((d) => d.device).join(' ');
+    const desktopBand =
+      desktop && desktopDevices && waiting ? (
+        <DeviceBand
+          kind="waiting"
+          code={desktopDevices.me.code}
+          onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
+        />
+      ) : desktop && unregistered.length > 0 && laterFor !== unregisteredKey ? (
+        <DeviceBand
+          kind="unregistered"
+          devices={unregistered}
+          onRegister={(d) => setDesktopSettingsOpen({ register: d })}
+          onLater={() => setLaterFor(unregisteredKey)}
+        />
+      ) : null;
     screen = (
       <SongList
         songs={library.songs}
@@ -541,7 +621,18 @@ export function Root({
           desktopApp.commands && desktopApp.settings
             ? {
                 root: desktopApp.settings.root,
-                onOpenSettings: () => setDesktopSettingsOpen(true),
+                onOpenSettings: () =>
+                  setDesktopSettingsOpen({ register: null }),
+                rowOf: desktop
+                  ? (id, st) =>
+                      folderRow(
+                        library.folderSummaries[id],
+                        st,
+                        desktopApp.settings!,
+                        desktopDevices,
+                      )
+                  : undefined,
+                band: desktopBand,
               }
             : undefined
         }
@@ -559,10 +650,15 @@ export function Root({
       desktopApp.commands &&
       desktopApp.settings ? (
         <DesktopSettingsScreen
+          register={desktopSettingsOpen.register}
           commands={desktopApp.commands}
           settings={desktopApp.settings}
           onSettings={changeDesktopSettings}
-          onClose={() => setDesktopSettingsOpen(false)}
+          onClose={() => {
+            setDesktopSettingsOpen(false);
+            // Registering changes the songs' writers: read the folder again.
+            if (desktop) void library.refresh();
+          }}
         />
       ) : null}
       {listShown && (message || (signInError && library.songs.length > 0)) && (
