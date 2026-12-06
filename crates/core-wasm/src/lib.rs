@@ -9,7 +9,8 @@
 //!
 //! Structured values cross the boundary as JSON strings.
 
-use band_sheets_core::{BlockKind, Conflict, MemStore, Project, SongDoc, kind_key, split};
+use band_sheets_core::report::{Status, ViewConflict};
+use band_sheets_core::{MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -96,71 +97,6 @@ pub struct SyncProject {
     inner: Project<MemStore>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PulledJson<'a> {
-    read: usize,
-    unreadable: &'a [String],
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WriterJson<'a> {
-    writer: &'a str,
-    person: &'a str,
-    founder: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StatusJson<'a> {
-    device: &'a str,
-    is_mainline: bool,
-    has_newer_mainline: bool,
-    needs_save: bool,
-    layers: Vec<String>,
-    mainline_writers: Vec<WriterJson<'a>>,
-}
-
-/// A conflicting block of the view, with where it is in the song (the
-/// first candidate's kind) for the editor's notice.
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ViewConflictJson<'a> {
-    id: &'a str,
-    /// `meta` / `chart` / `section` / `part` / `end` / `trivia`.
-    place: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    part: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    label: Option<String>,
-    candidates: &'a [String],
-}
-
-fn view_conflict(c: &Conflict) -> ViewConflictJson<'_> {
-    let kind = c
-        .candidates
-        .first()
-        .and_then(|t| split(t).into_iter().next())
-        .map(|b| b.kind)
-        .unwrap_or(BlockKind::Trivia);
-    let (place, part, label) = match kind {
-        BlockKind::Trivia => ("trivia", None, None),
-        BlockKind::Meta { .. } => ("meta", None, None),
-        BlockKind::Chart { label, .. } => ("chart", None, Some(label)),
-        BlockKind::PartPreamble { part } => ("part", Some(part), None),
-        BlockKind::PartSection { part, label } => ("section", Some(part), Some(label)),
-        BlockKind::PartEnd { part } => ("end", Some(part), None),
-    };
-    ViewConflictJson {
-        id: &c.id,
-        place,
-        part,
-        label,
-        candidates: &c.candidates,
-    }
-}
-
 #[wasm_bindgen]
 impl SyncProject {
     /// Founds a project: `device` for `person`. Upload
@@ -205,11 +141,7 @@ impl SyncProject {
     #[wasm_bindgen(js_name = pullJson)]
     pub fn pull_json(&mut self) -> Result<String, JsError> {
         let pulled = self.inner.pull().map_err(js_error)?;
-        Ok(serde_json::to_string(&PulledJson {
-            read: pulled.read,
-            unreadable: &pulled.unreadable,
-        })
-        .expect("pulled serializes"))
+        Ok(serde_json::to_string(&pulled).expect("pulled serializes"))
     }
 
     /// Puts the editor's whole text into my personal layer.
@@ -261,9 +193,7 @@ impl SyncProject {
     /// My view's 案A/案B blocks: `[{ id, place, part?, label?, candidates }]`.
     #[wasm_bindgen(js_name = conflictsJson)]
     pub fn conflicts_json(&self) -> String {
-        let conflicts = self.inner.view().conflicts();
-        let json: Vec<ViewConflictJson> = conflicts.iter().map(view_conflict).collect();
-        serde_json::to_string(&json).expect("conflicts serialize")
+        serde_json::to_string(&ViewConflict::all(self.inner.view())).expect("conflicts serialize")
     }
 
     #[wasm_bindgen(js_name = mainlineText)]
@@ -275,25 +205,7 @@ impl SyncProject {
     /// mainlineWriters: [{ writer, person, founder }] }`
     #[wasm_bindgen(js_name = statusJson)]
     pub fn status_json(&mut self) -> String {
-        let has_newer_mainline = self.inner.has_newer_mainline();
-        let needs_save = self.inner.needs_save();
-        let layers = self.inner.layers();
-        let writers = self.inner.mainline_writers();
-        let status = StatusJson {
-            device: self.inner.device(),
-            is_mainline: self.inner.is_mainline(),
-            has_newer_mainline,
-            needs_save,
-            layers,
-            mainline_writers: writers
-                .iter()
-                .map(|w| WriterJson {
-                    writer: &w.writer,
-                    person: &w.person,
-                    founder: w.founder,
-                })
-                .collect(),
-        };
+        let status = Status::of(&mut self.inner);
         serde_json::to_string(&status).expect("status serializes")
     }
 }

@@ -1,3 +1,7 @@
+mod sync;
+
+use tauri::Manager;
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -9,8 +13,27 @@ pub fn run() {
                         .build(),
                 )?;
             }
+            app.manage(sync::state(app.handle())?);
             Ok(())
         })
+        .invoke_handler(tauri::generate_handler![
+            sync::sync_settings,
+            sync::sync_set_root,
+            sync::sync_songs,
+            sync::sync_open,
+            sync::sync_close,
+            sync::sync_pull,
+            sync::sync_import_text,
+            sync::sync_import_edit,
+            sync::sync_adopt_own,
+            sync::sync_choose,
+            sync::sync_register,
+            sync::sync_save,
+            sync::sync_view_text,
+            sync::sync_mainline_text,
+            sync::sync_conflicts,
+            sync::sync_status,
+        ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
 }

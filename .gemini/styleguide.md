@@ -13,7 +13,7 @@
 
 - **モノレポ構成**:
   - `apps/web/`: React + TypeScript + Vite の Web アプリ（`@band-sheets/web`）。Vitest（`unit` / `storybook`）、Playwright E2E。
-  - `apps/desktop/`: Tauri 2 の Windows デスクトップシェル。`apps/web/dist/` を埋め込む。
+  - `apps/desktop/`: Tauri 2 の Windows デスクトップシェル。`apps/web/dist/` を埋め込む。同期は Rust 側でコアをそのまま動かし（`Library` / `DirStore`、同期フォルダ経由。Drive の API は使わない）、ページからは `sync_*` コマンド（Tauri IPC）で呼ぶ。
   - `crates/core/`: Rust コア（`.bandsheet` ブロック分割、Automerge 同期、本線＋個人レイヤー、端末ファイル `ProjectStore`）。
   - `crates/core-wasm/`: Web 版向け `wasm-bindgen` ラッパー。
 - **単一の正（Single Source of Truth）**:
@@ -49,6 +49,9 @@
 - `SongDoc` の genesis change は固定アクター・時刻 0 の共通手順で作る。
 - `crates/core-wasm/Cargo.toml` の `wasm-bindgen` 固定バージョンを変える場合は CI・devcontainer・README の一致を確認する。
 - 端末ファイル（`ProjectStore`）の読み込みは途中で切れたファイルを黙ってスキップせず、次回再読み込みできるようにする。
+- 曲 ID はフォルダ名になるので `validate_song`（英数字・`_`・`-` の 1〜59 文字。Windows の予約名 `CON`・`COM1` などは不可）を通してからパスを作る。同期フォルダの外に書けるパスを作らない。
+- 端末 ID は 1 つのプロセスだけが使う（同じ端末 ID の 2 プロセスは互いの端末ファイルを上書きする）。
+- 編集画面へ渡す状態・食い違いの JSON は `crates/core/src/report.rs` の型 1 か所で決め、`core-wasm` とデスクトップのコマンドで同じ形にする。
 
 ### テスト・ビルド・CI
 

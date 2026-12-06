@@ -100,7 +100,7 @@ pub enum Base {
 }
 
 /// A writer on the mainline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MainlineWriter {
     pub writer: String,
     pub person: String,
@@ -125,7 +125,7 @@ pub struct BlockChange {
 }
 
 /// What [`Project::pull`] read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct Pulled {
     /// Device files loaded (new or changed since the last pull).
     pub read: usize,
