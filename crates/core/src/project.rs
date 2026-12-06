@@ -152,6 +152,13 @@ pub struct Project<S: ProjectStore> {
     accepted: BTreeMap<String, Option<u64>>,
     mainline: SongDoc,
     view: SongDoc,
+    /// Pool heads the mainline and my view were last built from (#153): a
+    /// rebuild applies only the changes after them. Empty: build from all.
+    built: Vec<ChangeHash>,
+    /// Every `(block id, raw value)` the mainline's changes ever put
+    /// (#142), decoded up to the mainline heads `history_heads`.
+    history: HashSet<(String, String)>,
+    history_heads: Vec<ChangeHash>,
 }
 
 /// Loads a whole device file into `pool`. Unlike `load_incremental`, a file
@@ -162,13 +169,12 @@ fn load_file(pool: &mut AutoCommit, bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-/// Every `(block id, raw value)` the mainline's changes ever put.
-fn mainline_history(mainline: &mut AutoCommit) -> HashSet<(String, String)> {
+/// Adds every `(block id, raw value)` that `changes` put to `out`.
+fn add_history(out: &mut HashSet<(String, String)>, changes: &[Change]) {
     use automerge::ScalarValue;
     use automerge::legacy::{Key, OpType};
-    let mut out = HashSet::new();
-    for change in mainline.get_changes(&[]) {
-        for op in change.decode().operations {
+    for change in changes {
+        for op in change.clone().decode().operations {
             if let (Key::Map(key), OpType::Put(ScalarValue::Str(value))) = (&op.key, &op.action)
                 && value.contains('\0')
             {
@@ -176,16 +182,30 @@ fn mainline_history(mainline: &mut AutoCommit) -> HashSet<(String, String)> {
             }
         }
     }
-    out
+}
+
+/// Whether `accepted` lets `change` into the mainline.
+fn on_mainline(accepted: &BTreeMap<String, Option<u64>>, change: &Change) -> bool {
+    match accepted.get(&writer_of(change)) {
+        Some(None) => true,
+        Some(Some(cap)) => change.seq() <= *cap,
+        None => false,
+    }
 }
 
 fn writer_of(change: &Change) -> String {
     String::from_utf8_lossy(change.actor_id().to_bytes()).into_owned()
 }
 
-/// Changes of `doc` written by `writer` that `pool` does not have yet.
-fn new_changes(pool: &mut AutoCommit, doc: &mut AutoCommit, writer: &str) -> Vec<Change> {
-    doc.get_changes(&[])
+/// Changes of `doc` after the heads `since`, written by `writer`, that
+/// `pool` does not have yet (only the new ones are read: #153).
+fn new_changes(
+    pool: &mut AutoCommit,
+    doc: &mut AutoCommit,
+    writer: &str,
+    since: &[ChangeHash],
+) -> Vec<Change> {
+    doc.get_changes(since)
         .into_iter()
         .filter(|c| writer_of(c) == writer && pool.get_change_by_hash(&c.hash()).is_none())
         .collect()
@@ -243,6 +263,9 @@ impl<S: ProjectStore> Project<S> {
             written: BTreeSet::new(),
             base: Base::Latest,
             accepted: BTreeMap::new(),
+            built: Vec::new(),
+            history: HashSet::new(),
+            history_heads: Vec::new(),
         };
         if let Some(bytes) = project.store.read(device)? {
             load_file(&mut project.pool, &bytes)?;
@@ -352,58 +375,138 @@ impl<S: ProjectStore> Project<S> {
         Ok(pulled)
     }
 
-    /// Builds the mainline (until its registry stops changing) and my view.
+    /// Brings the mainline and my view up to the pool, then settles my
+    /// absorbed values (#142).
     fn rebuild(&mut self) -> Result<(), Error> {
-        let all = self.pool.get_changes(&[]);
-        let founder = self.founder.writer.clone();
+        if !self.build_incremental()? {
+            let (accepted, mainline, view) = self.build_full()?;
+            self.accepted = accepted;
+            self.mainline = mainline;
+            self.view = view;
+            self.history.clear();
+            self.history_heads.clear();
+        }
+        #[cfg(debug_assertions)]
+        self.check_build()?;
+        if self.base == Base::Latest {
+            self.update_history();
+            let before = self.view.doc.get_heads();
+            if self.view.settle_absorbed(&self.mainline, &self.history)? > 0 {
+                let changes =
+                    new_changes(&mut self.pool, &mut self.view.doc, &self.device, &before);
+                self.pool.apply_changes(changes)?;
+            }
+        }
+        self.built = self.pool.get_heads();
+        Ok(())
+    }
+
+    /// Applies the pool's changes since the last build to the mainline and
+    /// my view (#153). False when only a full build will do: nothing built
+    /// yet, a pinned base, or the registry changed (a writer's earlier
+    /// changes come in, or a cap takes some out).
+    fn build_incremental(&mut self) -> Result<bool, Error> {
+        if self.built.is_empty() || self.base != Base::Latest {
+            return Ok(false);
+        }
+        let new = self.pool.get_changes(&self.built);
+        let (main, own): (Vec<Change>, Vec<Change>) = new
+            .into_iter()
+            .filter(|c| on_mainline(&self.accepted, c) || writer_of(c) == self.device)
+            .partition(|c| on_mainline(&self.accepted, c));
+        if main.is_empty() && own.is_empty() {
+            return Ok(true);
+        }
+        self.mainline.doc.apply_changes(main.clone())?;
+        if self.accepted_from(&self.mainline) != self.accepted {
+            return Ok(false);
+        }
+        self.view.doc.apply_changes(main.into_iter().chain(own))?;
+        Ok(true)
+    }
+
+    /// The writers (and seq caps) a mainline document's registry lets in.
+    fn accepted_from(&self, mainline: &SongDoc) -> BTreeMap<String, Option<u64>> {
+        let founder = &self.founder.writer;
+        let registry = mainline.registry();
         let mut accepted = BTreeMap::from([(founder.clone(), None)]);
+        for writer in registry.writers.keys() {
+            if writer != founder {
+                accepted.insert(writer.clone(), registry.removed.get(writer).copied());
+            }
+        }
+        accepted
+    }
+
+    /// Builds the mainline (until its registry stops changing) and my view
+    /// from the whole pool.
+    #[allow(clippy::type_complexity)]
+    fn build_full(&mut self) -> Result<(BTreeMap<String, Option<u64>>, SongDoc, SongDoc), Error> {
+        let all = self.pool.get_changes(&[]);
+        let mut accepted = BTreeMap::from([(self.founder.writer.clone(), None)]);
         let mut mainline = None;
         for _ in 0..MAX_REGISTRY_ROUNDS {
             let changes: Vec<Change> = all
                 .iter()
-                .filter(|c| match accepted.get(&writer_of(c)) {
-                    Some(None) => true,
-                    Some(Some(cap)) => c.seq() <= *cap,
-                    None => false,
-                })
+                .filter(|c| on_mainline(&accepted, c))
                 .cloned()
                 .collect();
             let doc = SongDoc::from_changes(&self.main, changes)?;
-            let registry = doc.registry();
-            let mut next = BTreeMap::from([(founder.clone(), None)]);
-            for writer in registry.writers.keys() {
-                if *writer != founder {
-                    next.insert(writer.clone(), registry.removed.get(writer).copied());
-                }
-            }
+            let next = self.accepted_from(&doc);
             mainline = Some(doc);
             if next == accepted {
                 break;
             }
             accepted = next;
         }
-        self.mainline = mainline.expect("at least one round");
-        self.accepted = accepted;
-        self.view = self.build_view(&self.base.clone(), &all)?;
-        if self.base == Base::Latest {
-            let history = mainline_history(&mut self.mainline.doc);
-            if self.view.settle_absorbed(&self.mainline, &history)? > 0 {
-                let changes = new_changes(&mut self.pool, &mut self.view.doc, &self.device);
-                self.pool.apply_changes(changes)?;
-            }
-        }
+        let mut mainline = mainline.expect("at least one round");
+        let view = Self::build_view(&self.device, &mut mainline, &self.base, &all)?;
+        Ok((accepted, mainline, view))
+    }
+
+    /// Debug builds: the incremental build must equal a full one.
+    #[cfg(debug_assertions)]
+    fn check_build(&mut self) -> Result<(), Error> {
+        let sorted = |mut h: Vec<ChangeHash>| {
+            h.sort();
+            h
+        };
+        let (accepted, mut mainline, mut view) = self.build_full()?;
+        assert_eq!(accepted, self.accepted, "incremental build: registry");
+        assert_eq!(
+            sorted(mainline.doc.get_heads()),
+            sorted(self.mainline.doc.get_heads()),
+            "incremental build: mainline"
+        );
+        assert_eq!(
+            sorted(view.doc.get_heads()),
+            sorted(self.view.doc.get_heads()),
+            "incremental build: view"
+        );
         Ok(())
     }
 
-    fn build_view(&mut self, base: &Base, all: &[Change]) -> Result<SongDoc, Error> {
+    /// Decodes the mainline changes `history` does not cover yet.
+    fn update_history(&mut self) {
+        let new = self.mainline.doc.get_changes(&self.history_heads);
+        add_history(&mut self.history, &new);
+        self.history_heads = self.mainline.doc.get_heads();
+    }
+
+    fn build_view(
+        device: &str,
+        mainline: &mut SongDoc,
+        base: &Base,
+        all: &[Change],
+    ) -> Result<SongDoc, Error> {
         let base_changes = match base {
-            Base::Latest => self.mainline.doc.get_changes(&[]),
-            Base::Pinned(heads) => self.mainline.doc.fork_at(heads)?.get_changes(&[]),
+            Base::Latest => mainline.doc.get_changes(&[]),
+            Base::Pinned(heads) => mainline.doc.fork_at(heads)?.get_changes(&[]),
         };
-        let mut view = SongDoc::from_changes(&self.device, base_changes)?;
+        let mut view = SongDoc::from_changes(device, base_changes)?;
         let own: Vec<Change> = all
             .iter()
-            .filter(|c| writer_of(c) == self.device)
+            .filter(|c| writer_of(c) == device)
             .cloned()
             .collect();
         view.doc.apply_changes(own)?;
@@ -414,7 +517,7 @@ impl<S: ProjectStore> Project<S> {
     /// my own changes were made on a newer mainline than `base`.
     pub fn set_base(&mut self, base: Base) -> Result<(), Error> {
         let all = self.pool.get_changes(&[]);
-        let mut view = self.build_view(&base, &all)?;
+        let mut view = Self::build_view(&self.device, &mut self.mainline, &base, &all)?;
         if !view.doc.get_missing_deps(&[]).is_empty() {
             return Err(Error::BaseTooOld);
         }
@@ -447,8 +550,9 @@ impl<S: ProjectStore> Project<S> {
         &mut self,
         f: impl FnOnce(&mut SongDoc) -> Result<R, Error>,
     ) -> Result<R, Error> {
+        let before = self.view.doc.get_heads();
         let result = f(&mut self.view)?;
-        let changes = new_changes(&mut self.pool, &mut self.view.doc, &self.device);
+        let changes = new_changes(&mut self.pool, &mut self.view.doc, &self.device, &before);
         self.pool.apply_changes(changes)?;
         Ok(result)
     }
@@ -461,8 +565,9 @@ impl<S: ProjectStore> Project<S> {
         if !self.is_mainline() {
             return Err(Error::NotMainline);
         }
+        let before = self.mainline.doc.get_heads();
         let result = f(&mut self.mainline)?;
-        let changes = new_changes(&mut self.pool, &mut self.mainline.doc, &self.main);
+        let changes = new_changes(&mut self.pool, &mut self.mainline.doc, &self.main, &before);
         self.pool.apply_changes(changes)?;
         self.rebuild()?;
         Ok(result)
@@ -506,15 +611,30 @@ impl<S: ProjectStore> Project<S> {
         SongDoc::from_changes(READER, changes)
     }
 
+    /// `writer`'s layer against the latest mainline: the changed blocks
+    /// (with their kind keys) and the proposal's block order.
+    #[allow(clippy::type_complexity)]
+    fn proposal_diff(
+        &mut self,
+        writer: &str,
+    ) -> Result<(Vec<(BlockChange, String)>, Vec<String>), Error> {
+        self.update_history();
+        // My own layer on the latest mainline is my view: no new build (#153).
+        if writer == self.device && self.base == Base::Latest {
+            let changes = diff(&self.view, &self.mainline, &self.history);
+            return Ok((changes, self.view.block_ids()));
+        }
+        let proposal = self.proposal(writer)?;
+        let changes = diff(&proposal, &self.mainline, &self.history);
+        Ok((changes, proposal.block_ids()))
+    }
+
     /// The blocks `writer`'s personal layer changes against the latest
     /// mainline, in the proposal's order (removals last): the inbox.
     pub fn proposal_changes(&mut self, writer: &str) -> Result<Vec<BlockChange>, Error> {
-        let proposal = self.proposal(writer)?;
-        let history = mainline_history(&mut self.mainline.doc);
-        Ok(diff(&proposal, &self.mainline, &history)
-            .into_iter()
-            .map(|(change, _)| change)
-            .collect())
+        validate_writer(writer)?;
+        let (changes, _) = self.proposal_diff(writer)?;
+        Ok(changes.into_iter().map(|(change, _)| change).collect())
     }
 
     /// Adopts the blocks `ids` of `writer`'s proposal into the mainline: the
@@ -525,10 +645,9 @@ impl<S: ProjectStore> Project<S> {
         if !self.is_mainline() {
             return Err(Error::NotMainline);
         }
-        let proposal = self.proposal(writer)?;
-        let proposal_order = proposal.block_ids();
-        let history = mainline_history(&mut self.mainline.doc);
-        let chosen: Vec<(BlockChange, String)> = diff(&proposal, &self.mainline, &history)
+        validate_writer(writer)?;
+        let (changes, proposal_order) = self.proposal_diff(writer)?;
+        let chosen: Vec<(BlockChange, String)> = changes
             .into_iter()
             .filter(|(c, _)| ids.contains(&c.id.as_str()))
             .collect();
