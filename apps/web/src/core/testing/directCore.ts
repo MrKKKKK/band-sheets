@@ -33,6 +33,7 @@ function wrap(p: SyncProject): SyncProjectApi {
     importEdit: async (base, text) => p.importEdit(base, text),
     adoptOwn: async () => p.adoptOwn(),
     register: async (writer, person) => p.register(writer, person),
+    unregister: async (writer) => p.unregister(writer),
     save: async () => p.save(),
     viewText: async () => p.viewText(),
     mainlineText: async () => p.mainlineText(),

@@ -398,6 +398,13 @@ export function createFakeDriveClient(seed?: {
       return withOwner(f);
     },
 
+    async setAppProperties(fileId, appProperties) {
+      enter(`setAppProperties:${fileId}`);
+      const f = get(fileId);
+      write(f, { appProperties });
+      return withOwner(f);
+    },
+
     async whoAmI() {
       enter('whoAmI');
       return me;

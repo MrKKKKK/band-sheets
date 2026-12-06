@@ -13,6 +13,16 @@ export type AccountMenuProps = {
   busy?: boolean;
   /** false: no Drive client id; shows a muted note instead of a button. */
   configured?: boolean;
+  /** 「デスクトップ版」 section (#162, PC list only). */
+  desktop?: AccountMenuDesktop;
+};
+
+export type AccountMenuDesktop = {
+  /** 「つないでいるデスクトップはありません。」 / 「自宅のデスクトップ とつながっています」… */
+  summary: string;
+  /** 「デスクトップ版とつなぐ…」 / 「つないだデスクトップ…」 */
+  label: string;
+  onOpen: () => void;
 };
 
 /** Top-bar account control: 「ログイン」 or the avatar + 「ログアウト」 menu. */
@@ -23,6 +33,7 @@ export function AccountMenu({
   onSignOut,
   busy = false,
   configured = true,
+  desktop,
 }: AccountMenuProps) {
   const [open, setOpen] = useState(false);
   const anchorRef = useRef<HTMLButtonElement>(null);
@@ -72,6 +83,22 @@ export function AccountMenu({
             <p className={styles.hint}>
               ログアウトしても、この端末の下書きは残ります。
             </p>
+            {desktop ? (
+              <div className={styles.desktop}>
+                <p className={styles.label}>デスクトップ版</p>
+                <p className={styles.hint} data-testid="desktop-link-summary">
+                  {desktop.summary}
+                </p>
+                <Button
+                  onClick={() => {
+                    setOpen(false);
+                    desktop.onOpen();
+                  }}
+                >
+                  {desktop.label}
+                </Button>
+              </div>
+            ) : null}
             <Button
               variant="secondary"
               onClick={() => {

@@ -90,6 +90,15 @@ export interface DriveClient {
   }): Promise<DriveFileMeta>;
   /** Replaces the content only (same file id). */
   updateBytes(fileId: string, bytes: Uint8Array): Promise<DriveFileMeta>;
+  /**
+   * Merges keys into the file's appProperties, content untouched (#162:
+   * marks a link file confirmed; Drive for desktop keeps appProperties when
+   * the desktop rewrites the file).
+   */
+  setAppProperties(
+    fileId: string,
+    appProperties: Record<string, string>,
+  ): Promise<DriveFileMeta>;
   /** The signed-in user's Drive permission id (stable, not an address). */
   whoAmI(): Promise<string>;
 }

@@ -776,6 +776,121 @@ describe('Root editor with device sync (issue #144)', () => {
   });
 });
 
+describe('Root linking a desktop (#162)', () => {
+  it('links a desktop by its code and receives the song it made', async () => {
+    const { user, drive } = setup({ files: [SONG], sync: true });
+    const menu = async () => {
+      await user.click(
+        await screen.findByRole('button', { name: /ログイン中/ }),
+      );
+      return within(await screen.findByRole('dialog', { name: 'アカウント' }));
+    };
+    let m = await menu();
+    expect(m.getByTestId('desktop-link-summary')).toHaveTextContent(
+      'つないでいるデスクトップはありません。',
+    );
+    await user.click(
+      m.getByRole('button', { name: 'デスクトップ版とつなぐ…' }),
+    );
+    await user.type(
+      await screen.findByLabelText('デスクトップのコード'),
+      '7k3mq2',
+    );
+    await user.click(screen.getByRole('button', { name: 'つなぐ' }));
+    expect(
+      await screen.findByRole('heading', {
+        name: 'デスクトップ版の返事を待っています',
+      }),
+    ).toBeVisible();
+    const link = drive
+      .files()
+      .find((f) => f.meta.name === 'link-D-7K3M-Q2.json')!;
+    expect(link.meta.appProperties).toMatchObject({
+      kind: 'link',
+      code: 'D-7K3M-Q2',
+    });
+    await user.click(screen.getByRole('button', { name: '閉じる' }));
+
+    // The desktop answers through Drive for desktop: it made song s2.
+    const desk = await core.createProject('d1234abcd5678', 'perm', 's2');
+    const project = new TextDecoder().decode(await desk.takeCreatedProject());
+    const deskText = '{title: 家で作った曲}\n';
+    await desk.importText(deskText);
+    await desk.adoptOwn();
+    const deskFile = (await desk.save())!;
+    await desk.dispose();
+    drive.externalUpdateBytes(
+      link.meta.id,
+      new TextEncoder().encode(
+        JSON.stringify({
+          format: 'band-sheets-link-1',
+          code: 'D-7K3M-Q2',
+          device: 'd1234abcd5678',
+          name: '自宅のデスクトップ',
+          owner: 'けい',
+          songs: [{ song: 's1' }, { song: 's2', project }],
+        }),
+      ),
+    );
+    await waitFor(async () => {
+      act(() => {
+        window.dispatchEvent(new Event('focus'));
+      });
+      m = await menu();
+      expect(m.getByTestId('desktop-link-summary')).toHaveTextContent(
+        'デスクトップから返事が届いています',
+      );
+    });
+    await user.click(m.getByRole('button', { name: 'つないだデスクトップ…' }));
+    await user.click(
+      await screen.findByRole('button', { name: '確かめてつなぐ' }),
+    );
+    expect(screen.getByText('デスクトップで作った 1 曲')).toBeVisible();
+    await user.click(screen.getByRole('checkbox'));
+    await user.click(screen.getByRole('button', { name: 'つなぐ' }));
+    await waitFor(() =>
+      expect(
+        screen.queryByRole('heading', {
+          name: 'このデスクトップとつなぎますか？',
+        }),
+      ).toBeNull(),
+    );
+    // Places for both songs; s2's project from the answer.
+    await waitFor(() =>
+      expect(
+        drive
+          .files()
+          .filter(
+            (f) =>
+              f.meta.appProperties?.device === 'd1234abcd5678' &&
+              f.meta.appProperties?.kind === 'device',
+          )
+          .map((f) => f.meta.name)
+          .sort(),
+      ).toEqual(['s1.d1234abcd5678.bin', 's2.d1234abcd5678.bin']),
+    );
+
+    // The desktop writes into its place; the list receives the song.
+    const place = drive
+      .files()
+      .find((f) => f.meta.name === 's2.d1234abcd5678.bin')!;
+    drive.externalUpdateBytes(place.meta.id, deskFile);
+    await waitFor(
+      () => {
+        act(() => {
+          window.dispatchEvent(new Event('focus'));
+        });
+        expect(screen.getByTestId('device-band-received')).toHaveTextContent(
+          '「自宅のデスクトップ」から 1 曲を受け取りました。',
+        );
+      },
+      { timeout: 4000, interval: 200 },
+    );
+    const row = (await screen.findByText('家で作った曲')).closest('tr')!;
+    expect(within(row).getByText('デスクトップから')).toBeVisible();
+  });
+});
+
 describe('Root in the desktop app (#156)', () => {
   it('lists the folder, chooses one and leaves it', async () => {
     const folder = fakeFolder();

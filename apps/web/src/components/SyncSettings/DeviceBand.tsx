@@ -17,10 +17,32 @@ export type DeviceBandProps =
       kind: 'waiting';
       code: string;
       onOpenSettings: () => void;
+    }
+  | {
+      /** Songs received from a linked desktop (#162, the web app). */
+      kind: 'received';
+      count: number;
+      /** The desktop's name when one desktop is linked. */
+      from?: string;
+      onClose: () => void;
     };
 
 /** A band under the desktop list's top bar about devices (issue #156 C2). */
 export function DeviceBand(props: DeviceBandProps) {
+  if (props.kind === 'received')
+    return (
+      <div
+        className={`${styles.band} ${styles.info}`}
+        role="status"
+        data-testid="device-band-received"
+      >
+        <p>
+          {props.from ? `「${props.from}」` : 'デスクトップ'}から {props.count}{' '}
+          曲を受け取りました。
+        </p>
+        <Button onClick={props.onClose}>閉じる</Button>
+      </div>
+    );
   if (props.kind === 'waiting')
     return (
       <div

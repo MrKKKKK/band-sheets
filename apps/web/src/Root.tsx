@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react';
 import styles from './Root.module.css';
 import { AccountMenu } from './components/AccountMenu/AccountMenu';
@@ -58,6 +59,8 @@ import {
 } from './lib/sync/desktopSync';
 import { folderRow } from './lib/sync/desktopFolder';
 import { DeviceBand } from './components/SyncSettings/DeviceBand';
+import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
+import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
@@ -240,6 +243,12 @@ export function Root({
   const desktopApp = useDesktop(desktopProp);
   const desktop = desktopApp.active;
   const library = useSongLibrary(session, { now, newId, desktop });
+  // Linking desktops to this Drive (#162): the web app's side.
+  const links = useDesktopLinks(session, {
+    loadCore,
+    onReceived: () => void library.refresh(),
+  });
+  const [linkOpen, setLinkOpen] = useState(false);
 
   // Ids made by `#/new` in this tab: the only unknown ids that may open as
   // an empty new song (m7-review.md R6).
@@ -346,6 +355,26 @@ export function Root({
   );
   // Back on the desktop list (after editing): read the folder again, so a
   // song just saved shows its standing and writers.
+  const linked = links.links.filter((l) => l.state === 'linked');
+  const linkSummary =
+    linked.length === 1
+      ? `「${linked[0].name?.trim() || linked[0].code}」とつながっています。`
+      : linked.length > 1
+        ? `${linked.length} 台のデスクトップとつながっています。`
+        : links.links.some((l) => l.state === 'answered')
+          ? 'デスクトップから返事が届いています。確かめてつないでください。'
+          : links.links.length > 0
+            ? 'デスクトップ版の返事を待っています。'
+            : 'つないでいるデスクトップはありません。';
+  const receivedBand =
+    links.received > 0 ? (
+      <DeviceBand
+        kind="received"
+        count={links.received}
+        from={linked.length === 1 ? linked[0].name?.trim() : undefined}
+        onClose={links.dismissReceived}
+      />
+    ) : null;
   const listShownNow = route.screen === 'list';
   const refreshLibrary = library.refresh;
   const wasListShown = useRef(listShownNow);
@@ -362,6 +391,22 @@ export function Root({
       cancelled = true;
     };
   }, [desktop, listShownNow, refreshLibrary]);
+  // The web list: serve the linked desktops and receive their songs when
+  // the list shows (at start, on return) and on focus.
+  const refreshLinks = links.refresh;
+  useEffect(() => {
+    if (!links.available || !listShownNow || linkOpen) return;
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) void refreshLinks();
+    });
+    const onFocus = () => void refreshLinks();
+    window.addEventListener('focus', onFocus);
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', onFocus);
+    };
+  }, [links.available, listShownNow, linkOpen, refreshLinks]);
   /** The unregistered devices the user said 「あとで」 to. */
   const [laterFor, setLaterFor] = useState('');
   const changeDesktopSettings = (next: DesktopSettings) => {
@@ -553,8 +598,12 @@ export function Root({
         onQueryChange={setQuery}
         order={order}
         onOrderChange={setOrder}
-        onOpenView={(id) => navigate({ screen: 'view', songId: id })}
+        onOpenView={(id) => {
+          links.opened(id);
+          navigate({ screen: 'view', songId: id });
+        }}
         now={now}
+        notice={receivedBand}
       />
     );
   } else {
@@ -605,8 +654,31 @@ export function Root({
         onNew={() => navigate({ screen: 'new' })}
         onAddSample={addSample}
         onImport={() => navigate({ screen: 'import' })}
-        onOpen={(id) => navigate({ screen: 'edit', songId: id })}
-        onOpenView={(id) => navigate({ screen: 'view', songId: id })}
+        onOpen={(id) => {
+          links.opened(id);
+          navigate({ screen: 'edit', songId: id });
+        }}
+        onOpenView={(id) => {
+          links.opened(id);
+          navigate({ screen: 'view', songId: id });
+        }}
+        accountDesktop={
+          links.available
+            ? {
+                summary: linkSummary,
+                label:
+                  links.links.length > 0
+                    ? 'つないだデスクトップ…'
+                    : 'デスクトップ版とつなぐ…',
+                onOpen: () => {
+                  links.clearError();
+                  setLinkOpen(true);
+                },
+              }
+            : undefined
+        }
+        notice={receivedBand}
+        fromDesktop={links.fromDesktop}
         canRename={library.canRename}
         onRename={(id, title) =>
           void library.rename(id, title).then(report('名前の変更'))
@@ -661,6 +733,27 @@ export function Root({
           }}
         />
       ) : null}
+      {listShown && linkOpen && links.available && !tablet ? (
+        <DesktopLinkDialog
+          links={links.links}
+          songCount={library.songs.length}
+          checkedAt={links.checkedAt}
+          busy={links.busy}
+          error={links.error}
+          onCreate={links.create}
+          onConfirm={(link) =>
+            links.confirm(
+              link,
+              library.songs.flatMap((s) =>
+                s.fileId ? [{ songId: s.songId, fileId: s.fileId }] : [],
+              ),
+            )
+          }
+          onRemove={links.remove}
+          onPoll={links.poll}
+          onClose={() => setLinkOpen(false)}
+        />
+      ) : null}
       {listShown && (message || (signInError && library.songs.length > 0)) && (
         <div className={styles.toast} role="alert" data-testid="root-message">
           <span>{message ?? signInError}</span>
@@ -693,6 +786,7 @@ function TabletList({
   onOrderChange,
   onOpenView,
   now,
+  notice,
 }: {
   library: SongLibrary;
   refreshFailed: boolean;
@@ -707,6 +801,7 @@ function TabletList({
   onOrderChange: (o: SortOrder) => void;
   onOpenView: (songId: string) => void;
   now?: () => Date;
+  notice?: ReactNode;
 }) {
   const offline = library.banner === 'offline';
   return (
@@ -729,6 +824,7 @@ function TabletList({
           retrying={library.refreshing}
         />
       )}
+      {notice}
       <TabletSongList
         songs={library.songs}
         cachedIds={library.cachedIds}

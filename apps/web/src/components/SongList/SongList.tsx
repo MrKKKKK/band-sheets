@@ -2,7 +2,10 @@ import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
 import { filterSongs, formatModified, sortSongs } from '../../lib/songIndex';
 import type { FolderRow } from '../../lib/sync/desktopFolder';
-import { AccountMenu } from '../AccountMenu/AccountMenu';
+import {
+  AccountMenu,
+  type AccountMenuDesktop,
+} from '../AccountMenu/AccountMenu';
 import { Button } from '../Button/Button';
 import {
   ConnectionBanner,
@@ -32,6 +35,12 @@ export type SongListProps = {
   refreshing?: boolean;
   /** Offline / reconnect / unconfigured notice under the top bar. */
   connection?: ConnectionBannerProps;
+  /** The account menu's 「デスクトップ版」 section (#162). */
+  accountDesktop?: AccountMenuDesktop;
+  /** A notice under the top bar (「…から 2 曲を受け取りました」, #162). */
+  notice?: ReactNode;
+  /** Songs received from a desktop, not opened here yet: 「デスクトップから」. */
+  fromDesktop?: ReadonlySet<string>;
 
   // Actions (the caller owns Drive / navigation)
   onNew: () => void;
@@ -150,6 +159,9 @@ export function SongList({
   onOrderChange,
   now,
   desktopFolder,
+  accountDesktop,
+  notice,
+  fromDesktop,
 }: SongListProps) {
   const [query, setQuery] = useState('');
   const [orderState, setOrderState] = useState<SortOrder>('modified');
@@ -227,6 +239,7 @@ export function SongList({
             onSignOut={onSignOut}
             busy={signingIn}
             configured={configured}
+            desktop={accountDesktop}
           />
         )}
       </header>
@@ -236,6 +249,7 @@ export function SongList({
         <ConnectionBanner {...connection} />
       ) : null}
       {desktopFolder?.band}
+      {notice}
 
       <main className={styles.main}>
         <div className={styles.toolbar}>
@@ -417,11 +431,18 @@ export function SongList({
                           ) : null}
                         </td>
                         <td>
-                          <span className={`${styles.chip} ${styles[st]}`}>
-                            <span className={styles.dot} aria-hidden="true" />
-                            {desktopFolder && st === 'synced'
-                              ? '保存済み'
-                              : STATUS_LABEL[st]}
+                          <span className={styles.chips}>
+                            <span className={`${styles.chip} ${styles[st]}`}>
+                              <span className={styles.dot} aria-hidden="true" />
+                              {desktopFolder && st === 'synced'
+                                ? '保存済み'
+                                : STATUS_LABEL[st]}
+                            </span>
+                            {fromDesktop?.has(s.songId) ? (
+                              <span className={`${styles.chip} ${styles.info}`}>
+                                デスクトップから
+                              </span>
+                            ) : null}
                           </span>
                         </td>
                       </>

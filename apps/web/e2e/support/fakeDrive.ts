@@ -426,6 +426,14 @@ export async function installFakeDrive(
           f.trashed = true;
           f.version += 1;
         }
+        if (body.appProperties) {
+          f.appProperties = {
+            ...f.appProperties,
+            ...(body.appProperties as Record<string, string>),
+          };
+          f.version += 1;
+          return json(route, 200, meta(f, true));
+        }
         return json(route, 200, { id: f.id });
       }
 

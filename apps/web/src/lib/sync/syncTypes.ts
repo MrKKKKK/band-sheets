@@ -55,6 +55,8 @@ export interface SyncProjectApi {
   /** Adopts my own layer's changes (mainline devices only). */
   adoptOwn(): Promise<number>;
   register(writer: string, person: string): Promise<void>;
+  /** Takes a writer off the mainline (mainline devices only). */
+  unregister(writer: string): Promise<void>;
   /** This device's file to upload, or undefined when it lacks nothing. */
   save(): Promise<Uint8Array | undefined>;
   viewText(): Promise<string>;
