@@ -70,8 +70,14 @@ export function applyDesktopList(
     // A Drive song with the same id (not expected): leave it to Drive.
     if (old?.fileId) continue;
     const base = loadBase(storage, song);
-    if (isDirty(loadDraftRecord(storage, song), base)) {
-      if (old && !old.inFolder) {
+    const draft = loadDraftRecord(storage, song);
+    if (isDirty(draft, base)) {
+      // Unsaved work without a list entry (the index lost it): list it
+      // from the draft, keeping the draft and base as they are.
+      if (!old) {
+        songs.push(folderEntry(song, draft!.text, draft!.savedAt || at));
+        changed = true;
+      } else if (!old.inFolder) {
         songs[songs.findIndex((e) => e.songId === song)] = {
           ...old,
           inFolder: true,

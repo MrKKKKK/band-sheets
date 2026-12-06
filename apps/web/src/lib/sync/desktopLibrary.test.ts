@@ -49,6 +49,24 @@ describe('applyDesktopList', () => {
     expect(loadIndex(s).songs[0].title).toBe('共有');
   });
 
+  it('lists unsaved work whose list entry was lost, from its draft', () => {
+    const s = createMemoryStorage();
+    const typed = SONG.replace('共有', '書きかけ');
+    saveDraftRecord(s, 's1', {
+      v: 1,
+      text: typed,
+      baseVersion: '',
+      savedAt: at.toISOString(),
+    });
+    expect(applyDesktopList(s, [{ song: 's1', text: SONG }], at)).toBe(true);
+    expect(loadIndex(s).songs[0]).toMatchObject({
+      songId: 's1',
+      title: '書きかけ',
+      inFolder: true,
+    });
+    expect(loadBase(s, 's1')).toBeNull();
+  });
+
   it('takes the folder mark off a song no longer in the folder', () => {
     const s = createMemoryStorage();
     applyDesktopList(s, [{ song: 's1', text: SONG }], at);

@@ -202,17 +202,27 @@ impl Sync {
 
     /// Every song in the root with my view of it (an open song's as it is
     /// now; the others are read without writing anything).
+    ///
+    /// The lock is held only to read the open songs: reading the others'
+    /// files does not block the editor's commands.
     pub fn list(&self) -> Result<Vec<Listed>, String> {
-        let inner = self.lock()?;
-        let lib = Self::library(&inner)?;
-        let device = &inner.settings.device;
+        let (lib, device, mut open) = {
+            let inner = self.lock()?;
+            let open: HashMap<String, String> = inner
+                .songs
+                .iter()
+                .map(|(song, project)| (song.clone(), project.view().text()))
+                .collect();
+            let device = inner.settings.device.clone();
+            (Self::library(&inner)?, device, open)
+        };
         let mut out = Vec::new();
         for song in lib.songs().map_err(err)? {
-            let text = match inner.songs.get(&song) {
-                Some(project) => Some(project.view().text()),
+            let text = match open.remove(&song) {
+                Some(text) => Some(text),
                 None => lib
                     .store(&song)
-                    .and_then(|store| Project::open(store, device))
+                    .and_then(|store| Project::open(store, &device))
                     .map(|project| project.view().text())
                     .ok(),
             };
