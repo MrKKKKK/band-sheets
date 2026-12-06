@@ -393,6 +393,11 @@ export async function receiveSongs(ctx: LinkContext): Promise<Received[]> {
   for (const pf of projects) {
     const songId = pf.appProperties?.songId;
     if (!songId || pf.appProperties?.received === '1') continue;
+    // Exported last time but not marked (that write failed): mark it only.
+    if ((await c.findFiles(ctx.appFolderId, { songId })).length > 0) {
+      await c.setAppProperties(pf.id, { received: '1' });
+      continue;
+    }
     const files = await c.findFiles(syncFolderId, { songId });
     const p = await ctx.core.openProject(
       ctx.device,

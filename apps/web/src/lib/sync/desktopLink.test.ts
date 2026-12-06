@@ -247,6 +247,18 @@ describe('linking a desktop', () => {
       );
     expect(exported?.text).toBe(DESK_SONG);
     expect(await receiveSongs(ctx)).toEqual([]);
+    // Exported but the mark was lost: marked again, never exported twice.
+    await drive.setAppProperties(bProject.meta.id, { received: '' });
+    expect(await receiveSongs(ctx)).toEqual([]);
+    expect(
+      drive
+        .files()
+        .filter(
+          (f) =>
+            f.meta.appProperties?.songId === 'song-b' &&
+            !f.meta.appProperties?.kind,
+        ),
+    ).toHaveLength(1);
     await desk.dispose();
 
     // つなぐのをやめる: off the mainline, link file in the trash, places stay.
