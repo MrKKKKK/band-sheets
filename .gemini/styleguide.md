@@ -13,7 +13,7 @@
 
 - **モノレポ構成**:
   - `apps/web/`: React + TypeScript + Vite の Web アプリ（`@band-sheets/web`）。Vitest（`unit` / `storybook`）、Playwright E2E。
-  - `apps/desktop/`: Tauri 2 の Windows デスクトップシェル。`apps/web/dist/` を埋め込む。同期は Rust 側でコアをそのまま動かし（`Library` / `DirStore`、同期フォルダ経由。Drive の API は使わない）、ページからは `sync_*` コマンド（Tauri IPC）で呼ぶ。
+  - `apps/desktop/`: Tauri 2 の Windows デスクトップシェル。`apps/web/dist/` を埋め込む。同期は Rust 側でコアをそのまま動かし（`Library` / `DirStore`、同期フォルダ経由。Drive の API は使わない）、ページからは `sync_*` コマンド（Tauri IPC）で呼ぶ。同期フォルダが Web 版のフォルダ（中に `sync/`）なら Web 版の置き方で読み書きし、`sync/` に新しいファイルを作らない（Web 版が作った置き場所だけ書き直す。#162）。
   - `crates/core/`: Rust コア（`.bandsheet` ブロック分割、Automerge 同期、本線＋個人レイヤー、端末ファイル `ProjectStore`）。
   - `crates/core-wasm/`: Web 版向け `wasm-bindgen` ラッパー。
 - **単一の正（Single Source of Truth）**:

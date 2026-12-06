@@ -41,18 +41,24 @@ pub trait ProjectStore {
     fn read_project(&self) -> io::Result<Option<Vec<u8>>>;
     /// Writes `project.json`; fails if it already exists.
     fn create_project(&mut self, bytes: &[u8]) -> io::Result<()>;
+    /// Whether the device's file is kept somewhere it must move from, so it
+    /// is rewritten even when the pool has nothing new (#162: a desktop's
+    /// file waiting for the place the web app made).
+    fn waits_for_place(&self, _device: &str) -> bool {
+        false
+    }
 }
 
 /// Writes `bytes` to `dir/name` through a temporary name, so a syncing cloud
 /// client never picks up half a file.
-fn write_through_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_through_temp(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let temp = dir.join(format!("{name}.tmp"));
     fs::write(&temp, bytes)?;
     fs::rename(&temp, dir.join(name))
 }
 
-fn read_if_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_if_there(path: &Path) -> io::Result<Option<Vec<u8>>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -142,10 +148,12 @@ impl MemStore {
         self.project = Some(bytes);
     }
 
-    /// Puts (or replaces) a device's file; an invalid device id is ignored,
-    /// as [`DirStore`] ignores such a file name.
+    /// Puts (or replaces) a device's file; an invalid device id or an empty
+    /// file is ignored, as the stores on disk ignore them.
     pub fn put_file(&mut self, device: &str, bytes: Vec<u8>) {
-        if validate_device(device).is_ok() {
+        // An empty file is a place made for a device that has not written
+        // it yet (#162), not a device file.
+        if validate_device(device).is_ok() && !bytes.is_empty() {
             self.files.insert(device.to_string(), bytes);
         }
     }
@@ -190,5 +198,54 @@ impl ProjectStore for MemStore {
         self.project = Some(bytes.to_vec());
         self.created_project = Some(bytes.to_vec());
         Ok(())
+    }
+}
+
+/// A song's store in a [`crate::Library`]: its own folder, or its files in
+/// the web app's folder (#162).
+pub enum SongStore {
+    Dir(DirStore),
+    Web(crate::web_folder::WebStore),
+}
+
+impl SongStore {
+    fn inner(&self) -> &dyn ProjectStore {
+        match self {
+            Self::Dir(s) => s,
+            Self::Web(s) => s,
+        }
+    }
+
+    fn inner_mut(&mut self) -> &mut dyn ProjectStore {
+        match self {
+            Self::Dir(s) => s,
+            Self::Web(s) => s,
+        }
+    }
+}
+
+impl ProjectStore for SongStore {
+    fn devices(&self) -> io::Result<Vec<String>> {
+        self.inner().devices()
+    }
+
+    fn read(&self, device: &str) -> io::Result<Option<Vec<u8>>> {
+        self.inner().read(device)
+    }
+
+    fn write(&mut self, device: &str, bytes: &[u8]) -> io::Result<()> {
+        self.inner_mut().write(device, bytes)
+    }
+
+    fn read_project(&self) -> io::Result<Option<Vec<u8>>> {
+        self.inner().read_project()
+    }
+
+    fn create_project(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.inner_mut().create_project(bytes)
+    }
+
+    fn waits_for_place(&self, device: &str) -> bool {
+        self.inner().waits_for_place(device)
     }
 }
