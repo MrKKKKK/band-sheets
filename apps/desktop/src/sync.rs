@@ -579,8 +579,13 @@ impl Sync {
                     .and_then(|mut p| {
                         // In the web app's folder: register its devices, and
                         // move a file waiting for the place the web app made.
-                        register_folder_devices(&lib, &mut p, &person)?;
-                        p.save()?;
+                        // Never writes a song only read: saves only when a
+                        // device was registered or a file waits to move.
+                        if register_folder_devices(&lib, &mut p, &person)?
+                            || p.store().waits_for_place(&device)
+                        {
+                            p.save()?;
+                        }
                         Ok((p.view().text(), SongSummary::of(&mut p)))
                     })
                     .ok(),
@@ -614,6 +619,7 @@ impl Sync {
             return Ok(());
         };
         if let Some(person) = answer.web_person
+            && person != inner.settings.person
             && band_sheets_core::validate_person(&person).is_ok()
         {
             self.change(inner, |s| s.person = person)?;
@@ -949,6 +955,12 @@ mod tests {
         let listed = b.list().unwrap();
         let song1 = |l: Vec<Listed>| l.into_iter().find(|x| x.song == "song-1").unwrap();
         assert!(!song1(listed).summary.unwrap().is_mainline);
+        // Listing only reads: no file of B's for a song it never opened.
+        let b_file = root
+            .join("song-1")
+            .join("devices")
+            .join(format!("{}.bin", bs.device));
+        assert!(!b_file.exists());
 
         // A registers B on every song it writes the mainline of.
         assert_eq!(a.register_own(&bs.device).unwrap().songs, 1);
