@@ -6,13 +6,20 @@
  * Tauri IPC; they send the same JSON as the web Worker (crates/core
  * `report`).
  *
- * Layout: `<root>/<songId>/project.json`, `<root>/<songId>/devices/<device>.bin`.
- * No `.bandsheet` export and no automatic registration of one's other
- * devices: the folder does not tell who owns a file (decided 2026-12-05).
+ * Layout: `<root>/<songId>/project.json`, `<root>/<songId>/devices/<device>.bin`,
+ * and each device's card `<root>/.ice/devices/<device>.json`. No
+ * `.bandsheet` export. The folder does not tell who owns a file (decided
+ * 2026-12-05): one's other devices are registered by hand after comparing
+ * their code (`registerOwn`, decided 2026-12-06).
  */
 
 import { EditorSync, type EditorProject, type Written } from './editorSync';
-import type { SyncConflict, SyncPulled, SyncStatus } from './syncTypes';
+import type {
+  SyncConflict,
+  SyncMainlineWriter,
+  SyncPulled,
+  SyncStatus,
+} from './syncTypes';
 
 /** Tauri's `invoke`. */
 export type DesktopInvoke = (
@@ -38,12 +45,52 @@ export interface DesktopSettings {
   root: string | null;
   device: string;
   person: string;
+  /** This device's name for people (「自宅のデスクトップ」). */
+  name: string;
+  /** The owner's name, shown with the mainline writers. */
+  owner: string;
+  /** The owner's other devices, registered (device ids). */
+  own: string[];
+  /** 「新しく作る曲にも、自分の端末をすべて本線の書き手として入れる」 */
+  includeOwnInNew: boolean;
+}
+
+/** One song's standing in the list (crates/core `report::SongSummary`). */
+export interface DesktopSongSummary {
+  /** 「本線を書ける」, else 「提案だけ送れる」. */
+  isMainline: boolean;
+  /** Blocks with 案A/案B in my view. */
+  conflicts: number;
+  /** Layers with changes the mainline lacks (mainline devices only). */
+  proposals: number;
+  hasNewerMainline: boolean;
+  mainlineWriters: SyncMainlineWriter[];
 }
 
 export interface DesktopSong {
   song: string;
   /** My view of it; null when its files cannot be read now. */
   text: string | null;
+  /** With `text`. */
+  summary?: DesktopSongSummary | null;
+}
+
+/** A device as the settings screen shows it. */
+export interface DesktopDevice {
+  device: string;
+  /** `D-XXXX-XX`, for people to compare by eye. */
+  code: string;
+  /** From its card in the sync folder (null: no card read). */
+  name: string | null;
+  owner: string | null;
+}
+
+export interface DesktopDevices {
+  me: DesktopDevice;
+  /** The owner's other devices, registered. */
+  own: DesktopDevice[];
+  /** Devices with a card that are neither (a new device, or a member's). */
+  unregistered: DesktopDevice[];
 }
 
 export interface DesktopOpened {
@@ -77,6 +124,16 @@ export interface DesktopCommands {
   mainlineText(song: string): Promise<string>;
   conflicts(song: string): Promise<SyncConflict[]>;
   status(song: string): Promise<SyncStatus>;
+  /** The OS folder picker; null when cancelled. Changes nothing. */
+  pickFolder(): Promise<string | null>;
+  /** This device's name and its owner's (rewrites its card). */
+  setProfile(name: string, owner: string): Promise<DesktopSettings>;
+  setIncludeOwn(on: boolean): Promise<DesktopSettings>;
+  devices(): Promise<DesktopDevices>;
+  /** Registers `device` as mine on every song I write the mainline of. */
+  registerOwn(device: string): Promise<{ songs: number }>;
+  /** 「本線から外す」 on every such song. */
+  unregisterOwn(device: string): Promise<{ songs: number }>;
 }
 
 export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
@@ -101,6 +158,12 @@ export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
     mainlineText: (song) => call('mainline_text', { song }),
     conflicts: (song) => call('conflicts', { song }),
     status: (song) => call('status', { song }),
+    pickFolder: () => call('pick_folder'),
+    setProfile: (name, owner) => call('set_profile', { name, owner }),
+    setIncludeOwn: (on) => call('set_include_own', { on }),
+    devices: () => call('devices'),
+    registerOwn: (device) => call('register_own', { device }),
+    unregisterOwn: (device) => call('unregister_own', { device }),
   };
 }
 

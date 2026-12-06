@@ -102,6 +102,18 @@
   line-height: 1.7;
 }
 
+.noteRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
+}
+
+.noteRow p {
+  flex: 1 1 320px;
+  margin: 0;
+}
+
 .table {
   width: 100%;
   border-collapse: separate;

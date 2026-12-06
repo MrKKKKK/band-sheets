@@ -9,6 +9,8 @@ import {
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { directCore } from './core/testing/directCore';
+import { fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
+import type { DesktopCommands } from './lib/sync/desktopSync';
 import { DeviceSync } from './lib/sync/deviceSync';
 import type { SyncCore } from './lib/sync/syncTypes';
 import { Root } from './Root';
@@ -76,6 +78,8 @@ function setup(
     before?: (drive: ReturnType<typeof createFakeDriveClient>) => void;
     /** Device sync on (issue #144); off by default: these tests are M7's flow. */
     sync?: boolean;
+    /** The desktop app's commands (#156). */
+    desktop?: DesktopCommands;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -100,6 +104,7 @@ function setup(
       now={() => new Date('2026-10-06T12:00:00.000Z')}
       analysisClient={o.analysis}
       loadCore={loadCore}
+      desktop={o.desktop ?? null}
     />,
   );
   return { auth, drive, storage, user };
@@ -768,5 +773,51 @@ describe('Root editor with device sync (issue #144)', () => {
       screen.getByRole('button', { name: 'テキスト入力' }),
     ).toHaveAttribute('aria-pressed', 'true');
     await other.dispose();
+  });
+});
+
+describe('Root in the desktop app (#156)', () => {
+  it('lists the folder, chooses one and leaves it', async () => {
+    const folder = fakeFolder();
+    const other = fakeDesktop(core, folder, 'dother');
+    await other.open('s-folder');
+    await other.importText('s-folder', '{title: フォルダの曲}\n');
+    await other.adoptOwn('s-folder');
+    await other.save('s-folder');
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.setRoot(null);
+    const { user } = setup({ status: 'unconfigured', desktop });
+
+    // No folder yet: the list (not the sign-in screen) says so.
+    const note = await screen.findByTestId('no-folder-note');
+    expect(note).toHaveTextContent('同期フォルダが選ばれていません');
+    expect(screen.queryByRole('button', { name: 'ログイン' })).toBeNull();
+
+    desktop.nextPick = 'D:\\Dropbox\\ICE';
+    await user.click(
+      within(note).getByRole('button', { name: '同期フォルダを選ぶ' }),
+    );
+    const dialog = screen.getByRole('dialog', { name: '同期・端末' });
+    await user.click(
+      within(dialog).getByRole('button', { name: 'フォルダを選ぶ…' }),
+    );
+    // The folder's song joins the list, saved there.
+    const row = await screen.findByTestId('song-row-s-folder');
+    expect(row).toHaveTextContent('フォルダの曲');
+    expect(row).toHaveTextContent('保存済み');
+    expect(screen.queryByTestId('no-folder-note')).toBeNull();
+
+    await user.click(
+      within(dialog).getByRole('button', { name: '同期をやめる' }),
+    );
+    await user.click(
+      within(
+        screen.getByRole('dialog', { name: '同期をやめますか？' }),
+      ).getByRole('button', { name: '同期をやめる' }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('song-row-s-folder')).toBeNull(),
+    );
+    expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
   });
 });
