@@ -311,7 +311,10 @@ impl Sync {
     /// from it.
     fn adopt(&self, inner: &mut Inner, writers: &[MainlineWriter]) -> Result<(), String> {
         let mine = main_writer(&inner.settings.device);
-        let person = match writers.iter().find(|w| w.writer == mine) {
+        // Only a registration by another device names my person: a song I
+        // founded before being registered keeps the person I had then, and
+        // taking it would flip the person back and forth between songs.
+        let person = match writers.iter().find(|w| w.writer == mine && !w.founder) {
             Some(w) => w.person.clone(),
             None => inner.settings.person.clone(),
         };
@@ -416,7 +419,11 @@ impl Sync {
 
     /// 「本線から外す」: takes `device` off every mainline I may write.
     pub fn unregister_own(&self, device: &str) -> Result<Registered, String> {
+        band_sheets_core::validate_device(device).map_err(err)?;
         let mut inner = self.lock()?;
+        if device == inner.settings.device {
+            return Err("this device".into());
+        }
         let writer = main_writer(device);
         let songs = self.each_song(&mut inner, |p| {
             let known = p
@@ -833,6 +840,9 @@ mod tests {
         // B announces itself; A sees it, unregistered, with its code.
         b.set_root(Some(root.clone())).unwrap();
         b.set_profile("仕事部屋のPC", "MrK").unwrap();
+        // B founds a song of its own before it is registered.
+        assert!(b.open("song-9").unwrap().founded);
+        b.save("song-9").unwrap();
         let bs = b.settings().unwrap();
         let seen = a.devices().unwrap();
         assert_eq!(seen.unregistered.len(), 1);
@@ -840,7 +850,9 @@ mod tests {
         assert_eq!(new.device, bs.device);
         assert_eq!(new.name.as_deref(), Some("仕事部屋のPC"));
         assert_eq!(new.code, device_code(&bs.device));
-        assert!(!b.list().unwrap()[0].summary.as_ref().unwrap().is_mainline);
+        let listed = b.list().unwrap();
+        let song1 = |l: Vec<Listed>| l.into_iter().find(|x| x.song == "song-1").unwrap();
+        assert!(!song1(listed).summary.unwrap().is_mainline);
 
         // A registers B on every song it writes the mainline of.
         assert_eq!(a.register_own(&bs.device).unwrap().songs, 1);
@@ -850,11 +862,15 @@ mod tests {
         assert_eq!(seen.own[0].device, bs.device);
 
         // B finds its writer in the registry: same person, knows A.
+        // Its own earlier song (founded with its old person) does not take
+        // the person back, however often the list is read.
         let listed = b.list().unwrap();
-        assert!(listed[0].summary.as_ref().unwrap().is_mainline);
+        assert!(song1(listed).summary.unwrap().is_mainline);
         let (sa, sb) = (a.settings().unwrap(), b.settings().unwrap());
         assert_eq!(sb.person, sa.person);
         assert_eq!(sb.own, vec![sa.device.clone()]);
+        b.list().unwrap();
+        assert_eq!(b.settings().unwrap().person, sa.person);
 
         // A new song founded on A has B as a mainline writer too.
         assert!(a.open("song-2").unwrap().founded);
@@ -875,6 +891,8 @@ mod tests {
         // 「本線から外す」
         assert_eq!(a.unregister_own(&sb.device).unwrap().songs, 2);
         assert!(a.settings().unwrap().own.is_empty());
+        assert!(a.unregister_own(&a.settings().unwrap().device).is_err());
+        assert!(a.unregister_own("../x").is_err());
         let _ = fs::remove_dir_all(dir);
     }
 }
