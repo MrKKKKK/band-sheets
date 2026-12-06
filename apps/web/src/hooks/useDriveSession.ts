@@ -127,6 +127,7 @@ export function withAuthInvalidation(
     downloadBytes: wrap((id) => client.downloadBytes(id)),
     createBytes: wrap((a) => client.createBytes(a)),
     updateBytes: wrap((id, b) => client.updateBytes(id, b)),
+    setAppProperties: wrap((id, ap) => client.setAppProperties(id, ap)),
     whoAmI: wrap(() => client.whoAmI()),
   };
 }

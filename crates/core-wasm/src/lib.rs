@@ -176,6 +176,11 @@ impl SyncProject {
         self.inner.register(writer, person).map_err(js_error)
     }
 
+    /// Takes `writer` off the mainline (#162: a desktop no longer linked).
+    pub fn unregister(&mut self, writer: &str) -> Result<(), JsError> {
+        self.inner.unregister(writer).map_err(js_error)
+    }
+
     /// This device's file to upload, or `undefined` when it lacks nothing.
     pub fn save(&mut self) -> Result<Option<Vec<u8>>, JsError> {
         if !self.inner.save().map_err(js_error)? {

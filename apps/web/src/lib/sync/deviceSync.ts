@@ -29,6 +29,11 @@ export type { ChooseResult, StartText, SyncStats } from './editorSync';
 export const SYNC_FOLDER_NAME = 'sync';
 export const KIND_PROJECT = 'project';
 export const KIND_DEVICE = 'device';
+/** A desktop's link file (#162, `desktopLink.ts`). */
+export const KIND_LINK = 'link';
+
+/** Desktop device ids start with `d` (apps/desktop), the web's with `w`. */
+const isDesktop = (device: string) => device.startsWith('d');
 
 /** `band-sheets/sync`, created when missing (the oldest wins on a race). */
 export async function ensureSyncFolder(
@@ -172,13 +177,29 @@ export class DeviceSync extends EditorSync {
     const status = await project.status();
     if (!status.isMainline) return;
     const known = new Set(status.mainlineWriters.map((w) => w.writer));
+    // A desktop's file is ours too (we made its place, #162): register it
+    // only while its link is confirmed, so 「つなぐのをやめる」 lasts.
+    let linked: Set<string> | null = null;
     for (const f of devices) {
       const writer = `${deviceOf(f)}.main`;
       if (f.ownedByMe !== true || known.has(writer)) continue;
+      if (isDesktop(deviceOf(f))) {
+        linked ??= await this.linkedDesktops();
+        if (!linked.has(deviceOf(f))) continue;
+      }
       await project.register(writer, this.me);
       known.add(writer);
       this.stats.registered.push(writer);
     }
+  }
+
+  private async linkedDesktops(): Promise<Set<string>> {
+    const { client, folderId } = this.o;
+    const links = await client.findFiles(folderId, {
+      kind: KIND_LINK,
+      linked: '1',
+    });
+    return new Set(links.map((f) => f.appProperties?.device ?? ''));
   }
 
   protected async writeOwn(): Promise<Written> {

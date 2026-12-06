@@ -29,7 +29,7 @@ import { entryFor, upsertEntry } from './useSongLibrary';
 let sharedCore: Promise<SyncCore> | null = null;
 
 /** The app's core client (Worker + WebAssembly), loaded on first use. */
-function appCore(): Promise<SyncCore> {
+export function appCore(): Promise<SyncCore> {
   sharedCore ??= import('../core/coreClient').then((m) => m.createCoreClient());
   return sharedCore;
 }

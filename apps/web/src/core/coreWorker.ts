@@ -80,6 +80,9 @@ async function handle(req: CoreRequest): Promise<unknown> {
     case 'syncRegister':
       project(req.project).register(req.writer, req.person);
       return null;
+    case 'syncUnregister':
+      project(req.project).unregister(req.writer);
+      return null;
     case 'syncSave':
       return project(req.project).save();
     case 'syncViewText':

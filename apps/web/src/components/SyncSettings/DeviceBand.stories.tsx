@@ -39,3 +39,21 @@ export const Unregistered: Story = {
 export const Waiting: Story = {
   args: { kind: 'waiting', code: 'D-9WQ1-HC', onOpenSettings: fn() },
 };
+
+/** #162 (the web app): songs received from a linked desktop. */
+export const Received: Story = {
+  args: {
+    kind: 'received',
+    count: 2,
+    from: '自宅のデスクトップ',
+    onClose: fn(),
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(c.getByTestId('device-band-received')).toHaveTextContent(
+      '「自宅のデスクトップ」から 2 曲を受け取りました。',
+    );
+    await userEvent.click(c.getByRole('button', { name: '閉じる' }));
+    if (args.kind === 'received') expect(args.onClose).toHaveBeenCalled();
+  },
+};

@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 
@@ -18,6 +19,8 @@ export type ConfirmDialogProps = {
   onCancel: () => void;
   /** Disables the action buttons while a request is running. */
   busy?: boolean;
+  /** Shown under the message (e.g. what a running action is doing). */
+  children?: ReactNode;
 };
 
 /**
@@ -36,6 +39,7 @@ export function ConfirmDialog({
   cancelLabel = 'キャンセル',
   onCancel,
   busy = false,
+  children,
 }: ConfirmDialogProps) {
   return (
     <Dialog
@@ -61,6 +65,8 @@ export function ConfirmDialog({
           </Button>
         </>
       }
-    />
+    >
+      {children}
+    </Dialog>
   );
 }

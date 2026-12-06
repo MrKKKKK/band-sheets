@@ -60,3 +60,17 @@
   font-size: var(--font-size-sm);
   color: var(--text-muted);
 }
+
+.desktop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--surface-2);
+}
+
+.label {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  font-weight: 700;
+}

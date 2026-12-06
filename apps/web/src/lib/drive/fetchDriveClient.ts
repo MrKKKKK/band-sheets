@@ -419,6 +419,21 @@ export function createFetchDriveClient(o: {
       );
     },
 
+    async setAppProperties(fileId, appProperties) {
+      return toMeta(
+        await json(
+          url(`${DRIVE_API}/${encodeURIComponent(fileId)}`, {
+            fields: OWNED_FIELDS,
+          }),
+          {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+            body: JSON.stringify({ appProperties }),
+          },
+        ),
+      );
+    },
+
     async whoAmI() {
       const body = (await json(
         url(ABOUT_API, { fields: 'user(permissionId)' }),

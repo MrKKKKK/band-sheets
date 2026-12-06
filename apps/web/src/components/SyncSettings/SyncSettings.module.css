@@ -220,3 +220,31 @@
   border-radius: var(--radius-md);
   background: var(--surface);
 }
+
+/* DesktopLinkDialog (#162) */
+.codeInput {
+  max-width: 240px;
+  font-family: var(--font-chord);
+  font-size: var(--font-size-lg);
+  letter-spacing: 0.08em;
+}
+
+.note ol,
+.hint ul {
+  margin: var(--space-1) 0 0;
+  padding-left: 1.4em;
+}
+
+.hint summary {
+  cursor: pointer;
+  color: var(--accent);
+}
+
+.progress {
+  display: grid;
+  gap: var(--space-1);
+}
+
+.progress progress {
+  width: 100%;
+}

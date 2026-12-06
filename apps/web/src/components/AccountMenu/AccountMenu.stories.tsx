@@ -97,3 +97,29 @@ export const EscapeCloses: Story = {
     );
   },
 };
+
+/** #162: the 「デスクトップ版」 section opens the link dialog. */
+export const WithDesktopSection: Story = {
+  args: {
+    signedIn: true,
+    accountName: 'けい',
+    desktop: {
+      summary: 'つないでいるデスクトップはありません。',
+      label: 'デスクトップ版とつなぐ…',
+      onOpen: fn(),
+    },
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: /ログイン中/ }));
+    const menu = await c.findByRole('dialog', { name: 'アカウント' });
+    expect(within(menu).getByText('デスクトップ版')).toBeVisible();
+    await userEvent.click(
+      within(menu).getByRole('button', { name: 'デスクトップ版とつなぐ…' }),
+    );
+    expect(args.desktop?.onOpen).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(c.queryByRole('dialog')).not.toBeInTheDocument(),
+    );
+  },
+};

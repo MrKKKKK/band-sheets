@@ -39,6 +39,7 @@ export type CoreRequest =
   | { method: 'syncImportEdit'; project: number; base: string; text: string }
   | { method: 'syncAdoptOwn'; project: number }
   | { method: 'syncRegister'; project: number; writer: string; person: string }
+  | { method: 'syncUnregister'; project: number; writer: string }
   | { method: 'syncSave'; project: number }
   | { method: 'syncViewText'; project: number }
   | { method: 'syncMainlineText'; project: number }

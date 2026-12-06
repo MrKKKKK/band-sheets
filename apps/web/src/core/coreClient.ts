@@ -102,6 +102,8 @@ export function createCoreClient(
     adoptOwn: () => call<number>({ method: 'syncAdoptOwn', project }),
     register: (writer, person) =>
       call<void>({ method: 'syncRegister', project, writer, person }),
+    unregister: (writer) =>
+      call<void>({ method: 'syncUnregister', project, writer }),
     save: () => call<Uint8Array | undefined>({ method: 'syncSave', project }),
     viewText: () => call<string>({ method: 'syncViewText', project }),
     mainlineText: () => call<string>({ method: 'syncMainlineText', project }),

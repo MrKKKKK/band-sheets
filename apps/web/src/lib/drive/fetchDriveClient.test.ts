@@ -444,6 +444,18 @@ describe('device files (issue #142)', () => {
     );
   });
 
+  it('setAppProperties patches only the metadata', async () => {
+    const { client, calls } = setup([json(META)]);
+    await client.setAppProperties('f 1', { linked: '1' });
+    expect(calls[0].method).toBe('PATCH');
+    expect(calls[0].url.pathname).toBe('/drive/v3/files/f%201');
+    expect(calls[0].url.searchParams.get('uploadType')).toBeNull();
+    expect(calls[0].url.searchParams.get('fields')).toContain('ownedByMe');
+    expect(JSON.parse(String(calls[0].body))).toEqual({
+      appProperties: { linked: '1' },
+    });
+  });
+
   it('createBytes is a multipart upload and is not retried on 5xx', async () => {
     const { client, calls } = setup([json({}, 503)]);
     await expect(
