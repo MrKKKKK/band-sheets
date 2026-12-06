@@ -9,15 +9,20 @@
 //! - Issue #136: [`Project`] builds the mainline and each personal layer
 //!   from everyone's changes (adoption, registry, pinned base).
 //! - Issue #139: one file per device ([`ProjectStore`], [`DirStore`]).
+//! - Issue #156: a folder of song projects ([`Library`], the desktop app's
+//!   sync root) and the JSON the editor is told ([`report`]).
 
 mod blocks;
+mod library;
 mod project;
+pub mod report;
 mod song_doc;
 mod store;
 mod syntax;
 
 pub use automerge::ChangeHash;
 pub use blocks::{Block, BlockKind, MetaField, join, split};
+pub use library::{Library, validate_song};
 pub use project::{Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer};
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use store::{DirStore, MemStore, ProjectStore};
@@ -34,6 +39,8 @@ pub enum Error {
     NotACandidate(String),
     /// Person names are 1–100 characters without control characters.
     InvalidPerson(String),
+    /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -`.
+    InvalidSong(String),
     /// The store has no `project.json`.
     NoProject,
     /// `project.json` cannot be read as a project of this version.
@@ -55,6 +62,7 @@ impl std::fmt::Display for Error {
             Self::NoSuchCandidate(id, i) => write!(f, "block {id:?} has no candidate {i}"),
             Self::NotACandidate(id) => write!(f, "block {id:?} has no such candidate text"),
             Self::InvalidPerson(p) => write!(f, "invalid person name {p:?}"),
+            Self::InvalidSong(s) => write!(f, "invalid song id {s:?}"),
             Self::NoProject => write!(f, "no project.json"),
             Self::InvalidProject(why) => write!(f, "invalid project.json: {why}"),
             Self::NotMainline => write!(f, "this device is not on the mainline"),
