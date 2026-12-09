@@ -33,8 +33,13 @@ export interface SyncStatus {
 /** A block of my view with more than one concurrent text (案A/案B). */
 export interface SyncConflict {
   id: string;
-  /** Where the block is: song info, a chart section, a part's section… */
-  place: 'meta' | 'chart' | 'section' | 'part' | 'end' | 'trivia';
+  /**
+   * Where the block is: song info, a chart section, a part's section…; in a
+   * setlist (#178) `meta` (label = the directive's name), `song` (label =
+   * the song id) or `line`.
+   */
+  place:
+    'meta' | 'chart' | 'section' | 'part' | 'end' | 'trivia' | 'song' | 'line';
   part?: string;
   label?: string;
   /** Distinct texts; the first is the one the view shows. */
@@ -148,11 +153,16 @@ export interface SyncProjectApi {
   dispose(): Promise<void>;
 }
 
+/** A song, or a parent project (a setlist's `.bandset`, #178). */
+export type SyncDocKind = 'song' | 'parent';
+
 export interface SyncCore {
   createProject(
     device: string,
     person: string,
     projectId: string,
+    /** Default 'song'. */
+    kind?: SyncDocKind,
   ): Promise<SyncProjectApi>;
   openProject(
     device: string,

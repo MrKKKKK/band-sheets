@@ -18,7 +18,7 @@
  * wait or verdicts arrived.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import App from '../App';
 import type { AnalysisClient } from '../analysis/types';
 import { Button } from '../components/Button/Button';
@@ -26,6 +26,7 @@ import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { ConflictDialog } from '../components/ConflictDialog/ConflictDialog';
 import { OpenDraftDialog } from '../components/OpenDraftDialog/OpenDraftDialog';
 import { SaveStatus } from '../components/SaveStatus/SaveStatus';
+import { SetlistEditor } from '../components/SetlistEditor/SetlistEditor';
 import {
   ProposalsDialog,
   type ProposalsTab,
@@ -35,9 +36,11 @@ import type { DriveSession, FailReason } from '../hooks/useDriveSession';
 import { useDeviceSync } from '../hooks/useDeviceSync';
 import { useSongDocument } from '../hooks/useSongDocument';
 import { findEntry, textFields, upsertEntry } from '../hooks/useSongLibrary';
+import { isSetId } from '../lib/setlist';
 import {
   deviceSyncEnabled,
   loadDraftRecord,
+  loadIndex,
   saveDraftRecord,
 } from '../lib/storage';
 import type { SyncCore } from '../lib/sync/syncTypes';
@@ -132,7 +135,20 @@ export function EditorScreen({
       : promotedHere
         ? 'promoted'
         : null;
-  const proposals = sync.active ? sync.proposals : null;
+  // A setlist (#178) is edited by its own screen, without proposals or sketches.
+  const isSet = isSetId(songId);
+  const { storage } = session;
+  /** The songs a setlist can take (read when it opens). */
+  const songs = useMemo(
+    () =>
+      isSet
+        ? loadIndex(storage).songs.filter(
+            (s) => !s.sketch && !isSetId(s.songId),
+          )
+        : [],
+    [isSet, storage],
+  );
+  const proposals = sync.active && !isSet ? sync.proposals : null;
   const waiting = proposals?.isMainline
     ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)
     : 0;
@@ -149,7 +165,6 @@ export function EditorScreen({
         c.place === 'chart' && c.label ? [c.label] : [],
       )
     : undefined;
-  const { storage } = session;
   const syncOn =
     Boolean(desktop) ||
     (deviceSyncEnabled(storage) && session.status === 'signedIn');
@@ -332,7 +347,7 @@ export function EditorScreen({
           onPick={() => setPicking(true)}
         />
       )}
-      {sync.active && !viewing && sketchState !== null && (
+      {sync.active && !viewing && !isSet && sketchState !== null && (
         <SketchNotice
           state={sketchState}
           onPromote={() => {
@@ -361,23 +376,36 @@ export function EditorScreen({
           onOpen={openProposals}
         />
       )}
-      <App
-        key={doc.editorKey}
-        storage={storage}
-        songId={songId}
-        initialText={doc.initialText}
-        baseVersion={doc.baseVersion}
-        onTextChange={onTextChange}
-        incoming={incoming}
-        otherVersions={otherVersions}
-        viewing={viewing}
-        touchOnly={touchOnly}
-        analysisClient={analysisClient}
-        onEnterView={onEnterView}
-        onExitView={onExitView}
-        headerStart={back}
-        headerEnd={header}
-      />
+      {isSet ? (
+        <SetlistEditor
+          key={doc.editorKey}
+          initialText={doc.initialText}
+          incoming={incoming}
+          onTextChange={onTextChange}
+          songs={songs}
+          headerStart={back}
+          headerEnd={header}
+          now={now?.()}
+        />
+      ) : (
+        <App
+          key={doc.editorKey}
+          storage={storage}
+          songId={songId}
+          initialText={doc.initialText}
+          baseVersion={doc.baseVersion}
+          onTextChange={onTextChange}
+          incoming={incoming}
+          otherVersions={otherVersions}
+          viewing={viewing}
+          touchOnly={touchOnly}
+          analysisClient={analysisClient}
+          onEnterView={onEnterView}
+          onExitView={onExitView}
+          headerStart={back}
+          headerEnd={header}
+        />
+      )}
       {picking && sync.active && !viewing && (
         <VersionPickerDialog
           conflicts={sync.conflicts}

@@ -446,13 +446,14 @@ export function saveNoteNameMode(
   return write(storage, NOTE_NAMES_KEY, mode);
 }
 
-/** The PC song list's tab (#180), per device. 'sets' comes with setlists. */
-export type ListTab = 'songs' | 'sketches';
+/** The PC song list's tab (#180), per device. */
+export type ListTab = 'songs' | 'sets' | 'sketches';
 
 export const LIST_TAB_KEY = `${PREFIX}list-tab`;
 
 export function loadListTab(storage: KeyValueStorage | null): ListTab {
-  return read(storage, LIST_TAB_KEY) === 'sketches' ? 'sketches' : 'songs';
+  const tab = read(storage, LIST_TAB_KEY);
+  return tab === 'sketches' || tab === 'sets' ? tab : 'songs';
 }
 
 export function saveListTab(

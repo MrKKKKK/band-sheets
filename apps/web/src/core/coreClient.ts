@@ -152,12 +152,13 @@ export function createCoreClient(
         dispose: () => call<void>({ method: 'songDispose', song }),
       };
     },
-    async createProject(device, person, projectId) {
+    async createProject(device, person, projectId, kind) {
       const project = await call<number>({
         method: 'syncCreate',
         device,
         person,
         projectId,
+        ...(kind ? { kind } : {}),
       });
       return syncProject(project);
     },

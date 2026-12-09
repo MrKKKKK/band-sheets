@@ -1,3 +1,5 @@
+import { SET_FILE_EXT, UNTITLED_SET, isSetId } from './setlist';
+
 export const SONG_FILE_EXT = '.bandsheet';
 
 const MAX_NAME_CHARS = 80;
@@ -14,8 +16,11 @@ function safeName(text: string, empty: string): string {
   return cut === '' ? empty : cut;
 }
 
-export function fileNameForTitle(title: string): string {
-  return safeName(title, EMPTY_NAME) + SONG_FILE_EXT;
+/** `<title>.bandsheet`, or `<name>.bandset` for a setlist's id. */
+export function fileNameForTitle(title: string, songId = ''): string {
+  return isSetId(songId)
+    ? safeName(title, UNTITLED_SET) + SET_FILE_EXT
+    : safeName(title, EMPTY_NAME) + SONG_FILE_EXT;
 }
 
 export function copyTitle(title: string): string {

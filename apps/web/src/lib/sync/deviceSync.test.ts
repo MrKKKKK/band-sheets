@@ -63,6 +63,40 @@ describe('ensureSyncFolder / newDeviceId', () => {
 });
 
 describe('DeviceSync', () => {
+  it('founds a setlist (set-… id) as a parent project, two devices merge its lines', async () => {
+    const { drive, folderId } = await setup();
+    const SET =
+      '{title: ライブ}\n{kind: setlist}\n\n{song: s1 | 一}\n{song: s2 | 二}\n';
+    const a = sync(drive, folderId, 'wa', 'set-1');
+    await a.start(copy(SET));
+    await a.save();
+    const json = drive
+      .files()
+      .find((f) => f.meta.name === 'set-1.project.json')!;
+    const projectJson = JSON.parse(
+      new TextDecoder().decode(drive.bytesOf(json.meta.id)),
+    );
+    expect(projectJson.kind).toBe('parent');
+
+    const b = sync(drive, folderId, 'wb', 'set-1');
+    await b.start(copy(SET));
+    await b.save();
+    await a.pull(); // registers b
+    await a.save();
+    await b.pull();
+    expect((await b.status()).isMainline).toBe(true);
+    await a.edit(
+      SET.replace('{song: s1 | 一}', '{song: s1 | 一 | transpose: -2}'),
+    );
+    await b.edit(SET.replace('{song: s2 | 二}', '{song: s2 | 二 | tempo: 90}'));
+    await a.save();
+    await b.save();
+    await a.pull();
+    expect(await a.mainlineText()).toBe(
+      '{title: ライブ}\n{kind: setlist}\n\n{song: s1 | 一 | transpose: -2}\n{song: s2 | 二 | tempo: 90}\n',
+    );
+  });
+
   it('founds the project and writes the device file only when needed', async () => {
     const { drive, folderId } = await setup();
     const a = sync(drive, folderId, 'wa');

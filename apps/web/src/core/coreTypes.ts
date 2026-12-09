@@ -1,4 +1,5 @@
 /** Messages between `coreClient.ts` and `coreWorker.ts` (issue #132). */
+import type { SyncDocKind } from '../lib/sync/syncTypes';
 
 /** One block of `splitBlocks` (crates/core `split`; `kind` is its kind key). */
 export interface CoreBlock {
@@ -20,7 +21,13 @@ export type CoreRequest =
   | { method: 'songText'; song: number }
   | { method: 'songConflicts'; song: number }
   | { method: 'songDispose'; song: number }
-  | { method: 'syncCreate'; device: string; person: string; projectId: string }
+  | {
+      method: 'syncCreate';
+      device: string;
+      person: string;
+      projectId: string;
+      kind?: SyncDocKind;
+    }
   | {
       method: 'syncOpen';
       device: string;

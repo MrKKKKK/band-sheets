@@ -383,3 +383,11 @@
   color: var(--text-muted);
   font-size: var(--font-size-sm);
 }
+
+/* Setlists (#178): the song titles in one line. */
+.setSongs {
+  max-width: 36rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

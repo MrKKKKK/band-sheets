@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   entryFromFile,
+  filterSets,
   filterSongs,
   formatModified,
   mergeIndex,
@@ -99,6 +100,22 @@ describe('entryFromFile', () => {
       modifiedTime: '2026-10-05T10:00:00Z',
       version: '5',
       device: 'iPad',
+    });
+  });
+  it('reads a setlist file (#178): its name and its summary', () => {
+    const text = '{title: 春ライブ}\n{kind: medley}\n{song: s1 | 星}\n';
+    const e = entryFromFile(
+      file('f9', {
+        name: '春ライブ.bandset',
+        appProperties: { songId: 'set-1' },
+      }),
+      { fileId: 'f9', version: '5', text, savedAt: '', device: '' } as never,
+    );
+    expect(e).toMatchObject({
+      songId: 'set-1',
+      title: '春ライブ',
+      summary: 'メドレー ・ 1 曲',
+      parts: '星',
     });
   });
   it('reads the sketch mark (#175): only "1" counts', () => {
@@ -355,6 +372,20 @@ describe('sortSongs', () => {
     const input = [a, b];
     sortSongs(input, 'title');
     expect(input).toEqual([a, b]);
+  });
+});
+
+describe('filterSets (#178)', () => {
+  it('finds a setlist by its name or a song in it', () => {
+    const list = [
+      entry('set-1', { title: '春ライブ', parts: '夜明け、帰り道' }),
+      entry('set-2', { title: '練習', parts: 'ヒカリ' }),
+    ];
+    const ids = (q: string) => filterSets(list, q).map((s) => s.songId);
+    expect(ids('春')).toEqual(['set-1']);
+    expect(ids('帰り道')).toEqual(['set-1']);
+    expect(ids('ひかり')).toEqual(['set-2']);
+    expect(ids('春 ひかり')).toEqual([]);
   });
 });
 

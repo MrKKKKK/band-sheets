@@ -21,6 +21,7 @@
  */
 
 import type { DriveClient } from '../drive/driveClient';
+import { isSetId } from '../setlist';
 import type { DriveFileMeta } from '../syncTypes';
 import { EditorSync, type EditorProject, type Written } from './editorSync';
 import type { SyncCore, SyncProjectApi } from './syncTypes';
@@ -127,7 +128,12 @@ export class DeviceSync extends EditorSync {
   /** Founds the project; when another device founded it at the same time, the oldest wins. */
   private async found(): Promise<SyncProjectApi> {
     const { client, core, folderId, songId, device } = this.o;
-    const project = await core.createProject(device, this.me, songId);
+    const project = await core.createProject(
+      device,
+      this.me,
+      songId,
+      isSetId(songId) ? 'parent' : 'song',
+    );
     const json = await project.takeCreatedProject();
     if (!json) throw new Error('project.json was not written');
     const mine = await client.createBytes({

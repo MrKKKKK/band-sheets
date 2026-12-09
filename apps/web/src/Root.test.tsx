@@ -1199,3 +1199,53 @@ describe('Root rough sketches (#175)', () => {
     expect(await screen.findByTestId('song-row-new-1')).toBeInTheDocument();
   });
 });
+
+describe('Root setlists (#178)', () => {
+  it('makes a setlist on the PC, syncs it as a parent project and lists it in its tab', async () => {
+    const { user, drive } = setup({ files: [SONG], sync: true });
+    await user.click(await screen.findByRole('tab', { name: /^セットリスト/ }));
+    await user.click(
+      screen.getByRole('button', { name: 'セットリストを作る' }),
+    );
+    expect(
+      await screen.findByRole('textbox', { name: 'セットリストの名前' }),
+    ).toHaveValue('新しいセットリスト');
+    await user.click(
+      screen.getByRole('button', { name: 'きらきら星を加える' }),
+    );
+    expect(screen.getByTestId('set-row-0')).toHaveTextContent('きらきら星');
+    await user.click(
+      screen.getByRole('button', { name: /^1 曲目「きらきら星」を半音上げる/ }),
+    );
+    act(() => {
+      ctrlS();
+    });
+    const exported = () =>
+      drive
+        .files()
+        .find(
+          (f) =>
+            f.meta.appProperties?.songId === 'set-new-1' &&
+            f.meta.name.endsWith('.bandset'),
+        );
+    await waitFor(() => expect(exported()).toBeDefined(), { timeout: 4000 });
+    expect(exported()!.meta.name).toBe('新しいセットリスト.bandset');
+    expect(exported()!.text).toContain(
+      '{song: s1 | きらきら星 | transpose: 1}',
+    );
+    const projectFile = drive
+      .files()
+      .find((f) => f.meta.name === 'set-new-1.project.json')!;
+    expect(
+      JSON.parse(new TextDecoder().decode(drive.bytesOf(projectFile.meta.id)))
+        .kind,
+    ).toBe('parent');
+
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    const row = await screen.findByTestId('set-row-set-new-1');
+    expect(row).toHaveTextContent('新しいセットリスト');
+    expect(row).toHaveTextContent('1 曲 ・ きらきら星');
+    // Never among the songs.
+    expect(screen.queryByTestId('song-row-set-new-1')).toBeNull();
+  });
+});

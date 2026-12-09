@@ -27,7 +27,6 @@ import {
   baseFromRemote,
 } from '../lib/drive/songSync';
 import { copyTitle } from '../lib/fileName';
-import { parseSong } from '../lib/parseSong';
 import {
   baseKey,
   loadBase,
@@ -44,7 +43,7 @@ import {
   entryFromFile,
   mergeIndex,
   songStatus,
-  songSummary,
+  textSummary,
 } from '../lib/songIndex';
 import type { SongEntry, SongIndex, SongStatus } from '../lib/syncTypes';
 import { applyDesktopList } from '../lib/sync/desktopLibrary';
@@ -101,7 +100,7 @@ export function updateIndex(
 export function textFields(
   text: string,
 ): Pick<SongEntry, 'title' | 'summary' | 'parts'> {
-  return songSummary(parseSong(text));
+  return textSummary(text);
 }
 
 /** Replaces the entry with the same songId (or appends it). */

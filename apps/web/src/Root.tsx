@@ -43,6 +43,7 @@ import type { AuthErrorKind, DriveAuth } from './lib/auth/gis';
 import type { DriveClient } from './lib/drive/driveClient';
 import { parseRoute, routeHash, type Route } from './lib/route';
 import { saintsSampleText } from './lib/saintsSample';
+import { isSetId, newSetId, newSetText } from './lib/setlist';
 import {
   deviceSyncEnabled,
   loadBase,
@@ -357,6 +358,14 @@ export function Root({
     navigate({ screen: 'edit', songId });
   };
 
+  /** 「セットリストを作る」 (#178): a new device-only setlist, opened at once. */
+  const addSet = () => {
+    const setId = newSetId(newId());
+    created.add(setId);
+    addLocalSong(storage, setId, newSetText(), now?.() ?? new Date());
+    navigate({ screen: 'edit', songId: setId });
+  };
+
   // 「曲にする」 from the list (#175).
   const [promoting, setPromoting] = useState<string | null>(null);
   const [promoted, setPromoted] = useState<string | null>(null);
@@ -607,15 +616,17 @@ export function Root({
     );
   } else if (
     route.screen === 'edit' ||
-    (route.screen === 'view' && wantEditor)
+    (route.screen === 'view' && (wantEditor || isSetId(route.songId)))
   ) {
     const songId = route.songId;
+    // A setlist has no viewer of its own (yet): #/view opens its editor.
+    const viewing = route.screen === 'view' && !isSetId(songId);
     screen = (
       <EditorScreen
         key={songId}
         session={session}
         songId={songId}
-        viewing={route.screen === 'view'}
+        viewing={viewing}
         onEnterView={() => {
           pushedView.current = true;
           navigate({ screen: 'view', songId });
@@ -818,6 +829,16 @@ export function Root({
         onOrderChange={setOrder}
         tab={listTab}
         onTabChange={changeListTab}
+        sets={
+          !desktop &&
+          session.status === 'signedIn' &&
+          deviceSyncEnabled(storage)
+            ? {
+                onNew: addSet,
+                onDelete: (id) => void library.remove(id).then(report('削除')),
+              }
+            : undefined
+        }
         now={now?.()}
         desktopFolder={
           desktopApp.commands && desktopApp.settings
@@ -957,7 +978,7 @@ function TabletList({
       )}
       {notice}
       <TabletSongList
-        songs={library.songs.filter((s) => !s.sketch)}
+        songs={library.songs.filter((s) => !s.sketch && !isSetId(s.songId))}
         cachedIds={library.cachedIds}
         query={query}
         onQueryChange={onQueryChange}

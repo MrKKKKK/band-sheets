@@ -157,6 +157,9 @@ export function compareView(c: SyncConflict, index: number): CompareView {
   const other = c.candidates[index === 0 ? 1 : 0] ?? '';
   switch (c.place) {
     case 'meta':
+      // A setlist's meta line (#178) is one line: compared as text.
+      if (c.label)
+        return { kind: 'text', lines: compareLines(text, other, false) };
       return { kind: 'meta', rows: metaRows(text, other) };
     case 'chart':
       return { kind: 'chart', lines: compareLines(text, other, true) };

@@ -629,3 +629,68 @@ export const SketchTabEmpty: Story = {
     expect(args.sketches?.onNew).toHaveBeenCalled();
   },
 };
+
+/** The setlist tab (#178): name, 用途, the songs in one line, 直す / 削除. */
+export const SetTab: Story = {
+  args: {
+    songs: [
+      ...songs.slice(0, 3),
+      {
+        songId: 'set-1',
+        fileId: 'fs1',
+        title: '2027 春ライブ',
+        summary: 'セットリスト ・ 5 曲',
+        parts:
+          'きらきら星、週末ブルース、新曲デモ A、きらきら星、ライブ用 アレンジ',
+        modifiedTime: at(10, 6, 11, 20),
+      },
+      {
+        songId: 'set-2',
+        fileId: 'fs2',
+        title: '金曜の練習',
+        summary: '練習セット ・ 2 曲',
+        parts: 'シャッフル練習、週末ブルース',
+        modifiedTime: at(10, 2, 21, 0),
+      },
+    ],
+    statuses: { s1: 'synced', s2: 'synced', s3: 'synced' },
+    sets: { onNew: fn(), onDelete: fn() },
+    sketches: { onNew: fn(), onPromote: fn() },
+    tab: 'sets',
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(c.getByRole('tab', { name: 'セットリスト 2' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(c.getByRole('tab', { name: '曲 3' })).toBeInTheDocument();
+    expect(c.getByTestId('set-row-set-1')).toHaveTextContent(
+      '5 曲 ・ きらきら星',
+    );
+    await userEvent.type(
+      c.getByRole('searchbox', { name: 'セットリストを検索' }),
+      'シャッフル',
+    );
+    expect(c.getByTestId('set-count')).toHaveTextContent(
+      '1 件が見つかりました（全 2 件）',
+    );
+    expect(c.queryByTestId('set-row-set-1')).toBeNull();
+    await userEvent.click(
+      c.getByRole('button', { name: '金曜の練習を削除する' }),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    const dialog = await body.findByRole('dialog', {
+      name: '「金曜の練習」を削除しますか？',
+    });
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: '削除する' }),
+    );
+    await waitFor(() =>
+      expect(args.sets?.onDelete).toHaveBeenCalledWith('set-2'),
+    );
+    await userEvent.clear(
+      c.getByRole('searchbox', { name: 'セットリストを検索' }),
+    );
+  },
+};
