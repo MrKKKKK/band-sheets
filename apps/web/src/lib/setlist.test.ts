@@ -6,6 +6,8 @@ import {
   isSetId,
   looksLikeBandset,
   moveSetSong,
+  nextLabel,
+  entryTempo,
   newSetId,
   newSetText,
   removeSetSong,
@@ -70,6 +72,25 @@ describe('summary', () => {
     expect(entryKey(e('Am'))).toBe('Am');
     expect(entryKey(e('♩=100 ・ 4/4'))).toBeUndefined();
     expect(entryKey(undefined)).toBeUndefined();
+  });
+});
+
+describe('words', () => {
+  test('the lead into the next song', () => {
+    expect(nextLabel(undefined)).toBe('止まって待つ');
+    expect(nextLabel({ kind: 'attacca' })).toBe('すぐ続ける');
+    expect(nextLabel({ kind: 'gap', seconds: 8 })).toBe('8 秒あける');
+    expect(nextLabel({ kind: 'count', beats: 4 })).toBe('4 拍数えてから');
+  });
+  test("a song's tempo from its list entry", () => {
+    const e = {
+      songId: 's',
+      title: '',
+      summary: 'C ・ ♩=96 ・ 4/4',
+      parts: '',
+    };
+    expect(entryTempo(e)).toBe(96);
+    expect(entryTempo({ ...e, summary: 'C' })).toBeUndefined();
   });
 });
 

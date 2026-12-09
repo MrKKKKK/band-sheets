@@ -463,6 +463,23 @@ export function saveListTab(
   return write(storage, LIST_TAB_KEY, tab);
 }
 
+/** The tablet list's 「セットリスト / 曲」 (#178), per device; null = not chosen yet. */
+export const TABLET_MODE_KEY = `${PREFIX}tablet-mode`;
+
+export function loadTabletMode(
+  storage: KeyValueStorage | null,
+): 'sets' | 'songs' | null {
+  const v = read(storage, TABLET_MODE_KEY);
+  return v === 'sets' || v === 'songs' ? v : null;
+}
+
+export function saveTabletMode(
+  storage: KeyValueStorage | null,
+  mode: 'sets' | 'songs',
+): boolean {
+  return write(storage, TABLET_MODE_KEY, mode);
+}
+
 /** The song lists' sort order (#180), per device; PC and tablet share it. */
 export const LIST_ORDER_KEY = `${PREFIX}list-order`;
 

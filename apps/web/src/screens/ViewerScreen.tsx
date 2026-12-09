@@ -24,6 +24,8 @@ export type ViewerScreenProps = {
   songId: string;
   onBack: () => void;
   clock?: ViewerClock;
+  /** Default 「‹ 曲の一覧」 (a setlist's song goes back to the setlist). */
+  backLabel?: string;
 };
 
 const BACK = '‹ 曲の一覧';
@@ -38,6 +40,7 @@ export function ViewerScreen({
   songId,
   onBack,
   clock,
+  backLabel = BACK,
 }: ViewerScreenProps) {
   const view = useSongView(session, songId);
   const song = useMemo(() => parseSong(view.text), [view.text]);
@@ -54,7 +57,7 @@ export function ViewerScreen({
     return (
       <main className={styles.placeholder} data-testid="viewer-placeholder">
         <Button variant="ghost" onClick={onBack}>
-          {BACK}
+          {backLabel}
         </Button>
         {view.phase === 'loading' ? (
           <p role="status" className={styles.message}>
@@ -97,7 +100,7 @@ export function ViewerScreen({
             songId={songId}
             storage={session.storage}
             onExit={onBack}
-            backLabel={BACK}
+            backLabel={backLabel}
             clock={clock}
           />
         </EditorErrorBoundary>

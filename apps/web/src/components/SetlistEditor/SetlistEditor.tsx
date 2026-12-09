@@ -21,6 +21,7 @@ import {
   SET_KINDS,
   addSetSong,
   entryKey,
+  entryTempo,
   moveSetSong,
   removeSetSong,
   setBandsetMeta,
@@ -74,12 +75,6 @@ function nextOf(
     case 'count':
       return { kind: 'count', beats: prev?.kind === 'count' ? prev.beats : 4 };
   }
-}
-
-/** 「♩=96」 of a song's list entry. */
-function entryTempo(entry: SongEntry | undefined): number | undefined {
-  const m = /♩=(\d+(?:\.\d+)?)/.exec(entry?.summary ?? '');
-  return m ? Number(m[1]) : undefined;
 }
 
 function TempoField({

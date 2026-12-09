@@ -4,7 +4,12 @@ export type Route =
   /** 「録音から新しい曲」 (S1 → S3, PC only; docs/audio-integration-plan.md §4). */
   | { screen: 'import' }
   | { screen: 'edit'; songId: string }
-  | { screen: 'view'; songId: string };
+  | { screen: 'view'; songId: string }
+  /**
+   * A setlist (#178): `#/set/<id>` lists its songs; `#/set/<id>/<n>`
+   * plays its n-th song (1-based).
+   */
+  | { screen: 'set'; setId: string; at?: number };
 
 const LIST: Route = { screen: 'list' };
 
@@ -25,6 +30,18 @@ export function parseRoute(hash: string): Route {
     if (songId === '') return LIST;
     return { screen: parts[1], songId };
   }
+  if (parts[1] === 'set' && (parts.length === 3 || parts.length === 4)) {
+    let setId: string;
+    try {
+      setId = decodeURIComponent(parts[2]);
+    } catch {
+      return LIST;
+    }
+    if (setId === '') return LIST;
+    if (parts.length === 3) return { screen: 'set', setId };
+    if (!/^[1-9]\d{0,3}$/.test(parts[3])) return LIST;
+    return { screen: 'set', setId, at: Number(parts[3]) };
+  }
   return LIST;
 }
 
@@ -40,5 +57,7 @@ export function routeHash(route: Route): string {
       return `#/edit/${encodeURIComponent(route.songId)}`;
     case 'view':
       return `#/view/${encodeURIComponent(route.songId)}`;
+    case 'set':
+      return `#/set/${encodeURIComponent(route.setId)}${route.at ? `/${route.at}` : ''}`;
   }
 }

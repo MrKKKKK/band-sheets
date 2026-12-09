@@ -2,7 +2,11 @@ import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import type { SongEntry, SortOrder } from '../../lib/syncTypes';
-import { TabletSongList, type TabletSongListProps } from './TabletSongList';
+import {
+  TabletSongList,
+  type TabletMode,
+  type TabletSongListProps,
+} from './TabletSongList';
 
 const NOW = new Date(2026, 9, 6, 15, 0);
 const at = (m: number, d: number, h: number, min: number) =>
@@ -70,9 +74,15 @@ function Stateful(
   const { initialOrder = 'modified', ...rest } = props;
   const [query, setQuery] = useState('');
   const [order, setOrder] = useState<SortOrder>(initialOrder);
+  const [mode, setMode] = useState<TabletMode>(props.mode ?? 'songs');
   return (
     <TabletSongList
       {...rest}
+      mode={mode}
+      onModeChange={(m) => {
+        setMode(m);
+        props.onModeChange?.(m);
+      }}
       query={query}
       onQueryChange={setQuery}
       order={order}
@@ -252,5 +262,65 @@ export const Empty: Story = {
     expect(within(canvasElement).getByTestId('empty')).toHaveTextContent(
       'まだ曲がありません',
     );
+  },
+};
+
+/** Setlists (#178): the switch on top, two columns of cards, a search. */
+export const Sets: Story = {
+  args: {
+    mode: 'sets',
+    onModeChange: fn(),
+    onOpenSet: fn(),
+    sets: [
+      [
+        'set-1',
+        '2027 春ライブ',
+        'セットリスト ・ 5 曲',
+        '夜明けのうた、帰り道、きらきら星、聖者の行進、夜明けのうた',
+      ],
+      [
+        'set-2',
+        '金曜の練習',
+        '練習セット ・ 3 曲',
+        'きらきら星、夜明けのうた、帰り道',
+      ],
+      [
+        'set-3',
+        '1st アルバム',
+        'アルバム ・ 12 曲',
+        '帰り道、聖者の行進、坂の上、冬の朝、港まで',
+      ],
+      [
+        'set-4',
+        '文化祭メドレー',
+        'メドレー ・ 4 曲',
+        'きらきら星、聖者の行進、帰り道、坂の上',
+      ],
+    ].map(([songId, title, summary, parts], i) => ({
+      songId,
+      fileId: `f-${songId}`,
+      title,
+      summary,
+      parts,
+      modifiedTime: at(10, 6 - i, 12, 0),
+    })),
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(
+      c.getByRole('heading', { name: 'セットリストを選ぶ' }),
+    ).toBeVisible();
+    expect(c.getAllByRole('listitem')).toHaveLength(4);
+    await userEvent.type(
+      c.getByRole('searchbox', { name: 'セットリストの名前・曲名で探す' }),
+      '坂の上',
+    );
+    expect(c.getAllByRole('listitem')).toHaveLength(2);
+    await userEvent.click(c.getByTestId('set-card-set-3'));
+    expect(args.onOpenSet).toHaveBeenCalledWith('set-3');
+    await userEvent.click(c.getByRole('button', { name: /^曲 / }));
+    expect(args.onModeChange).toHaveBeenCalledWith('songs');
+    expect(c.getByRole('heading', { name: '曲を選ぶ' })).toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: /^セットリスト / }));
   },
 };

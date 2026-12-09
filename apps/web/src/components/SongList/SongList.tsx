@@ -101,6 +101,8 @@ export type SongListProps = {
    */
   sets?: {
     onNew: () => void;
+    /** 「▶ 演奏する」: the setlist's songs, to play from one. */
+    onPlay: (setId: string) => void;
     /** After the user confirmed. */
     onDelete: (setId: string) => void;
   };
@@ -710,6 +712,12 @@ export function SongList({
                         aria-label={`${s.title}を直す`}
                       >
                         直す
+                      </Button>
+                      <Button
+                        onClick={() => sets?.onPlay(s.songId)}
+                        aria-label={`${s.title}を演奏する`}
+                      >
+                        ▶ 演奏する
                       </Button>
                       <Button
                         onClick={() => setDeleteSetId(s.songId)}

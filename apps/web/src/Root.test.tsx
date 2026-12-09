@@ -34,6 +34,7 @@ import {
   loadDraftRecord,
   loadIndex,
   loadListTab,
+  loadTabletMode,
   pendingSketches,
 } from './lib/storage';
 
@@ -1201,6 +1202,51 @@ describe('Root rough sketches (#175)', () => {
 });
 
 describe('Root setlists (#178)', () => {
+  const SET: FakeSeedFile = {
+    meta: {
+      id: 'fs',
+      name: '春ライブ.bandset',
+      version: '2',
+      modifiedTime: '2026-10-05T11:00:00.000Z',
+      appProperties: { app: 'band-sheets', songId: 'set-1', format: '1' },
+    },
+    text:
+      '{title: 春ライブ}\n{kind: setlist}\n\n' +
+      '{song: gone | 古い曲}\n{song: s1 | きらきら星 | transpose: -2}\n',
+    parents: ['folder'],
+  };
+
+  it('opens a setlist on the tablet and plays a song from it, back to the setlist', async () => {
+    const { user, storage } = setup({ files: [SONG, SET], tablet: true });
+    // Not chosen yet, with a setlist on the list: the setlists come first.
+    const card = await screen.findByTestId('set-card-set-1');
+    expect(card).toHaveTextContent(
+      'セットリスト ・ 2 曲 ・ 古い曲、きらきら星',
+    );
+    expect(
+      screen.getByRole('button', { name: 'セットリスト 1' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await user.click(card);
+    const view = await screen.findByTestId('set-view');
+    expect(within(view).getByTestId('set-song-0')).toHaveTextContent(
+      '演奏では飛ばします',
+    );
+    expect(within(view).getByTestId('set-song-1')).toHaveTextContent('移調 −2');
+    await user.click(
+      within(view).getByRole('button', { name: '▶ 演奏を始める' }),
+    );
+    // The first song is missing: it starts at the second.
+    expect(window.location.hash).toBe('#/set/set-1/2');
+    await user.click(
+      await screen.findByRole('button', { name: '‹ セットリスト' }),
+    );
+    expect(await screen.findByTestId('set-view')).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '‹ 一覧' }));
+    await user.click(await screen.findByRole('button', { name: '曲 1' }));
+    expect(loadTabletMode(storage)).toBe('songs');
+    expect(await screen.findByTestId('song-row-s1')).toBeInTheDocument();
+  });
+
   it('makes a setlist on the PC, syncs it as a parent project and lists it in its tab', async () => {
     const { user, drive } = setup({ files: [SONG], sync: true });
     await user.click(await screen.findByRole('tab', { name: /^セットリスト/ }));

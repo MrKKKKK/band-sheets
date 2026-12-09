@@ -34,6 +34,26 @@ describe('parseRoute', () => {
       songId: 'abc-1',
     });
   });
+  it('parses a setlist and the song it plays (#178)', () => {
+    expect(parseRoute('#/set/set-1')).toEqual({
+      screen: 'set',
+      setId: 'set-1',
+    });
+    expect(parseRoute('#/set/set-1/3')).toEqual({
+      screen: 'set',
+      setId: 'set-1',
+      at: 3,
+    });
+    expect(parseRoute('#/set/set-1/0')).toEqual({ screen: 'list' });
+    expect(parseRoute('#/set/set-1/x')).toEqual({ screen: 'list' });
+    expect(parseRoute('#/set/')).toEqual({ screen: 'list' });
+    for (const r of [
+      { screen: 'set', setId: 'set-1' },
+      { screen: 'set', setId: 'set-1', at: 12 },
+    ] as Route[]) {
+      expect(parseRoute(routeHash(r))).toEqual(r);
+    }
+  });
   it('accepts a hash without #', () => {
     expect(parseRoute('/edit/x')).toEqual({ screen: 'edit', songId: 'x' });
   });

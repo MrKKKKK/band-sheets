@@ -72,6 +72,26 @@ export function entryKey(entry: SongEntry | undefined): string | undefined {
   return first && keyFifths(first) !== null ? first : undefined;
 }
 
+/** 「♩=96」 of a song's list entry. */
+export function entryTempo(entry: SongEntry | undefined): number | undefined {
+  const m = /♩=(\d+(?:\.\d+)?)/.exec(entry?.summary ?? '');
+  return m ? Number(m[1]) : undefined;
+}
+
+/** How a song leads into the next one, in words (absent = 止まって待つ). */
+export function nextLabel(next: SetNext | undefined): string {
+  switch (next?.kind) {
+    case undefined:
+      return '止まって待つ';
+    case 'attacca':
+      return 'すぐ続ける';
+    case 'gap':
+      return `${next.seconds} 秒あける`;
+    case 'count':
+      return `${next.beats} 拍数えてから`;
+  }
+}
+
 /** A value as it may stand in a `{song: … | …}` field. */
 function clean(value: string): string {
   return value
