@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  LIST_ORDER_KEY,
+  LIST_TAB_KEY,
+  loadListOrder,
+  loadListTab,
+  saveListOrder,
+  saveListTab,
   pendingSketches,
   setSketchPending,
   EDITOR_MODE_KEY,
@@ -47,6 +53,29 @@ describe('draftKey', () => {
   it('namespaces drafts per song id', () => {
     expect(draftKey('local')).toBe('band-sheets:draft:local');
     expect(draftKey('abc')).toBe('band-sheets:draft:abc');
+  });
+});
+
+describe('list tab and order (#180)', () => {
+  it('defaults to the songs tab and newest first, also on junk or a throwing storage', () => {
+    expect(loadListTab(null)).toBe('songs');
+    expect(loadListTab(throwing)).toBe('songs');
+    expect(loadListTab(createMemoryStorage({ [LIST_TAB_KEY]: 'x' }))).toBe(
+      'songs',
+    );
+    expect(loadListOrder(throwing)).toBe('modified');
+    expect(loadListOrder(createMemoryStorage({ [LIST_ORDER_KEY]: 'x' }))).toBe(
+      'modified',
+    );
+    expect(saveListTab(throwing, 'sketches')).toBe(false);
+  });
+
+  it('remembers both', () => {
+    const storage = createMemoryStorage();
+    saveListTab(storage, 'sketches');
+    saveListOrder(storage, 'title');
+    expect(loadListTab(storage)).toBe('sketches');
+    expect(loadListOrder(storage)).toBe('title');
   });
 });
 

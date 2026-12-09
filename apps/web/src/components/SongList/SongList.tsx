@@ -1,13 +1,7 @@
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
 import { filterSongs, formatModified, sortSongs } from '../../lib/songIndex';
+import type { ListTab } from '../../lib/storage';
 import type { FolderRow } from '../../lib/sync/desktopFolder';
 import {
   AccountMenu,
@@ -21,6 +15,7 @@ import {
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
 import { Popover, PopoverAnchor } from '../Popover/Popover';
 import { RenameDialog } from '../RenameDialog/RenameDialog';
+import { Tabs } from '../Tabs/Tabs';
 import styles from './SongList.module.css';
 
 export type SongListProps = {
@@ -70,9 +65,9 @@ export type SongListProps = {
   /** Disables the dialogs' action buttons while a request is running. */
   busy?: boolean;
   /**
-   * Rough sketches (#175): 「スケッチを書く」 and the 「新しい曲のもと」
-   * list under the songs (entries with `sketch`). Without it a sketch is
-   * listed with the songs.
+   * Rough sketches (#175): the 「スケッチ」 tab (#180) with 「スケッチを書く」
+   * and the sketches (entries with `sketch`). Without it there are no tabs
+   * and a sketch is listed with the songs.
    */
   sketches?: {
     onNew: () => void;
@@ -87,7 +82,14 @@ export type SongListProps = {
     onAsked?: () => void;
   };
 
-  /** Sort order (controlled when `onOrderChange` + `order` are given). */
+  /**
+   * The shown tab when there are tabs (controlled when given, remembered
+   * per device by the caller). The editor's 「見送る」 (`sketches.ask`)
+   * needs the sketch tab: the caller switches it.
+   */
+  tab?: ListTab;
+  onTabChange?: (tab: ListTab) => void;
+  /** Sort order of every tab (controlled when `onOrderChange` + `order` are given). */
   order?: SortOrder;
   onOrderChange?: (order: SortOrder) => void;
   /** For 「今日」/「昨日」 in the modified column (tests). */
@@ -120,6 +122,59 @@ const ORDER_LABEL: Record<SortOrder, string> = {
   modified: '更新が新しい順',
   title: '曲名順',
 };
+
+function PlusIcon() {
+  return (
+    <svg
+      width="16"
+      height="16"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="2.6"
+      aria-hidden="true"
+    >
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  );
+}
+
+function SearchField({
+  label,
+  placeholder,
+  value,
+  onChange,
+}: {
+  label: string;
+  placeholder: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  return (
+    <div className={styles.search}>
+      <svg
+        width="16"
+        height="16"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="2"
+        aria-hidden="true"
+      >
+        <circle cx="11" cy="11" r="7" />
+        <path d="M20 20l-4-4" />
+      </svg>
+      <input
+        type="search"
+        aria-label={label}
+        placeholder={placeholder}
+        autoComplete="off"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+      />
+    </div>
+  );
+}
 
 function modifiedLabel(iso: string, now: Date | undefined): string {
   return formatModified(iso, now ?? new Date());
@@ -187,8 +242,24 @@ export function SongList({
   notice,
   fromDesktop,
   sketches,
+  tab: tabProp,
+  onTabChange,
 }: SongListProps) {
-  const [query, setQuery] = useState('');
+  const [queries, setQueries] = useState<Record<ListTab, string>>({
+    songs: '',
+    sketches: '',
+  });
+  const query = queries.songs;
+  const setQuery = (q: string) => setQueries((qs) => ({ ...qs, songs: q }));
+  const sketchQuery = queries.sketches;
+  const [tabState, setTabState] = useState<ListTab>(() =>
+    sketches?.ask ? 'sketches' : 'songs',
+  );
+  const tab: ListTab = sketches ? (tabProp ?? tabState) : 'songs';
+  const selectTab = (next: ListTab) => {
+    setTabState(next);
+    onTabChange?.(next);
+  };
   const [orderState, setOrderState] = useState<SortOrder>('modified');
   const order = orderProp ?? orderState;
   const [menuId, setMenuId] = useState<string | null>(null);
@@ -203,17 +274,14 @@ export function SongList({
     onAsked?.();
   }, [onAsked]);
   const anchors = useRef(new Map<string, HTMLButtonElement | null>());
-  const searchId = useId();
   const rowOf = desktopFolder?.rowOf;
-  const sketchRows = useMemo(
-    () =>
-      sketches
-        ? sortSongs(
-            allSongs.filter((s) => s.sketch),
-            'modified',
-          )
-        : [],
+  const allSketches = useMemo(
+    () => (sketches ? allSongs.filter((s) => s.sketch) : []),
     [allSongs, sketches],
+  );
+  const sketchRows = useMemo(
+    () => sortSongs(filterSongs(allSketches, sketchQuery), order),
+    [allSketches, sketchQuery, order],
   );
   const songs = useMemo(
     () => (sketches ? allSongs.filter((s) => !s.sketch) : allSongs),
@@ -247,9 +315,381 @@ export function SongList({
   const deleting = songs.find((s) => s.songId === deleteId);
   const deletingLocalOnly =
     deleting !== undefined && statusOf(deleting, statuses) === 'localOnly';
-  const declining = sketchRows.find((s) => s.songId === declineId);
+  const declining = allSketches.find((s) => s.songId === declineId);
   const decliningLocalOnly =
     declining !== undefined && statusOf(declining, statuses) === 'localOnly';
+
+  const songsPanel = (
+    <>
+      <div className={styles.toolbar}>
+        <h2 className={styles.heading}>曲の一覧</h2>
+        <p className={styles.count} role="status" data-testid="song-count">
+          {countLabel}
+        </p>
+        <div className={styles.spacer} />
+        <SearchField
+          label="曲を検索"
+          placeholder="曲名で検索"
+          value={query}
+          onChange={setQuery}
+        />
+        <Button
+          onClick={toggleOrder}
+          aria-label={`並び順を切り替える（今は${ORDER_LABEL[order]}）`}
+          data-testid="sort-toggle"
+        >
+          並び順: {ORDER_LABEL[order]}
+        </Button>
+        {onAddSample ? (
+          <Button onClick={onAddSample}>サンプル曲を追加</Button>
+        ) : null}
+        {onImport ? (
+          <Button onClick={onImport}>
+            <svg
+              width="18"
+              height="18"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+              aria-hidden="true"
+            >
+              <path d="M9 18V6l10-2v12" />
+              <circle cx="6.5" cy="18" r="2.5" />
+              <circle cx="16.5" cy="16" r="2.5" />
+            </svg>
+            録音から新しい曲
+          </Button>
+        ) : null}
+        <Button variant="primary" onClick={onNew}>
+          <PlusIcon />
+          新しい曲
+        </Button>
+      </div>
+
+      {desktopFolder && !desktopFolder.root ? (
+        <div
+          className={`${styles.note} ${styles.noteRow}`}
+          data-testid="no-folder-note"
+        >
+          <p>
+            同期フォルダが選ばれていません。曲はこのパソコンだけに保存されています。同期フォルダを選ぶと、同じフォルダを同期しているほかのパソコンでも使えます。
+          </p>
+          <Button onClick={desktopFolder.onOpenSettings}>
+            同期フォルダを選ぶ
+          </Button>
+        </div>
+      ) : null}
+
+      {!desktopFolder && !signedIn && songs.length > 0 ? (
+        <p className={styles.note} data-testid="signed-out-note">
+          ログインしていません。曲はこの端末だけに保存されています。ログインすると
+          Drive に保存して、ほかの端末でも使えます。
+        </p>
+      ) : null}
+
+      {songs.length === 0 ? (
+        <div className={styles.empty} data-testid="song-list-empty">
+          <h3>まだ曲がありません</h3>
+          <p>
+            {desktopFolder
+              ? desktopFolder.root
+                ? '「新しい曲」から作ると、同期フォルダに保存されます。ほかのパソコンで保存した曲は、同期アプリが届けると一覧に出ます。'
+                : '「新しい曲」から作ると、このパソコンに保存されます。'
+              : signedIn
+                ? '「新しい曲」から作ると、Drive の「band-sheets」フォルダに保存されます。ほかの端末で保存した曲は、「最新の状態に更新」で読み込めます。'
+                : '「新しい曲」から作ると、この端末に保存されます。ログインすると Drive にも保存できます。'}
+          </p>
+          <Button variant="primary" onClick={onNew}>
+            新しい曲を作る
+          </Button>
+        </div>
+      ) : visible.length === 0 ? (
+        <div className={styles.empty} data-testid="song-list-no-match">
+          <h3>「{query.trim()}」に合う曲がありません</h3>
+          <p>曲名の一部で探せます。</p>
+          <Button onClick={() => setQuery('')}>検索をやめる</Button>
+        </div>
+      ) : (
+        <table className={styles.table}>
+          <thead>
+            <tr>
+              <th scope="col">曲名</th>
+              {rowOf ? (
+                <>
+                  <th scope="col">この端末の立場</th>
+                  <th scope="col">状態</th>
+                  <th scope="col">本線の書き手</th>
+                  <th scope="col">最後の保存</th>
+                </>
+              ) : (
+                <>
+                  <th scope="col">キー・テンポ・拍子</th>
+                  <th scope="col">最終更新（端末）</th>
+                  <th scope="col">状態</th>
+                </>
+              )}
+              <th scope="col">
+                <span className={styles.srOnly}>操作</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map((s) => {
+              const st = statusOf(s, statuses);
+              const renamable = canRename
+                ? canRename(s.songId)
+                : st === 'synced';
+              const modified = s.modifiedTime
+                ? modifiedLabel(s.modifiedTime, now)
+                : '';
+              return (
+                <tr
+                  key={s.songId}
+                  className={st === 'dirty' ? styles.dirtyRow : undefined}
+                  data-testid={`song-row-${s.songId}`}
+                  data-status={st}
+                >
+                  <td>
+                    <div className={styles.title}>{s.title}</div>
+                    {s.parts ? (
+                      <div className={styles.sub}>{s.parts}</div>
+                    ) : null}
+                  </td>
+                  {rowOf ? (
+                    <FolderCells
+                      row={rowOf(s.songId, st)}
+                      modified={modified}
+                    />
+                  ) : (
+                    <>
+                      <td className={styles.muted}>{s.summary}</td>
+                      <td>
+                        <div>{modified}</div>
+                        {s.device ? (
+                          <div className={styles.sub}>{s.device}</div>
+                        ) : null}
+                      </td>
+                      <td>
+                        <span className={styles.chips}>
+                          <span className={`${styles.chip} ${styles[st]}`}>
+                            <span className={styles.dot} aria-hidden="true" />
+                            {desktopFolder && st === 'synced'
+                              ? '保存済み'
+                              : STATUS_LABEL[st]}
+                          </span>
+                          {fromDesktop?.has(s.songId) ? (
+                            <span className={`${styles.chip} ${styles.info}`}>
+                              デスクトップから
+                            </span>
+                          ) : null}
+                        </span>
+                      </td>
+                    </>
+                  )}
+                  <td>
+                    <div className={styles.actions}>
+                      <Button
+                        variant="primary"
+                        onClick={() => onOpen(s.songId)}
+                        aria-label={`${s.title}を開く`}
+                      >
+                        開く
+                      </Button>
+                      <Button
+                        onClick={() => onOpenView(s.songId)}
+                        aria-label={`${s.title}を閲覧で開く`}
+                      >
+                        閲覧で開く
+                      </Button>
+                      <PopoverAnchor>
+                        <Button
+                          ref={(el) => {
+                            anchors.current.set(s.songId, el);
+                          }}
+                          aria-label={`${s.title}のその他の操作`}
+                          aria-haspopup="dialog"
+                          aria-expanded={menuId === s.songId}
+                          onClick={() =>
+                            setMenuId(menuId === s.songId ? null : s.songId)
+                          }
+                        >
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="currentColor"
+                            aria-hidden="true"
+                          >
+                            <circle cx="5" cy="12" r="2" />
+                            <circle cx="12" cy="12" r="2" />
+                            <circle cx="19" cy="12" r="2" />
+                          </svg>
+                        </Button>
+                        <Popover
+                          open={menuId === s.songId}
+                          onClose={() => setMenuId(null)}
+                          anchorRef={{
+                            get current() {
+                              return anchors.current.get(s.songId) ?? null;
+                            },
+                          }}
+                          aria-label={`${s.title}の操作`}
+                          align="end"
+                          className={styles.menu}
+                        >
+                          <button
+                            type="button"
+                            className={styles.menuItem}
+                            disabled={!renamable}
+                            onClick={() => {
+                              setMenuId(null);
+                              setRenameId(s.songId);
+                            }}
+                          >
+                            名前を変える
+                          </button>
+                          {renamable ? null : (
+                            <p className={styles.menuHint}>
+                              {st === 'localOnly'
+                                ? '未保存の曲は名前を変えられません。保存してから変えられます。'
+                                : '未保存の変更があるときは、編集画面で曲名を変えてください。'}
+                            </p>
+                          )}
+                          <button
+                            type="button"
+                            className={styles.menuItem}
+                            onClick={() => {
+                              setMenuId(null);
+                              onDuplicate(s.songId);
+                            }}
+                          >
+                            複製する
+                          </button>
+                          <button
+                            type="button"
+                            className={`${styles.menuItem} ${styles.menuDanger}`}
+                            onClick={() => {
+                              setMenuId(null);
+                              setDeleteId(s.songId);
+                            }}
+                          >
+                            削除する…
+                          </button>
+                        </Popover>
+                      </PopoverAnchor>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+  const sketchCountLabel =
+    allSketches.length === 0
+      ? '0 件'
+      : sketchQuery.trim() !== ''
+        ? `${sketchRows.length} 件が見つかりました（全 ${allSketches.length} 件）`
+        : `${allSketches.length} 件 ・ 曲にすると「曲」のタブに並びます`;
+  const sketchPanel = (
+    <>
+      <div className={styles.toolbar}>
+        <h2 className={styles.heading}>スケッチ</h2>
+        <p className={styles.count} role="status" data-testid="sketch-count">
+          {sketchCountLabel}
+        </p>
+        <div className={styles.spacer} />
+        <SearchField
+          label="スケッチを検索"
+          placeholder="名前で検索"
+          value={sketchQuery}
+          onChange={(q) => setQueries((qs) => ({ ...qs, sketches: q }))}
+        />
+        <Button
+          onClick={toggleOrder}
+          aria-label={`並び順を切り替える（今は${ORDER_LABEL[order]}）`}
+          data-testid="sketch-sort-toggle"
+        >
+          並び順: {ORDER_LABEL[order]}
+        </Button>
+        <Button variant="primary" onClick={sketches?.onNew}>
+          <PlusIcon />
+          スケッチを書く
+        </Button>
+      </div>
+      {allSketches.length === 0 ? (
+        <div className={styles.empty} data-testid="sketch-list-empty">
+          <h3>スケッチはまだありません</h3>
+          <p>
+            思いついたコード進行や歌詞を、曲になる前のメモとして書いておけます。「曲にする」と「曲」のタブに並びます。
+          </p>
+        </div>
+      ) : sketchRows.length === 0 ? (
+        <div className={styles.empty} data-testid="sketch-list-no-match">
+          <h3>「{sketchQuery.trim()}」に合うスケッチがありません</h3>
+          <Button onClick={() => setQueries((qs) => ({ ...qs, sketches: '' }))}>
+            検索をやめる
+          </Button>
+        </div>
+      ) : sketches ? (
+        <div data-testid="sketch-list">
+          <ul className={styles.sketchList}>
+            {sketchRows.map((s) => {
+              const modified = s.modifiedTime
+                ? modifiedLabel(s.modifiedTime, now)
+                : '';
+              const busyHere = sketches.promoting === s.songId;
+              return (
+                <li
+                  key={s.songId}
+                  className={styles.sketchRow}
+                  data-testid={`sketch-row-${s.songId}`}
+                >
+                  <span className={`${styles.chip} ${styles.info}`}>
+                    スケッチ
+                  </span>
+                  <span className={styles.sketchTitle}>{s.title}</span>
+                  <span className={styles.sketchSub}>
+                    {[s.parts, modified].filter(Boolean).join(' ・ ')}
+                  </span>
+                  <span className={styles.actions}>
+                    <Button
+                      onClick={() => onOpen(s.songId)}
+                      aria-label={`${s.title}を開く`}
+                    >
+                      開く
+                    </Button>
+                    <Button
+                      variant="primary"
+                      disabled={Boolean(sketches.promoting)}
+                      onClick={() => sketches.onPromote(s.songId)}
+                      aria-label={`${s.title}を曲にする`}
+                    >
+                      {busyHere ? '曲にしています…' : '曲にする'}
+                    </Button>
+                    {sketches.onDecline ? (
+                      <Button
+                        disabled={busyHere}
+                        onClick={() => setDeclineId(s.songId)}
+                        aria-label={`${s.title}を見送る`}
+                      >
+                        見送る
+                      </Button>
+                    ) : null}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </>
+  );
 
   return (
     <div className={styles.page}>
@@ -302,381 +742,29 @@ export function SongList({
       {notice}
 
       <main className={styles.main}>
-        <div className={styles.toolbar}>
-          <h2 className={styles.heading}>曲の一覧</h2>
-          <p className={styles.count} role="status" data-testid="song-count">
-            {countLabel}
-          </p>
-          <div className={styles.spacer} />
-          <div className={styles.search}>
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              aria-hidden="true"
-            >
-              <circle cx="11" cy="11" r="7" />
-              <path d="M20 20l-4-4" />
-            </svg>
-            <input
-              id={searchId}
-              type="search"
-              aria-label="曲を検索"
-              placeholder="曲名で検索"
-              autoComplete="off"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <Button
-            onClick={toggleOrder}
-            aria-label={`並び順を切り替える（今は${ORDER_LABEL[order]}）`}
-            data-testid="sort-toggle"
-          >
-            並び順: {ORDER_LABEL[order]}
-          </Button>
-          {onAddSample ? (
-            <Button onClick={onAddSample}>サンプル曲を追加</Button>
-          ) : null}
-          {sketches ? (
-            <Button onClick={sketches.onNew}>
-              <svg
-                width="16"
-                height="16"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.6"
-                aria-hidden="true"
-              >
-                <path d="M12 5v14M5 12h14" />
-              </svg>
-              スケッチを書く
-            </Button>
-          ) : null}
-          {onImport ? (
-            <Button onClick={onImport}>
-              <svg
-                width="18"
-                height="18"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path d="M9 18V6l10-2v12" />
-                <circle cx="6.5" cy="18" r="2.5" />
-                <circle cx="16.5" cy="16" r="2.5" />
-              </svg>
-              録音から新しい曲
-            </Button>
-          ) : null}
-          <Button variant="primary" onClick={onNew}>
-            <svg
-              width="16"
-              height="16"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.6"
-              aria-hidden="true"
-            >
-              <path d="M12 5v14M5 12h14" />
-            </svg>
-            新しい曲
-          </Button>
-        </div>
-
-        {desktopFolder && !desktopFolder.root ? (
-          <div
-            className={`${styles.note} ${styles.noteRow}`}
-            data-testid="no-folder-note"
-          >
-            <p>
-              同期フォルダが選ばれていません。曲はこのパソコンだけに保存されています。同期フォルダを選ぶと、同じフォルダを同期しているほかのパソコンでも使えます。
-            </p>
-            <Button onClick={desktopFolder.onOpenSettings}>
-              同期フォルダを選ぶ
-            </Button>
-          </div>
-        ) : null}
-
-        {!desktopFolder && !signedIn && songs.length > 0 ? (
-          <p className={styles.note} data-testid="signed-out-note">
-            ログインしていません。曲はこの端末だけに保存されています。ログインすると
-            Drive に保存して、ほかの端末でも使えます。
-          </p>
-        ) : null}
-
-        {songs.length === 0 ? (
-          <div className={styles.empty} data-testid="song-list-empty">
-            <h3>まだ曲がありません</h3>
-            <p>
-              {desktopFolder
-                ? desktopFolder.root
-                  ? '「新しい曲」から作ると、同期フォルダに保存されます。ほかのパソコンで保存した曲は、同期アプリが届けると一覧に出ます。'
-                  : '「新しい曲」から作ると、このパソコンに保存されます。'
-                : signedIn
-                  ? '「新しい曲」から作ると、Drive の「band-sheets」フォルダに保存されます。ほかの端末で保存した曲は、「最新の状態に更新」で読み込めます。'
-                  : '「新しい曲」から作ると、この端末に保存されます。ログインすると Drive にも保存できます。'}
-            </p>
-            <Button variant="primary" onClick={onNew}>
-              新しい曲を作る
-            </Button>
-          </div>
-        ) : visible.length === 0 ? (
-          <div className={styles.empty} data-testid="song-list-no-match">
-            <h3>「{query.trim()}」に合う曲がありません</h3>
-            <p>曲名の一部で探せます。</p>
-            <Button onClick={() => setQuery('')}>検索をやめる</Button>
-          </div>
+        {sketches ? (
+          <Tabs<ListTab>
+            label="一覧"
+            selected={tab}
+            onSelect={selectTab}
+            barClassName={styles.tabBar}
+            panelClassName={styles.panel}
+            tabs={[
+              {
+                id: 'songs',
+                label: `曲 ${songs.length}`,
+                content: songsPanel,
+              },
+              {
+                id: 'sketches',
+                label: `スケッチ ${allSketches.length}`,
+                content: sketchPanel,
+              },
+            ]}
+          />
         ) : (
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th scope="col">曲名</th>
-                {rowOf ? (
-                  <>
-                    <th scope="col">この端末の立場</th>
-                    <th scope="col">状態</th>
-                    <th scope="col">本線の書き手</th>
-                    <th scope="col">最後の保存</th>
-                  </>
-                ) : (
-                  <>
-                    <th scope="col">キー・テンポ・拍子</th>
-                    <th scope="col">最終更新（端末）</th>
-                    <th scope="col">状態</th>
-                  </>
-                )}
-                <th scope="col">
-                  <span className={styles.srOnly}>操作</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((s) => {
-                const st = statusOf(s, statuses);
-                const renamable = canRename
-                  ? canRename(s.songId)
-                  : st === 'synced';
-                const modified = s.modifiedTime
-                  ? modifiedLabel(s.modifiedTime, now)
-                  : '';
-                return (
-                  <tr
-                    key={s.songId}
-                    className={st === 'dirty' ? styles.dirtyRow : undefined}
-                    data-testid={`song-row-${s.songId}`}
-                    data-status={st}
-                  >
-                    <td>
-                      <div className={styles.title}>{s.title}</div>
-                      {s.parts ? (
-                        <div className={styles.sub}>{s.parts}</div>
-                      ) : null}
-                    </td>
-                    {rowOf ? (
-                      <FolderCells
-                        row={rowOf(s.songId, st)}
-                        modified={modified}
-                      />
-                    ) : (
-                      <>
-                        <td className={styles.muted}>{s.summary}</td>
-                        <td>
-                          <div>{modified}</div>
-                          {s.device ? (
-                            <div className={styles.sub}>{s.device}</div>
-                          ) : null}
-                        </td>
-                        <td>
-                          <span className={styles.chips}>
-                            <span className={`${styles.chip} ${styles[st]}`}>
-                              <span className={styles.dot} aria-hidden="true" />
-                              {desktopFolder && st === 'synced'
-                                ? '保存済み'
-                                : STATUS_LABEL[st]}
-                            </span>
-                            {fromDesktop?.has(s.songId) ? (
-                              <span className={`${styles.chip} ${styles.info}`}>
-                                デスクトップから
-                              </span>
-                            ) : null}
-                          </span>
-                        </td>
-                      </>
-                    )}
-                    <td>
-                      <div className={styles.actions}>
-                        <Button
-                          variant="primary"
-                          onClick={() => onOpen(s.songId)}
-                          aria-label={`${s.title}を開く`}
-                        >
-                          開く
-                        </Button>
-                        <Button
-                          onClick={() => onOpenView(s.songId)}
-                          aria-label={`${s.title}を閲覧で開く`}
-                        >
-                          閲覧で開く
-                        </Button>
-                        <PopoverAnchor>
-                          <Button
-                            ref={(el) => {
-                              anchors.current.set(s.songId, el);
-                            }}
-                            aria-label={`${s.title}のその他の操作`}
-                            aria-haspopup="dialog"
-                            aria-expanded={menuId === s.songId}
-                            onClick={() =>
-                              setMenuId(menuId === s.songId ? null : s.songId)
-                            }
-                          >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="currentColor"
-                              aria-hidden="true"
-                            >
-                              <circle cx="5" cy="12" r="2" />
-                              <circle cx="12" cy="12" r="2" />
-                              <circle cx="19" cy="12" r="2" />
-                            </svg>
-                          </Button>
-                          <Popover
-                            open={menuId === s.songId}
-                            onClose={() => setMenuId(null)}
-                            anchorRef={{
-                              get current() {
-                                return anchors.current.get(s.songId) ?? null;
-                              },
-                            }}
-                            aria-label={`${s.title}の操作`}
-                            align="end"
-                            className={styles.menu}
-                          >
-                            <button
-                              type="button"
-                              className={styles.menuItem}
-                              disabled={!renamable}
-                              onClick={() => {
-                                setMenuId(null);
-                                setRenameId(s.songId);
-                              }}
-                            >
-                              名前を変える
-                            </button>
-                            {renamable ? null : (
-                              <p className={styles.menuHint}>
-                                {st === 'localOnly'
-                                  ? '未保存の曲は名前を変えられません。保存してから変えられます。'
-                                  : '未保存の変更があるときは、編集画面で曲名を変えてください。'}
-                              </p>
-                            )}
-                            <button
-                              type="button"
-                              className={styles.menuItem}
-                              onClick={() => {
-                                setMenuId(null);
-                                onDuplicate(s.songId);
-                              }}
-                            >
-                              複製する
-                            </button>
-                            <button
-                              type="button"
-                              className={`${styles.menuItem} ${styles.menuDanger}`}
-                              onClick={() => {
-                                setMenuId(null);
-                                setDeleteId(s.songId);
-                              }}
-                            >
-                              削除する…
-                            </button>
-                          </Popover>
-                        </PopoverAnchor>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          songsPanel
         )}
-
-        {sketchRows.length > 0 && sketches ? (
-          <section
-            className={styles.sketches}
-            aria-labelledby={`${searchId}-sketches`}
-            data-testid="sketch-list"
-          >
-            <div className={styles.sketchHead}>
-              <h2 id={`${searchId}-sketches`} className={styles.sketchHeading}>
-                新しい曲のもと（スケッチ）
-              </h2>
-              <p className={styles.count}>
-                {sketchRows.length} 件 ・ 曲にすると上の一覧に並びます
-              </p>
-            </div>
-            <ul className={styles.sketchList}>
-              {sketchRows.map((s) => {
-                const modified = s.modifiedTime
-                  ? modifiedLabel(s.modifiedTime, now)
-                  : '';
-                const busyHere = sketches.promoting === s.songId;
-                return (
-                  <li
-                    key={s.songId}
-                    className={styles.sketchRow}
-                    data-testid={`sketch-row-${s.songId}`}
-                  >
-                    <span className={`${styles.chip} ${styles.info}`}>
-                      スケッチ
-                    </span>
-                    <span className={styles.sketchTitle}>{s.title}</span>
-                    <span className={styles.sketchSub}>
-                      {[s.parts, modified].filter(Boolean).join(' ・ ')}
-                    </span>
-                    <span className={styles.actions}>
-                      <Button
-                        onClick={() => onOpen(s.songId)}
-                        aria-label={`${s.title}を開く`}
-                      >
-                        開く
-                      </Button>
-                      <Button
-                        variant="primary"
-                        disabled={Boolean(sketches.promoting)}
-                        onClick={() => sketches.onPromote(s.songId)}
-                        aria-label={`${s.title}を曲にする`}
-                      >
-                        {busyHere ? '曲にしています…' : '曲にする'}
-                      </Button>
-                      {sketches.onDecline ? (
-                        <Button
-                          disabled={busyHere}
-                          onClick={() => setDeclineId(s.songId)}
-                          aria-label={`${s.title}を見送る`}
-                        >
-                          見送る
-                        </Button>
-                      ) : null}
-                    </span>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        ) : null}
       </main>
 
       <RenameDialog

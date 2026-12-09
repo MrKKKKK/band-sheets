@@ -33,6 +33,7 @@ import {
   INDEX_KEY,
   loadDraftRecord,
   loadIndex,
+  loadListTab,
   pendingSketches,
 } from './lib/storage';
 
@@ -1050,9 +1051,8 @@ describe('Root rough sketches (#175)', () => {
 
   it('writes a sketch on Drive, keeps it apart from the songs and declines it into the trash', async () => {
     const { user, drive, storage } = setup({ files: [SONG], sync: true });
-    await user.click(
-      await screen.findByRole('button', { name: 'スケッチを書く' }),
-    );
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
     expect(await screen.findByTestId('sketch-notice')).toHaveTextContent(
       'これはスケッチです',
     );
@@ -1081,6 +1081,8 @@ describe('Root rough sketches (#175)', () => {
     await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
     const sketchRow = await screen.findByTestId('sketch-row-new-1');
     expect(sketchRow).toHaveTextContent('無題のスケッチ');
+    // The list came back on the tab it was left on, remembered per device.
+    expect(loadListTab(storage)).toBe('sketches');
     expect(screen.queryByTestId('song-row-new-1')).toBeNull();
     expect(screen.getByTestId('song-count')).toHaveTextContent('1 曲');
 
@@ -1106,9 +1108,8 @@ describe('Root rough sketches (#175)', () => {
     const folder = fakeFolder();
     const desktop = fakeDesktop(core, folder, 'dme');
     const { user, storage } = setup({ status: 'unconfigured', desktop });
-    await user.click(
-      await screen.findByRole('button', { name: 'スケッチを書く' }),
-    );
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
     await screen.findByTestId('sketch-notice');
     await openTextEditor(user);
     await user.type(textarea(), '[C]メモ');
@@ -1144,9 +1145,8 @@ describe('Root rough sketches (#175)', () => {
   });
   it('makes a sketch a song from the editor, and 見送る there asks on the list', async () => {
     const { user, drive } = setup({ files: [SONG], sync: true });
-    await user.click(
-      await screen.findByRole('button', { name: 'スケッチを書く' }),
-    );
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
     const band = await screen.findByTestId('sketch-notice');
     // 見送る goes back to the list, which asks first.
     await user.click(within(band).getByRole('button', { name: '見送る' }));
