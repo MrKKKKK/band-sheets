@@ -8,6 +8,11 @@ export interface PageNavProps {
   onNext: () => void;
   /** Play mode: wider tap zones (32%), no hints, no bottom row. */
   playMode?: boolean;
+  /**
+   * A setlist's next song (#186): on the last page 「次」 goes on to it
+   * (「次の曲: 4 曲目「きらきら星」」) instead of being disabled.
+   */
+  nextSong?: string;
 }
 
 function Chevron({ dir }: { dir: 'prev' | 'next' }) {
@@ -37,9 +42,12 @@ export function PageNav({
   onPrev,
   onNext,
   playMode = false,
+  nextSong,
 }: PageNavProps) {
   const atStart = page <= 1;
-  const atEnd = page >= totalPages;
+  const toSong = page >= totalPages ? nextSong : undefined;
+  const atEnd = page >= totalPages && toSong === undefined;
+  const nextLabel = toSong ? `次の曲: ${toSong}` : '次のページ';
   const zoneClass = playMode ? styles.zonePlay : styles.zone;
   // With the bottom row visible, the zones are a touch shortcut only.
   const zoneProps = playMode
@@ -69,7 +77,7 @@ export function PageNav({
       <button
         type="button"
         className={`${zoneClass} ${styles.right}`}
-        aria-label="次のページ"
+        aria-label={nextLabel}
         disabled={atEnd}
         onClick={onNext}
         data-testid="tap-next"
@@ -77,7 +85,9 @@ export function PageNav({
       >
         {!playMode && (
           <>
-            <span className={styles.hint}>タップで次のページ</span>
+            <span className={styles.hint}>
+              {toSong ? 'タップで次の曲へ' : 'タップで次のページ'}
+            </span>
             <span className={styles.arrow}>
               <Chevron dir="next" />
             </span>
@@ -101,7 +111,7 @@ export function PageNav({
           <button
             type="button"
             className={styles.step}
-            aria-label="次のページ"
+            aria-label={nextLabel}
             disabled={atEnd}
             onClick={onNext}
           >

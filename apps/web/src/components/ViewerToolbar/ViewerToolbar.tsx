@@ -33,6 +33,8 @@ export type ViewerToolbarProps = {
   /** Display-only transposition in semitones (−6..+6). */
   transpose: number;
   onTransposeChange: (next: number) => void;
+  /** A setlist sets the transpose (#186): no control here, the bar says it. */
+  transposeLocked?: boolean;
   /** The song's own key; no key → no key text. */
   songKey?: string;
   onBack: () => void;
@@ -107,6 +109,7 @@ export function ViewerToolbar({
   onZoomIn,
   transpose,
   onTransposeChange,
+  transposeLocked = false,
   songKey,
   onBack,
   backLabel = '← 編集に戻る',
@@ -209,7 +212,7 @@ export function ViewerToolbar({
           />
         </>
       )}
-      {!transposeInline ? (
+      {transposeLocked ? null : !transposeInline ? (
         <TransposePopover
           transpose={transpose}
           onTransposeChange={onTransposeChange}

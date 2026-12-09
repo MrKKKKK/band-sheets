@@ -702,6 +702,9 @@ export function Root({
           songs={songs}
           at={at}
           onBackToSet={() => navigate({ screen: 'set', setId })}
+          onGo={(n) =>
+            navigate({ screen: 'set', setId, at: n }, { replace: true })
+          }
           clock={clock}
         />
       );
