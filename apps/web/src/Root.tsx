@@ -25,7 +25,10 @@ import { Button } from './components/Button/Button';
 import { ConnectionBanner } from './components/ConnectionBanner/ConnectionBanner';
 import { SignInScreen } from './components/SignInScreen/SignInScreen';
 import { SongList } from './components/SongList/SongList';
-import { TabletSongList } from './components/TabletSongList/TabletSongList';
+import {
+  TabletSongList,
+  type TabletMode,
+} from './components/TabletSongList/TabletSongList';
 import type { ViewerClock } from './components/Viewer/viewerClock';
 import { useDriveSession, type FailReason } from './hooks/useDriveSession';
 import {
@@ -50,9 +53,11 @@ import {
   loadDraftRecord,
   loadListOrder,
   loadListTab,
+  loadTabletMode,
   migrateLegacyLocal,
   saveListOrder,
   saveListTab,
+  saveTabletMode,
   setSketchPending,
   type ListTab,
   type KeyValueStorage,
@@ -78,6 +83,7 @@ import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
+import { SetPlayScreen, SetViewScreen } from './screens/SetScreens';
 
 // 「録音から新しい曲」: its own chunk, and it loads the analysis client itself,
 // so the list / editor / tablet viewer never load analysis code (check-bundle).
@@ -377,6 +383,18 @@ export function Root({
     setListTab(tab);
     saveListTab(storage, tab);
   };
+  /** The tablet list's 「セットリスト / 曲」 (#178), per device. */
+  const [chosenMode, setTabletMode] = useState<TabletMode | null>(() =>
+    loadTabletMode(storage),
+  );
+  // Not chosen yet: the setlists first when there is one.
+  const tabletMode: TabletMode =
+    chosenMode ??
+    (library.songs.some((s) => isSetId(s.songId)) ? 'sets' : 'songs');
+  const changeTabletMode = (mode: TabletMode) => {
+    setTabletMode(mode);
+    saveTabletMode(storage, mode);
+  };
   const promoteFromList = (songId: string) => {
     if (promoting) return;
     const title = findEntry(storage, songId)?.title ?? '';
@@ -526,7 +544,11 @@ export function Root({
   // Signed in: wait for the running / first listing, then list once more;
   // still unknown → explain, with a way back.
   const songIdOf =
-    route.screen === 'list' || route.screen === 'import' ? null : route.songId;
+    route.screen === 'list' || route.screen === 'import'
+      ? null
+      : route.screen === 'set'
+        ? route.setId
+        : route.songId;
   const unknown =
     songIdOf !== null &&
     !created.has(songIdOf) &&
@@ -659,6 +681,30 @@ export function Root({
         }
       />
     );
+  } else if (route.screen === 'set') {
+    const { setId, at } = route;
+    const songs = library.songs.filter((s) => !s.sketch && !isSetId(s.songId));
+    screen =
+      at === undefined ? (
+        <SetViewScreen
+          key={setId}
+          session={session}
+          setId={setId}
+          songs={songs}
+          onBack={() => navigate({ screen: 'list' })}
+          onPlay={(n) => navigate({ screen: 'set', setId, at: n })}
+        />
+      ) : (
+        <SetPlayScreen
+          key={setId}
+          session={session}
+          setId={setId}
+          songs={songs}
+          at={at}
+          onBackToSet={() => navigate({ screen: 'set', setId })}
+          clock={clock}
+        />
+      );
   } else if (route.screen === 'view') {
     screen = (
       <ViewerScreen
@@ -704,6 +750,9 @@ export function Root({
           links.opened(id);
           navigate({ screen: 'view', songId: id });
         }}
+        mode={tabletMode}
+        onModeChange={changeTabletMode}
+        onOpenSet={(setId) => navigate({ screen: 'set', setId })}
         now={now}
         notice={receivedBand}
       />
@@ -835,6 +884,7 @@ export function Root({
           deviceSyncEnabled(storage)
             ? {
                 onNew: addSet,
+                onPlay: (setId) => navigate({ screen: 'set', setId }),
                 onDelete: (id) => void library.remove(id).then(report('削除')),
               }
             : undefined
@@ -939,7 +989,13 @@ function TabletList({
   onOpenView,
   now,
   notice,
+  mode,
+  onModeChange,
+  onOpenSet,
 }: {
+  mode: TabletMode;
+  onModeChange: (mode: TabletMode) => void;
+  onOpenSet: (setId: string) => void;
   library: SongLibrary;
   refreshFailed: boolean;
   onRefresh: () => void;
@@ -979,6 +1035,10 @@ function TabletList({
       {notice}
       <TabletSongList
         songs={library.songs.filter((s) => !s.sketch && !isSetId(s.songId))}
+        sets={library.songs.filter((s) => isSetId(s.songId))}
+        mode={mode}
+        onModeChange={onModeChange}
+        onOpenSet={onOpenSet}
         cachedIds={library.cachedIds}
         query={query}
         onQueryChange={onQueryChange}

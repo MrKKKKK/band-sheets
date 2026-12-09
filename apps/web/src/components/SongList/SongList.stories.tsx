@@ -654,7 +654,7 @@ export const SetTab: Story = {
       },
     ],
     statuses: { s1: 'synced', s2: 'synced', s3: 'synced' },
-    sets: { onNew: fn(), onDelete: fn() },
+    sets: { onNew: fn(), onPlay: fn(), onDelete: fn() },
     sketches: { onNew: fn(), onPromote: fn() },
     tab: 'sets',
   },
@@ -668,6 +668,10 @@ export const SetTab: Story = {
     expect(c.getByTestId('set-row-set-1')).toHaveTextContent(
       '5 曲 ・ きらきら星',
     );
+    await userEvent.click(
+      c.getByRole('button', { name: '2027 春ライブを演奏する' }),
+    );
+    expect(args.sets?.onPlay).toHaveBeenCalledWith('set-1');
     await userEvent.type(
       c.getByRole('searchbox', { name: 'セットリストを検索' }),
       'シャッフル',
