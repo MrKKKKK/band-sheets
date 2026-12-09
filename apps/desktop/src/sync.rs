@@ -35,10 +35,12 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use band_sheets_core::report::{SongSummary, Status, ViewConflict};
+use band_sheets_core::report::{
+    self, InboxView, MyProposalView, ResultView, SongSummary, Status, ViewConflict,
+};
 use band_sheets_core::{
-    Decision, DeviceCard, InboxEntry, Library, LinkDevice, MainlineWriter, MyProposal, Project,
-    ProjectStore, Pulled, SongStore, Verdict, device_code, main_writer,
+    Decision, DeviceCard, Library, LinkDevice, MainlineWriter, Project, ProjectStore, Pulled,
+    SongStore, device_code, main_writer,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -793,8 +795,14 @@ pub fn sync_unsend(sync: State<'_, Sync>, song: String, ids: Vec<String>) -> Res
 }
 
 #[tauri::command(async)]
-pub fn sync_inbox(sync: State<'_, Sync>, song: String) -> Result<Vec<InboxEntry>, String> {
-    sync.with(&song, |p| p.inbox())
+pub fn sync_inbox(sync: State<'_, Sync>, song: String) -> Result<Vec<InboxView>, String> {
+    sync.with(&song, report::inbox)
+}
+
+#[tauri::command(async)]
+pub fn sync_revert(sync: State<'_, Sync>, song: String, ids: Vec<String>) -> Result<usize, String> {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    sync.with(&song, |p| p.revert(&ids))
 }
 
 #[tauri::command(async)]
@@ -817,13 +825,16 @@ pub fn sync_decide(
 }
 
 #[tauri::command(async)]
-pub fn sync_my_proposals(sync: State<'_, Sync>, song: String) -> Result<Vec<MyProposal>, String> {
-    sync.with(&song, |p| p.my_proposals())
+pub fn sync_my_proposals(
+    sync: State<'_, Sync>,
+    song: String,
+) -> Result<Vec<MyProposalView>, String> {
+    sync.with(&song, report::my_proposals)
 }
 
 #[tauri::command(async)]
-pub fn sync_my_results(sync: State<'_, Sync>, song: String) -> Result<Vec<Verdict>, String> {
-    sync.with(&song, |p| Ok(p.my_results()))
+pub fn sync_my_results(sync: State<'_, Sync>, song: String) -> Result<Vec<ResultView>, String> {
+    sync.with(&song, |p| Ok(report::my_results(p)))
 }
 
 #[tauri::command(async)]

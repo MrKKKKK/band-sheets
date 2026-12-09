@@ -22,3 +22,10 @@
 .error {
   color: var(--danger);
 }
+
+/* An information band (not a warning): proposals and results (#173). */
+.info {
+  composes: notice;
+  border-bottom-color: var(--accent-border);
+  background: var(--accent-bg);
+}

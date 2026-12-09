@@ -9,7 +9,7 @@
 //!
 //! Structured values cross the boundary as JSON strings.
 
-use band_sheets_core::report::{Status, ViewConflict};
+use band_sheets_core::report::{self, Status, ViewConflict};
 use band_sheets_core::{Decision, MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
@@ -188,11 +188,11 @@ impl SyncProject {
         self.inner.unsend(&ids).map_err(js_error)
     }
 
-    /// `[{ writer, changes: [{ id, kind, text }] }]`: blocks sent and not
-    /// decided yet.
+    /// `[{ writer, blocks: [{ id, kind, place, part?, label?, mainline,
+    /// proposed }] }]`: blocks sent and not decided yet.
     #[wasm_bindgen(js_name = inboxJson)]
     pub fn inbox_json(&mut self) -> Result<String, JsError> {
-        let inbox = self.inner.inbox().map_err(js_error)?;
+        let inbox = report::inbox(&mut self.inner).map_err(js_error)?;
         Ok(serde_json::to_string(&inbox).expect("inbox serializes"))
     }
 
@@ -218,17 +218,24 @@ impl SyncProject {
             .map_err(js_error)
     }
 
-    /// `[{ id, kind, text, state, verdict? }]`: my layer's changes.
+    /// 「本線に戻す」: my layer takes the mainline's value for `ids`.
+    pub fn revert(&mut self, ids: Vec<String>) -> Result<usize, JsError> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.inner.revert(&ids).map_err(js_error)
+    }
+
+    /// `[{ id, kind, place, part?, label?, mainline, proposed, state,
+    /// verdict? }]`: my layer's changes.
     #[wasm_bindgen(js_name = myProposalsJson)]
     pub fn my_proposals_json(&mut self) -> Result<String, JsError> {
-        let mine = self.inner.my_proposals().map_err(js_error)?;
+        let mine = report::my_proposals(&mut self.inner).map_err(js_error)?;
         Ok(serde_json::to_string(&mine).expect("proposals serialize"))
     }
 
     /// `[{ id, decision, message, by, at }]`: verdicts on what I sent.
     #[wasm_bindgen(js_name = myResultsJson)]
     pub fn my_results_json(&mut self) -> String {
-        serde_json::to_string(&self.inner.my_results()).expect("results serialize")
+        serde_json::to_string(&report::my_results(&mut self.inner)).expect("results serialize")
     }
 
     /// Settles block `id`'s 案A/案B to `text`, one of its candidates

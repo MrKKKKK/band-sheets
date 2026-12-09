@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ensureFolder, exportSong, textHash } from '../lib/drive/songSync';
 import {
+  autoAdoptEnabled,
   deviceSyncEnabled,
   loadBase,
+  loadSeenVerdicts,
+  saveSeenVerdicts,
+  setAutoAdopt as storeAutoAdopt,
   loadDraftRecord,
   loadIndex,
   loadSyncBase,
@@ -20,8 +24,9 @@ import {
 } from '../lib/sync/deviceSync';
 import { DesktopSync, type DesktopCommands } from '../lib/sync/desktopSync';
 import { folderBase, folderEntry } from '../lib/sync/desktopLibrary';
-import type { EditorSync } from '../lib/sync/editorSync';
-import type { SyncConflict, SyncCore } from '../lib/sync/syncTypes';
+import type { EditorSync, ProposalState } from '../lib/sync/editorSync';
+import { unseenResults, verdictKey } from '../lib/sync/proposals';
+import type { SyncConflict, SyncCore, SyncResult } from '../lib/sync/syncTypes';
 import type { SaveState } from '../lib/syncTypes';
 import { failReason, type DriveSession } from './useDriveSession';
 import { entryFor, upsertEntry } from './useSongLibrary';
@@ -72,13 +77,46 @@ export interface DeviceSyncView {
   noteEdit(text: string): void;
   /** Ctrl+S / the save button: write now. */
   flush(): void;
+  /** Imports and saves what was typed, if anything waits (no-op else). */
+  catchUp(): void;
   /**
    * Settles conflict `id` to `text`, one of its candidates (the picker,
    * #149): the editor gets the new view through `onIncoming` at once.
    * `stale`: the place had changed meanwhile and nothing was chosen.
    */
   choose(id: string, text: string): Promise<ChooseResult>;
+  /** The inbox, my proposals and the verdicts (#173); null until sync started. */
+  proposals: ProposalState | null;
+  /** Verdicts on what I sent that this device has not shown yet. */
+  unseenResults: SyncResult[];
+  /** The results were shown. */
+  markResultsSeen(): void;
+  /** 「自動で採用」 on this device (meaningful on mainline devices). */
+  autoAdopt: boolean;
+  setAutoAdopt(on: boolean): void;
+  /** Proposal actions; the editor gets the new view through `onIncoming`. */
+  proposalActions: ProposalActions;
 }
+
+export interface ProposalActions {
+  send(ids: string[]): Promise<void>;
+  unsend(ids: string[]): Promise<void>;
+  revert(ids: string[]): Promise<void>;
+  decide(
+    writer: string,
+    ids: string[],
+    adopt: boolean,
+    message: string,
+  ): Promise<void>;
+  adoptMine(ids: string[]): Promise<void>;
+}
+
+/** What a proposal action does to the sync, given the editor's text. */
+type ProposalOp = (
+  sync: EditorSync,
+  current: string,
+  at: number,
+) => Promise<string>;
 
 export interface DeviceSyncOptions {
   /** Pass a stable function (module-level) or the effect restarts. */
@@ -159,10 +197,16 @@ export function useDeviceSync(
   const [state, setState] = useState<{
     saveState: SaveState;
     conflicts: SyncConflict[];
+    proposals: ProposalState | null;
   }>(() => ({
     saveState: { kind: 'unconfirmed', at: '' },
     conflicts: [],
+    proposals: null,
   }));
+  const [autoAdopt, setAutoAdoptState] = useState(() =>
+    autoAdoptEnabled(storage),
+  );
+  const [seen, setSeen] = useState(() => loadSeenVerdicts(storage, songId));
   const textRef = useRef(open?.text ?? '');
   const lastEditAt = useRef(0);
   /** Sync started once in this editor: a restart imports the current text. */
@@ -174,6 +218,7 @@ export function useDeviceSync(
   const chooseNow = useRef<(id: string, text: string) => Promise<ChooseResult>>(
     async () => 'stale',
   );
+  const actNow = useRef<(op: ProposalOp) => Promise<void>>(async () => {});
 
   useEffect(() => {
     if (active && !wanted) log('waiting for the first edit', songId);
@@ -209,9 +254,17 @@ export function useDeviceSync(
     const refreshConflicts = async () => {
       if (!sync) return;
       const conflicts = await sync.conflicts();
-      set((s) =>
-        sameConflicts(s.conflicts, conflicts) ? s : { ...s, conflicts },
-      );
+      const proposals = await sync.proposals();
+      set((s) => ({
+        ...s,
+        conflicts: sameConflicts(s.conflicts, conflicts)
+          ? s.conflicts
+          : conflicts,
+        proposals:
+          JSON.stringify(s.proposals) === JSON.stringify(proposals)
+            ? s.proposals
+            : proposals,
+      }));
     };
 
     /** Gives the editor the view once typing paused. */
@@ -357,6 +410,8 @@ export function useDeviceSync(
             }
           : // Restarted (signed in again): what the editor holds now.
             { text: textRef.current, draft: true, base: savedBase };
+        // Before start: starting adopts my edits on a mainline device.
+        await s.setAutoAdopt(autoAdoptEnabled(storage));
         await s.start(startText);
         if (stopped) {
           void s.dispose();
@@ -405,6 +460,21 @@ export function useDeviceSync(
       cadence.touch();
       return result;
     };
+    actNow.current = async (op) => {
+      if (!sync || stopped) return;
+      const current = textRef.current;
+      const at = (live.current.o.now?.() ?? new Date()).getTime();
+      const view = await op(sync, current, at);
+      if (stopped) return;
+      // The proposals dialog is modal: nothing was typed meanwhile.
+      if (view !== current && textRef.current === current) {
+        textRef.current = view;
+        live.current.o.onIncoming(view);
+      }
+      await refreshConflicts();
+      cadence.touch();
+      cadence.flush();
+    };
     const onHidden = () => {
       if (document.visibilityState === 'hidden') flush();
     };
@@ -432,6 +502,7 @@ export function useDeviceSync(
       cadenceRef.current = null;
       flushNow.current = () => {};
       chooseNow.current = async () => 'stale';
+      actNow.current = async () => {};
     };
   }, [wanted, client, storage, songId, loadCore, desktop]);
 
@@ -454,10 +525,45 @@ export function useDeviceSync(
   );
 
   const flush = useCallback(() => flushNow.current(), []);
+  const catchUp = useCallback(() => {
+    const cadence = cadenceRef.current;
+    if (cadence?.pending) cadence.flush();
+  }, []);
   const choose = useCallback(
     (id: string, text: string) => chooseNow.current(id, text),
     [],
   );
+
+  const results = state.proposals?.results;
+  const unseen = results ? unseenResults(results, seen) : [];
+  const markResultsSeen = useCallback(() => {
+    if (!results) return;
+    const keys = results.map(verdictKey);
+    setSeen(keys);
+    saveSeenVerdicts(storage, songId, keys);
+  }, [results, storage, songId]);
+
+  const setAutoAdopt = useCallback(
+    (on: boolean) => {
+      storeAutoAdopt(storage, on);
+      setAutoAdoptState(on);
+      const s = syncRef.current;
+      if (s) void s.setAutoAdopt(on).then(() => flushNow.current(), warn);
+    },
+    [storage],
+  );
+
+  const [proposalActions] = useState<ProposalActions>(() => {
+    const act = (op: ProposalOp) => actNow.current(op);
+    return {
+      send: (ids) => act((s, cur, at) => s.send(ids, at, cur)),
+      unsend: (ids) => act((s, cur) => s.unsend(ids, cur)),
+      revert: (ids) => act((s, cur) => s.revert(ids, cur)),
+      decide: (writer, ids, adopt, message) =>
+        act((s, cur, at) => s.decide(writer, ids, adopt, message, at, cur)),
+      adoptMine: (ids) => act((s, cur, at) => s.adoptMine(ids, at, cur)),
+    };
+  });
 
   return {
     active,
@@ -465,6 +571,13 @@ export function useDeviceSync(
     conflicts: state.conflicts,
     noteEdit,
     flush,
+    catchUp,
     choose,
+    proposals: state.proposals,
+    unseenResults: unseen,
+    markResultsSeen,
+    autoAdopt,
+    setAutoAdopt,
+    proposalActions,
   };
 }

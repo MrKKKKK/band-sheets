@@ -16,9 +16,12 @@
 import { EditorSync, type EditorProject, type Written } from './editorSync';
 import type {
   SyncConflict,
+  SyncInboxEntry,
   SyncMainlineWriter,
+  SyncMyProposal,
   SyncPulled,
   SyncStatus,
+  SyncResult,
 } from './syncTypes';
 
 /** Tauri's `invoke`. */
@@ -61,7 +64,7 @@ export interface DesktopSongSummary {
   isMainline: boolean;
   /** Blocks with 案A/案B in my view. */
   conflicts: number;
-  /** Layers with changes the mainline lacks (mainline devices only). */
+  /** Layers with blocks waiting in the inbox (mainline devices only, #171). */
   proposals: number;
   hasNewerMainline: boolean;
   mainlineWriters: SyncMainlineWriter[];
@@ -124,6 +127,20 @@ export interface DesktopCommands {
   mainlineText(song: string): Promise<string>;
   conflicts(song: string): Promise<SyncConflict[]>;
   status(song: string): Promise<SyncStatus>;
+  send(song: string, ids: string[], at: number): Promise<number>;
+  unsend(song: string, ids: string[]): Promise<void>;
+  revert(song: string, ids: string[]): Promise<number>;
+  inbox(song: string): Promise<SyncInboxEntry[]>;
+  decide(
+    song: string,
+    writer: string,
+    ids: string[],
+    adopt: boolean,
+    message: string,
+    at: number,
+  ): Promise<number>;
+  myProposals(song: string): Promise<SyncMyProposal[]>;
+  myResults(song: string): Promise<SyncResult[]>;
   /** The OS folder picker; null when cancelled. Changes nothing. */
   pickFolder(): Promise<string | null>;
   /** This device's name and its owner's (rewrites its card). */
@@ -158,6 +175,14 @@ export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
     mainlineText: (song) => call('mainline_text', { song }),
     conflicts: (song) => call('conflicts', { song }),
     status: (song) => call('status', { song }),
+    send: (song, ids, at) => call('send', { song, ids, at }),
+    unsend: (song, ids) => call('unsend', { song, ids }),
+    revert: (song, ids) => call('revert', { song, ids }),
+    inbox: (song) => call('inbox', { song }),
+    decide: (song, writer, ids, adopt, message, at) =>
+      call('decide', { song, writer, ids, adopt, message, at }),
+    myProposals: (song) => call('my_proposals', { song }),
+    myResults: (song) => call('my_results', { song }),
     pickFolder: () => call('pick_folder'),
     setProfile: (name, owner) => call('set_profile', { name, owner }),
     setIncludeOwn: (on) => call('set_include_own', { on }),
@@ -198,6 +223,14 @@ export class DesktopSync extends EditorSync {
       conflicts: () => c.conflicts(s),
       choose: (id, text) => c.choose(s, id, text),
       status: () => c.status(s),
+      sendBlocks: (ids, at) => c.send(s, ids, at),
+      unsendBlocks: (ids) => c.unsend(s, ids),
+      revert: (ids) => c.revert(s, ids),
+      inbox: () => c.inbox(s),
+      decide: (writer, ids, adopt, message, at) =>
+        c.decide(s, writer, ids, adopt, message, at),
+      myProposals: () => c.myProposals(s),
+      myResults: () => c.myResults(s),
       dispose: () => c.close(s),
     };
     return { project, founded: opened.founded };

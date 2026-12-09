@@ -65,7 +65,8 @@ function Line({ line }: { line: CompareLine }) {
   );
 }
 
-function Body({ view }: { view: CompareView }) {
+/** One version as the comparison cards show it (also the proposals dialog, #173). */
+export function CompareBody({ view }: { view: CompareView }) {
   if (view.kind === 'meta')
     return (
       <dl className={styles.meta}>
@@ -190,7 +191,7 @@ export function VersionPickerDialog({
               aria-label={title}
             >
               <h4 className={styles.cardTitle}>{title}</h4>
-              <Body view={compareView(c, i)} />
+              <CompareBody view={compareView(c, i)} />
               <div className={styles.grow} />
               {isChosen ? (
                 <p className={styles.chosen}>

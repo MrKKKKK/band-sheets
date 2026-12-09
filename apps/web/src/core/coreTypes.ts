@@ -46,6 +46,21 @@ export type CoreRequest =
   | { method: 'syncConflicts'; project: number }
   | { method: 'syncChoose'; project: number; id: string; text: string }
   | { method: 'syncStatus'; project: number }
+  | { method: 'syncSend'; project: number; ids: string[]; at: number }
+  | { method: 'syncUnsend'; project: number; ids: string[] }
+  | { method: 'syncRevert'; project: number; ids: string[] }
+  | { method: 'syncInbox'; project: number }
+  | {
+      method: 'syncDecide';
+      project: number;
+      writer: string;
+      ids: string[];
+      adopt: boolean;
+      message: string;
+      at: number;
+    }
+  | { method: 'syncMyProposals'; project: number }
+  | { method: 'syncMyResults'; project: number }
   | { method: 'syncDispose'; project: number };
 
 export type CoreResponse =

@@ -31,6 +31,7 @@ pub fn run() {
             sync::sync_send,
             sync::sync_unsend,
             sync::sync_inbox,
+            sync::sync_revert,
             sync::sync_decide,
             sync::sync_my_proposals,
             sync::sync_my_results,

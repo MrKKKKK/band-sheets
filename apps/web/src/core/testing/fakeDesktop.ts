@@ -85,7 +85,7 @@ export function fakeDesktop(
     return {
       isMainline: st.isMainline,
       conflicts: (await p.conflicts()).length,
-      proposals: 0,
+      proposals: st.isMainline ? (await p.inbox()).length : 0,
       hasNewerMainline: st.hasNewerMainline,
       mainlineWriters: st.mainlineWriters,
     };
@@ -216,6 +216,16 @@ export function fakeDesktop(
     mainlineText: (song) => (count('mainline_text'), need(song).mainlineText()),
     conflicts: (song) => (count('conflicts'), need(song).conflicts()),
     status: (song) => (count('status'), need(song).status()),
+    send: (song, ids, at) => (count('send'), need(song).sendBlocks(ids, at)),
+    unsend: (song, ids) => (count('unsend'), need(song).unsendBlocks(ids)),
+    revert: (song, ids) => (count('revert'), need(song).revert(ids)),
+    inbox: (song) => (count('inbox'), need(song).inbox()),
+    decide: (song, writer, ids, adopt, message, at) => (
+      count('decide'),
+      need(song).decide(writer, ids, adopt, message, at)
+    ),
+    myProposals: (song) => (count('my_proposals'), need(song).myProposals()),
+    myResults: (song) => (count('my_results'), need(song).myResults()),
     pickFolder: async () => (count('pick_folder'), fake.nextPick),
     setProfile: async (name, owner) => {
       count('set_profile');

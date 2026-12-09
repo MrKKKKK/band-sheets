@@ -39,6 +39,59 @@ export interface SyncConflict {
   candidates: string[];
 }
 
+export type SyncChangeKind = 'added' | 'changed' | 'removed';
+
+/**
+ * A block a personal layer changes against the latest mainline, with both
+ * texts and where it is (#173, crates/core `report::ProposalBlock`).
+ */
+export interface SyncProposalBlock {
+  id: string;
+  kind: SyncChangeKind;
+  place: SyncConflict['place'];
+  part?: string;
+  label?: string;
+  /** The mainline's text (null: the block is new). */
+  mainline: string | null;
+  /** The proposed text (null: a removal). */
+  proposed: string | null;
+}
+
+/** One layer's blocks waiting for a decision (the inbox). */
+export interface SyncInboxEntry {
+  writer: string;
+  blocks: SyncProposalBlock[];
+}
+
+/** Whether a block of my layer was sent 「本線に提案」. */
+export type SyncSendState = 'unsent' | 'sent' | 'changedSinceSent';
+
+/** The mainline's verdict on a block I sent (#171). */
+export interface SyncVerdict {
+  id: string;
+  decision: 'adopted' | 'declined';
+  /** The one-line reason, if one was given. */
+  message: string | null;
+  /** The person who decided. */
+  by: string;
+  /** Milliseconds since the Unix epoch. */
+  at: number;
+}
+
+/** A verdict on a block I sent, with where the block is (#173). */
+export interface SyncResult extends SyncVerdict {
+  place: SyncConflict['place'];
+  part?: string;
+  label?: string;
+}
+
+/** A block of my layer, its send state and the verdict on what I sent. */
+export interface SyncMyProposal extends SyncProposalBlock {
+  state: SyncSendState;
+  /** Only while `state` is `sent`. */
+  verdict?: SyncVerdict;
+}
+
 export interface SyncProjectApi {
   /** `project.json` written by `createProject`, once. */
   takeCreatedProject(): Promise<Uint8Array | undefined>;
@@ -66,6 +119,26 @@ export interface SyncProjectApi {
   /** Settles block `id`'s 案A/案B to `text`, one of its candidates. */
   choose(id: string, text: string): Promise<void>;
   status(): Promise<SyncStatus>;
+  /** 「本線に提案」: marks blocks of my layer as sent. Returns how many. */
+  sendBlocks(ids: string[], at: number): Promise<number>;
+  /** Takes the sent mark off blocks of my layer. */
+  unsendBlocks(ids: string[]): Promise<void>;
+  /** 「本線に戻す」: my layer takes the mainline's value for `ids`. */
+  revert(ids: string[]): Promise<number>;
+  /** Other layers' blocks sent and not decided yet. */
+  inbox(): Promise<SyncInboxEntry[]>;
+  /** Adopts or declines blocks of `writer`'s proposal (mainline devices only). */
+  decide(
+    writer: string,
+    ids: string[],
+    adopt: boolean,
+    message: string,
+    at: number,
+  ): Promise<number>;
+  /** My layer's changes against the latest mainline. */
+  myProposals(): Promise<SyncMyProposal[]>;
+  /** Verdicts on what I last sent (adopted ones included). */
+  myResults(): Promise<SyncResult[]>;
   dispose(): Promise<void>;
 }
 
