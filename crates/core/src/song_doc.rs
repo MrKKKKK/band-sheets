@@ -6,9 +6,18 @@
 //! ├─ order:   List<str>        block ids, in file order (the timeline)
 //! ├─ blocks:  Map<id, str>     "<kind key>\0<block text>"
 //! ├─ writers: Map<writer, str> mainline registry: writer id → person (issue #136)
-//! └─ removed: Map<writer, u64> writers taken off the mainline: how many of
-//!                              their changes (by seq) still count
+//! ├─ removed: Map<writer, u64> writers taken off the mainline: how many of
+//! │                            their changes (by seq) still count
+//! └─ <kind>:<…>: str           notes (#171): JSON kept as keys of the root
+//!                              itself, e.g. `sent:<block>` in a personal
+//!                              layer, `verdict:<writer>:<block>` in the
+//!                              mainline (crate::project)
 //! ```
+//!
+//! Notes are root keys, not a map, so adding them changed neither the
+//! genesis nor the format: a new map made later would hide one of two made
+//! concurrently, and a new genesis would make every later change unreadable
+//! to an app built before it. Apps that do not know a note ignore it.
 //!
 //! The registry only means something in the MAINLINE document, which is
 //! built from the mainline writers' changes alone ([`crate::Project`]).
@@ -292,13 +301,54 @@ impl SongDoc {
         history.contains(&(id.to_string(), encode(key, text)))
     }
 
-    /// Writes one block and the block order in one change (adoption).
+    /// The notes whose key starts with `prefix`: key → value (the winner
+    /// where two writers put one key concurrently).
+    pub(crate) fn notes(&self, prefix: &str) -> BTreeMap<String, String> {
+        self.doc
+            .keys(ROOT)
+            .filter(|k| k.starts_with(prefix) && k.contains(':'))
+            .filter_map(|k| match self.doc.get(ROOT, &k) {
+                Ok(Some((value, _))) => as_str(&value).map(|v| (k, v)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Puts and deletes notes in one change (none if nothing to do).
+    pub(crate) fn write_notes(
+        &mut self,
+        put: &[(String, String)],
+        delete: &[String],
+    ) -> Result<(), Error> {
+        self.put_notes(put, delete)?;
+        if !put.is_empty() || !delete.is_empty() {
+            self.doc.commit();
+        }
+        Ok(())
+    }
+
+    fn put_notes(&mut self, put: &[(String, String)], delete: &[String]) -> Result<(), Error> {
+        for (key, value) in put {
+            debug_assert!(key.contains(':'), "a note key has a kind: {key:?}");
+            self.doc.put(ROOT, key.as_str(), value.as_str())?;
+        }
+        for key in delete {
+            if self.doc.get(ROOT, key.as_str())?.is_some() {
+                self.doc.delete(ROOT, key.as_str())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes blocks, the block order and `notes` in one change (adoption).
     pub(crate) fn write_blocks(
         &mut self,
         put: &[(String, String, String)],
         delete: &[String],
         order: &[String],
+        notes: &[(String, String)],
     ) -> Result<(), Error> {
+        self.put_notes(notes, &[])?;
         for (id, key, text) in put {
             self.doc.put(&self.blocks, id.as_str(), encode(key, text))?;
         }

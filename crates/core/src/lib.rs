@@ -30,7 +30,8 @@ pub use blocks::{Block, BlockKind, MetaField, join, split};
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
 pub use project::{
-    Base, BlockChange, ChangeKind, MainlineWriter, Project, Pulled, main_writer, validate_person,
+    Base, BlockChange, ChangeKind, Decision, InboxEntry, MainlineWriter, MyProposal, Project,
+    Pulled, SendState, Verdict, main_writer, validate_message, validate_person,
 };
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use store::{DirStore, MemStore, ProjectStore, SongStore};
@@ -48,6 +49,8 @@ pub enum Error {
     NotACandidate(String),
     /// Person names are 1–100 characters without control characters.
     InvalidPerson(String),
+    /// A verdict's message is one line of at most 100 characters.
+    InvalidMessage(String),
     /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -`.
     InvalidSong(String),
     /// The store has no `project.json`.
@@ -68,6 +71,7 @@ impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::InvalidWriter(w) => write!(f, "invalid writer id {w:?}"),
+            Self::InvalidMessage(m) => write!(f, "invalid message {m:?}"),
             Self::NoSuchCandidate(id, i) => write!(f, "block {id:?} has no candidate {i}"),
             Self::NotACandidate(id) => write!(f, "block {id:?} has no such candidate text"),
             Self::InvalidPerson(p) => write!(f, "invalid person name {p:?}"),

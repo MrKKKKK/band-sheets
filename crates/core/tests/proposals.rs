@@ -1,0 +1,245 @@
+//! 「本線に提案」, the inbox and verdicts (#171,
+//! docs/proposals-and-parents-design.md §2): `pc-a` founds the song (person
+//! `a`, mainline); `tab-b` is a member who proposes.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use band_sheets_core::{
+    ChangeKind, Decision, DirStore, Error, Project, SendState, report::SongSummary,
+};
+
+const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
+    {start_of_chorus: B}\n[F]b\n{end_of_chorus}\n";
+
+type P = Project<DirStore>;
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "band-sheets-proposals-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn edit(p: &mut P, from: &str, to: &str) {
+    let text = p.view().text();
+    assert!(text.contains(from), "{from:?} not in {text:?}");
+    p.edit(|s| s.import_text(&text.replace(from, to))).unwrap();
+}
+
+/// Saves `from` and pulls into `to`.
+fn relay(from: &mut P, to: &mut P) {
+    from.save().unwrap();
+    to.pull().unwrap();
+}
+
+fn shared(name: &str) -> (Folder, P, P) {
+    let f = Folder::new(name);
+    let mut a = Project::create(DirStore::new(&f.0), "pc-a", "a", "song-1").unwrap();
+    a.edit(|s| s.import_text(SONG)).unwrap();
+    a.adopt_own().unwrap();
+    a.save().unwrap();
+    let b = Project::open(DirStore::new(&f.0), "tab-b").unwrap();
+    (f, a, b)
+}
+
+/// The id of the block whose text contains `needle` in `b`'s proposals.
+fn id_of(b: &mut P, needle: &str) -> String {
+    b.my_proposals()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.change.text.as_deref().is_some_and(|t| t.contains(needle)))
+        .unwrap()
+        .change
+        .id
+}
+
+#[test]
+fn only_sent_blocks_reach_the_inbox() {
+    let (_f, mut a, mut b) = shared("sent");
+    edit(&mut b, "[C]a", "[C]a by b");
+    edit(&mut b, "[F]b", "[F]b by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    let states: Vec<SendState> = b.my_proposals().unwrap().iter().map(|p| p.state).collect();
+    assert_eq!(states, [SendState::Unsent, SendState::Unsent]);
+
+    relay(&mut b, &mut a);
+    assert!(a.inbox().unwrap().is_empty(), "nothing sent yet");
+    assert_eq!(SongSummary::of(&mut a).proposals, 0);
+
+    assert_eq!(b.send(&[&verse, "no-such-block"], 1000).unwrap(), 1);
+    relay(&mut b, &mut a);
+    let inbox = a.inbox().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].writer, "tab-b");
+    assert_eq!(inbox[0].changes.len(), 1);
+    assert_eq!(inbox[0].changes[0].id, verse);
+    assert_eq!(inbox[0].changes[0].kind, ChangeKind::Changed);
+    assert_eq!(SongSummary::of(&mut a).proposals, 1);
+    // The mark is in b's layer only: the mainline did not change.
+    assert_eq!(a.mainline().text(), SONG);
+
+    // Taking the mark off takes it out of the inbox.
+    b.unsend(&[&verse]).unwrap();
+    relay(&mut b, &mut a);
+    assert!(a.inbox().unwrap().is_empty());
+}
+
+#[test]
+fn editing_a_sent_block_unsends_it_until_sent_again() {
+    let (_f, mut a, mut b) = shared("resend");
+    edit(&mut b, "[C]a", "[C]a by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    b.send(&[&verse], 1000).unwrap();
+    edit(&mut b, "[C]a by b", "[C]a by b, again");
+    assert_eq!(
+        b.my_proposals().unwrap()[0].state,
+        SendState::ChangedSinceSent
+    );
+    relay(&mut b, &mut a);
+    assert!(a.inbox().unwrap().is_empty(), "the sent value is gone");
+
+    b.send(&[&verse], 2000).unwrap();
+    assert_eq!(b.my_proposals().unwrap()[0].state, SendState::Sent);
+    relay(&mut b, &mut a);
+    let inbox = a.inbox().unwrap();
+    assert!(
+        inbox[0].changes[0]
+            .text
+            .as_deref()
+            .unwrap()
+            .contains("again")
+    );
+}
+
+#[test]
+fn decline_then_resend_then_adopt() {
+    let (_f, mut a, mut b) = shared("verdict");
+    edit(&mut b, "[C]a", "[C]a by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    b.send(&[&verse], 1000).unwrap();
+    relay(&mut b, &mut a);
+
+    // Members cannot decide.
+    assert!(matches!(
+        b.decide("tab-b", &[&verse], Decision::Declined, "", 0),
+        Err(Error::NotMainline)
+    ));
+    assert!(matches!(
+        a.decide("tab-b", &[&verse], Decision::Declined, &"x".repeat(101), 0),
+        Err(Error::InvalidMessage(_))
+    ));
+
+    // Declined: the mainline keeps its text, the inbox is empty.
+    let n = a
+        .decide(
+            "tab-b",
+            &[&verse],
+            Decision::Declined,
+            " サビと合わない ",
+            3000,
+        )
+        .unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(a.mainline().text(), SONG);
+    assert!(a.inbox().unwrap().is_empty());
+
+    // b sees the verdict, and keeps its own value.
+    relay(&mut a, &mut b);
+    assert!(b.view().text().contains("[C]a by b"));
+    let mine = b.my_proposals().unwrap();
+    assert_eq!(mine[0].state, SendState::Sent);
+    let verdict = mine[0].verdict.as_ref().unwrap();
+    assert_eq!(verdict.decision, Decision::Declined);
+    assert_eq!(verdict.message.as_deref(), Some("サビと合わない"));
+    assert_eq!((verdict.by.as_str(), verdict.at), ("a", 3000));
+    assert_eq!(b.my_results().len(), 1);
+
+    // b edits and sends again: a new value, back in the inbox, no verdict.
+    edit(&mut b, "[C]a by b", "[C]a by b v2");
+    b.send(&[&verse], 4000).unwrap();
+    assert!(b.my_proposals().unwrap()[0].verdict.is_none());
+    assert!(b.my_results().is_empty());
+    relay(&mut b, &mut a);
+    assert_eq!(a.inbox().unwrap().len(), 1);
+
+    // Adopted (no message): the mainline has it, in one change with the verdict.
+    let heads = a.mainline_heads();
+    assert_eq!(
+        a.decide("tab-b", &[&verse], Decision::Adopted, "", 5000)
+            .unwrap(),
+        1
+    );
+    assert!(a.mainline().text().contains("[C]a by b v2"));
+    assert_eq!(a.mainline_heads().len(), 1);
+    assert_ne!(a.mainline_heads(), heads);
+    assert!(a.inbox().unwrap().is_empty());
+
+    relay(&mut a, &mut b);
+    assert!(
+        b.my_proposals().unwrap().is_empty(),
+        "nothing differs any more"
+    );
+    let results = b.my_results();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].decision, Decision::Adopted);
+    assert_eq!(results[0].message, None);
+}
+
+#[test]
+fn a_sent_removal_and_an_added_block() {
+    let (_f, mut a, mut b) = shared("remove");
+    let text = b.view().text();
+    let without_chorus = text.replace("{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n", "");
+    let with_bridge =
+        format!("{without_chorus}\n{{start_of_bridge: C}}\n[G]c\n{{end_of_bridge}}\n");
+    b.edit(|s| s.import_text(&with_bridge)).unwrap();
+    let ids: Vec<String> = b
+        .my_proposals()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.change.id)
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    assert_eq!(b.send(&ids, 1).unwrap(), ids.len());
+    relay(&mut b, &mut a);
+    let inbox = a.inbox().unwrap();
+    let kinds: Vec<ChangeKind> = inbox[0].changes.iter().map(|c| c.kind).collect();
+    assert!(kinds.contains(&ChangeKind::Removed) && kinds.contains(&ChangeKind::Added));
+    a.decide("tab-b", &ids, Decision::Adopted, "ok", 2).unwrap();
+    assert!(!a.mainline().text().contains("[F]b"));
+    assert!(a.mainline().text().contains("[G]c"));
+    assert!(a.inbox().unwrap().is_empty());
+}
+
+#[test]
+fn an_old_app_without_marks_still_lists_every_change() {
+    // proposal_changes (what apps before #171 read) ignores the marks.
+    let (_f, mut a, mut b) = shared("old");
+    edit(&mut b, "[C]a", "[C]a by b");
+    edit(&mut b, "[F]b", "[F]b by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    b.send(&[&verse], 1).unwrap();
+    relay(&mut b, &mut a);
+    assert_eq!(a.proposal_changes("tab-b").unwrap().len(), 2);
+    assert_eq!(a.inbox().unwrap()[0].changes.len(), 1);
+    // The marks are not blocks: the song's text has none of them.
+    assert!(!b.view().text().contains("sent:"));
+}

@@ -10,7 +10,7 @@
 //! Structured values cross the boundary as JSON strings.
 
 use band_sheets_core::report::{Status, ViewConflict};
-use band_sheets_core::{MemStore, Project, SongDoc, kind_key, split};
+use band_sheets_core::{Decision, MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -38,6 +38,15 @@ pub fn split_blocks(text: &str) -> String {
         })
         .collect();
     serde_json::to_string(&json).expect("blocks serialize")
+}
+
+/// A JS time (`Date.now()`) as whole milliseconds (0 if not a time).
+fn millis(at: f64) -> u64 {
+    if at.is_finite() && at > 0.0 {
+        at as u64
+    } else {
+        0
+    }
 }
 
 fn js_error(e: band_sheets_core::Error) -> JsError {
@@ -164,6 +173,62 @@ impl SyncProject {
     #[wasm_bindgen(js_name = adoptOwn)]
     pub fn adopt_own(&mut self) -> Result<usize, JsError> {
         self.inner.adopt_own().map_err(js_error)
+    }
+
+    /// 「本線に提案」: marks blocks of my layer as sent (#171). `at` is
+    /// milliseconds since the Unix epoch. Returns how many blocks.
+    pub fn send(&mut self, ids: Vec<String>, at: f64) -> Result<usize, JsError> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.inner.send(&ids, millis(at)).map_err(js_error)
+    }
+
+    /// Takes the sent mark off blocks of my layer.
+    pub fn unsend(&mut self, ids: Vec<String>) -> Result<(), JsError> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        self.inner.unsend(&ids).map_err(js_error)
+    }
+
+    /// `[{ writer, changes: [{ id, kind, text }] }]`: blocks sent and not
+    /// decided yet.
+    #[wasm_bindgen(js_name = inboxJson)]
+    pub fn inbox_json(&mut self) -> Result<String, JsError> {
+        let inbox = self.inner.inbox().map_err(js_error)?;
+        Ok(serde_json::to_string(&inbox).expect("inbox serializes"))
+    }
+
+    /// Adopts (`adopt` true) or declines blocks of `writer`'s proposal with
+    /// an optional one-line message (only on the mainline). Returns how
+    /// many blocks.
+    pub fn decide(
+        &mut self,
+        writer: &str,
+        ids: Vec<String>,
+        adopt: bool,
+        message: &str,
+        at: f64,
+    ) -> Result<usize, JsError> {
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let decision = if adopt {
+            Decision::Adopted
+        } else {
+            Decision::Declined
+        };
+        self.inner
+            .decide(writer, &ids, decision, message, millis(at))
+            .map_err(js_error)
+    }
+
+    /// `[{ id, kind, text, state, verdict? }]`: my layer's changes.
+    #[wasm_bindgen(js_name = myProposalsJson)]
+    pub fn my_proposals_json(&mut self) -> Result<String, JsError> {
+        let mine = self.inner.my_proposals().map_err(js_error)?;
+        Ok(serde_json::to_string(&mine).expect("proposals serialize"))
+    }
+
+    /// `[{ id, decision, message, by, at }]`: verdicts on what I sent.
+    #[wasm_bindgen(js_name = myResultsJson)]
+    pub fn my_results_json(&mut self) -> String {
+        serde_json::to_string(&self.inner.my_results()).expect("results serialize")
     }
 
     /// Settles block `id`'s 案A/案B to `text`, one of its candidates

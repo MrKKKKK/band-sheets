@@ -33,6 +33,16 @@
 //!   on rebuild, and is not offered in the inbox again: adoption re-writes
 //!   the text, so my original change stays concurrent with every later
 //!   mainline change of that block.
+//! - **Proposals and verdicts** (#171, docs/proposals-and-parents-design.md).
+//!   「本線に提案」 sends only chosen blocks: [`Project::send`] puts a
+//!   `sent:<block>` note (the hash of the sent value) in my layer. The inbox
+//!   ([`Project::inbox`]) lists a layer's blocks that were sent, have not
+//!   changed since, and have no verdict yet. [`Project::decide`] adopts or
+//!   declines them on the mainline with a `verdict:<writer>:<block>` note
+//!   (and an optional one-line message), which the proposer reads from the
+//!   mainline ([`Project::my_proposals`], [`Project::my_results`]). A
+//!   declined value stays in the proposer's layer: what to do with it is
+//!   theirs to choose.
 //! - **Saving** (issue #139). [`Project::save`] rewrites this device's file
 //!   with the whole pool when the pool has anything the file lacks (own
 //!   edits, or changes read from others, which the file then relays).
@@ -108,7 +118,8 @@ pub struct MainlineWriter {
     pub founder: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ChangeKind {
     Added,
     Changed,
@@ -116,12 +127,131 @@ pub enum ChangeKind {
 }
 
 /// One block a personal layer changes against the latest mainline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BlockChange {
     pub id: String,
     pub kind: ChangeKind,
     /// The proposed text (`None` for a removal).
     pub text: Option<String>,
+}
+
+/// What the mainline decided about a proposed block.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Decision {
+    Adopted,
+    Declined,
+}
+
+/// A verdict on one of my proposed blocks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Verdict {
+    pub id: String,
+    pub decision: Decision,
+    /// The one-line reason, if one was given.
+    pub message: Option<String>,
+    /// The person who decided (from the mainline registry).
+    pub by: String,
+    /// When (milliseconds since the Unix epoch, as the app gave it).
+    pub at: u64,
+}
+
+/// Whether a block of my layer was sent to the mainline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendState {
+    Unsent,
+    Sent,
+    /// Sent, then changed: the sent value is no longer what the layer has.
+    ChangedSinceSent,
+}
+
+/// One block my layer changes against the latest mainline, with whether
+/// it was sent and the verdict on the value sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyProposal {
+    #[serde(flatten)]
+    pub change: BlockChange,
+    pub state: SendState,
+    /// Only while `state` is `Sent`.
+    pub verdict: Option<Verdict>,
+}
+
+/// A layer's blocks waiting for a decision.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxEntry {
+    pub writer: String,
+    pub changes: Vec<BlockChange>,
+}
+
+/// `sent:<block>` (in the proposer's layer).
+#[derive(Serialize, Deserialize)]
+struct SentNote {
+    h: String,
+    at: u64,
+}
+
+/// `verdict:<writer>:<block>` (in the mainline).
+#[derive(Serialize, Deserialize)]
+struct VerdictNote {
+    r: Decision,
+    h: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    m: Option<String>,
+    by: String,
+    at: u64,
+}
+
+const SENT: &str = "sent:";
+const VERDICT: &str = "verdict:";
+
+fn verdict_prefix(writer: &str) -> String {
+    format!("{VERDICT}{writer}:")
+}
+
+/// A short, stable hash (FNV-1a, 64 bits) of a proposed value: its kind key
+/// and text, or a fixed mark for a removal. Stable across builds and
+/// platforms, unlike `DefaultHasher`.
+fn value_hash(change: &BlockChange, key: &str) -> String {
+    let value = match &change.text {
+        Some(text) => format!("{key}\0{text}"),
+        None => "\0removed".to_string(),
+    };
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in value.bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+/// Notes under `prefix`, by the rest of their key, parsed (unreadable ones,
+/// e.g. from a later format, are skipped).
+fn parse_notes<T: for<'de> Deserialize<'de>>(doc: &SongDoc, prefix: &str) -> HashMap<String, T> {
+    doc.notes(prefix)
+        .into_iter()
+        .filter_map(|(k, v)| {
+            let rest = k.strip_prefix(prefix)?.to_string();
+            serde_json::from_str(&v).ok().map(|t| (rest, t))
+        })
+        .collect()
+}
+
+/// One-line messages on a verdict: 1–100 characters, no control characters
+/// (empty or blank means none).
+pub fn validate_message(message: &str) -> Result<Option<String>, Error> {
+    let message = message.trim();
+    if message.is_empty() {
+        return Ok(None);
+    }
+    if message.chars().count() > 100 || message.chars().any(char::is_control) {
+        return Err(Error::InvalidMessage(message.to_string()));
+    }
+    Ok(Some(message.to_string()))
 }
 
 /// What [`Project::pull`] read.
@@ -612,28 +742,206 @@ impl<S: ProjectStore> Project<S> {
     }
 
     /// `writer`'s layer against the latest mainline: the changed blocks
-    /// (with their kind keys) and the proposal's block order.
+    /// (with their kind keys), the proposal's block order and the layer's
+    /// `sent:` notes (block → hash sent).
     #[allow(clippy::type_complexity)]
     fn proposal_diff(
         &mut self,
         writer: &str,
-    ) -> Result<(Vec<(BlockChange, String)>, Vec<String>), Error> {
+    ) -> Result<
+        (
+            Vec<(BlockChange, String)>,
+            Vec<String>,
+            HashMap<String, String>,
+        ),
+        Error,
+    > {
         self.update_history();
+        let sent = |doc: &SongDoc| {
+            parse_notes::<SentNote>(doc, SENT)
+                .into_iter()
+                .map(|(id, n)| (id, n.h))
+                .collect()
+        };
         // My own layer on the latest mainline is my view: no new build (#153).
         if writer == self.device && self.base == Base::Latest {
             let changes = diff(&self.view, &self.mainline, &self.history);
-            return Ok((changes, self.view.block_ids()));
+            return Ok((changes, self.view.block_ids(), sent(&self.view)));
         }
         let proposal = self.proposal(writer)?;
         let changes = diff(&proposal, &self.mainline, &self.history);
-        Ok((changes, proposal.block_ids()))
+        Ok((changes, proposal.block_ids(), sent(&proposal)))
+    }
+
+    /// The mainline's verdicts on `writer`'s blocks.
+    fn verdict_notes(&self, writer: &str) -> HashMap<String, VerdictNote> {
+        parse_notes(&self.mainline, &verdict_prefix(writer))
+    }
+
+    /// The person this device's mainline writer is registered as.
+    fn my_person(&self) -> Option<String> {
+        self.mainline_writers()
+            .into_iter()
+            .find(|w| w.writer == self.main)
+            .map(|w| w.person)
+    }
+
+    /// 「本線に提案」: marks the blocks `ids` of my layer as sent (a block
+    /// sent before is sent again with its value now). Ids my layer does
+    /// not change are skipped; returns how many blocks were marked.
+    pub fn send(&mut self, ids: &[&str], at: u64) -> Result<usize, Error> {
+        let device = self.device.clone();
+        let (changes, _, _) = self.proposal_diff(&device)?;
+        let put: Vec<(String, String)> = changes
+            .iter()
+            .filter(|(c, _)| ids.contains(&c.id.as_str()))
+            .map(|(c, key)| {
+                let note = SentNote {
+                    h: value_hash(c, key),
+                    at,
+                };
+                let json = serde_json::to_string(&note).expect("note serializes");
+                (format!("{SENT}{}", c.id), json)
+            })
+            .collect();
+        let sent = put.len();
+        self.edit(|v| v.write_notes(&put, &[]))?;
+        Ok(sent)
+    }
+
+    /// Takes the 「本線に提案」 mark off the blocks `ids` of my layer.
+    pub fn unsend(&mut self, ids: &[&str]) -> Result<(), Error> {
+        let marked = self.view.notes(SENT);
+        let delete: Vec<String> = ids
+            .iter()
+            .map(|id| format!("{SENT}{id}"))
+            .filter(|k| marked.contains_key(k))
+            .collect();
+        self.edit(|v| v.write_notes(&[], &delete))
+    }
+
+    /// The inbox: for each other layer, the blocks it sent that are still
+    /// what it has and that the mainline has not decided on yet.
+    pub fn inbox(&mut self) -> Result<Vec<InboxEntry>, Error> {
+        let mine = self.device.clone();
+        let mut out = Vec::new();
+        for writer in self.layers() {
+            if writer == mine {
+                continue;
+            }
+            let (changes, _, sent) = self.proposal_diff(&writer)?;
+            let decided = self.verdict_notes(&writer);
+            let changes: Vec<BlockChange> = changes
+                .into_iter()
+                .filter(|(c, key)| {
+                    let h = value_hash(c, key);
+                    sent.get(&c.id) == Some(&h) && decided.get(&c.id).is_none_or(|v| v.h != h)
+                })
+                .map(|(c, _)| c)
+                .collect();
+            if !changes.is_empty() {
+                out.push(InboxEntry { writer, changes });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Adopts or declines the blocks `ids` of `writer`'s proposal (only on
+    /// the mainline), with an optional one-line `message`, and records the
+    /// verdict for the proposer. Adopting writes the blocks and the verdict
+    /// in one mainline change; declining changes no block. Returns how many
+    /// blocks were decided (ids without a change are skipped).
+    pub fn decide(
+        &mut self,
+        writer: &str,
+        ids: &[&str],
+        decision: Decision,
+        message: &str,
+        at: u64,
+    ) -> Result<usize, Error> {
+        if !self.is_mainline() {
+            return Err(Error::NotMainline);
+        }
+        validate_writer(writer)?;
+        let message = validate_message(message)?;
+        let by = self.my_person().unwrap_or_default();
+        let (changes, order, _) = self.proposal_diff(writer)?;
+        let chosen: Vec<(BlockChange, String)> = changes
+            .into_iter()
+            .filter(|(c, _)| ids.contains(&c.id.as_str()))
+            .collect();
+        let notes: Vec<(String, String)> = chosen
+            .iter()
+            .map(|(c, key)| {
+                let note = VerdictNote {
+                    r: decision,
+                    h: value_hash(c, key),
+                    m: message.clone(),
+                    by: by.clone(),
+                    at,
+                };
+                let json = serde_json::to_string(&note).expect("note serializes");
+                (format!("{}{}", verdict_prefix(writer), c.id), json)
+            })
+            .collect();
+        match decision {
+            Decision::Adopted => self.adopt_chosen(&chosen, &order, &notes),
+            Decision::Declined => {
+                self.edit_mainline(|m| m.write_notes(&notes, &[]))?;
+                Ok(chosen.len())
+            }
+        }
+    }
+
+    /// My layer's changes against the latest mainline, with whether each
+    /// was sent and the verdict on the value sent.
+    pub fn my_proposals(&mut self) -> Result<Vec<MyProposal>, Error> {
+        let device = self.device.clone();
+        let (changes, _, sent) = self.proposal_diff(&device)?;
+        let verdicts = self.verdict_notes(&device);
+        Ok(changes
+            .into_iter()
+            .map(|(change, key)| {
+                let h = value_hash(&change, &key);
+                let state = match sent.get(&change.id) {
+                    None => SendState::Unsent,
+                    Some(s) if *s == h => SendState::Sent,
+                    Some(_) => SendState::ChangedSinceSent,
+                };
+                let verdict = verdicts
+                    .get(&change.id)
+                    .filter(|v| state == SendState::Sent && v.h == h)
+                    .map(|v| verdict_of(&change.id, v));
+                MyProposal {
+                    change,
+                    state,
+                    verdict,
+                }
+            })
+            .collect())
+    }
+
+    /// The verdicts on the values my layer last sent (adopted ones
+    /// included, which the mainline now has), by block id. The app keeps
+    /// which it has shown.
+    pub fn my_results(&mut self) -> Vec<Verdict> {
+        let device = self.device.clone();
+        let sent: HashMap<String, SentNote> = parse_notes(&self.view, SENT);
+        let mut out: Vec<Verdict> = self
+            .verdict_notes(&device)
+            .iter()
+            .filter(|(id, v)| sent.get(*id).is_some_and(|s| s.h == v.h))
+            .map(|(id, v)| verdict_of(id, v))
+            .collect();
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
     }
 
     /// The blocks `writer`'s personal layer changes against the latest
     /// mainline, in the proposal's order (removals last): the inbox.
     pub fn proposal_changes(&mut self, writer: &str) -> Result<Vec<BlockChange>, Error> {
         validate_writer(writer)?;
-        let (changes, _) = self.proposal_diff(writer)?;
+        let (changes, _, _) = self.proposal_diff(writer)?;
         Ok(changes.into_iter().map(|(change, _)| change).collect())
     }
 
@@ -646,18 +954,29 @@ impl<S: ProjectStore> Project<S> {
             return Err(Error::NotMainline);
         }
         validate_writer(writer)?;
-        let (changes, proposal_order) = self.proposal_diff(writer)?;
+        let (changes, proposal_order, _) = self.proposal_diff(writer)?;
         let chosen: Vec<(BlockChange, String)> = changes
             .into_iter()
             .filter(|(c, _)| ids.contains(&c.id.as_str()))
             .collect();
+        self.adopt_chosen(&chosen, &proposal_order, &[])
+    }
+
+    /// Writes the `chosen` proposed blocks (placed by the proposal's
+    /// order) and `notes` to the mainline in one change.
+    fn adopt_chosen(
+        &mut self,
+        chosen: &[(BlockChange, String)],
+        proposal_order: &[String],
+        notes: &[(String, String)],
+    ) -> Result<usize, Error> {
         if chosen.is_empty() {
             return Ok(0);
         }
         let mut order = self.mainline.block_ids();
         let mut put = Vec::new();
         let mut delete = Vec::new();
-        for (change, key) in &chosen {
+        for (change, key) in chosen {
             match change.kind {
                 ChangeKind::Removed => {
                     order.retain(|id| *id != change.id);
@@ -682,7 +1001,7 @@ impl<S: ProjectStore> Project<S> {
                 }
             }
         }
-        self.edit_mainline(|m| m.write_blocks(&put, &delete, &order))?;
+        self.edit_mainline(|m| m.write_blocks(&put, &delete, &order, notes))?;
         Ok(chosen.len())
     }
 
@@ -746,6 +1065,16 @@ impl<S: ProjectStore> Project<S> {
         self.store.write(&self.device, &bytes)?;
         self.written = heads.into_iter().collect();
         Ok(true)
+    }
+}
+
+fn verdict_of(id: &str, v: &VerdictNote) -> Verdict {
+    Verdict {
+        id: id.to_string(),
+        decision: v.r,
+        message: v.m.clone(),
+        by: v.by.clone(),
+        at: v.at,
     }
 }
 

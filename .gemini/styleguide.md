@@ -47,6 +47,7 @@
 
 - `.bandsheet` のブロック分割は `join(split(t)) == t` をバイト単位で満たし、TS 側の `parseSong` + `partSections` の解釈と一致する（共有フィクスチャで検証）。
 - `SongDoc` の genesis change は固定アクター・時刻 0 の共通手順で作る。
+- 提案の印・採否などの付帯情報は文書の根のキー（`sent:<ブロック>`・`verdict:<書き手>:<ブロック>`）に置く。新しい Map や genesis の変更で足さない（同時に作った Map の片方が隠れ、genesis を変えると古いアプリが以後の変更を読めない。#171）。
 - `crates/core-wasm/Cargo.toml` の `wasm-bindgen` 固定バージョンを変える場合は CI・devcontainer・README の一致を確認する。
 - 端末ファイル（`ProjectStore`）の読み込みは途中で切れたファイルを黙ってスキップせず、次回再読み込みできるようにする。
 - 曲 ID はフォルダ名になるので `validate_song`（英数字・`_`・`-` の 1〜59 文字。Windows の予約名 `CON`・`COM1` などは不可）を通してからパスを作る。同期フォルダの外に書けるパスを作らない。
