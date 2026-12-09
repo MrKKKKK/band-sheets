@@ -79,6 +79,18 @@ export const Default: Story = {
     await userEvent.click(
       c.getByRole('button', { name: /^1 曲目「夜明けのうた」を半音下げる/ }),
     );
+    // The row stays: the focus is still on the button, a second step works.
+    const down = c.getByRole('button', {
+      name: /^1 曲目「夜明けのうた」を半音下げる/,
+    });
+    expect(down).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(parseBandset(lastText(args.onTextChange)).songs[0].transpose).toBe(
+      -2,
+    );
+    await userEvent.click(
+      c.getByRole('button', { name: /^1 曲目「夜明けのうた」を半音上げる/ }),
+    );
     expect(parseBandset(lastText(args.onTextChange)).songs[0].transpose).toBe(
       -1,
     );
@@ -102,6 +114,9 @@ export const Default: Story = {
     expect(parseBandset(lastText(args.onTextChange)).songs[0].next).toEqual({
       kind: 'attacca',
     });
+    expect(
+      c.getByRole('combobox', { name: '1 曲目「夜明けのうた」から次の曲へ' }),
+    ).toHaveFocus();
 
     const tempo = c.getByRole('textbox', {
       name: '1 曲目「夜明けのうた」のテンポ',
@@ -173,5 +188,14 @@ export const LongAlbum: Story = {
     const c = within(canvasElement);
     expect(c.getByRole('combobox', { name: '用途' })).toHaveValue('album');
     expect(c.getByText(/^12 曲/)).toBeVisible();
+  },
+};
+
+/** A hand-written kind the list does not know reads as a setlist. */
+export const UnknownKind: Story = {
+  args: { initialText: '{title: ツアー}\n{kind: tour}\n' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    expect(c.getByRole('combobox', { name: '用途' })).toHaveValue('setlist');
   },
 };

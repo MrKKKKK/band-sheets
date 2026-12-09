@@ -124,6 +124,16 @@ describe('edits keep every other line', () => {
     expect(updateSetSong(SET, 9, { tempo: 90 })).toBe(SET);
   });
 
+  test('a repeated key goes with the first, so it never shows up later', () => {
+    const line = '{song: a | x | transpose: -1 | memo: m | transpose: 2}';
+    const t = updateSetSong(line, 0, { transpose: 0 });
+    expect(t).toBe('{song: a | x | memo: m}');
+    expect(parseBandset(t).songs[0].transpose).toBeUndefined();
+    expect(updateSetSong(line, 0, { transpose: 3 })).toBe(
+      '{song: a | x | transpose: 3 | memo: m}',
+    );
+  });
+
   test('CRLF and a BOM are kept', () => {
     const crlf = '﻿' + SET.replace(/\n/g, '\r\n');
     const t = addSetSong(updateSetSong(crlf, 1, { transpose: -1 }), 'd', 'x');

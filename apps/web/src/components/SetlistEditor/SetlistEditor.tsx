@@ -287,7 +287,10 @@ export function SetlistEditor({
   const rowButtons = useRef(new Map<string, HTMLButtonElement | null>());
 
   const title = bandsetMeta(set, 'title');
-  const kind = (bandsetMeta(set, 'kind') || 'setlist') as SetKind;
+  const written = bandsetMeta(set, 'kind');
+  // A hand-written kind the list does not know reads as a setlist.
+  const kind: SetKind =
+    SET_KINDS.find((k) => k.value === written)?.value ?? 'setlist';
   const count = set.songs.length;
   const titleOf = (i: number) => {
     const s = set.songs[i];
@@ -418,7 +421,9 @@ export function SetlistEditor({
                       .join(' ');
                     return (
                       <tr
-                        key={`${i}-${s.line}`}
+                        // By position: an edit in place keeps the row (and
+                        // its focus); a move hands the focus on itself.
+                        key={i}
                         className={rowClass || undefined}
                         data-testid={`set-row-${i}`}
                         onDragOver={(e) => {

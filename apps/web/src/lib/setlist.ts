@@ -222,9 +222,14 @@ export function updateSetSong(
   for (const key of PATCH_KEYS) {
     if (!(key in patch)) continue;
     const v = valueOf(key, patch);
-    const i = fields.findIndex(
-      (f, n) => n >= 2 && f.includes(':') && keyOf(f) === key,
-    );
+    const isKey = (f: string, n: number) =>
+      n >= 2 && f.includes(':') && keyOf(f) === key;
+    const i = fields.findIndex(isKey);
+    // A hand-written line may repeat a key: only the first counts, so the
+    // later ones go, or they would show once the first is removed.
+    for (let n = fields.length - 1; n > i && i >= 0; n--) {
+      if (isKey(fields[n], n)) fields.splice(n, 1);
+    }
     if (v === null) {
       if (i >= 0) fields.splice(i, 1);
     } else if (i >= 0) {
