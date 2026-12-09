@@ -114,6 +114,9 @@ export function createCoreClient(
     choose: (id, text) =>
       call<void>({ method: 'syncChoose', project, id, text }),
     status: () => call<SyncStatus>({ method: 'syncStatus', project }),
+    markSketch: (at) => call<void>({ method: 'syncMarkSketch', project, at }),
+    promoteSketch: () =>
+      call<boolean>({ method: 'syncPromoteSketch', project }),
     sendBlocks: (ids, at) =>
       call<number>({ method: 'syncSend', project, ids, at }),
     unsendBlocks: (ids) => call<void>({ method: 'syncUnsend', project, ids }),

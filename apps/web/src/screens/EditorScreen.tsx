@@ -45,6 +45,7 @@ import type { DesktopCommands } from '../lib/sync/desktopSync';
 import styles from './EditorScreen.module.css';
 import { StaleNotice } from './StaleNotice';
 import { ProposalsNotice } from './ProposalsNotice';
+import { SketchNotice } from './SketchNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
 
 export type EditorScreenProps = {
@@ -70,6 +71,11 @@ export type EditorScreenProps = {
   desktop?: DesktopCommands | null;
   /** Running in the desktop app (with or without a sync folder): no Drive words. */
   desktopApp?: boolean;
+  /**
+   * 「見送る」 on a rough sketch (#175): back to the list, which asks before
+   * the song goes to the trash. No button when omitted.
+   */
+  onDeclineSketch?: () => void;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -100,6 +106,7 @@ export function EditorScreen({
   loadCore,
   desktop,
   desktopApp = false,
+  onDeclineSketch,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
   const [incoming, setIncoming] = useState<{ text: string }>();
@@ -115,6 +122,15 @@ export function EditorScreen({
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [picking, setPicking] = useState(false);
   const [proposalsTab, setProposalsTab] = useState<ProposalsTab | null>(null);
+  const [promoting, setPromoting] = useState(false);
+  const [promotedHere, setPromotedHere] = useState(false);
+  const sketchState = promoting
+    ? 'promoting'
+    : sync.sketch
+      ? 'sketch'
+      : promotedHere
+        ? 'promoted'
+        : null;
   const proposals = sync.active ? sync.proposals : null;
   const waiting = proposals?.isMainline
     ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)
@@ -313,6 +329,21 @@ export function EditorScreen({
         <SyncConflictNotice
           conflicts={sync.conflicts}
           onPick={() => setPicking(true)}
+        />
+      )}
+      {sync.active && !viewing && sketchState !== null && (
+        <SketchNotice
+          state={sketchState}
+          onPromote={() => {
+            setPromoting(true);
+            void sync
+              .promoteSketch()
+              .then(() => setPromotedHere(true))
+              .catch((e) => console.warn('[band-sheets] promote sketch', e))
+              .finally(() => setPromoting(false));
+          }}
+          onDecline={onDeclineSketch}
+          onClose={() => setPromotedHere(false)}
         />
       )}
       {proposals && !viewing && proposalsTab === null && (

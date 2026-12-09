@@ -21,6 +21,8 @@ pub struct Status {
     pub needs_save: bool,
     pub layers: Vec<String>,
     pub mainline_writers: Vec<MainlineWriter>,
+    /// A rough sketch (#175), not on the song list yet.
+    pub is_sketch: bool,
 }
 
 impl Status {
@@ -32,6 +34,7 @@ impl Status {
             needs_save: project.needs_save(),
             layers: project.layers(),
             mainline_writers: project.mainline_writers(),
+            is_sketch: project.is_sketch(),
         }
     }
 }
@@ -51,6 +54,8 @@ pub struct SongSummary {
     /// 「新しい本線あり」: my pinned base is behind the mainline.
     pub has_newer_mainline: bool,
     pub mainline_writers: Vec<MainlineWriter>,
+    /// A rough sketch (#175): shown apart from the songs.
+    pub sketch: bool,
 }
 
 impl SongSummary {
@@ -67,6 +72,7 @@ impl SongSummary {
             proposals,
             has_newer_mainline: project.has_newer_mainline(),
             mainline_writers: project.mainline_writers(),
+            sketch: project.is_sketch(),
         }
     }
 }

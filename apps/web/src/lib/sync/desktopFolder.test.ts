@@ -19,6 +19,7 @@ const summary = (
   isMainline,
   conflicts: 0,
   proposals: 0,
+  sketch: false,
   hasNewerMainline: false,
   mainlineWriters: writers.map((writer, i) => ({
     writer,

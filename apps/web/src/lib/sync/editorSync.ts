@@ -34,6 +34,8 @@ export type EditorProject = Pick<
   | 'conflicts'
   | 'choose'
   | 'status'
+  | 'markSketch'
+  | 'promoteSketch'
   | 'sendBlocks'
   | 'unsendBlocks'
   | 'revert'
@@ -250,6 +252,26 @@ export abstract class EditorSync {
 
   conflicts(): Promise<SyncConflict[]> {
     return this.run(() => this.need().conflicts());
+  }
+
+  /**
+   * Makes the song a rough sketch (#175) when this device writes the
+   * mainline; returns whether it is one now.
+   */
+  markSketch(at: number): Promise<boolean> {
+    return this.run(async () => {
+      const project = this.need();
+      const status = await project.status();
+      if (status.isSketch) return true;
+      if (!status.isMainline) return false;
+      await project.markSketch(at);
+      return true;
+    });
+  }
+
+  /** 「曲にする」 (#175): true when it was a sketch. */
+  promoteSketch(): Promise<boolean> {
+    return this.run(() => this.need().promoteSketch());
   }
 
   /**

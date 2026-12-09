@@ -208,6 +208,16 @@ struct VerdictNote {
 
 const SENT: &str = "sent:";
 const VERDICT: &str = "verdict:";
+/// The mainline note that makes a song a rough sketch (#175).
+const SKETCH: &str = "sketch:";
+const SKETCH_NOTE: &str = "sketch:song";
+
+/// `sketch:song` in the mainline: the song is a rough sketch, not on the
+/// song list yet (docs/proposals-and-parents-design.md §3).
+#[derive(Debug, Serialize, Deserialize)]
+struct SketchNote {
+    at: u64,
+}
 
 fn verdict_prefix(writer: &str) -> String {
     format!("{VERDICT}{writer}:")
@@ -807,6 +817,33 @@ impl<S: ProjectStore> Project<S> {
         let sent = put.len();
         self.edit(|v| v.write_notes(&put, &[]))?;
         Ok(sent)
+    }
+
+    /// Whether the song is a rough sketch (#175): the mainline has the
+    /// `sketch` note.
+    pub fn is_sketch(&self) -> bool {
+        !self.mainline.notes(SKETCH).is_empty()
+    }
+
+    /// Makes the song a rough sketch (the founder does it right after
+    /// founding). `at` is milliseconds since the Unix epoch.
+    pub fn mark_sketch(&mut self, at: u64) -> Result<(), Error> {
+        if self.is_sketch() {
+            return Ok(());
+        }
+        let json = serde_json::to_string(&SketchNote { at }).expect("note serializes");
+        self.edit_mainline(|m| m.write_notes(&[(SKETCH_NOTE.to_string(), json)], &[]))
+    }
+
+    /// 「曲にする」: takes the sketch note off, so the song is an ordinary
+    /// one. Returns whether it was a sketch.
+    pub fn promote_sketch(&mut self) -> Result<bool, Error> {
+        if !self.is_sketch() {
+            return Ok(false);
+        }
+        let keys: Vec<String> = self.mainline.notes(SKETCH).into_keys().collect();
+        self.edit_mainline(|m| m.write_notes(&[], &keys))?;
+        Ok(true)
     }
 
     /// Takes the 「本線に提案」 mark off the blocks `ids` of my layer.

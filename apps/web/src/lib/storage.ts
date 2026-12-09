@@ -272,6 +272,30 @@ export function setAutoAdopt(
   else write(storage, AUTO_ADOPT_KEY, '0');
 }
 
+/**
+ * Sketches made on this device whose project does not carry the sketch
+ * note yet (#175): the editor writes it once the project exists.
+ */
+export const SKETCH_PENDING_KEY = `${PREFIX}sketch-pending`;
+
+export function pendingSketches(storage: KeyValueStorage | null): string[] {
+  const value = readJson(storage, SKETCH_PENDING_KEY);
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : [];
+}
+
+export function setSketchPending(
+  storage: KeyValueStorage | null,
+  songId: string,
+  pending: boolean,
+): void {
+  const ids = pendingSketches(storage).filter((id) => id !== songId);
+  if (pending) ids.push(songId);
+  if (ids.length === 0) remove(storage, SKETCH_PENDING_KEY);
+  else write(storage, SKETCH_PENDING_KEY, JSON.stringify(ids));
+}
+
 /** Verdicts on my proposals already shown, per song: `<block id>@<at>` keys. */
 export const seenVerdictsKey = (songId: string) =>
   `${PREFIX}seen-verdicts:${songId}`;

@@ -409,3 +409,26 @@ fn the_report_gives_both_texts_and_the_place() {
     assert_eq!(json[0]["place"], "chart");
     assert_eq!(json[0]["label"], "B");
 }
+
+#[test]
+fn a_sketch_becomes_a_song_on_every_device() {
+    let (_f, mut a, mut b) = shared("sketch");
+    assert!(!a.is_sketch());
+    a.mark_sketch(1000).unwrap();
+    a.mark_sketch(2000).unwrap(); // once is enough
+    assert!(a.is_sketch());
+    // A member can neither mark nor promote it.
+    relay(&mut a, &mut b);
+    assert!(b.is_sketch());
+    assert!(b.promote_sketch().is_err());
+    let json = serde_json::to_value(band_sheets_core::report::Status::of(&mut b)).unwrap();
+    assert_eq!(json["isSketch"], true);
+
+    assert!(a.promote_sketch().unwrap());
+    assert!(!a.promote_sketch().unwrap());
+    assert!(!a.is_sketch());
+    relay(&mut a, &mut b);
+    assert!(!b.is_sketch());
+    // The text is untouched.
+    assert_eq!(a.mainline().text(), b.mainline().text());
+}

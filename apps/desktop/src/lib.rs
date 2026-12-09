@@ -29,6 +29,8 @@ pub fn run() {
             sync::sync_import_edit,
             sync::sync_adopt_own,
             sync::sync_send,
+            sync::sync_mark_sketch,
+            sync::sync_promote_sketch,
             sync::sync_unsend,
             sync::sync_inbox,
             sync::sync_revert,

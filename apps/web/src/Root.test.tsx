@@ -1042,3 +1042,157 @@ describe('Root in the desktop app (#156)', () => {
     );
   });
 });
+
+describe('Root rough sketches (#175)', () => {
+  const bandsheets = (drive: ReturnType<typeof createFakeDriveClient>) =>
+    drive.files().filter((f) => f.meta.name.endsWith('.bandsheet'));
+
+  it('writes a sketch on Drive, keeps it apart from the songs and declines it into the trash', async () => {
+    const { user, drive, storage } = setup({ files: [SONG], sync: true });
+    await user.click(
+      await screen.findByRole('button', { name: 'スケッチを書く' }),
+    );
+    expect(await screen.findByTestId('sketch-notice')).toHaveTextContent(
+      'これはスケッチです',
+    );
+    await openTextEditor(user);
+    expect(textarea()).toHaveValue('{title: 無題のスケッチ}\n');
+    await user.type(textarea(), '[C]メモ');
+    act(() => {
+      ctrlS(textarea());
+    });
+    // Exported with the sketch mark: every device's list keeps it apart.
+    await waitFor(
+      () =>
+        expect(
+          bandsheets(drive).find(
+            (f) => f.meta.appProperties?.songId === 'new-1',
+          )?.meta.appProperties?.sketch,
+        ).toBe('1'),
+      { timeout: 4000 },
+    );
+    expect(
+      loadIndex(storage).songs.find((s) => s.songId === 'new-1'),
+    ).toMatchObject({ sketch: true });
+
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    const sketchRow = await screen.findByTestId('sketch-row-new-1');
+    expect(sketchRow).toHaveTextContent('無題のスケッチ');
+    expect(screen.queryByTestId('song-row-new-1')).toBeNull();
+    expect(screen.getByTestId('song-count')).toHaveTextContent('1 曲');
+
+    await user.click(
+      within(sketchRow).getByRole('button', { name: '無題のスケッチを見送る' }),
+    );
+    const confirm = screen.getByRole('dialog', {
+      name: 'このスケッチを見送りますか？',
+    });
+    await user.click(
+      within(confirm).getByRole('button', { name: '見送る（ゴミ箱へ）' }),
+    );
+    await waitFor(() =>
+      expect(screen.queryByTestId('sketch-row-new-1')).toBeNull(),
+    );
+    expect(
+      bandsheets(drive).find((f) => f.meta.appProperties?.songId === 'new-1')
+        ?.trashed,
+    ).toBe(true);
+  });
+
+  it('makes a sketch a song from the desktop list', async () => {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    const { user, storage } = setup({ status: 'unconfigured', desktop });
+    await user.click(
+      await screen.findByRole('button', { name: 'スケッチを書く' }),
+    );
+    await screen.findByTestId('sketch-notice');
+    await openTextEditor(user);
+    await user.type(textarea(), '[C]メモ');
+    act(() => {
+      ctrlS(textarea());
+    });
+    await waitFor(
+      async () => expect((await desktop.status('new-1')).isSketch).toBe(true),
+      { timeout: 4000 },
+    );
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    const sketchRow = await screen.findByTestId('sketch-row-new-1');
+    // No trash in the desktop app yet.
+    expect(
+      within(sketchRow).queryByRole('button', { name: /見送る/ }),
+    ).toBeNull();
+
+    await user.click(
+      within(sketchRow).getByRole('button', {
+        name: '無題のスケッチを曲にする',
+      }),
+    );
+    expect(await screen.findByTestId('sketch-promoted')).toHaveTextContent(
+      '「無題のスケッチ」を曲にしました。',
+    );
+    expect(await screen.findByTestId('song-row-new-1')).toBeInTheDocument();
+    expect(screen.queryByTestId('sketch-list')).toBeNull();
+    expect(
+      loadIndex(storage).songs.find((s) => s.songId === 'new-1')?.sketch,
+    ).toBeUndefined();
+    await desktop.open('new-1');
+    expect((await desktop.status('new-1')).isSketch).toBe(false);
+  });
+  it('makes a sketch a song from the editor, and 見送る there asks on the list', async () => {
+    const { user, drive } = setup({ files: [SONG], sync: true });
+    await user.click(
+      await screen.findByRole('button', { name: 'スケッチを書く' }),
+    );
+    const band = await screen.findByTestId('sketch-notice');
+    // 見送る goes back to the list, which asks first.
+    await user.click(within(band).getByRole('button', { name: '見送る' }));
+    const confirm = await screen.findByRole('dialog', {
+      name: 'このスケッチを見送りますか？',
+    });
+    await user.click(
+      within(confirm).getByRole('button', { name: 'キャンセル' }),
+    );
+    await user.click(
+      within(await screen.findByTestId('sketch-row-new-1')).getByRole(
+        'button',
+        { name: '無題のスケッチを開く' },
+      ),
+    );
+    await openTextEditor(user);
+    await user.type(textarea(), '[C]メモ');
+    act(() => {
+      ctrlS(textarea());
+    });
+    await waitFor(
+      () =>
+        expect(
+          bandsheets(drive).find(
+            (f) => f.meta.appProperties?.songId === 'new-1',
+          )?.meta.appProperties?.sketch,
+        ).toBe('1'),
+      { timeout: 4000 },
+    );
+    await user.click(
+      within(screen.getByTestId('sketch-notice')).getByRole('button', {
+        name: '曲にする',
+      }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('sketch-notice')).toHaveTextContent(
+        '曲にしました。',
+      ),
+    );
+    await waitFor(
+      () =>
+        expect(
+          bandsheets(drive).find(
+            (f) => f.meta.appProperties?.songId === 'new-1',
+          )?.meta.appProperties?.sketch,
+        ).toBe('0'),
+      { timeout: 4000 },
+    );
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    expect(await screen.findByTestId('song-row-new-1')).toBeInTheDocument();
+  });
+});

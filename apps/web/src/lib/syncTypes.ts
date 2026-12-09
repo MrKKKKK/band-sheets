@@ -40,6 +40,8 @@ export interface SongEntry {
   version?: string; // Drive の今のバージョン（一覧を取ったとき）
   /** デスクトップ版の同期フォルダにある曲（#156）。本文は base に持つ */
   inFolder?: boolean;
+  /** ラフスケッチ（#175）。曲の一覧とは別に「新しい曲のもと」に並ぶ */
+  sketch?: boolean;
 }
 
 export interface SongIndex {

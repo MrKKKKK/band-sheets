@@ -74,6 +74,7 @@ export function entryFromFile(
   };
   const device = f.appProperties?.device;
   if (device) entry.device = device;
+  if (f.appProperties?.sketch === '1') entry.sketch = true;
   if (base && base.fileId === f.id) {
     const s = songSummary(parseSong(base.text));
     entry.summary = s.summary;
