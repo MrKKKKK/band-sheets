@@ -11,7 +11,7 @@
  *   declined block. The 「自動で採用」 switch of this device.
  */
 
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { compareView } from '../../lib/sync/compareVersions';
 import type { ProposalState } from '../../lib/sync/editorSync';
 import {
@@ -22,7 +22,7 @@ import {
   formatAt,
   myStatus,
 } from '../../lib/sync/proposals';
-import type { SyncProposalBlock, SyncVerdict } from '../../lib/sync/syncTypes';
+import type { SyncProposalBlock, SyncResult } from '../../lib/sync/syncTypes';
 import type { ProposalActions } from '../../hooks/useDeviceSync';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
@@ -39,8 +39,10 @@ export type ProposalsDialogProps = {
   autoAdopt: boolean;
   onAutoAdopt(on: boolean): void;
   /** Verdicts not shown before this dialog opened (marked 新着). */
-  unseen: SyncVerdict[];
+  unseen: SyncResult[];
   initialTab?: ProposalsTab;
+  /** The 「自分の提案」 tab is shown (its results count as seen). */
+  onShowMine?(): void;
   onClose(): void;
 };
 
@@ -124,12 +126,16 @@ export function ProposalsDialog({
   onAutoAdopt,
   unseen,
   initialTab,
+  onShowMine,
   onClose,
 }: ProposalsDialogProps) {
   const showInbox = state.isMainline;
   const [tab, setTab] = useState<ProposalsTab>(
     showInbox ? (initialTab ?? 'inbox') : 'mine',
   );
+  useEffect(() => {
+    if (tab === 'mine') onShowMine?.();
+  }, [tab, onShowMine]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [live, setLive] = useState('');
@@ -167,12 +173,6 @@ export function ProposalsDialog({
   const inboxCount = state.inbox.reduce((n, e) => n + e.blocks.length, 0);
   const sendable = state.mine.filter((p) => p.state !== 'sent');
   const unseenKeys = new Set(unseen.map((v) => `${v.id}@${v.at}`));
-  const placeOf = (id: string) => {
-    const b =
-      state.mine.find((p) => p.id === id) ??
-      state.inbox.flatMap((e) => e.blocks).find((p) => p.id === id);
-    return b ? blockPlace(b) : 'ブロック';
-  };
   const direct = state.isMainline && !autoAdopt;
 
   const inbox = (
@@ -293,7 +293,7 @@ export function ProposalsDialog({
                 {unseenKeys.has(`${v.id}@${v.at}`) && (
                   <span className={styles.newChip}>新着</span>
                 )}
-                <strong>{placeOf(v.id)}</strong>
+                <strong>{blockPlace(v)}</strong>
                 <span
                   className={
                     v.decision === 'adopted' ? styles.adopted : styles.declined

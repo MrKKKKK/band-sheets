@@ -123,7 +123,8 @@ export function EditorScreen({
   const [newResults, setNewResults] = useState(sync.unseenResults);
   const openProposals = (tab: ProposalsTab) => {
     setNewResults(sync.unseenResults);
-    sync.markResultsSeen();
+    // What was typed just now is not imported yet: import it, so it shows.
+    sync.catchUp();
     setProposalsTab(tab);
   };
   const otherVersions = sync.active
@@ -353,6 +354,7 @@ export function EditorScreen({
           onAutoAdopt={sync.setAutoAdopt}
           unseen={newResults}
           initialTab={proposalsTab}
+          onShowMine={sync.markResultsSeen}
           onClose={() => setProposalsTab(null)}
         />
       )}

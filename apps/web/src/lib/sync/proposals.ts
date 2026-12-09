@@ -8,23 +8,25 @@ import type {
   SyncConflict,
   SyncMyProposal,
   SyncProposalBlock,
-  SyncVerdict,
+  SyncResult,
 } from './syncTypes';
 
 /** A verdict as this device remembers having shown it. */
-export const verdictKey = (v: SyncVerdict) => `${v.id}@${v.at}`;
+export const verdictKey = (v: SyncResult) => `${v.id}@${v.at}`;
 
 /** The verdicts not shown yet (`seen`: `verdictKey`s). */
 export function unseenResults(
-  results: SyncVerdict[],
+  results: SyncResult[],
   seen: string[],
-): SyncVerdict[] {
+): SyncResult[] {
   const known = new Set(seen);
   return results.filter((v) => !known.has(verdictKey(v)));
 }
 
 /** Where a proposed block is, in the user's words. */
-export function blockPlace(b: SyncProposalBlock): string {
+export function blockPlace(
+  b: Pick<SyncProposalBlock, 'id' | 'place' | 'part' | 'label'>,
+): string {
   return conflictPlace({ ...b, candidates: [] });
 }
 

@@ -23,10 +23,10 @@ export function ProposalsNotice({
 }: ProposalsNoticeProps) {
   if (waiting === 0 && results === 0) return null;
   return (
-    <div className={styles.info} data-testid="proposals-notice">
+    <div className={styles.info} data-testid="proposals-notice" role="status">
       {waiting > 0 && (
         <>
-          <p className={styles.text} role="status">
+          <p className={styles.text}>
             この曲に提案が届いています（{waiting} か所）。
           </p>
           <Button variant="primary" onClick={() => onOpen('inbox')}>
@@ -36,7 +36,7 @@ export function ProposalsNotice({
       )}
       {results > 0 && (
         <>
-          <p className={styles.text} role="status">
+          <p className={styles.text}>
             送った提案の結果が届きました（{results} 件）。
           </p>
           <Button onClick={() => onOpen('mine')}>結果を見る</Button>

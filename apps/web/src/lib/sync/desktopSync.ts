@@ -21,7 +21,7 @@ import type {
   SyncMyProposal,
   SyncPulled,
   SyncStatus,
-  SyncVerdict,
+  SyncResult,
 } from './syncTypes';
 
 /** Tauri's `invoke`. */
@@ -140,7 +140,7 @@ export interface DesktopCommands {
     at: number,
   ): Promise<number>;
   myProposals(song: string): Promise<SyncMyProposal[]>;
-  myResults(song: string): Promise<SyncVerdict[]>;
+  myResults(song: string): Promise<SyncResult[]>;
   /** The OS folder picker; null when cancelled. Changes nothing. */
   pickFolder(): Promise<string | null>;
   /** This device's name and its owner's (rewrites its card). */

@@ -19,6 +19,7 @@ function actions(): ProposalActions {
 function setup(state: ProposalState, autoAdopt = true) {
   const a = actions();
   const onAutoAdopt = vi.fn();
+  const onShowMine = vi.fn();
   render(
     <ProposalsDialog
       state={state}
@@ -26,13 +27,22 @@ function setup(state: ProposalState, autoAdopt = true) {
       autoAdopt={autoAdopt}
       onAutoAdopt={onAutoAdopt}
       unseen={state.results}
+      onShowMine={onShowMine}
       onClose={vi.fn()}
     />,
   );
-  return { a, onAutoAdopt, dialog: screen.getByRole('dialog') };
+  return { a, onAutoAdopt, onShowMine, dialog: screen.getByRole('dialog') };
 }
 
 describe('ProposalsDialog', () => {
+  it('counts the results as seen only once 「自分の提案」 is shown', async () => {
+    const user = userEvent.setup();
+    const { onShowMine, dialog } = setup(OWNER_STATE);
+    expect(onShowMine).not.toHaveBeenCalled();
+    await user.click(within(dialog).getByRole('tab', { name: /^自分の提案/ }));
+    expect(onShowMine).toHaveBeenCalled();
+  });
+
   it('adopts the chosen blocks of a proposal with a message', async () => {
     const user = userEvent.setup();
     const { a, dialog } = setup(OWNER_STATE);

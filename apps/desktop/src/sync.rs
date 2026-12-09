@@ -36,11 +36,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use band_sheets_core::report::{
-    self, InboxView, MyProposalView, SongSummary, Status, ViewConflict,
+    self, InboxView, MyProposalView, ResultView, SongSummary, Status, ViewConflict,
 };
 use band_sheets_core::{
     Decision, DeviceCard, Library, LinkDevice, MainlineWriter, Project, ProjectStore, Pulled,
-    SongStore, Verdict, device_code, main_writer,
+    SongStore, device_code, main_writer,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -833,8 +833,8 @@ pub fn sync_my_proposals(
 }
 
 #[tauri::command(async)]
-pub fn sync_my_results(sync: State<'_, Sync>, song: String) -> Result<Vec<Verdict>, String> {
-    sync.with(&song, |p| Ok(p.my_results()))
+pub fn sync_my_results(sync: State<'_, Sync>, song: String) -> Result<Vec<ResultView>, String> {
+    sync.with(&song, |p| Ok(report::my_results(p)))
 }
 
 #[tauri::command(async)]

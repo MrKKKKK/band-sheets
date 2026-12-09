@@ -8,10 +8,11 @@ import {
   unseenResults,
   verdictKey,
 } from './proposals';
-import type { SyncMyProposal, SyncVerdict } from './syncTypes';
+import type { SyncMyProposal, SyncResult } from './syncTypes';
 
-const verdict = (id: string, at: number): SyncVerdict => ({
+const verdict = (id: string, at: number): SyncResult => ({
   id,
+  place: 'chart',
   decision: 'declined',
   message: null,
   by: 'p',

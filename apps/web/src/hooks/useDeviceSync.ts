@@ -26,11 +26,7 @@ import { DesktopSync, type DesktopCommands } from '../lib/sync/desktopSync';
 import { folderBase, folderEntry } from '../lib/sync/desktopLibrary';
 import type { EditorSync, ProposalState } from '../lib/sync/editorSync';
 import { unseenResults, verdictKey } from '../lib/sync/proposals';
-import type {
-  SyncConflict,
-  SyncCore,
-  SyncVerdict,
-} from '../lib/sync/syncTypes';
+import type { SyncConflict, SyncCore, SyncResult } from '../lib/sync/syncTypes';
 import type { SaveState } from '../lib/syncTypes';
 import { failReason, type DriveSession } from './useDriveSession';
 import { entryFor, upsertEntry } from './useSongLibrary';
@@ -81,6 +77,8 @@ export interface DeviceSyncView {
   noteEdit(text: string): void;
   /** Ctrl+S / the save button: write now. */
   flush(): void;
+  /** Imports and saves what was typed, if anything waits (no-op else). */
+  catchUp(): void;
   /**
    * Settles conflict `id` to `text`, one of its candidates (the picker,
    * #149): the editor gets the new view through `onIncoming` at once.
@@ -90,7 +88,7 @@ export interface DeviceSyncView {
   /** The inbox, my proposals and the verdicts (#173); null until sync started. */
   proposals: ProposalState | null;
   /** Verdicts on what I sent that this device has not shown yet. */
-  unseenResults: SyncVerdict[];
+  unseenResults: SyncResult[];
   /** The results were shown. */
   markResultsSeen(): void;
   /** 「自動で採用」 on this device (meaningful on mainline devices). */
@@ -527,6 +525,10 @@ export function useDeviceSync(
   );
 
   const flush = useCallback(() => flushNow.current(), []);
+  const catchUp = useCallback(() => {
+    const cadence = cadenceRef.current;
+    if (cadence?.pending) cadence.flush();
+  }, []);
   const choose = useCallback(
     (id: string, text: string) => chooseNow.current(id, text),
     [],
@@ -569,6 +571,7 @@ export function useDeviceSync(
     conflicts: state.conflicts,
     noteEdit,
     flush,
+    catchUp,
     choose,
     proposals: state.proposals,
     unseenResults: unseen,

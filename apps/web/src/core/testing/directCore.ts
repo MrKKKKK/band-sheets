@@ -13,7 +13,7 @@ import type {
   SyncProjectApi,
   SyncPulled,
   SyncStatus,
-  SyncVerdict,
+  SyncResult,
 } from '../../lib/sync/syncTypes';
 
 let ready: Promise<unknown> | null = null;
@@ -51,7 +51,7 @@ function wrap(p: SyncProject): SyncProjectApi {
       p.decide(writer, ids, adopt, message, at),
     myProposals: async () =>
       JSON.parse(p.myProposalsJson()) as SyncMyProposal[],
-    myResults: async () => JSON.parse(p.myResultsJson()) as SyncVerdict[],
+    myResults: async () => JSON.parse(p.myResultsJson()) as SyncResult[],
     dispose: async () => p.free(),
   };
 }

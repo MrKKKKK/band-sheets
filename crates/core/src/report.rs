@@ -211,3 +211,42 @@ pub fn my_proposals<S: ProjectStore>(
         })
         .collect())
 }
+
+/// `SyncResult`: a verdict on a block I sent, with where the block is.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResultView {
+    #[serde(flatten)]
+    pub verdict: Verdict,
+    pub place: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+/// The verdicts on what I sent, each with its block's place (from my view,
+/// else the mainline: an adopted block is no longer one of my proposals).
+pub fn my_results<S: ProjectStore>(project: &mut Project<S>) -> Vec<ResultView> {
+    let text_of = |doc: &SongDoc, id: &str| {
+        doc.entries()
+            .into_iter()
+            .find(|(m, _, _)| m == id)
+            .map(|(_, _, text)| text)
+    };
+    let results = project.my_results();
+    results
+        .into_iter()
+        .map(|verdict| {
+            let text = text_of(project.view(), &verdict.id)
+                .or_else(|| text_of(project.mainline(), &verdict.id));
+            let (place, part, label) = place_of(text.as_deref());
+            ResultView {
+                verdict,
+                place,
+                part,
+                label,
+            }
+        })
+        .collect()
+}

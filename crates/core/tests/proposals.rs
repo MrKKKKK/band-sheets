@@ -397,4 +397,15 @@ fn the_report_gives_both_texts_and_the_place() {
     assert_eq!(json[0]["state"], "sent");
     assert_eq!(json[0]["place"], "chart");
     assert!(json[0].get("verdict").is_none());
+
+    // An adopted block is no longer one of my proposals; its result still
+    // says where it is.
+    a.decide("tab-b", &[&chorus], Decision::Adopted, "", 2)
+        .unwrap();
+    relay(&mut a, &mut b);
+    assert!(report::my_proposals(&mut b).unwrap().is_empty());
+    let json = serde_json::to_value(report::my_results(&mut b)).unwrap();
+    assert_eq!(json[0]["decision"], "adopted");
+    assert_eq!(json[0]["place"], "chart");
+    assert_eq!(json[0]["label"], "B");
 }

@@ -68,6 +68,8 @@ export const MEMBER_STATE: ProposalState = {
   results: [
     {
       id: 'chorus',
+      place: 'chart',
+      label: 'サビ',
       decision: 'declined',
       message: 'サビは明るいままにしたい',
       by: 'リーダー',

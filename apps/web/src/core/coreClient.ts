@@ -17,7 +17,7 @@ import type {
   SyncProjectApi,
   SyncPulled,
   SyncStatus,
-  SyncVerdict,
+  SyncResult,
 } from '../lib/sync/syncTypes';
 
 export type { CoreBlock, CoreConflict } from './coreTypes';
@@ -131,7 +131,7 @@ export function createCoreClient(
       }),
     myProposals: () =>
       call<SyncMyProposal[]>({ method: 'syncMyProposals', project }),
-    myResults: () => call<SyncVerdict[]>({ method: 'syncMyResults', project }),
+    myResults: () => call<SyncResult[]>({ method: 'syncMyResults', project }),
     dispose: () => call<void>({ method: 'syncDispose', project }),
   });
 

@@ -235,7 +235,7 @@ impl SyncProject {
     /// `[{ id, decision, message, by, at }]`: verdicts on what I sent.
     #[wasm_bindgen(js_name = myResultsJson)]
     pub fn my_results_json(&mut self) -> String {
-        serde_json::to_string(&self.inner.my_results()).expect("results serialize")
+        serde_json::to_string(&report::my_results(&mut self.inner)).expect("results serialize")
     }
 
     /// Settles block `id`'s 案A/案B to `text`, one of its candidates

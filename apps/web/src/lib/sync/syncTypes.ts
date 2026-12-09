@@ -78,6 +78,13 @@ export interface SyncVerdict {
   at: number;
 }
 
+/** A verdict on a block I sent, with where the block is (#173). */
+export interface SyncResult extends SyncVerdict {
+  place: SyncConflict['place'];
+  part?: string;
+  label?: string;
+}
+
 /** A block of my layer, its send state and the verdict on what I sent. */
 export interface SyncMyProposal extends SyncProposalBlock {
   state: SyncSendState;
@@ -131,7 +138,7 @@ export interface SyncProjectApi {
   /** My layer's changes against the latest mainline. */
   myProposals(): Promise<SyncMyProposal[]>;
   /** Verdicts on what I last sent (adopted ones included). */
-  myResults(): Promise<SyncVerdict[]>;
+  myResults(): Promise<SyncResult[]>;
   dispose(): Promise<void>;
 }
 

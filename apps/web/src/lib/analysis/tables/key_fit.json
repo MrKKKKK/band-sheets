@@ -75,10 +75,7 @@
       "6 dim",
       "8 dim"
     ],
-    "tonic": [
-      "0 maj",
-      "0 maj7"
-    ]
+    "tonic": ["0 maj", "0 maj7"]
   },
   "minor": {
     "borrowed": [
@@ -114,13 +111,7 @@
       "11 dim",
       "11 dim7"
     ],
-    "dominant": [
-      "7 maj",
-      "7 7",
-      "7 sus4",
-      "11 dim",
-      "11 dim7"
-    ],
+    "dominant": ["7 maj", "7 7", "7 sus4", "11 dim", "11 dim7"],
     "secondary": [
       "0 7",
       "3 7",
@@ -140,10 +131,7 @@
       "10 dim7",
       "11 dim7"
     ],
-    "tonic": [
-      "0 min",
-      "0 min7"
-    ]
+    "tonic": ["0 min", "0 min7"]
   },
   "phrase": {
     "bars": 8,

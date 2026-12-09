@@ -17,7 +17,7 @@ import type {
   SyncMyProposal,
   SyncProjectApi,
   SyncStatus,
-  SyncVerdict,
+  SyncResult,
 } from './syncTypes';
 
 /** `choose`: settled, or the place had changed meanwhile. */
@@ -64,7 +64,7 @@ export interface ProposalState {
   /** My layer's changes, sent or not. */
   mine: SyncMyProposal[];
   /** Verdicts on what I last sent. */
-  results: SyncVerdict[];
+  results: SyncResult[];
 }
 
 /** What the editor holds when sync starts. */
@@ -169,8 +169,9 @@ export abstract class EditorSync {
 
   /** Turns 「自動で採用」 on or off (on adopts what my layer has now). */
   setAutoAdopt(on: boolean): Promise<void> {
-    this.autoAdopt = on;
+    // In the queue: an edit queued before keeps the setting it was made with.
     return this.run(async () => {
+      this.autoAdopt = on;
       if (this.project && this.imported !== null) await this.adoptIfMainline();
     });
   }

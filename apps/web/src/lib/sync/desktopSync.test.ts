@@ -220,6 +220,11 @@ describe('proposals (#173)', () => {
     expect(await b.viewText()).toBe(edited);
     expect(await b.revert([mine.mine[0].id], edited)).toBe(SONG);
     expect((await b.proposals()).mine).toEqual([]);
+    // The result still says where the block is.
+    expect((await b.proposals()).results[0]).toMatchObject({
+      place: 'chart',
+      label: 'B',
+    });
   });
 
   it('adopts a sent block into the mainline and the editor', async () => {
