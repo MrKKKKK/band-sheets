@@ -196,6 +196,27 @@ pub struct Registered {
     pub songs: usize,
 }
 
+/// Songs, then parent projects (#178: setlists live in `.ice/parents/`).
+fn projects(lib: &Library) -> Result<Vec<(String, bool)>, band_sheets_core::Error> {
+    let songs = lib.songs()?.into_iter().map(|s| (s, false));
+    let parents = lib.parents()?.into_iter().map(|p| (p, true));
+    Ok(songs.chain(parents).collect())
+}
+
+/// The store of a song or (`parent`) a parent project.
+fn store_of(
+    lib: &Library,
+    id: &str,
+    device: &str,
+    parent: bool,
+) -> Result<SongStore, band_sheets_core::Error> {
+    if parent {
+        lib.parent_store(id, device)
+    } else {
+        lib.store(id, device)
+    }
+}
+
 fn card_of(s: &Settings) -> DeviceCard {
     DeviceCard::new(&s.device, &s.name, &s.owner, &s.person, s.own.clone())
 }
@@ -417,13 +438,12 @@ impl Sync {
         let lib = self.library(inner)?;
         let device = inner.settings.device.clone();
         let mut changed = 0;
-        for song in lib.songs().map_err(err)? {
+        for (song, parent) in projects(&lib).map_err(err)? {
             let mut fresh;
             let project = match inner.songs.get_mut(&song) {
                 Some(p) => p,
                 None => {
-                    match lib
-                        .store(&song, &device)
+                    match store_of(&lib, &song, &device, parent)
                         .and_then(|st| Project::open(st, &device))
                     {
                         Ok(p) => fresh = p,
@@ -499,14 +519,21 @@ impl Sync {
         ))
     }
 
+    /// Songs and parent projects in the root.
     pub fn songs(&self) -> Result<Vec<String>, String> {
         let inner = self.lock()?;
-        self.library(&inner)?.songs().map_err(err)
+        let lib = self.library(&inner)?;
+        Ok(projects(&lib)
+            .map_err(err)?
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect())
     }
 
-    /// Opens (or founds) `song`. A song already open stays open (with any
-    /// edits not saved yet) and reads the other devices' files again.
-    pub fn open(&self, song: &str) -> Result<Opened, String> {
+    /// Opens (or founds) `song`, a parent project (setlist) when `parent`.
+    /// A song already open stays open (with any edits not saved yet) and
+    /// reads the other devices' files again.
+    pub fn open(&self, song: &str, parent: bool) -> Result<Opened, String> {
         let mut inner = self.lock()?;
         if let Some(project) = inner.songs.get_mut(song) {
             project.pull().map_err(err)?;
@@ -517,9 +544,13 @@ impl Sync {
             });
         }
         let lib = self.library(&inner)?;
-        let (mut project, founded) = lib
-            .open_or_found(song, &inner.settings.device, &inner.settings.person)
-            .map_err(err)?;
+        let (device, person) = (&inner.settings.device, &inner.settings.person);
+        let (mut project, founded) = if parent {
+            lib.open_or_found_parent(song, device, person)
+        } else {
+            lib.open_or_found(song, device, person)
+        }
+        .map_err(err)?;
         if founded && inner.settings.include_own_in_new {
             for d in &inner.settings.own {
                 project
@@ -572,11 +603,10 @@ impl Sync {
             (lib, device, person, open)
         };
         let mut out = Vec::new();
-        for song in lib.songs().map_err(err)? {
+        for (song, parent) in projects(&lib).map_err(err)? {
             let read = match open.remove(&song) {
                 Some(read) => Some(read),
-                None => lib
-                    .store(&song, &device)
+                None => store_of(&lib, &song, &device, parent)
                     .and_then(|store| Project::open(store, &device))
                     .and_then(|mut p| {
                         // In the web app's folder: register its devices, and
@@ -701,8 +731,17 @@ pub fn sync_list(sync: State<'_, Sync>) -> Result<Vec<Listed>, String> {
 }
 
 #[tauri::command(async)]
-pub fn sync_open(sync: State<'_, Sync>, song: String) -> Result<Opened, String> {
-    sync.open(&song)
+pub fn sync_open(
+    sync: State<'_, Sync>,
+    song: String,
+    kind: Option<String>,
+) -> Result<Opened, String> {
+    let parent = match kind.as_deref() {
+        None | Some("song") => false,
+        Some("parent") => true,
+        Some(other) => return Err(format!("unknown kind {other:?}")),
+    };
+    sync.open(&song, parent)
 }
 
 #[tauri::command(async)]
@@ -933,7 +972,7 @@ mod tests {
         assert!(sync.set_root(Some(dir.join("missing"))).is_err());
         sync.set_root(Some(root.clone())).unwrap();
 
-        let opened = sync.open("song-1").unwrap();
+        let opened = sync.open("song-1", false).unwrap();
         assert!(opened.founded && !opened.own_file);
         let text = "{title: t}\n";
         sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
@@ -948,7 +987,7 @@ mod tests {
         assert_eq!(listed[0].text.as_deref(), Some(text));
 
         // Opening it again keeps it (nothing is lost before a save).
-        assert!(!sync.open("song-1").unwrap().founded);
+        assert!(!sync.open("song-1", false).unwrap().founded);
         sync.with("song-1", |p| {
             p.edit(|s| {
                 s.import_text(
@@ -958,7 +997,7 @@ mod tests {
             })
         })
         .unwrap();
-        assert!(!sync.open("song-1").unwrap().founded);
+        assert!(!sync.open("song-1", false).unwrap().founded);
         assert!(sync.with("song-1", |p| Ok(p.needs_save())).unwrap());
         sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
             .unwrap();
@@ -978,7 +1017,7 @@ mod tests {
         fs::create_dir_all(&other).unwrap();
         sync.set_root(Some(other)).unwrap();
         sync.set_root(Some(root.clone())).unwrap();
-        assert!(!sync.open("song-1").unwrap().founded);
+        assert!(!sync.open("song-1", false).unwrap().founded);
         assert_eq!(
             sync.with("song-1", |p| Ok(p.view().text())).unwrap(),
             "{title: v}
@@ -990,9 +1029,43 @@ mod tests {
 
         sync.close("song-1").unwrap();
         assert!(sync.with("song-1", |p| p.save()).is_err());
-        assert!(!sync.open("song-1").unwrap().founded);
+        assert!(!sync.open("song-1", false).unwrap().founded);
         assert_eq!(sync.with("song-1", |p| Ok(p.view().text())).unwrap(), text);
-        assert!(sync.open("../x").is_err());
+        assert!(sync.open("../x", false).is_err());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_setlist_lives_in_the_parents_folder_and_is_listed() {
+        let dir = scratch("parents");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let sync = Sync::new(dir.join("config").join("sync.json")).unwrap();
+        sync.set_root(Some(root.clone())).unwrap();
+        assert!(sync.open("song-1", false).unwrap().founded);
+        assert!(sync.open("set-1", true).unwrap().founded);
+        let text = "{title: 春ライブ}\n{kind: setlist}\n{song: song-1 | 曲}\n";
+        sync.with("set-1", |p| p.edit(|s| s.import_text(text)))
+            .unwrap();
+        sync.with("set-1", |p| p.adopt_own()).unwrap();
+        assert!(sync.save("set-1").unwrap().wrote);
+        sync.save("song-1").unwrap();
+        assert!(
+            root.join(".ice")
+                .join("parents")
+                .join("set-1")
+                .join("project.json")
+                .is_file()
+        );
+        assert!(!root.join("set-1").exists());
+        assert_eq!(sync.songs().unwrap(), vec!["song-1", "set-1"]);
+
+        sync.close("set-1").unwrap();
+        let listed = sync.list().unwrap();
+        let set = listed.iter().find(|l| l.song == "set-1").unwrap();
+        assert_eq!(set.text.as_deref(), Some(text));
+        assert!(set.summary.as_ref().unwrap().is_mainline);
+        assert!(!sync.open("set-1", true).unwrap().founded);
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1008,7 +1081,7 @@ mod tests {
         assert!(a.set_profile(" ", "MrK").is_err());
         let text = "{title: t}
 ";
-        assert!(a.open("song-1").unwrap().founded);
+        assert!(a.open("song-1", false).unwrap().founded);
         a.with("song-1", |p| p.edit(|s| s.import_text(text)))
             .unwrap();
         a.with("song-1", |p| p.adopt_own()).unwrap();
@@ -1018,7 +1091,7 @@ mod tests {
         b.set_root(Some(root.clone())).unwrap();
         b.set_profile("仕事部屋のPC", "MrK").unwrap();
         // B founds a song of its own before it is registered.
-        assert!(b.open("song-9").unwrap().founded);
+        assert!(b.open("song-9", false).unwrap().founded);
         b.save("song-9").unwrap();
         let bs = b.settings().unwrap();
         let seen = a.devices().unwrap();
@@ -1056,13 +1129,13 @@ mod tests {
         assert_eq!(b.settings().unwrap().person, sa.person);
 
         // A new song founded on A has B as a mainline writer too.
-        assert!(a.open("song-2").unwrap().founded);
+        assert!(a.open("song-2", false).unwrap().founded);
         let writers = a.with("song-2", |p| Ok(p.mainline_writers())).unwrap();
         assert!(writers.iter().any(|w| w.writer == main_writer(&sb.device)));
         a.save("song-2").unwrap();
         // ...unless the owner turned that off.
         a.set_include_own(false).unwrap();
-        a.open("song-3").unwrap();
+        a.open("song-3", false).unwrap();
         assert_eq!(
             a.with("song-3", |p| Ok(p.mainline_writers()))
                 .unwrap()
@@ -1092,7 +1165,7 @@ mod tests {
         let text = "{title: t}
 ";
 
-        assert!(sync.open(song).unwrap().founded);
+        assert!(sync.open(song, false).unwrap().founded);
         sync.with(song, |p| p.edit(|s| s.import_text(text)))
             .unwrap();
         sync.with(song, |p| p.adopt_own()).unwrap();
@@ -1142,7 +1215,7 @@ mod tests {
         fs::write(syncd.join(format!("{song}.wabcdefabcdef.bin")), &mine).unwrap();
 
         // The web app's device is registered on the mainline (same account).
-        sync.open(song).unwrap();
+        sync.open(song, false).unwrap();
         let writers = sync.with(song, |p| Ok(p.mainline_writers())).unwrap();
         assert!(writers.iter().any(|w| w.writer == "wabcdefabcdef.main"));
         sync.save(song).unwrap();

@@ -1333,5 +1333,74 @@ describe('Root setlists (#178)', () => {
     expect(row).toHaveTextContent('1 曲 ・ きらきら星');
     // Never among the songs.
     expect(screen.queryByTestId('song-row-set-new-1')).toBeNull();
+    // Opened again: the song line stays (the draft was kept up to date).
+    await user.click(
+      within(row).getByRole('button', { name: '新しいセットリストを直す' }),
+    );
+    expect(await screen.findByTestId('set-row-0')).toHaveTextContent(
+      'きらきら星',
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.getByTestId('set-row-0')).toHaveTextContent('きらきら星');
+  });
+  it('makes a setlist in the desktop app: a parent project in the folder, no 削除', async () => {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.open('s1');
+    await desktop.importText('s1', '{title: きらきら星}\n{key: C}\n');
+    await desktop.adoptOwn('s1');
+    await desktop.save('s1');
+    await desktop.close('s1');
+    const { user } = setup({ status: 'unconfigured', desktop });
+    await user.click(await screen.findByRole('tab', { name: /^セットリスト/ }));
+    await user.click(
+      screen.getByRole('button', { name: 'セットリストを作る' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'きらきら星を加える' }),
+    );
+    act(() => {
+      ctrlS();
+    });
+    await waitFor(
+      async () => {
+        await desktop.open('set-new-1');
+        expect(await desktop.viewText('set-new-1')).toContain(
+          '{song: s1 | きらきら星}',
+        );
+      },
+      { timeout: 4000 },
+    );
+    const files = folder.songs.get('set-new-1')!;
+    expect(JSON.parse(new TextDecoder().decode(files.project)).kind).toBe(
+      'parent',
+    );
+
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    // The list re-reads the folder.
+    await waitFor(() =>
+      expect(screen.getByTestId('set-row-set-new-1')).toHaveTextContent(
+        '1 曲 ・ きらきら星',
+      ),
+    );
+    const row = screen.getByTestId('set-row-set-new-1');
+    expect(
+      within(row).getByRole('button', { name: /を演奏する$/ }),
+    ).toBeInTheDocument();
+    // No trash in the desktop app's folder yet.
+    expect(
+      within(row).queryByRole('button', { name: /を削除する$/ }),
+    ).toBeNull();
+    expect(screen.queryByTestId('song-row-set-new-1')).toBeNull();
+
+    // Opened again: the saved song line is there (no stale draft taken back).
+    await user.click(
+      within(row).getByRole('button', { name: '新しいセットリストを直す' }),
+    );
+    expect(await screen.findByTestId('set-row-0')).toHaveTextContent(
+      'きらきら星',
+    );
+    await new Promise((r) => setTimeout(r, 300));
+    expect(screen.getByTestId('set-row-0')).toHaveTextContent('きらきら星');
   });
 });

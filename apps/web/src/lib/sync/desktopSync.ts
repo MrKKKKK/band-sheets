@@ -13,9 +13,11 @@
  * their code (`registerOwn`, decided 2026-12-06).
  */
 
+import { isSetId } from '../setlist';
 import { EditorSync, type EditorProject, type Written } from './editorSync';
 import type {
   SyncConflict,
+  SyncDocKind,
   SyncInboxEntry,
   SyncMainlineWriter,
   SyncMyProposal,
@@ -116,7 +118,8 @@ export interface DesktopCommands {
   songs(): Promise<string[]>;
   /** Every song in the root with my view of it. */
   list(): Promise<DesktopSong[]>;
-  open(song: string): Promise<DesktopOpened>;
+  /** Opens (or founds) a song, or (`'parent'`) a setlist (#188). */
+  open(song: string, kind?: SyncDocKind): Promise<DesktopOpened>;
   close(song: string): Promise<void>;
   pull(song: string): Promise<SyncPulled>;
   importText(song: string, text: string): Promise<void>;
@@ -165,7 +168,7 @@ export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
     setRoot: (root) => call('set_root', { root }),
     songs: () => call('songs'),
     list: () => call('list'),
-    open: (song) => call('open', { song }),
+    open: (song, kind) => call('open', { song, kind: kind ?? null }),
     close: (song) => call('close', { song }),
     pull: (song) => call('pull', { song }),
     importText: (song, text) => call('import_text', { song, text }),
@@ -218,7 +221,8 @@ export class DesktopSync extends EditorSync {
     founded: boolean;
   }> {
     const { commands: c, songId: s } = this.o;
-    const opened = await c.open(s);
+    // A setlist is a parent project, kept in the folder's .ice/parents/.
+    const opened = await c.open(s, isSetId(s) ? 'parent' : undefined);
     this.hasOwnFile = opened.ownFile;
     const project: EditorProject = {
       importText: (text) => c.importText(s, text),

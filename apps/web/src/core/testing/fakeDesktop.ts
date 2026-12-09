@@ -151,7 +151,7 @@ export function fakeDesktop(
       }
       return out;
     },
-    open: async (song) => {
+    open: async (song, kind) => {
       count('open');
       const already = open.get(song);
       if (already) {
@@ -163,7 +163,7 @@ export function fakeDesktop(
         };
       }
       if (!folder.songs.has(song)) {
-        const p = await core.createProject(device, settings.person, song);
+        const p = await core.createProject(device, settings.person, song, kind);
         const project = (await p.takeCreatedProject())!;
         if (settings.includeOwnInNew)
           for (const d of settings.own)

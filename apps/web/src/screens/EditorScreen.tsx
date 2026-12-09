@@ -386,6 +386,9 @@ export function EditorScreen({
           headerStart={back}
           headerEnd={header}
           now={now?.()}
+          storage={storage}
+          songId={songId}
+          baseVersion={doc.baseVersion}
         />
       ) : (
         <App
