@@ -536,7 +536,7 @@ export const DesktopColumns: Story = {
   },
 };
 
-/** Rough sketches (#175): listed apart under the songs. */
+/** Rough sketches (#175) in their own tab (#180). */
 export const Sketches: Story = {
   args: {
     songs: [
@@ -562,15 +562,32 @@ export const Sketches: Story = {
     ],
     statuses: { s1: 'dirty', s2: 'synced', k2: 'localOnly' },
     sketches: { onNew: fn(), onPromote: fn(), onDecline: fn() },
+    onTabChange: fn(),
   },
   play: async ({ canvasElement, args }) => {
     const c = within(canvasElement);
     expect(c.getByTestId('song-count')).toHaveTextContent('2 曲');
-    const list = c.getByTestId('sketch-list');
-    expect(
-      within(list).getByRole('heading', { name: '新しい曲のもと（スケッチ）' }),
-    ).toBeVisible();
+    expect(c.getByRole('tab', { name: '曲 2' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     expect(c.queryByTestId('song-row-k1')).toBeNull();
+    expect(c.getByTestId('sketch-list')).not.toBeVisible();
+    await userEvent.click(c.getByRole('tab', { name: 'スケッチ 2' }));
+    expect(args.onTabChange).toHaveBeenCalledWith('sketches');
+    const list = c.getByTestId('sketch-list');
+    expect(list).toBeVisible();
+    expect(c.getByRole('heading', { name: 'スケッチ' })).toBeVisible();
+    expect(c.getByRole('button', { name: 'スケッチを書く' })).toBeVisible();
+    expect(c.queryByRole('button', { name: '新しい曲' })).toBeNull();
+    await userEvent.type(
+      c.getByRole('searchbox', { name: 'スケッチを検索' }),
+      'サビ',
+    );
+    expect(c.getByTestId('sketch-count')).toHaveTextContent(
+      '1 件が見つかりました（全 2 件）',
+    );
+    await userEvent.clear(c.getByRole('searchbox', { name: 'スケッチを検索' }));
     await userEvent.click(
       within(list).getByRole('button', {
         name: 'サビのコード進行メモを曲にする',
@@ -591,5 +608,24 @@ export const Sketches: Story = {
     await waitFor(() =>
       expect(args.sketches?.onDecline).toHaveBeenCalledWith('k2'),
     );
+  },
+};
+
+/** The sketch tab (#180) with no sketch yet: its own button and a hint. */
+export const SketchTabEmpty: Story = {
+  args: {
+    songs: songs.slice(0, 2),
+    sketches: { onNew: fn(), onPromote: fn() },
+    tab: 'sketches',
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(c.getByRole('tab', { name: 'スケッチ 0' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(c.getByTestId('sketch-list-empty')).toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: 'スケッチを書く' }));
+    expect(args.sketches?.onNew).toHaveBeenCalled();
   },
 };

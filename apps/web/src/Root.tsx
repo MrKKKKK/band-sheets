@@ -47,8 +47,13 @@ import {
   deviceSyncEnabled,
   loadBase,
   loadDraftRecord,
+  loadListOrder,
+  loadListTab,
   migrateLegacyLocal,
+  saveListOrder,
+  saveListTab,
   setSketchPending,
+  type ListTab,
   type KeyValueStorage,
 } from './lib/storage';
 import { promoteSketch } from './lib/sync/promoteSketch';
@@ -357,6 +362,12 @@ export function Root({
   const [promoted, setPromoted] = useState<string | null>(null);
   /** 「見送る」 in the editor: the list opens with its confirm. */
   const [askDecline, setAskDecline] = useState<string | null>(null);
+  /** The PC list's tab (#180), per device. */
+  const [listTab, setListTab] = useState<ListTab>(() => loadListTab(storage));
+  const changeListTab = (tab: ListTab) => {
+    setListTab(tab);
+    saveListTab(storage, tab);
+  };
   const promoteFromList = (songId: string) => {
     if (promoting) return;
     const title = findEntry(storage, songId)?.title ?? '';
@@ -483,7 +494,13 @@ export function Root({
     desktopApp.setSettings(next);
   };
   const [query, setQuery] = useState('');
-  const [order, setOrder] = useState<SortOrder>('modified');
+  const [order, setOrderState] = useState<SortOrder>(() =>
+    loadListOrder(storage),
+  );
+  const setOrder = (next: SortOrder) => {
+    setOrderState(next);
+    saveListOrder(storage, next);
+  };
 
   const signIn = () => {
     // In the click handler: signIn() opens the GIS popup synchronously.
@@ -625,6 +642,7 @@ export function Root({
             ? undefined
             : () => {
                 setAskDecline(songId);
+                changeListTab('sketches');
                 navigate({ screen: 'list' });
               }
         }
@@ -760,7 +778,7 @@ export function Root({
                 data-testid="sketch-promoted"
               >
                 <p className={noticeStyles.text}>
-                  「{promoted}」を曲にしました。曲の一覧に並んでいます。
+                  「{promoted}」を曲にしました。「曲」のタブに並んでいます。
                 </p>
                 <Button onClick={() => setPromoted(null)}>閉じる</Button>
               </div>
@@ -798,6 +816,8 @@ export function Root({
         busy={library.busyId !== null}
         order={order}
         onOrderChange={setOrder}
+        tab={listTab}
+        onTabChange={changeListTab}
         now={now?.()}
         desktopFolder={
           desktopApp.commands && desktopApp.settings

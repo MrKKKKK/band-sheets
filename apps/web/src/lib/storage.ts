@@ -6,7 +6,12 @@
  */
 
 import { NOTE_NAME_MODES, type NoteNameMode } from './noteNames';
-import type { BaseRecord, DraftRecord, SongIndex } from './syncTypes';
+import type {
+  BaseRecord,
+  DraftRecord,
+  SongIndex,
+  SortOrder,
+} from './syncTypes';
 import type { ViewerSettings } from './viewerSettings';
 
 /** The subset of the Web Storage API these helpers use. */
@@ -439,6 +444,36 @@ export function saveNoteNameMode(
   mode: NoteNameMode,
 ): boolean {
   return write(storage, NOTE_NAMES_KEY, mode);
+}
+
+/** The PC song list's tab (#180), per device. 'sets' comes with setlists. */
+export type ListTab = 'songs' | 'sketches';
+
+export const LIST_TAB_KEY = `${PREFIX}list-tab`;
+
+export function loadListTab(storage: KeyValueStorage | null): ListTab {
+  return read(storage, LIST_TAB_KEY) === 'sketches' ? 'sketches' : 'songs';
+}
+
+export function saveListTab(
+  storage: KeyValueStorage | null,
+  tab: ListTab,
+): boolean {
+  return write(storage, LIST_TAB_KEY, tab);
+}
+
+/** The song lists' sort order (#180), per device; PC and tablet share it. */
+export const LIST_ORDER_KEY = `${PREFIX}list-order`;
+
+export function loadListOrder(storage: KeyValueStorage | null): SortOrder {
+  return read(storage, LIST_ORDER_KEY) === 'title' ? 'title' : 'modified';
+}
+
+export function saveListOrder(
+  storage: KeyValueStorage | null,
+  order: SortOrder,
+): boolean {
+  return write(storage, LIST_ORDER_KEY, order);
 }
 
 /**
