@@ -849,8 +849,10 @@ impl<S: ProjectStore> Project<S> {
     /// Adopts or declines the blocks `ids` of `writer`'s proposal (only on
     /// the mainline), with an optional one-line `message`, and records the
     /// verdict for the proposer. Adopting writes the blocks and the verdict
-    /// in one mainline change; declining changes no block. Returns how many
-    /// blocks were decided (ids without a change are skipped).
+    /// in one mainline change; declining changes no block. Only blocks the
+    /// layer sent and still has as sent are decided (as in [`Self::inbox`]):
+    /// a value changed after sending, read in just before, is never
+    /// decided unseen. Returns how many blocks were decided.
     pub fn decide(
         &mut self,
         writer: &str,
@@ -865,11 +867,16 @@ impl<S: ProjectStore> Project<S> {
         validate_writer(writer)?;
         let message = validate_message(message)?;
         let by = self.my_person().unwrap_or_default();
-        let (changes, order, _) = self.proposal_diff(writer)?;
+        let (changes, order, sent) = self.proposal_diff(writer)?;
         let chosen: Vec<(BlockChange, String)> = changes
             .into_iter()
-            .filter(|(c, _)| ids.contains(&c.id.as_str()))
+            .filter(|(c, key)| {
+                ids.contains(&c.id.as_str()) && sent.get(&c.id) == Some(&value_hash(c, key))
+            })
             .collect();
+        if chosen.is_empty() {
+            return Ok(0);
+        }
         let notes: Vec<(String, String)> = chosen
             .iter()
             .map(|(c, key)| {

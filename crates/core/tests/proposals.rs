@@ -7,7 +7,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use band_sheets_core::{
-    ChangeKind, Decision, DirStore, Error, Project, SendState, report::SongSummary,
+    Base, ChangeKind, Decision, DirStore, Error, Project, SendState, report::SongSummary,
+    validate_message,
 };
 
 const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
@@ -242,4 +243,103 @@ fn an_old_app_without_marks_still_lists_every_change() {
     assert_eq!(a.inbox().unwrap()[0].changes.len(), 1);
     // The marks are not blocks: the song's text has none of them.
     assert!(!b.view().text().contains("sent:"));
+}
+
+#[test]
+fn only_what_was_sent_is_decided() {
+    let (_f, mut a, mut b) = shared("decide-sent");
+    edit(&mut b, "[C]a", "[C]a by b");
+    edit(&mut b, "[F]b", "[F]b by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    let chorus = id_of(&mut b, "[F]b by b");
+    b.send(&[&verse], 1).unwrap();
+    relay(&mut b, &mut a);
+    // The chorus was never sent: deciding it does nothing.
+    assert_eq!(
+        a.decide("tab-b", &[&chorus], Decision::Adopted, "", 2)
+            .unwrap(),
+        0
+    );
+    assert_eq!(a.mainline().text(), SONG);
+
+    // b changes the sent verse; a reads it just before deciding.
+    edit(&mut b, "[C]a by b", "[C]a by b (draft)");
+    relay(&mut b, &mut a);
+    assert_eq!(
+        a.decide("tab-b", &[&verse], Decision::Adopted, "", 3)
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        a.decide("tab-b", &[&verse], Decision::Declined, "", 3)
+            .unwrap(),
+        0
+    );
+    assert_eq!(a.mainline().text(), SONG);
+    relay(&mut a, &mut b);
+    assert!(b.my_results().is_empty());
+}
+
+#[test]
+fn unsending_after_a_verdict_hides_the_result() {
+    let (_f, mut a, mut b) = shared("unsend-result");
+    edit(&mut b, "[C]a", "[C]a by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    b.send(&[&verse], 1).unwrap();
+    relay(&mut b, &mut a);
+    a.decide("tab-b", &[&verse], Decision::Declined, "まだ", 2)
+        .unwrap();
+    relay(&mut a, &mut b);
+    assert_eq!(b.my_results().len(), 1);
+    b.unsend(&[&verse]).unwrap();
+    assert!(b.my_results().is_empty());
+    let mine = b.my_proposals().unwrap();
+    assert_eq!(mine[0].state, SendState::Unsent);
+    assert!(mine[0].verdict.is_none());
+}
+
+#[test]
+fn a_pinned_layer_sends_and_reads_its_results() {
+    let (_f, mut a, mut b) = shared("pinned");
+    let heads = b.mainline_heads();
+    b.set_base(Base::Pinned(heads)).unwrap();
+    edit(&mut b, "[C]a", "[C]a by b");
+    let verse = id_of(&mut b, "[C]a by b");
+    assert_eq!(b.send(&[&verse], 1).unwrap(), 1);
+    assert_eq!(b.my_proposals().unwrap()[0].state, SendState::Sent);
+    relay(&mut b, &mut a);
+    assert_eq!(a.inbox().unwrap().len(), 1);
+    a.decide("tab-b", &[&verse], Decision::Declined, "", 2)
+        .unwrap();
+    relay(&mut a, &mut b);
+    assert!(matches!(b.base(), Base::Pinned(_)));
+    let results = b.my_results();
+    assert_eq!(results.len(), 1);
+    assert_eq!(results[0].decision, Decision::Declined);
+    assert_eq!(
+        b.my_proposals().unwrap()[0]
+            .verdict
+            .as_ref()
+            .unwrap()
+            .decision,
+        Decision::Declined
+    );
+}
+
+#[test]
+fn a_message_is_one_line() {
+    assert_eq!(validate_message("  ").unwrap(), None);
+    assert_eq!(validate_message(" ok ").unwrap().as_deref(), Some("ok"));
+    for bad in [
+        "a
+b",
+        "a	b",
+        &"x".repeat(101),
+    ] {
+        assert!(matches!(
+            validate_message(bad),
+            Err(Error::InvalidMessage(_))
+        ));
+    }
+    assert!(validate_message(&"あ".repeat(100)).is_ok());
 }
