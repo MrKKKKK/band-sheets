@@ -1,0 +1,3 @@
+# Rust sources stay LF whatever the editor writes (#176 committed some as CRLF).
+*.rs text eol=lf
+*.toml text eol=lf
