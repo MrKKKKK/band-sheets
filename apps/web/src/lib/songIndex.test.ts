@@ -101,6 +101,15 @@ describe('entryFromFile', () => {
       device: 'iPad',
     });
   });
+  it('reads the sketch mark (#175): only "1" counts', () => {
+    const of = (sketch: string) =>
+      entryFromFile(
+        file('f1', { appProperties: { songId: 'a', sketch } }),
+        null,
+      ).sketch;
+    expect(of('1')).toBe(true);
+    expect(of('0')).toBeUndefined();
+  });
   it('falls back to drive-<fileId> without a songId (or a blank one)', () => {
     expect(entryFromFile(file('f1'), null).songId).toBe('drive-f1');
     expect(

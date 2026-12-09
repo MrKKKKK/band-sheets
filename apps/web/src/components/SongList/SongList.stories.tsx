@@ -510,6 +510,7 @@ export const DesktopColumns: Story = {
                 isMainline: id !== 's3',
                 conflicts: id === 's1' ? 1 : 0,
                 proposals: id === 's1' ? 2 : 0,
+                sketch: false,
                 hasNewerMainline: false,
                 mainlineWriters: [
                   { writer: 'da.main', person: 'p1', founder: true },
@@ -532,5 +533,63 @@ export const DesktopColumns: Story = {
     expect(first).toHaveTextContent('提案 2');
     expect(first).toHaveTextContent('MrK（2台）');
     expect(c.getByTestId('device-band-unregistered')).toBeVisible();
+  },
+};
+
+/** Rough sketches (#175): listed apart under the songs. */
+export const Sketches: Story = {
+  args: {
+    songs: [
+      ...songs.slice(0, 2),
+      {
+        songId: 'k1',
+        fileId: 'fk1',
+        title: 'サビのコード進行メモ',
+        summary: '',
+        parts: 'コード譜',
+        modifiedTime: at(10, 6, 9, 30),
+        device: 'PC（自宅）',
+        sketch: true,
+      },
+      {
+        songId: 'k2',
+        title: '無題のスケッチ',
+        summary: '',
+        parts: '',
+        modifiedTime: at(10, 5, 23, 5),
+        sketch: true,
+      },
+    ],
+    statuses: { s1: 'dirty', s2: 'synced', k2: 'localOnly' },
+    sketches: { onNew: fn(), onPromote: fn(), onDecline: fn() },
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(c.getByTestId('song-count')).toHaveTextContent('2 曲');
+    const list = c.getByTestId('sketch-list');
+    expect(
+      within(list).getByRole('heading', { name: '新しい曲のもと（スケッチ）' }),
+    ).toBeVisible();
+    expect(c.queryByTestId('song-row-k1')).toBeNull();
+    await userEvent.click(
+      within(list).getByRole('button', {
+        name: 'サビのコード進行メモを曲にする',
+      }),
+    );
+    expect(args.sketches?.onPromote).toHaveBeenCalledWith('k1');
+    await userEvent.click(
+      within(list).getByRole('button', { name: '無題のスケッチを見送る' }),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    const dialog = await body.findByRole('dialog', {
+      name: 'このスケッチを見送りますか？',
+    });
+    expect(dialog).toHaveTextContent('元に戻せません');
+    await userEvent.click(
+      within(dialog).getByRole('button', { name: '見送る' }),
+    );
+    await waitFor(() =>
+      expect(args.sketches?.onDecline).toHaveBeenCalledWith('k2'),
+    );
   },
 };

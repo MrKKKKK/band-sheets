@@ -96,6 +96,11 @@ async function handle(req: CoreRequest): Promise<unknown> {
       return null;
     case 'syncStatus':
       return JSON.parse(project(req.project).statusJson());
+    case 'syncMarkSketch':
+      project(req.project).markSketch(req.at);
+      return null;
+    case 'syncPromoteSketch':
+      return project(req.project).promoteSketch();
     case 'syncSend':
       return project(req.project).send(req.ids, req.at);
     case 'syncUnsend':

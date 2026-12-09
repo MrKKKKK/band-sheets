@@ -1,4 +1,11 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
 import { filterSongs, formatModified, sortSongs } from '../../lib/songIndex';
 import type { FolderRow } from '../../lib/sync/desktopFolder';
@@ -62,6 +69,23 @@ export type SongListProps = {
   onDelete: (songId: string) => void;
   /** Disables the dialogs' action buttons while a request is running. */
   busy?: boolean;
+  /**
+   * Rough sketches (#175): 「スケッチを書く」 and the 「新しい曲のもと」
+   * list under the songs (entries with `sketch`). Without it a sketch is
+   * listed with the songs.
+   */
+  sketches?: {
+    onNew: () => void;
+    /** 「曲にする」. */
+    onPromote: (songId: string) => void;
+    /** 「見送る」 after the user confirmed; no button when omitted. */
+    onDecline?: (songId: string) => void;
+    /** The song 「曲にする」 runs for. */
+    promoting?: string | null;
+    /** Opens the 「見送る」 confirm for this sketch (from the editor). */
+    ask?: string | null;
+    onAsked?: () => void;
+  };
 
   /** Sort order (controlled when `onOrderChange` + `order` are given). */
   order?: SortOrder;
@@ -134,7 +158,7 @@ function FolderCells({ row, modified }: { row: FolderRow; modified: string }) {
 
 /** 曲の一覧 (PC). Presentational: data and callbacks via props. */
 export function SongList({
-  songs,
+  songs: allSongs,
   statuses,
   signedIn,
   configured = true,
@@ -162,6 +186,7 @@ export function SongList({
   accountDesktop,
   notice,
   fromDesktop,
+  sketches,
 }: SongListProps) {
   const [query, setQuery] = useState('');
   const [orderState, setOrderState] = useState<SortOrder>('modified');
@@ -169,9 +194,31 @@ export function SongList({
   const [menuId, setMenuId] = useState<string | null>(null);
   const [renameId, setRenameId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+  // The list mounts when shown: the editor's 「見送る」 opens the confirm.
+  const [declineId, setDeclineId] = useState<string | null>(
+    () => sketches?.ask ?? null,
+  );
+  const onAsked = sketches?.onAsked;
+  useEffect(() => {
+    onAsked?.();
+  }, [onAsked]);
   const anchors = useRef(new Map<string, HTMLButtonElement | null>());
   const searchId = useId();
   const rowOf = desktopFolder?.rowOf;
+  const sketchRows = useMemo(
+    () =>
+      sketches
+        ? sortSongs(
+            allSongs.filter((s) => s.sketch),
+            'modified',
+          )
+        : [],
+    [allSongs, sketches],
+  );
+  const songs = useMemo(
+    () => (sketches ? allSongs.filter((s) => !s.sketch) : allSongs),
+    [allSongs, sketches],
+  );
 
   const visible = useMemo(
     () => sortSongs(filterSongs(songs, query), order),
@@ -200,6 +247,9 @@ export function SongList({
   const deleting = songs.find((s) => s.songId === deleteId);
   const deletingLocalOnly =
     deleting !== undefined && statusOf(deleting, statuses) === 'localOnly';
+  const declining = sketchRows.find((s) => s.songId === declineId);
+  const decliningLocalOnly =
+    declining !== undefined && statusOf(declining, statuses) === 'localOnly';
 
   return (
     <div className={styles.page}>
@@ -290,6 +340,22 @@ export function SongList({
           </Button>
           {onAddSample ? (
             <Button onClick={onAddSample}>サンプル曲を追加</Button>
+          ) : null}
+          {sketches ? (
+            <Button onClick={sketches.onNew}>
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.6"
+                aria-hidden="true"
+              >
+                <path d="M12 5v14M5 12h14" />
+              </svg>
+              スケッチを書く
+            </Button>
           ) : null}
           {onImport ? (
             <Button onClick={onImport}>
@@ -546,6 +612,71 @@ export function SongList({
             </tbody>
           </table>
         )}
+
+        {sketchRows.length > 0 && sketches ? (
+          <section
+            className={styles.sketches}
+            aria-labelledby={`${searchId}-sketches`}
+            data-testid="sketch-list"
+          >
+            <div className={styles.sketchHead}>
+              <h2 id={`${searchId}-sketches`} className={styles.sketchHeading}>
+                新しい曲のもと（スケッチ）
+              </h2>
+              <p className={styles.count}>
+                {sketchRows.length} 件 ・ 曲にすると上の一覧に並びます
+              </p>
+            </div>
+            <ul className={styles.sketchList}>
+              {sketchRows.map((s) => {
+                const modified = s.modifiedTime
+                  ? modifiedLabel(s.modifiedTime, now)
+                  : '';
+                const busyHere = sketches.promoting === s.songId;
+                return (
+                  <li
+                    key={s.songId}
+                    className={styles.sketchRow}
+                    data-testid={`sketch-row-${s.songId}`}
+                  >
+                    <span className={`${styles.chip} ${styles.info}`}>
+                      スケッチ
+                    </span>
+                    <span className={styles.sketchTitle}>{s.title}</span>
+                    <span className={styles.sketchSub}>
+                      {[s.parts, modified].filter(Boolean).join(' ・ ')}
+                    </span>
+                    <span className={styles.actions}>
+                      <Button
+                        onClick={() => onOpen(s.songId)}
+                        aria-label={`${s.title}を開く`}
+                      >
+                        開く
+                      </Button>
+                      <Button
+                        variant="primary"
+                        disabled={Boolean(sketches.promoting)}
+                        onClick={() => sketches.onPromote(s.songId)}
+                        aria-label={`${s.title}を曲にする`}
+                      >
+                        {busyHere ? '曲にしています…' : '曲にする'}
+                      </Button>
+                      {sketches.onDecline ? (
+                        <Button
+                          disabled={busyHere}
+                          onClick={() => setDeclineId(s.songId)}
+                          aria-label={`${s.title}を見送る`}
+                        >
+                          見送る
+                        </Button>
+                      ) : null}
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        ) : null}
       </main>
 
       <RenameDialog
@@ -574,6 +705,23 @@ export function SongList({
         onConfirm={() => {
           if (deleting) onDelete(deleting.songId);
           setDeleteId(null);
+        }}
+      />
+      <ConfirmDialog
+        open={declining !== undefined}
+        title="このスケッチを見送りますか？"
+        message={
+          decliningLocalOnly
+            ? `「${declining?.title ?? ''}」とこの端末の下書きを消します。元に戻せません。`
+            : `「${declining?.title ?? ''}」をゴミ箱に移します。Drive のゴミ箱から 30 日以内なら戻せます。`
+        }
+        confirmLabel={decliningLocalOnly ? '見送る' : '見送る（ゴミ箱へ）'}
+        danger
+        busy={busy}
+        onCancel={() => setDeclineId(null)}
+        onConfirm={() => {
+          if (declining) sketches?.onDecline?.(declining.songId);
+          setDeclineId(null);
         }}
       />
     </div>

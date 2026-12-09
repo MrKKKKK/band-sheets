@@ -283,12 +283,15 @@ export function exportSong(
     fileId: string | null;
     text: string;
     device: string;
+    /** A rough sketch (#175): `appProperties.sketch` '1', else '0'. */
+    sketch?: boolean;
   },
 ): Promise<ExportResult> {
   return guard(async () => {
     const appProperties = {
       ...songProperties(a.songId, a.device),
       syncHash: textHash(a.text),
+      sketch: a.sketch ? '1' : '0',
     };
     if (a.fileId === null) {
       const meta = await c.create({

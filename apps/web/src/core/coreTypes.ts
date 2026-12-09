@@ -47,6 +47,8 @@ export type CoreRequest =
   | { method: 'syncChoose'; project: number; id: string; text: string }
   | { method: 'syncStatus'; project: number }
   | { method: 'syncSend'; project: number; ids: string[]; at: number }
+  | { method: 'syncMarkSketch'; project: number; at: number }
+  | { method: 'syncPromoteSketch'; project: number }
   | { method: 'syncUnsend'; project: number; ids: string[] }
   | { method: 'syncRevert'; project: number; ids: string[] }
   | { method: 'syncInbox'; project: number }

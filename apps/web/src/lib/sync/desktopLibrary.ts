@@ -64,7 +64,7 @@ export function applyDesktopList(
     delete rest.inFolder;
     return rest;
   });
-  for (const { song, text } of listed) {
+  for (const { song, text, summary } of listed) {
     if (text === null) continue;
     const old = byId.get(song);
     // A Drive song with the same id (not expected): leave it to Drive.
@@ -93,6 +93,7 @@ export function applyDesktopList(
     const next: SongEntry = {
       ...folderEntry(song, text, at),
       modifiedTime: base?.text === text ? (old?.modifiedTime ?? at) : at,
+      ...(summary?.sketch ? { sketch: true } : {}),
     };
     const i = songs.findIndex((e) => e.songId === song);
     if (i < 0) {

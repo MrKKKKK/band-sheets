@@ -776,6 +776,18 @@ pub fn sync_adopt_own(sync: State<'_, Sync>, song: String) -> Result<usize, Stri
     sync.with(&song, |p| p.adopt_own())
 }
 
+/// Makes the song a rough sketch (#175).
+#[tauri::command(async)]
+pub fn sync_mark_sketch(sync: State<'_, Sync>, song: String, at: u64) -> Result<(), String> {
+    sync.with(&song, |p| p.mark_sketch(at))
+}
+
+/// 「曲にする」 (#175): takes the sketch note off.
+#[tauri::command(async)]
+pub fn sync_promote_sketch(sync: State<'_, Sync>, song: String) -> Result<bool, String> {
+    sync.with(&song, |p| p.promote_sketch())
+}
+
 /// 「本線に提案」 (#171): marks blocks of my layer as sent.
 #[tauri::command(async)]
 pub fn sync_send(

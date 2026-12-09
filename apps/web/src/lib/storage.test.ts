@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  pendingSketches,
+  setSketchPending,
   EDITOR_MODE_KEY,
   MIC_LATENCY_KEY,
   loadMicRemainder,
@@ -485,5 +487,19 @@ describe('loadMicRemainder / saveMicRemainder', () => {
     saveMicRemainder(storage, '__proto__', 9);
     expect(loadMicRemainder(storage, '__proto__')).toBe(9);
     expect(loadMicRemainder(storage, 'toString')).toBeNull();
+  });
+});
+
+describe('pending sketches (#175)', () => {
+  it('adds and removes ids, dropping the key when empty', () => {
+    const storage = createMemoryStorage();
+    setSketchPending(storage, 'a', true);
+    setSketchPending(storage, 'b', true);
+    setSketchPending(storage, 'a', true);
+    expect(pendingSketches(storage)).toEqual(['b', 'a']);
+    setSketchPending(storage, 'b', false);
+    setSketchPending(storage, 'a', false);
+    expect(pendingSketches(storage)).toEqual([]);
+    expect(storage.getItem('band-sheets:sketch-pending')).toBeNull();
   });
 });

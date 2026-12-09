@@ -5,7 +5,9 @@ import {
   deviceSyncEnabled,
   loadBase,
   loadSeenVerdicts,
+  pendingSketches,
   saveSeenVerdicts,
+  setSketchPending,
   setAutoAdopt as storeAutoAdopt,
   loadDraftRecord,
   loadIndex,
@@ -29,7 +31,7 @@ import { unseenResults, verdictKey } from '../lib/sync/proposals';
 import type { SyncConflict, SyncCore, SyncResult } from '../lib/sync/syncTypes';
 import type { SaveState } from '../lib/syncTypes';
 import { failReason, type DriveSession } from './useDriveSession';
-import { entryFor, upsertEntry } from './useSongLibrary';
+import { entryFor, findEntry, upsertEntry } from './useSongLibrary';
 
 let sharedCore: Promise<SyncCore> | null = null;
 
@@ -96,6 +98,10 @@ export interface DeviceSyncView {
   setAutoAdopt(on: boolean): void;
   /** Proposal actions; the editor gets the new view through `onIncoming`. */
   proposalActions: ProposalActions;
+  /** A rough sketch (#175): not on the song list until 「曲にする」. */
+  sketch: boolean;
+  /** 「曲にする」: takes the sketch mark off and saves. */
+  promoteSketch(): Promise<void>;
 }
 
 export interface ProposalActions {
@@ -198,10 +204,12 @@ export function useDeviceSync(
     saveState: SaveState;
     conflicts: SyncConflict[];
     proposals: ProposalState | null;
+    sketch: boolean;
   }>(() => ({
     saveState: { kind: 'unconfirmed', at: '' },
     conflicts: [],
     proposals: null,
+    sketch: findEntry(storage, songId)?.sketch === true,
   }));
   const [autoAdopt, setAutoAdoptState] = useState(() =>
     autoAdoptEnabled(storage),
@@ -219,6 +227,8 @@ export function useDeviceSync(
     async () => 'stale',
   );
   const actNow = useRef<(op: ProposalOp) => Promise<void>>(async () => {});
+  /** Set while sync runs (or starts) for this song (#175). */
+  const promoteNow = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (active && !wanted) log('waiting for the first edit', songId);
@@ -236,6 +246,8 @@ export function useDeviceSync(
     let appFolder = '';
     let fileId = opened.fileId;
     let exported = opened.driveText;
+    /** Whether the `.bandsheet` says sketch (#175), as the list read it. */
+    let exportedSketch = findEntry(storage, songId)?.sketch === true;
     let offerTimer: ReturnType<typeof setTimeout> | undefined;
     /** A save asked for before sync had started: done right after. */
     let saveWanted = false;
@@ -255,8 +267,19 @@ export function useDeviceSync(
       if (!sync) return;
       const conflicts = await sync.conflicts();
       const proposals = await sync.proposals();
+      const sketch = (await sync.status()).isSketch;
+      if (stopped) return;
+      // The list shows a sketch apart (#175): keep its entry in step.
+      const entry = findEntry(storage, songId);
+      if (entry && (entry.sketch === true) !== sketch) {
+        const next = { ...entry };
+        if (sketch) next.sketch = true;
+        else delete next.sketch;
+        upsertEntry(storage, next);
+      }
       set((s) => ({
         ...s,
+        sketch,
         conflicts: sameConflicts(s.conflicts, conflicts)
           ? s.conflicts
           : conflicts,
@@ -290,37 +313,48 @@ export function useDeviceSync(
     };
 
     /** Desktop: the list shows the song as saved (no `.bandsheet` file). */
-    const recordInList = (text: string) => {
+    const recordInList = (text: string, sketch: boolean) => {
       if (loadBase(storage, songId)?.text === text) return;
       const at = now();
       saveBase(storage, songId, folderBase(text, at));
-      upsertEntry(storage, folderEntry(songId, text, at));
+      upsertEntry(storage, {
+        ...folderEntry(songId, text, at),
+        ...(sketch ? { sketch: true } : {}),
+      });
       const draft = loadDraftRecord(storage, songId);
       if (draft && draft.text === text) removeDraft(storage, songId);
     };
 
     const exportMainline = async () => {
       if (!sync) return;
+      const status = await sync.status();
       if (desktop) {
-        if (sync.savedText !== null) recordInList(sync.savedText);
+        if (sync.savedText !== null)
+          recordInList(sync.savedText, status.isSketch);
         return;
       }
-      if (!(await sync.status()).isMainline) return;
+      if (!status.isMainline) return;
       const text = await sync.mainlineText();
-      if (text === exported) return;
+      const sketch = status.isSketch;
+      if (text === exported && sketch === exportedSketch) return;
       const r = await exportSong(client, {
         songId,
         folderId: appFolder,
         fileId,
         text,
         device: live.current.device,
+        sketch,
       });
       if (r.kind === 'missing') return; // deleted elsewhere: leave it
       exported = text;
+      exportedSketch = sketch;
       log('exported', songId, r.base.fileId);
       fileId = r.base.fileId;
       saveBase(storage, songId, r.base);
-      upsertEntry(storage, entryFor(songId, r.base));
+      upsertEntry(storage, {
+        ...entryFor(songId, r.base),
+        ...(sketch ? { sketch: true } : {}),
+      });
       const draft = loadDraftRecord(storage, songId);
       if (draft && draft.text === text) removeDraft(storage, songId);
     };
@@ -339,7 +373,15 @@ export function useDeviceSync(
         await s.edit(textRef.current);
         const wrote = await s.save();
         if (wrote) log('saved', songId, { ...s.stats });
-        if (s.savedText !== null) saveSyncBase(storage, songId, s.savedText);
+        if (s.savedText !== null) {
+          saveSyncBase(storage, songId, s.savedText);
+          // The device file now carries the sketch mark (#175).
+          if (
+            pendingSketches(storage).includes(songId) &&
+            (await s.status()).isSketch
+          )
+            setSketchPending(storage, songId, false);
+        }
         await exportMainline();
         await refreshConflicts();
         if (!cadence.pending) setSave({ kind: 'saved', at: now() });
@@ -424,6 +466,13 @@ export function useDeviceSync(
           ...(await s.status()),
           outside: first && outside,
         });
+        // A sketch made here (#175): the project carries the mark from now.
+        if (pendingSketches(storage).includes(songId)) {
+          const at = (live.current.o.now?.() ?? new Date()).getTime();
+          // Pending until a save holds it (mark_sketch is idempotent).
+          await s.markSketch(at);
+          saveWanted = true;
+        }
         setSave({ kind: 'saved', at: now() });
         await refreshConflicts();
         // The first save imports what was typed while starting, writes
@@ -475,6 +524,17 @@ export function useDeviceSync(
       cadence.touch();
       cadence.flush();
     };
+    promoteNow.current = async () => {
+      // Still starting: promote once the project is open, never just the
+      // local marks (the mainline would bring the sketch back).
+      if (!sync) await start();
+      if (!sync || stopped) return;
+      await sync.promoteSketch();
+      log('promoted the sketch', songId);
+      await refreshConflicts();
+      cadence.touch();
+      cadence.flush();
+    };
     const onHidden = () => {
       if (document.visibilityState === 'hidden') flush();
     };
@@ -503,6 +563,7 @@ export function useDeviceSync(
       flushNow.current = () => {};
       chooseNow.current = async () => 'stale';
       actNow.current = async () => {};
+      promoteNow.current = null;
     };
   }, [wanted, client, storage, songId, loadCore, desktop]);
 
@@ -574,6 +635,19 @@ export function useDeviceSync(
     catchUp,
     choose,
     proposals: state.proposals,
+    sketch: state.sketch,
+    promoteSketch: useCallback(async () => {
+      if (promoteNow.current) return promoteNow.current();
+      // Sync never started (nothing typed yet): only the local marks.
+      setSketchPending(storage, songId, false);
+      const entry = findEntry(storage, songId);
+      if (entry?.sketch) {
+        const next = { ...entry };
+        delete next.sketch;
+        upsertEntry(storage, next);
+      }
+      setState((s) => ({ ...s, sketch: false }));
+    }, [storage, songId]),
     unseenResults: unseen,
     markResultsSeen,
     autoAdopt,

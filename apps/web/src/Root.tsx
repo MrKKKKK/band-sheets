@@ -30,7 +30,10 @@ import type { ViewerClock } from './components/Viewer/viewerClock';
 import { useDriveSession, type FailReason } from './hooks/useDriveSession';
 import {
   addLocalSong,
+  entryFor,
+  findEntry,
   notifyIndexChanged,
+  upsertEntry,
   useSongLibrary,
   type ActionResult,
   type SongLibrary,
@@ -41,11 +44,16 @@ import type { DriveClient } from './lib/drive/driveClient';
 import { parseRoute, routeHash, type Route } from './lib/route';
 import { saintsSampleText } from './lib/saintsSample';
 import {
+  deviceSyncEnabled,
   loadBase,
   loadDraftRecord,
   migrateLegacyLocal,
+  setSketchPending,
   type KeyValueStorage,
 } from './lib/storage';
+import { promoteSketch } from './lib/sync/promoteSketch';
+import { appCore } from './hooks/useDeviceSync';
+import noticeStyles from './screens/StaleNotice.module.css';
 import type { SortOrder } from './lib/syncTypes';
 import { EditorScreen } from './screens/EditorScreen';
 import type { SyncCore } from './lib/sync/syncTypes';
@@ -205,9 +213,12 @@ const FAIL: Record<FailReason, string> = {
   other: '操作できませんでした。',
 };
 
+/** A new rough sketch's text (#175). */
+const SKETCH_TEXT = '{title: 無題のスケッチ}\n';
+
 function actionError(
   r: ActionResult,
-  what: '名前の変更' | '複製' | '削除',
+  what: '名前の変更' | '複製' | '削除' | '見送り',
 ): string | null {
   if (r.ok) return null;
   if (r.reason === 'notAllowed')
@@ -326,6 +337,60 @@ export function Root({
     created.add(songId);
     addLocalSong(storage, songId, saintsSampleText, now?.() ?? new Date());
     navigate({ screen: 'edit', songId });
+  };
+
+  // 「スケッチを書く」 (#175): a new song like the sample, marked as a
+  // sketch in the list at once; its project gets the sketch note when the
+  // editor first starts sync for it.
+  const addSketch = () => {
+    const songId = newId();
+    created.add(songId);
+    addLocalSong(storage, songId, SKETCH_TEXT, now?.() ?? new Date());
+    const entry = findEntry(storage, songId);
+    if (entry) upsertEntry(storage, { ...entry, sketch: true });
+    setSketchPending(storage, songId, true);
+    navigate({ screen: 'edit', songId });
+  };
+
+  // 「曲にする」 from the list (#175).
+  const [promoting, setPromoting] = useState<string | null>(null);
+  const [promoted, setPromoted] = useState<string | null>(null);
+  /** 「見送る」 in the editor: the list opens with its confirm. */
+  const [askDecline, setAskDecline] = useState<string | null>(null);
+  const promoteFromList = (songId: string) => {
+    if (promoting) return;
+    const title = findEntry(storage, songId)?.title ?? '';
+    // In the click, before any await (GIS popups).
+    const token = desktop ? null : session.ensureToken();
+    setPromoting(songId);
+    setPromoted(null);
+    void (async () => {
+      try {
+        if (token) await token;
+        await promoteSketch(
+          {
+            storage,
+            findEntry: (id) => findEntry(storage, id),
+            upsertEntry: (e) => upsertEntry(storage, e),
+            entryFor,
+            desktop,
+            client: session.client,
+            loadCore: loadCore ?? appCore,
+            device: session.device,
+          },
+          songId,
+        );
+        setPromoted(title);
+      } catch (e) {
+        console.warn('[band-sheets] promote sketch', e);
+        setMessage(
+          '曲にできませんでした。通信を確かめて、もう一度お試しください。',
+        );
+      } finally {
+        setPromoting(null);
+        library.reload();
+      }
+    })();
   };
 
   // 「この内容で曲を作る」 on the import screen: a new device-only song like
@@ -555,6 +620,14 @@ export function Root({
         loadCore={loadCore}
         desktop={desktop}
         desktopApp={desktopApp.commands !== null}
+        onDeclineSketch={
+          desktop
+            ? undefined
+            : () => {
+                setAskDecline(songId);
+                navigate({ screen: 'list' });
+              }
+        }
       />
     );
   } else if (route.screen === 'view') {
@@ -608,7 +681,7 @@ export function Root({
     );
   } else {
     const report =
-      (what: '名前の変更' | '複製' | '削除') => (r: ActionResult) =>
+      (what: '名前の変更' | '複製' | '削除' | '見送り') => (r: ActionResult) =>
         setMessage(actionError(r, what));
     const summaries = Object.values(library.folderSummaries);
     const waiting =
@@ -677,7 +750,44 @@ export function Root({
               }
             : undefined
         }
-        notice={receivedBand}
+        notice={
+          <>
+            {receivedBand}
+            {promoted !== null ? (
+              <div
+                className={noticeStyles.info}
+                role="status"
+                data-testid="sketch-promoted"
+              >
+                <p className={noticeStyles.text}>
+                  「{promoted}」を曲にしました。曲の一覧に並んでいます。
+                </p>
+                <Button onClick={() => setPromoted(null)}>閉じる</Button>
+              </div>
+            ) : null}
+          </>
+        }
+        sketches={
+          desktop ||
+          (session.status === 'signedIn' && deviceSyncEnabled(storage))
+            ? {
+                onNew: addSketch,
+                onPromote: promoteFromList,
+                promoting,
+                ask: askDecline,
+                onAsked: () => setAskDecline(null),
+                ...(desktop
+                  ? {}
+                  : {
+                      onDecline: (id: string) =>
+                        void library.remove(id).then((r) => {
+                          if (r.ok) setSketchPending(storage, id, false);
+                          report('見送り')(r);
+                        }),
+                    }),
+              }
+            : undefined
+        }
         fromDesktop={links.fromDesktop}
         canRename={library.canRename}
         onRename={(id, title) =>
@@ -827,7 +937,7 @@ function TabletList({
       )}
       {notice}
       <TabletSongList
-        songs={library.songs}
+        songs={library.songs.filter((s) => !s.sketch)}
         cachedIds={library.cachedIds}
         query={query}
         onQueryChange={onQueryChange}

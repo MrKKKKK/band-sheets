@@ -88,6 +88,7 @@ export function fakeDesktop(
       proposals: st.isMainline ? (await p.inbox()).length : 0,
       hasNewerMainline: st.hasNewerMainline,
       mainlineWriters: st.mainlineWriters,
+      sketch: st.isSketch,
     };
   };
   const open = new Map<string, SyncProjectApi>();
@@ -216,6 +217,11 @@ export function fakeDesktop(
     mainlineText: (song) => (count('mainline_text'), need(song).mainlineText()),
     conflicts: (song) => (count('conflicts'), need(song).conflicts()),
     status: (song) => (count('status'), need(song).status()),
+    markSketch: (song, at) => (count('mark_sketch'), need(song).markSketch(at)),
+    promoteSketch: (song) => (
+      count('promote_sketch'),
+      need(song).promoteSketch()
+    ),
     send: (song, ids, at) => (count('send'), need(song).sendBlocks(ids, at)),
     unsend: (song, ids) => (count('unsend'), need(song).unsendBlocks(ids)),
     revert: (song, ids) => (count('revert'), need(song).revert(ids)),

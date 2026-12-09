@@ -43,6 +43,8 @@ function wrap(p: SyncProject): SyncProjectApi {
     conflicts: async () => JSON.parse(p.conflictsJson()) as SyncConflict[],
     choose: async (id, text) => p.choose(id, text),
     status: async () => JSON.parse(p.statusJson()) as SyncStatus,
+    markSketch: async (at) => p.markSketch(at),
+    promoteSketch: async () => p.promoteSketch(),
     sendBlocks: async (ids, at) => p.send(ids, at),
     unsendBlocks: async (ids) => p.unsend(ids),
     revert: async (ids) => p.revert(ids),

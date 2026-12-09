@@ -182,6 +182,18 @@ impl SyncProject {
         self.inner.send(&ids, millis(at)).map_err(js_error)
     }
 
+    /// Makes the song a rough sketch (#175); `at` in milliseconds.
+    #[wasm_bindgen(js_name = markSketch)]
+    pub fn mark_sketch(&mut self, at: f64) -> Result<(), JsError> {
+        self.inner.mark_sketch(millis(at)).map_err(js_error)
+    }
+
+    /// 「曲にする」: an ordinary song again. Returns whether it was a sketch.
+    #[wasm_bindgen(js_name = promoteSketch)]
+    pub fn promote_sketch(&mut self) -> Result<bool, JsError> {
+        self.inner.promote_sketch().map_err(js_error)
+    }
+
     /// Takes the sent mark off blocks of my layer.
     pub fn unsend(&mut self, ids: Vec<String>) -> Result<(), JsError> {
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();

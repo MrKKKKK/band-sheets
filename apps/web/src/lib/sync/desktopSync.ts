@@ -68,6 +68,8 @@ export interface DesktopSongSummary {
   proposals: number;
   hasNewerMainline: boolean;
   mainlineWriters: SyncMainlineWriter[];
+  /** A rough sketch (#175): shown apart from the songs. */
+  sketch: boolean;
 }
 
 export interface DesktopSong {
@@ -127,6 +129,8 @@ export interface DesktopCommands {
   mainlineText(song: string): Promise<string>;
   conflicts(song: string): Promise<SyncConflict[]>;
   status(song: string): Promise<SyncStatus>;
+  markSketch(song: string, at: number): Promise<void>;
+  promoteSketch(song: string): Promise<boolean>;
   send(song: string, ids: string[], at: number): Promise<number>;
   unsend(song: string, ids: string[]): Promise<void>;
   revert(song: string, ids: string[]): Promise<number>;
@@ -175,6 +179,8 @@ export function desktopCommands(invoke: DesktopInvoke): DesktopCommands {
     mainlineText: (song) => call('mainline_text', { song }),
     conflicts: (song) => call('conflicts', { song }),
     status: (song) => call('status', { song }),
+    markSketch: (song, at) => call('mark_sketch', { song, at }),
+    promoteSketch: (song) => call('promote_sketch', { song }),
     send: (song, ids, at) => call('send', { song, ids, at }),
     unsend: (song, ids) => call('unsend', { song, ids }),
     revert: (song, ids) => call('revert', { song, ids }),
@@ -223,6 +229,8 @@ export class DesktopSync extends EditorSync {
       conflicts: () => c.conflicts(s),
       choose: (id, text) => c.choose(s, id, text),
       status: () => c.status(s),
+      markSketch: (at) => c.markSketch(s, at),
+      promoteSketch: () => c.promoteSketch(s),
       sendBlocks: (ids, at) => c.send(s, ids, at),
       unsendBlocks: (ids) => c.unsend(s, ids),
       revert: (ids) => c.revert(s, ids),

@@ -26,6 +26,8 @@ export interface SyncStatus {
   needsSave: boolean;
   layers: string[];
   mainlineWriters: SyncMainlineWriter[];
+  /** A rough sketch (#175): not on the song list until 「曲にする」. */
+  isSketch: boolean;
 }
 
 /** A block of my view with more than one concurrent text (案A/案B). */
@@ -120,6 +122,10 @@ export interface SyncProjectApi {
   choose(id: string, text: string): Promise<void>;
   status(): Promise<SyncStatus>;
   /** 「本線に提案」: marks blocks of my layer as sent. Returns how many. */
+  /** Makes the song a rough sketch (#175, mainline devices). */
+  markSketch(at: number): Promise<void>;
+  /** 「曲にする」: true when it was a sketch. */
+  promoteSketch(): Promise<boolean>;
   sendBlocks(ids: string[], at: number): Promise<number>;
   /** Takes the sent mark off blocks of my layer. */
   unsendBlocks(ids: string[]): Promise<void>;
