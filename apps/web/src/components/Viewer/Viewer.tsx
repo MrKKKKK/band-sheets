@@ -153,9 +153,18 @@ export function Viewer({
   const [raw, setRaw] = useState<unknown>(() =>
     loadViewerSettings(storage, songId),
   );
-  const settings = useMemo(
-    () => normalizeViewerSettings(raw, song),
-    [raw, song],
+  const stored = useMemo(() => normalizeViewerSettings(raw, song), [raw, song]);
+  /**
+   * Auto-scroll carried over from the previous song of a setlist runs in
+   * auto mode whatever this song's saved mode is, without saving it (until
+   * the mode is changed here).
+   */
+  const [carriedAuto, setCarriedAuto] = useState(
+    carry?.autoStart !== undefined,
+  );
+  const settings = useMemo<ViewerSettings>(
+    () => (carriedAuto ? { ...stored, nav: 'auto' } : stored),
+    [stored, carriedAuto],
   );
   const partNames = useMemo(() => song.parts.map((p) => p.name), [song]);
   const title = song.meta.title || '無題の曲';
@@ -563,8 +572,7 @@ export function Viewer({
     if (!auto || !layout.ready) return;
     autoStartRef.current = undefined;
     // Not synchronously inside the effect (play sets state).
-    if (settings.nav === 'auto')
-      queueMicrotask(() => play(false, auto.countIn));
+    queueMicrotask(() => play(false, auto.countIn));
     // play() reads the committed values through refs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layout.ready]);
@@ -600,8 +608,14 @@ export function Viewer({
         p.countElapsed *= k;
       }
     }
-    setRaw(next);
-    saveViewerSettings(storage, songId, next);
+    // The carried auto mode is not this song's setting until chosen here.
+    const saved =
+      carriedAuto && patch.nav === undefined
+        ? { ...next, nav: stored.nav }
+        : next;
+    if (patch.nav !== undefined) setCarriedAuto(false);
+    setRaw(saved);
+    saveViewerSettings(storage, songId, saved);
   };
 
   const changeTranspose = (n: number) => {
@@ -813,9 +827,10 @@ export function Viewer({
           if (playMode) exitPlayMode();
         },
       };
-  const keyState = useRef({ actions, nav, playMode, drawerOpen });
+  const cardOpen = card !== null;
+  const keyState = useRef({ actions, nav, playMode, drawerOpen, cardOpen });
   useLayoutEffect(() => {
-    keyState.current = { actions, nav, playMode, drawerOpen };
+    keyState.current = { actions, nav, playMode, drawerOpen, cardOpen };
   });
   /** True from a pointer press until the next Tab key (keyboard navigation). */
   const pointerModality = useRef(false);
@@ -844,7 +859,8 @@ export function Viewer({
       }
       const action = viewerKeyToAction(e, {
         nav: k.nav,
-        playMode: k.playMode,
+        // Esc on the end card = ここで止める, in play mode or not.
+        playMode: k.playMode || k.cardOpen,
         targetIsEditable: isEditable(e.target),
       });
       if (!action) return;

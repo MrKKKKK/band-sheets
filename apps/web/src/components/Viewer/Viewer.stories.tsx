@@ -823,8 +823,10 @@ export const SetlistWaits: Story = {
     expect(c.queryByTestId('next-song-seconds')).toBeNull();
     waitClock.advance(30000, 100);
     expect(onGo).not.toHaveBeenCalled();
-    await userEvent.click(c.getByRole('button', { name: 'ここで止める' }));
+    // Esc = ここで止める (not in play mode either).
+    await userEvent.keyboard('{Escape}');
     expect(c.queryByTestId('next-song-card')).toBeNull();
+    expect(c.getByTestId('viewer-live')).toHaveTextContent('ここで止めました');
     expect(onGo).not.toHaveBeenCalled();
   },
 };
@@ -856,10 +858,13 @@ export const SetlistAttacca: Story = {
 
 const carryClock = createManualClock();
 
-/** Carried over (「4 拍数えてから」): auto-scroll starts itself, 4 beats in. */
+/**
+ * Carried over (「4 拍数えてから」): auto-scroll starts itself, 4 beats in,
+ * even though this song is saved in page mode (which stays saved).
+ */
 export const SetlistCarriedStart: Story = {
   args: {
-    initial: { nav: 'auto', countIn: false },
+    initial: { nav: 'page', countIn: false },
     clock: carryClock,
     set: setOf({ kind: 'card', seconds: 8 }),
     carry: { playMode: false, autoStart: { countIn: 4 } },
@@ -872,9 +877,17 @@ export const SetlistCarriedStart: Story = {
     );
     expect(c.getByTestId('viewer-live')).toHaveTextContent('カウントイン 4 拍');
     expect(c.getByTestId('viewer-viewport')).toHaveFocus();
+    expect(viewer).toHaveAttribute('data-nav', 'auto');
     carryClock.advance(3000, 100);
     await waitFor(() =>
       expect(viewer).toHaveAttribute('data-play-state', 'playing'),
     );
+    // A speed change saves the song's own (page) mode, not the carried one.
+    await userEvent.click(c.getByRole('button', { name: '速度を上げる' }));
+    const frame = c.getByTestId('frame');
+    await waitFor(() =>
+      expect(JSON.parse(frame.dataset.saved!).nav).toBe('page'),
+    );
+    expect(viewer).toHaveAttribute('data-nav', 'auto');
   },
 };
