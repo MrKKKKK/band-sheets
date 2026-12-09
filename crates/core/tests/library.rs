@@ -185,11 +185,22 @@ fn a_song_summary_tells_the_standing_and_what_needs_a_look() {
     a.edit(|s| s.import_text(SONG)).unwrap();
     a.adopt_own().unwrap();
     a.save().unwrap();
-    // A member proposes a change.
+    // A member changes a block, which counts once it is sent (#171).
     let (mut m, _) = lib.open_or_found(ID, "d-m", "person-m").unwrap();
     let from = m.view().text();
     m.edit(|s| s.import_edit(&from, &SONG.replace("[C]a", "[C]m")))
         .unwrap();
+    m.save().unwrap();
+    a.pull().unwrap();
+    assert_eq!(SongSummary::of(&mut a).proposals, 0);
+    let ids: Vec<String> = m
+        .my_proposals()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.change.id)
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    m.send(&ids, 0).unwrap();
     m.save().unwrap();
     a.pull().unwrap();
 

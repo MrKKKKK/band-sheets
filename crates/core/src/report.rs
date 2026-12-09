@@ -44,8 +44,8 @@ pub struct SongSummary {
     pub is_mainline: bool,
     /// Blocks with 案A/案B in my view.
     pub conflicts: usize,
-    /// Layers with changes the mainline does not have (the inbox), counted
-    /// on a mainline device only.
+    /// Layers with blocks waiting in the inbox (sent, not decided yet:
+    /// #171), counted on a mainline device only.
     pub proposals: usize,
     /// 「新しい本線あり」: my pinned base is behind the mainline.
     pub has_newer_mainline: bool,
@@ -55,18 +55,8 @@ pub struct SongSummary {
 impl SongSummary {
     pub fn of<S: ProjectStore>(project: &mut Project<S>) -> Self {
         let is_mainline = project.is_mainline();
-        let mine = project.device().to_string();
         let proposals = if is_mainline {
-            project
-                .layers()
-                .into_iter()
-                .filter(|w| *w != mine)
-                .filter(|w| {
-                    project
-                        .proposal_changes(w)
-                        .is_ok_and(|changes| !changes.is_empty())
-                })
-                .count()
+            project.inbox().map_or(0, |inbox| inbox.len())
         } else {
             0
         };
