@@ -5,11 +5,11 @@
 
 use serde::Serialize;
 
-use crate::Error;
-use crate::blocks::{BlockKind, split};
+use crate::blocks::BlockKind;
 use crate::project::{ChangeKind, MainlineWriter, Project, SendState, Verdict};
 use crate::song_doc::{Conflict, SongDoc};
 use crate::store::ProjectStore;
+use crate::{DocKind, Error};
 
 /// `SyncStatus`.
 #[derive(Debug, Clone, Serialize)]
@@ -83,7 +83,9 @@ impl SongSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ViewConflict {
     pub id: String,
-    /// `meta` / `chart` / `section` / `part` / `end` / `trivia`.
+    /// `meta` / `chart` / `section` / `part` / `end` / `trivia`; in a
+    /// parent project `meta` (label: the name) / `song` (label: the song
+    /// id) / `line` / `trivia`.
     pub place: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub part: Option<String>,
@@ -93,9 +95,9 @@ pub struct ViewConflict {
 }
 
 /// Where a block's text is in the song: `(place, part, label)`.
-fn place_of(text: Option<&str>) -> (&'static str, Option<String>, Option<String>) {
+fn place_of(doc: DocKind, text: Option<&str>) -> (&'static str, Option<String>, Option<String>) {
     let kind = text
-        .and_then(|t| split(t).into_iter().next())
+        .and_then(|t| doc.split(t).into_iter().next())
         .map(|b| b.kind)
         .unwrap_or(BlockKind::Trivia);
     match kind {
@@ -105,12 +107,16 @@ fn place_of(text: Option<&str>) -> (&'static str, Option<String>, Option<String>
         BlockKind::PartPreamble { part } => ("part", Some(part), None),
         BlockKind::PartSection { part, label } => ("section", Some(part), Some(label)),
         BlockKind::PartEnd { part } => ("end", Some(part), None),
+        BlockKind::SetMeta { name } => ("meta", None, Some(name)),
+        BlockKind::SetSong { song } => ("song", None, Some(song)),
+        BlockKind::SetLine => ("line", None, None),
     }
 }
 
 impl ViewConflict {
-    pub fn of(c: &Conflict) -> Self {
-        let (place, part, label) = place_of(c.candidates.first().map(String::as_str));
+    /// `c` of a document of `kind`.
+    pub fn of(c: &Conflict, kind: DocKind) -> Self {
+        let (place, part, label) = place_of(kind, c.candidates.first().map(String::as_str));
         Self {
             id: c.id.clone(),
             place,
@@ -122,7 +128,10 @@ impl ViewConflict {
 
     /// `doc`'s 案A/案B blocks, in song order.
     pub fn all(doc: &SongDoc) -> Vec<Self> {
-        doc.conflicts().iter().map(Self::of).collect()
+        doc.conflicts()
+            .iter()
+            .map(|c| Self::of(c, doc.kind()))
+            .collect()
     }
 }
 
@@ -175,7 +184,8 @@ fn block_of<S: ProjectStore>(
         .into_iter()
         .find(|(m, _, _)| m == id)
         .map(|(_, _, text)| text);
-    let (place, part, label) = place_of(proposed.as_deref().or(mainline.as_deref()));
+    let (place, part, label) =
+        place_of(project.kind(), proposed.as_deref().or(mainline.as_deref()));
     ProposalBlock {
         id: id.to_string(),
         kind,
@@ -246,7 +256,7 @@ pub fn my_results<S: ProjectStore>(project: &mut Project<S>) -> Vec<ResultView> 
         .map(|verdict| {
             let text = text_of(project.view(), &verdict.id)
                 .or_else(|| text_of(project.mainline(), &verdict.id));
-            let (place, part, label) = place_of(text.as_deref());
+            let (place, part, label) = place_of(project.kind(), text.as_deref());
             ResultView {
                 verdict,
                 place,

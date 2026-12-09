@@ -57,9 +57,9 @@ use std::hash::{Hash, Hasher};
 use automerge::{AutoCommit, Change, ChangeHash, LoadOptions};
 use serde::{Deserialize, Serialize};
 
-use crate::Error;
 use crate::song_doc::{SongDoc, validate_device, validate_writer};
 use crate::store::ProjectStore;
+use crate::{DocKind, Error};
 
 const PROJECT_FORMAT: &str = "band-sheets-project-1";
 /// Actor of the documents that are only read (the pool, proposals).
@@ -75,6 +75,18 @@ struct ProjectFile {
     format: String,
     project_id: String,
     founder: Founder,
+    /// Absent for a song (#178): song projects stay as older apps wrote
+    /// them, and an older app reads a parent's as a project it can open.
+    #[serde(default, skip_serializing_if = "DocKind::is_song")]
+    kind: DocKind,
+}
+
+/// The kind a `project.json` names, `None` when it cannot be read.
+pub(crate) fn project_kind(bytes: &[u8]) -> Option<DocKind> {
+    serde_json::from_slice::<ProjectFile>(bytes)
+        .ok()
+        .filter(|f| f.format == PROJECT_FORMAT)
+        .map(|f| f.kind)
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -281,6 +293,7 @@ pub struct Project<S: ProjectStore> {
     main: String,
     project_id: String,
     founder: Founder,
+    kind: DocKind,
     /// Every change read or made, the genesis included.
     pool: AutoCommit,
     /// Other devices' files loaded, by a hash of their bytes.
@@ -352,12 +365,19 @@ fn new_changes(
 }
 
 impl<S: ProjectStore> Project<S> {
-    /// Starts a project in an empty store: `device` founds it for `person`.
-    pub fn create(
+    /// Starts a song project in an empty store: `device` founds it for
+    /// `person`.
+    pub fn create(store: S, device: &str, person: &str, project_id: &str) -> Result<Self, Error> {
+        Self::create_kind(store, device, person, project_id, DocKind::Song)
+    }
+
+    /// Starts a project of `kind` (a song or a parent project: #178).
+    pub fn create_kind(
         mut store: S,
         device: &str,
         person: &str,
         project_id: &str,
+        kind: DocKind,
     ) -> Result<Self, Error> {
         validate_device(device)?;
         validate_person(person)?;
@@ -370,6 +390,7 @@ impl<S: ProjectStore> Project<S> {
                 person: person.into(),
                 writer: main_writer(device),
             },
+            kind,
         };
         let bytes = serde_json::to_vec_pretty(&file).expect("project.json serializes");
         store.create_project(&bytes)?;
@@ -393,11 +414,12 @@ impl<S: ProjectStore> Project<S> {
         let mut project = Self {
             store,
             device: device.into(),
-            mainline: SongDoc::new(&main)?,
-            view: SongDoc::new(device)?,
+            mainline: SongDoc::of_kind(&main, file.kind)?,
+            view: SongDoc::of_kind(device, file.kind)?,
             main,
             project_id: file.project_id,
             founder: file.founder,
+            kind: file.kind,
             pool: SongDoc::new(READER)?.doc,
             loaded: HashMap::new(),
             written: BTreeSet::new(),
@@ -421,6 +443,11 @@ impl<S: ProjectStore> Project<S> {
 
     pub fn project_id(&self) -> &str {
         &self.project_id
+    }
+
+    /// A song or a parent project (`project.json`'s `kind`).
+    pub fn kind(&self) -> DocKind {
+        self.kind
     }
 
     pub fn store(&self) -> &S {
@@ -591,7 +618,7 @@ impl<S: ProjectStore> Project<S> {
                 .filter(|c| on_mainline(&accepted, c))
                 .cloned()
                 .collect();
-            let doc = SongDoc::from_changes(&self.main, changes)?;
+            let doc = SongDoc::from_changes(&self.main, self.kind, changes)?;
             let next = self.accepted_from(&doc);
             mainline = Some(doc);
             if next == accepted {
@@ -643,7 +670,7 @@ impl<S: ProjectStore> Project<S> {
             Base::Latest => mainline.doc.get_changes(&[]),
             Base::Pinned(heads) => mainline.doc.fork_at(heads)?.get_changes(&[]),
         };
-        let mut view = SongDoc::from_changes(device, base_changes)?;
+        let mut view = SongDoc::from_changes(device, mainline.kind(), base_changes)?;
         let own: Vec<Change> = all
             .iter()
             .filter(|c| writer_of(c) == device)
@@ -748,7 +775,7 @@ impl<S: ProjectStore> Project<S> {
                 .into_iter()
                 .filter(|c| writer_of(c) == writer),
         );
-        SongDoc::from_changes(READER, changes)
+        SongDoc::from_changes(READER, self.kind, changes)
     }
 
     /// `writer`'s layer against the latest mainline: the changed blocks

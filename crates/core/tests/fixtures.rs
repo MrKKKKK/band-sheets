@@ -5,11 +5,17 @@
 //! apps/web/src/lib/bandsheetFixtures.test.ts. This test rebuilds the same
 //! summary from the Rust blocks, so both sides cut a song the same way, and
 //! checks that the blocks join back to the exact bytes.
+//!
+//! Parent projects (#178) the same way: `<name>.bandset` is read by
+//! `parseBandset` (apps/web/src/lib/bandsetFixtures.test.ts) and cut by
+//! `split_parent`.
 
 use std::fs;
 use std::path::Path;
 
-use band_sheets_core::{BlockKind, MetaField, end_kind, join, parse_directive, split};
+use band_sheets_core::{
+    BlockKind, DocKind, MetaField, end_kind, join, parse_directive, split, split_parent,
+};
 use serde::Deserialize;
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -139,6 +145,9 @@ fn summarize(text: &str) -> Summary {
                 });
                 implicit_continues = false;
             }
+            BlockKind::SetMeta { .. } | BlockKind::SetSong { .. } | BlockKind::SetLine => {
+                panic!("{:?} in a song", block.kind)
+            }
             BlockKind::PartSection { label, .. } => {
                 summary
                     .parts
@@ -201,4 +210,88 @@ fn song_doc_round_trips_every_fixture_in_turn() {
         }
     }
     assert!(song.conflicts().is_empty() && song.orphans().is_empty());
+}
+
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SetSong {
+    song: String,
+    line: String,
+}
+
+#[derive(Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ParentSummary {
+    meta: Vec<(String, String)>,
+    songs: Vec<SetSong>,
+    other: Vec<String>,
+}
+
+fn summarize_parent(text: &str) -> ParentSummary {
+    let mut summary = ParentSummary::default();
+    for block in split_parent(text) {
+        let ls = lines(&block.text);
+        match block.kind {
+            BlockKind::Trivia => {}
+            BlockKind::SetMeta { name } => {
+                let value = parse_directive(ls[0]).unwrap().value.unwrap();
+                summary.meta.push((name, value));
+            }
+            BlockKind::SetSong { song } => summary.songs.push(SetSong {
+                song,
+                line: ls[0].to_string(),
+            }),
+            BlockKind::SetLine => summary.other.push(ls[0].to_string()),
+            other => panic!("{other:?} in a .bandset"),
+        }
+    }
+    summary
+}
+
+fn parent_fixtures() -> Vec<(std::path::PathBuf, String)> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let mut found: Vec<_> = fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "bandset"))
+        .map(|p| {
+            let text = fs::read_to_string(&p).unwrap();
+            (p, text)
+        })
+        .collect();
+    found.sort();
+    assert!(
+        found.len() >= 2,
+        "found only {} .bandset fixtures",
+        found.len()
+    );
+    found
+}
+
+#[test]
+fn parent_fixtures_match_the_web_reader() {
+    for (path, text) in parent_fixtures() {
+        assert_eq!(join(&split_parent(&text)), text, "{path:?}: lossless");
+        let expected: ParentSummary = serde_json::from_str(
+            &fs::read_to_string(path.with_extension("summary.json"))
+                .unwrap_or_else(|e| panic!("{path:?}: summary missing ({e}); run the web test")),
+        )
+        .unwrap();
+        assert_eq!(summarize_parent(&text), expected, "{path:?}");
+    }
+}
+
+#[test]
+fn parent_doc_round_trips_every_fixture_in_turn() {
+    let texts: Vec<String> = parent_fixtures().into_iter().map(|(_, t)| t).collect();
+    let mut set = band_sheets_core::SongDoc::of_kind("fixtures", DocKind::Parent).unwrap();
+    for from in &texts {
+        for to in &texts {
+            set.import_text(from).unwrap();
+            assert_eq!(&set.text(), from);
+            set.import_text(to).unwrap();
+            assert_eq!(&set.text(), to);
+        }
+    }
+    assert!(set.conflicts().is_empty() && set.orphans().is_empty());
 }

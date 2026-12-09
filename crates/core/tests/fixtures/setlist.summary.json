@@ -1,0 +1,34 @@
+{
+  "meta": [
+    [
+      "title",
+      "2027 春ライブ"
+    ],
+    [
+      "kind",
+      "setlist"
+    ],
+    [
+      "date",
+      "2027-04-01"
+    ]
+  ],
+  "songs": [
+    {
+      "song": "a1b2c3",
+      "line": "{song: a1b2c3 | 夜明けの歌 | base: latest | transpose: -2 | tempo: 96 | next: attacca}"
+    },
+    {
+      "song": "d4e5f6",
+      "line": "{song: d4e5f6 | 帰り道 | base: 3f9a000000000000000000000000000000000000000000000000000000001c2e,77c1abababababababababababababababababababababababababababab9f0d | next: gap 8s}"
+    },
+    {
+      "song": "a1b2c3",
+      "line": "{song: a1b2c3 | 夜明けの歌 | transpose: 0 | next: count 4 | memo: ゆっくり入る}"
+    }
+  ],
+  "other": [
+    "# 1部",
+    "# アンコール"
+  ]
+}

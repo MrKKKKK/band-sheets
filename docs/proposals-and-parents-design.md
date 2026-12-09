@@ -108,6 +108,7 @@
 
 - `split` に親プロジェクト用の切り方（`split_parent`）を足し、`SongDoc` / `Project` はそのまま使う（ブロックの種類キーだけが違う）。
 - 曲と同じく、`join(split_parent(t)) == t` をバイト単位で守り、TS 側の読み手と fixtures で突き合わせる。
+- **作ったもの（#178）**: ブロックの種類は `SetMeta`（同じ名前の最初の指示）・`SetSong`（曲 ID が空でない `{song:}` の行）・`SetLine`（ほかの行。読み手は無視し、そのまま残す）・空行。文書の種類（`DocKind`: 曲 / 親）は `project.json` の `kind` だけが持ち（曲では書かない）、genesis は曲と同じ。`Library::parents` / `open_or_found_parent`（デスクトップは `.ice/parents/<ID>/`、Web のフォルダは `sync/` の `project.json` の `kind` で分ける）。違う種類の ID を開こうとすると断る。TS の読み手は `apps/web/src/lib/bandset.ts`（`parseBandset`: 曲の行の設定も読む。読めない値は使わず、行はそのまま）。core-wasm は `SyncProject.createParent`。
 
 ## 6. 作る順番（issue の分け方の案）
 

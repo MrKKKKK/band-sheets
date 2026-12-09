@@ -57,7 +57,7 @@ use std::collections::BTreeMap;
 
 use automerge::{ActorId, AutoCommit, Change, ObjId, ObjType, ROOT, ReadDoc, ScalarValue, Value};
 
-use crate::{Block, BlockKind, Error, join, split};
+use crate::{Block, BlockKind, DocKind, Error, join};
 
 const FORMAT: &str = "bandsheet-blocks-2";
 const GENESIS_ACTOR: &[u8] = b"band-sheets genesis";
@@ -89,6 +89,9 @@ pub fn kind_key(kind: &BlockKind) -> String {
         BlockKind::PartPreamble { part } => format!("part {part:?}"),
         BlockKind::PartSection { part, label } => format!("section {part:?} {label:?}"),
         BlockKind::PartEnd { part } => format!("end {part:?}"),
+        BlockKind::SetMeta { name } => format!("setmeta {name:?}"),
+        BlockKind::SetSong { song } => format!("setsong {song:?}"),
+        BlockKind::SetLine => "setline".into(),
     }
 }
 
@@ -157,6 +160,7 @@ pub struct SongDoc {
     blocks: ObjId,
     writers: ObjId,
     removed: ObjId,
+    kind: DocKind,
 }
 
 /// The mainline registry as one document shows it.
@@ -177,6 +181,12 @@ struct Current {
 impl SongDoc {
     /// An empty song for `writer` (see the module docs for the genesis).
     pub fn new(writer: &str) -> Result<Self, Error> {
+        Self::of_kind(writer, DocKind::Song)
+    }
+
+    /// An empty document of `kind` for `writer`. The genesis is the same for
+    /// every kind: the kind only decides how a text is cut into blocks.
+    pub fn of_kind(writer: &str, kind: DocKind) -> Result<Self, Error> {
         validate_writer(writer)?;
         let mut doc = AutoCommit::new().with_actor(ActorId::from(GENESIS_ACTOR));
         doc.put(ROOT, "format", FORMAT)?;
@@ -192,13 +202,18 @@ impl SongDoc {
             blocks,
             writers,
             removed,
+            kind,
         })
     }
 
     /// An empty song for `writer` with `changes` applied on top of the
     /// genesis (changes whose dependencies are missing wait inside).
-    pub(crate) fn from_changes(writer: &str, changes: Vec<Change>) -> Result<Self, Error> {
-        let mut song = Self::new(writer)?;
+    pub(crate) fn from_changes(
+        writer: &str,
+        kind: DocKind,
+        changes: Vec<Change>,
+    ) -> Result<Self, Error> {
+        let mut song = Self::of_kind(writer, kind)?;
         song.doc.apply_changes(changes)?;
         Ok(song)
     }
@@ -394,6 +409,11 @@ impl SongDoc {
             .collect()
     }
 
+    /// How this document's text is cut into blocks.
+    pub fn kind(&self) -> DocKind {
+        self.kind
+    }
+
     /// The song file: the blocks joined in order.
     pub fn text(&self) -> String {
         let blocks: Vec<Block> = self
@@ -422,7 +442,7 @@ impl SongDoc {
         if current == base {
             return self.import_text(new);
         }
-        let merged = merge3(base, new, &current);
+        let merged = merge3(self.kind, base, new, &current);
         self.import_text(&merged)
     }
 
@@ -430,7 +450,9 @@ impl SongDoc {
     /// module docs). Commits one change if anything differs.
     pub fn import_text(&mut self, text: &str) -> Result<(), Error> {
         let old = self.current();
-        let new: Vec<(String, Block)> = split(text)
+        let new: Vec<(String, Block)> = self
+            .kind
+            .split(text)
             .into_iter()
             .map(|b| (kind_key(&b.kind), b))
             .collect();
@@ -620,8 +642,8 @@ impl SongDoc {
 /// Block-level three-way merge of song texts: `mine` and `theirs` both
 /// derived from `base`. Between blocks unchanged on both sides, a region only
 /// one side changed takes that side; a region both changed takes `mine`.
-pub(crate) fn merge3(base: &str, mine: &str, theirs: &str) -> String {
-    let texts = |t: &str| -> Vec<String> { split(t).into_iter().map(|b| b.text).collect() };
+pub(crate) fn merge3(kind: DocKind, base: &str, mine: &str, theirs: &str) -> String {
+    let texts = |t: &str| -> Vec<String> { kind.split(t).into_iter().map(|b| b.text).collect() };
     let (b, m, t) = (texts(base), texts(mine), texts(theirs));
     fn refs(v: &[String]) -> Vec<&str> {
         v.iter().map(String::as_str).collect()
@@ -757,19 +779,19 @@ mod tests {
     fn merge3_keeps_both_sides() {
         let mine = BASE3.replace("\na\n", "\na mine\n");
         let theirs = BASE3.replace("\nb\n", "\nb theirs\n");
-        let merged = merge3(BASE3, &mine, &theirs);
+        let merged = merge3(DocKind::Song, BASE3, &mine, &theirs);
         assert!(merged.contains("a mine") && merged.contains("b theirs"));
         // Both changed one block: mine wins.
         let theirs2 = BASE3.replace("\na\n", "\na theirs\n");
-        assert!(merge3(BASE3, &mine, &theirs2).contains("a mine"));
+        assert!(merge3(DocKind::Song, BASE3, &mine, &theirs2).contains("a mine"));
         // Theirs added a block, mine edited another.
         let added = format!("{BASE3}\n{{sob: C}}\nc\n{{eob}}\n");
-        let merged = merge3(BASE3, &mine, &added);
+        let merged = merge3(DocKind::Song, BASE3, &mine, &added);
         assert!(merged.contains("a mine") && merged.ends_with("{sob: C}\nc\n{eob}\n"));
         // Theirs removed a block mine left alone.
         let removed = BASE3.replace("{soc: B}\nb\n{eoc}\n", "");
-        assert!(!merge3(BASE3, &mine, &removed).contains("{soc: B}"));
-        assert_eq!(merge3(BASE3, BASE3, BASE3), BASE3);
+        assert!(!merge3(DocKind::Song, BASE3, &mine, &removed).contains("{soc: B}"));
+        assert_eq!(merge3(DocKind::Song, BASE3, BASE3, BASE3), BASE3);
     }
 
     #[test]

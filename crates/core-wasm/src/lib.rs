@@ -10,7 +10,7 @@
 //! Structured values cross the boundary as JSON strings.
 
 use band_sheets_core::report::{self, Status, ViewConflict};
-use band_sheets_core::{Decision, MemStore, Project, SongDoc, kind_key, split};
+use band_sheets_core::{Decision, DocKind, MemStore, Project, SongDoc, kind_key, split};
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 
@@ -114,6 +114,28 @@ impl SyncProject {
         Project::create(MemStore::new(), device, person, project_id)
             .map(|inner| SyncProject { inner })
             .map_err(js_error)
+    }
+
+    /// Founds a parent project (setlist, album, medley: #178), its text a
+    /// `.bandset`. Opening one needs nothing more: its `project.json` says
+    /// what it is.
+    #[wasm_bindgen(js_name = createParent)]
+    pub fn create_parent(
+        device: &str,
+        person: &str,
+        project_id: &str,
+    ) -> Result<SyncProject, JsError> {
+        Project::create_kind(MemStore::new(), device, person, project_id, DocKind::Parent)
+            .map(|inner| SyncProject { inner })
+            .map_err(js_error)
+    }
+
+    /// `"song"` or `"parent"`, as its `project.json` says.
+    pub fn kind(&self) -> String {
+        match self.inner.kind() {
+            DocKind::Song => "song".into(),
+            DocKind::Parent => "parent".into(),
+        }
     }
 
     /// Opens a project from its `project.json` and this device's own file

@@ -4,7 +4,8 @@
 //! in one folder and creates every file a desktop writes:
 //!
 //! ```text
-//! band-sheets/sync/<songId>.project.json      the web app creates it
+//! band-sheets/sync/<songId>.project.json      the web app creates it (a parent
+//!                                             project's says `kind: "parent"`)
 //! band-sheets/sync/<songId>.<device>.bin      the web app creates it, the device rewrites it
 //! band-sheets/sync/link-<code>.json           the web app creates it, the desktop answers in it
 //! ```
@@ -24,10 +25,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::Error;
-use crate::library::{Library, validate_song};
+use crate::library::{Library, kind_of, validate_song};
 use crate::song_doc::validate_device;
 use crate::store::{ProjectStore, read_if_there, write_through_temp};
+use crate::{DocKind, Error};
 
 const LINK_FORMAT: &str = "band-sheets-link-1";
 
@@ -282,14 +283,20 @@ impl Library {
         self.root().join("sync")
     }
 
-    /// Songs of the web app's folder: a `project.json` in `sync/` or one
-    /// waiting in `pending`.
-    pub(crate) fn web_songs(&self, pending: &Path) -> Result<Vec<String>, Error> {
+    /// Projects of the web app's folder (of `kind`, else all): a
+    /// `project.json` in `sync/` or one waiting in `pending`.
+    pub(crate) fn web_projects(
+        &self,
+        pending: &Path,
+        kind: Option<DocKind>,
+    ) -> Result<Vec<String>, Error> {
         let mut songs = BTreeSet::new();
         for dir in [self.sync_dir(), pending.to_path_buf()] {
             for name in file_names(&dir)? {
+                let path = dir.join(&name);
                 if let Some(song) = project_song(&name)
-                    && read_full(&dir.join(&name))?.is_some()
+                    && read_full(&path)?.is_some()
+                    && kind.is_none_or(|k| kind_of(&path).is_ok_and(|of| of == k))
                 {
                     songs.insert(song.to_string());
                 }
@@ -324,7 +331,7 @@ impl Library {
             return Ok(None);
         }
         let mut songs = Vec::new();
-        for song in self.web_songs(pending)? {
+        for song in self.web_projects(pending, None)? {
             let store = WebStore::new(self.sync_dir(), pending, &song, me.device)?;
             if store.has_place() {
                 continue;

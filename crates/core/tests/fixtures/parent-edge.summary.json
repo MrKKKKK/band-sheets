@@ -1,0 +1,42 @@
+{
+  "meta": [
+    [
+      "title",
+      "端のケース"
+    ],
+    [
+      "kind",
+      "medley"
+    ],
+    [
+      "start_of_verse",
+      "曲のつもり"
+    ],
+    [
+      "x_note",
+      "最後の行は改行なし"
+    ]
+  ],
+  "songs": [
+    {
+      "song": "s-1",
+      "line": "{SONG:  s-1 |  大文字  | tempo: fast | transpose: +3 | next: gap | memo: a: b }"
+    },
+    {
+      "song": "s_2",
+      "line": "{song: s_2|詰めた|base:latest|next:count 2}"
+    },
+    {
+      "song": "s-1",
+      "line": "{song: s-1 | 二回目 | unknown: x | no colon}"
+    }
+  ],
+  "other": [
+    "{title: 二つ目は読まない行}",
+    "{kind:}",
+    "{song:}",
+    "{song: | 名前だけ}",
+    "{song}",
+    "ただのメモ\rlone CR"
+  ]
+}

@@ -29,6 +29,19 @@
 //!
 //! Labels and names may repeat; blocks carry no identity of their own (the
 //! sync layer assigns it).
+//!
+//! A parent project's `.bandset` (setlist, album, medley: #178, design in
+//! docs/proposals-and-parents-design.md §5) is cut by [`split_parent`]
+//! instead, one line per block, as `parseBandset` (apps/web/src/lib/
+//! bandset.ts) reads it:
+//!
+//! - **SetSong** — `{song: <id> | <title> | <key>: <value> | …}` with a
+//!   non-empty id (the first `|` field, trimmed).
+//! - **SetMeta** — another directive with a non-empty value, the first of
+//!   its name (`{title:}`, `{kind:}`, …). A repeated one is a SetLine.
+//! - **SetLine** — any other non-blank line (comments, unknown text): kept
+//!   as it is, ignored by the reader.
+//! - **Trivia** — the BOM and blank lines.
 
 use crate::syntax::{
     end_kind, is_tempo, js_trim, parse_directive, section_header_label, start_kind,
@@ -80,6 +93,44 @@ pub enum BlockKind {
     PartEnd {
         part: String,
     },
+    /// `.bandset`: the first directive of its name (lowercased).
+    SetMeta {
+        name: String,
+    },
+    /// `.bandset`: one song of the parent project.
+    SetSong {
+        song: String,
+    },
+    /// `.bandset`: a line the reader ignores.
+    SetLine,
+}
+
+/// What a project's text is, which decides how it is cut into blocks.
+/// `project.json` says it (`kind`, absent for a song).
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum DocKind {
+    /// A `.bandsheet`.
+    #[default]
+    Song,
+    /// A `.bandset` (setlist, album, medley).
+    Parent,
+}
+
+impl DocKind {
+    /// [`split`] or [`split_parent`].
+    pub fn split(self, text: &str) -> Vec<Block> {
+        match self {
+            Self::Song => split(text),
+            Self::Parent => split_parent(text),
+        }
+    }
+
+    pub fn is_song(&self) -> bool {
+        *self == Self::Song
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,6 +281,52 @@ pub fn split(text: &str) -> Vec<Block> {
     b.blocks
 }
 
+/// Cuts a `.bandset` text into blocks (see the module docs for the rules).
+pub fn split_parent(text: &str) -> Vec<Block> {
+    let mut b = Builder {
+        blocks: Vec::new(),
+        implicit_open: false,
+    };
+    let mut rest = text;
+    if let Some(r) = text.strip_prefix('\u{FEFF}') {
+        b.start(BlockKind::Trivia, "\u{FEFF}");
+        rest = r;
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for line in rest.split_inclusive('\n') {
+        let c = content(line);
+        if js_trim(c).is_empty() {
+            if b.last_is(|k| *k == BlockKind::Trivia) {
+                b.append(line);
+            } else {
+                b.start(BlockKind::Trivia, line);
+            }
+            continue;
+        }
+        let kind = match parse_directive(c) {
+            Some(d) => match d.value.as_deref() {
+                Some(value) if d.name == "song" => match set_song_id(value) {
+                    "" => BlockKind::SetLine,
+                    song => BlockKind::SetSong { song: song.into() },
+                },
+                Some(value) if !value.is_empty() && !seen.contains(&d.name) => {
+                    seen.push(d.name.clone());
+                    BlockKind::SetMeta { name: d.name }
+                }
+                _ => BlockKind::SetLine,
+            },
+            None => BlockKind::SetLine,
+        };
+        b.start(kind, line);
+    }
+    b.blocks
+}
+
+/// The song id of a `{song:}` value: its first `|` field, trimmed.
+pub fn set_song_id(value: &str) -> &str {
+    js_trim(value.split('|').next().unwrap_or(""))
+}
+
 /// The field `d` sets as song meta, as `applyMeta` in parseSong.ts.
 fn meta_field(d: &crate::Directive, seen: &[MetaField]) -> Option<MetaField> {
     let field = MetaField::from_directive_name(&d.name)?;
@@ -257,8 +354,101 @@ mod tests {
                 BlockKind::PartPreamble { part } => format!("pre:{part}"),
                 BlockKind::PartSection { part, label } => format!("sec:{part}:{label}"),
                 BlockKind::PartEnd { part } => format!("end:{part}"),
+                BlockKind::SetMeta { name } => format!("smeta:{name}"),
+                BlockKind::SetSong { song } => format!("song:{song}"),
+                BlockKind::SetLine => "line".into(),
             })
             .collect()
+    }
+
+    fn parent_kinds(text: &str) -> Vec<String> {
+        let blocks = split_parent(text);
+        assert_eq!(join(&blocks), text);
+        blocks
+            .iter()
+            .map(|b| match &b.kind {
+                BlockKind::Trivia => "trivia".into(),
+                BlockKind::SetMeta { name } => format!("smeta:{name}"),
+                BlockKind::SetSong { song } => format!("song:{song}"),
+                BlockKind::SetLine => "line".into(),
+                other => panic!("{other:?} in a .bandset"),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn typical_setlist() {
+        let text = "{title: 2027 春ライブ}\n{kind: setlist}\n\n\
+                    {song: a1 | 夜明けの歌 | base: latest | transpose: -2}\n\
+                    {song: d4 | 帰り道 | next: gap 8s}\n";
+        assert_eq!(
+            parent_kinds(text),
+            ["smeta:title", "smeta:kind", "trivia", "song:a1", "song:d4"]
+        );
+        assert_eq!(
+            split_parent(text)[3].text,
+            "{song: a1 | 夜明けの歌 | base: latest | transpose: -2}\n"
+        );
+    }
+
+    #[test]
+    fn parent_lines() {
+        assert_eq!(
+            parent_kinds(
+                "\u{FEFF}{TITLE: a}\r\n{title: b}\r\n{song:}\n{song: | x}\n{song}\n\
+                 {kind:}\n# memo\n{song:  s1 }\n\n \n{song: s1}\n{date: 4/1}"
+            ),
+            [
+                "trivia",
+                "smeta:title",
+                "line",
+                "line",
+                "line",
+                "line",
+                "line",
+                "line",
+                "song:s1",
+                "trivia",
+                "song:s1",
+                "smeta:date",
+            ]
+        );
+    }
+
+    #[test]
+    fn parent_bytes_are_kept_for_generated_texts() {
+        const PIECES: &[&str] = &[
+            "{title: T}",
+            "{kind: setlist}",
+            "{song: a | A}",
+            "{song: b | B | tempo: 90}",
+            "{song: | x}",
+            "{song}",
+            "{start_of_verse}",
+            "# comment",
+            "",
+            "  ",
+            "\u{FEFF}",
+            "\r",
+        ];
+        const EOLS: &[&str] = &["\n", "\r\n", ""];
+        let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..2000 {
+            let mut text = String::new();
+            for _ in 0..next(12) {
+                text.push_str(PIECES[next(PIECES.len())]);
+                text.push_str(EOLS[next(EOLS.len())]);
+            }
+            let blocks = split_parent(&text);
+            assert_eq!(join(&blocks), text, "{text:?}");
+            assert!(blocks.iter().all(|b| !b.text.is_empty()), "{text:?}");
+        }
     }
 
     #[test]
