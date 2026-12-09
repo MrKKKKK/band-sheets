@@ -103,8 +103,8 @@ export type SongListProps = {
     onNew: () => void;
     /** 「▶ 演奏する」: the setlist's songs, to play from one. */
     onPlay: (setId: string) => void;
-    /** After the user confirmed. */
-    onDelete: (setId: string) => void;
+    /** After the user confirmed; absent = no 削除 (the desktop app's folder). */
+    onDelete?: (setId: string) => void;
   };
   /** Sort order of every tab (controlled when `onOrderChange` + `order` are given). */
   order?: SortOrder;
@@ -719,12 +719,14 @@ export function SongList({
                       >
                         ▶ 演奏する
                       </Button>
-                      <Button
-                        onClick={() => setDeleteSetId(s.songId)}
-                        aria-label={`${s.title}を削除する`}
-                      >
-                        削除
-                      </Button>
+                      {sets?.onDelete && (
+                        <Button
+                          onClick={() => setDeleteSetId(s.songId)}
+                          aria-label={`${s.title}を削除する`}
+                        >
+                          削除
+                        </Button>
+                      )}
                     </div>
                   </td>
                 </tr>
@@ -984,7 +986,7 @@ export function SongList({
         busy={busy}
         onCancel={() => setDeleteSetId(null)}
         onConfirm={() => {
-          if (deletingSet) sets?.onDelete(deletingSet.songId);
+          if (deletingSet) sets?.onDelete?.(deletingSet.songId);
           setDeleteSetId(null);
         }}
       />

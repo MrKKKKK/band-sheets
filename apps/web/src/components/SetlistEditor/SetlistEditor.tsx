@@ -28,6 +28,8 @@ import {
   updateSetSong,
   type SetKind,
 } from '../../lib/setlist';
+import { useAutosave } from '../../hooks/useAutosave';
+import type { KeyValueStorage } from '../../lib/storage';
 import type { SongEntry } from '../../lib/syncTypes';
 import { displayKey, formatTranspose, transposeKey } from '../../lib/transpose';
 import { Button } from '../Button/Button';
@@ -44,6 +46,14 @@ export type SetlistEditorProps = {
   headerStart?: ReactNode;
   headerEnd?: ReactNode;
   now?: Date;
+  /**
+   * The draft is autosaved here like the song editor's (#188): without it
+   * the draft made with the setlist stayed as first written, and the list
+   * took it for unsaved work.
+   */
+  storage?: KeyValueStorage | null;
+  songId?: string;
+  baseVersion?: string | null;
 };
 
 const TRANSPOSE_LIMIT = 6;
@@ -247,8 +257,12 @@ export function SetlistEditor({
   headerStart,
   headerEnd,
   now,
+  storage = null,
+  songId = '',
+  baseVersion = null,
 }: SetlistEditorProps) {
   const [text, setTextState] = useState(initialText);
+  useAutosave(text, songId, storage, baseVersion);
   const [prevIncoming, setPrevIncoming] = useState(incoming);
   if (incoming !== prevIncoming) {
     setPrevIncoming(incoming);

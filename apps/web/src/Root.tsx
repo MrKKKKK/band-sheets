@@ -882,13 +882,18 @@ export function Root({
         tab={listTab}
         onTabChange={changeListTab}
         sets={
-          !desktop &&
-          session.status === 'signedIn' &&
-          deviceSyncEnabled(storage)
+          desktop ||
+          (session.status === 'signedIn' && deviceSyncEnabled(storage))
             ? {
                 onNew: addSet,
                 onPlay: (setId) => navigate({ screen: 'set', setId }),
-                onDelete: (id) => void library.remove(id).then(report('削除')),
+                // The desktop's folder has no trash yet (like 見送る).
+                ...(desktop
+                  ? {}
+                  : {
+                      onDelete: (id: string) =>
+                        void library.remove(id).then(report('削除')),
+                    }),
               }
             : undefined
         }
