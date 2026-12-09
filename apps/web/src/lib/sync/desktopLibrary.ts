@@ -10,8 +10,7 @@
  */
 
 import { isDirty } from '../draftState';
-import { songSummary } from '../songIndex';
-import { parseSong } from '../parseSong';
+import { textSummary } from '../songIndex';
 import {
   loadBase,
   loadDraftRecord,
@@ -36,7 +35,7 @@ export function folderEntry(
 ): SongEntry {
   return {
     songId,
-    ...songSummary(parseSong(text)),
+    ...textSummary(text),
     modifiedTime: at,
     inFolder: true,
   };

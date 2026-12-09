@@ -16,4 +16,14 @@ describe('conflictPlace', () => {
     expect(conflictPlace(c({ place: 'part', part: 'Dr' }))).toBe('パート Dr');
     expect(conflictPlace(c({ place: 'trivia' }))).toBe('その他の行');
   });
+
+  it("names a setlist's places (#178)", () => {
+    expect(conflictPlace(c({ place: 'meta', label: 'title' }))).toBe(
+      'セットリストの名前・用途',
+    );
+    expect(conflictPlace(c({ place: 'song', label: 's1' }))).toBe(
+      'セットリストの曲の行',
+    );
+    expect(conflictPlace(c({ place: 'line' }))).toBe('その他の行');
+  });
 });

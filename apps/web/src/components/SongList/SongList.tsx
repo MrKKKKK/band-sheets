@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
-import { filterSongs, formatModified, sortSongs } from '../../lib/songIndex';
+import {
+  filterSets,
+  filterSongs,
+  formatModified,
+  sortSongs,
+} from '../../lib/songIndex';
+import { isSetId } from '../../lib/setlist';
 import type { ListTab } from '../../lib/storage';
 import type { FolderRow } from '../../lib/sync/desktopFolder';
 import {
@@ -89,6 +95,15 @@ export type SongListProps = {
    */
   tab?: ListTab;
   onTabChange?: (tab: ListTab) => void;
+  /**
+   * Setlists (#178): the 「セットリスト」 tab with 「セットリストを作る」, 直す
+   * and 削除. Without it a setlist (`set-…` id) is not listed at all.
+   */
+  sets?: {
+    onNew: () => void;
+    /** After the user confirmed. */
+    onDelete: (setId: string) => void;
+  };
   /** Sort order of every tab (controlled when `onOrderChange` + `order` are given). */
   order?: SortOrder;
   onOrderChange?: (order: SortOrder) => void;
@@ -244,9 +259,11 @@ export function SongList({
   sketches,
   tab: tabProp,
   onTabChange,
+  sets,
 }: SongListProps) {
   const [queries, setQueries] = useState<Record<ListTab, string>>({
     songs: '',
+    sets: '',
     sketches: '',
   });
   const query = queries.songs;
@@ -255,7 +272,14 @@ export function SongList({
   const [tabState, setTabState] = useState<ListTab>(() =>
     sketches?.ask ? 'sketches' : 'songs',
   );
-  const tab: ListTab = sketches ? (tabProp ?? tabState) : 'songs';
+  const wanted = tabProp ?? tabState;
+  const tab: ListTab =
+    (wanted === 'sketches' && sketches) || (wanted === 'sets' && sets)
+      ? wanted
+      : 'songs';
+  const queryFor = (t: ListTab) => (q: string) =>
+    setQueries((qs) => ({ ...qs, [t]: q }));
+  const [deleteSetId, setDeleteSetId] = useState<string | null>(null);
   const selectTab = (next: ListTab) => {
     setTabState(next);
     onTabChange?.(next);
@@ -284,9 +308,18 @@ export function SongList({
     [allSketches, sketchQuery, order],
   );
   const songs = useMemo(
-    () => (sketches ? allSongs.filter((s) => !s.sketch) : allSongs),
+    () => allSongs.filter((s) => !isSetId(s.songId) && !(sketches && s.sketch)),
     [allSongs, sketches],
   );
+  const allSets = useMemo(
+    () => (sets ? allSongs.filter((s) => isSetId(s.songId)) : []),
+    [allSongs, sets],
+  );
+  const setRows = useMemo(
+    () => sortSongs(filterSets(allSets, queries.sets), order),
+    [allSets, queries.sets, order],
+  );
+  const deletingSet = allSets.find((s) => s.songId === deleteSetId);
 
   const visible = useMemo(
     () => sortSongs(filterSongs(songs, query), order),
@@ -590,6 +623,111 @@ export function SongList({
       )}
     </>
   );
+  const setQuery2 = queryFor('sets');
+  const setPanel = (
+    <>
+      <div className={styles.toolbar}>
+        <h2 className={styles.heading}>セットリスト</h2>
+        <p className={styles.count} role="status" data-testid="set-count">
+          {allSets.length === 0
+            ? '0 件'
+            : queries.sets.trim() !== ''
+              ? `${setRows.length} 件が見つかりました（全 ${allSets.length} 件）`
+              : `${allSets.length} 件 ・ 曲順と、その中だけの移調・テンポ`}
+        </p>
+        <div className={styles.spacer} />
+        <SearchField
+          label="セットリストを検索"
+          placeholder="名前・入っている曲名で検索"
+          value={queries.sets}
+          onChange={setQuery2}
+        />
+        <Button
+          onClick={toggleOrder}
+          aria-label={`並び順を切り替える（今は${ORDER_LABEL[order]}）`}
+          data-testid="set-sort-toggle"
+        >
+          並び順: {ORDER_LABEL[order]}
+        </Button>
+        <Button variant="primary" onClick={sets?.onNew}>
+          <PlusIcon />
+          セットリストを作る
+        </Button>
+      </div>
+      {allSets.length === 0 ? (
+        <div className={styles.empty} data-testid="set-list-empty">
+          <h3>セットリストはまだありません</h3>
+          <p>
+            ライブの曲順やアルバム・メドレー・練習セットを作れます。曲ごとの移調・テンポ・つなぎは、そのセットリストの中だけの設定です。
+          </p>
+        </div>
+      ) : setRows.length === 0 ? (
+        <div className={styles.empty} data-testid="set-list-no-match">
+          <h3>「{queries.sets.trim()}」に合うセットリストがありません</h3>
+          <Button onClick={() => setQuery2('')}>検索をやめる</Button>
+        </div>
+      ) : (
+        <table className={styles.table} data-testid="set-list">
+          <thead>
+            <tr>
+              <th scope="col">名前</th>
+              <th scope="col">用途</th>
+              <th scope="col">曲</th>
+              <th scope="col">最終更新</th>
+              <th scope="col">
+                <span className={styles.srOnly}>操作</span>
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            {setRows.map((s) => {
+              const [kind, count] = s.summary.split(' ・ ');
+              return (
+                <tr key={s.songId} data-testid={`set-row-${s.songId}`}>
+                  <td>
+                    <div className={styles.title}>{s.title}</div>
+                  </td>
+                  <td>
+                    {kind ? (
+                      <span className={`${styles.chip} ${styles.info}`}>
+                        {kind}
+                      </span>
+                    ) : null}
+                  </td>
+                  <td className={styles.muted}>
+                    <div className={styles.setSongs}>
+                      {[count, s.parts].filter(Boolean).join(' ・ ')}
+                    </div>
+                  </td>
+                  <td>
+                    {s.modifiedTime ? modifiedLabel(s.modifiedTime, now) : ''}
+                  </td>
+                  <td>
+                    <div className={styles.actions}>
+                      <Button
+                        variant="primary"
+                        onClick={() => onOpen(s.songId)}
+                        aria-label={`${s.title}を直す`}
+                      >
+                        直す
+                      </Button>
+                      <Button
+                        onClick={() => setDeleteSetId(s.songId)}
+                        aria-label={`${s.title}を削除する`}
+                      >
+                        削除
+                      </Button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+
   const sketchCountLabel =
     allSketches.length === 0
       ? '0 件'
@@ -742,7 +880,7 @@ export function SongList({
       {notice}
 
       <main className={styles.main}>
-        {sketches ? (
+        {sketches || sets ? (
           <Tabs<ListTab>
             label="一覧"
             selected={tab}
@@ -755,11 +893,24 @@ export function SongList({
                 label: `曲 ${songs.length}`,
                 content: songsPanel,
               },
-              {
-                id: 'sketches',
-                label: `スケッチ ${allSketches.length}`,
-                content: sketchPanel,
-              },
+              ...(sets
+                ? [
+                    {
+                      id: 'sets' as const,
+                      label: `セットリスト ${allSets.length}`,
+                      content: setPanel,
+                    },
+                  ]
+                : []),
+              ...(sketches
+                ? [
+                    {
+                      id: 'sketches' as const,
+                      label: `スケッチ ${allSketches.length}`,
+                      content: sketchPanel,
+                    },
+                  ]
+                : []),
             ]}
           />
         ) : (
@@ -810,6 +961,23 @@ export function SongList({
         onConfirm={() => {
           if (declining) sketches?.onDecline?.(declining.songId);
           setDeclineId(null);
+        }}
+      />
+      <ConfirmDialog
+        open={deletingSet !== undefined}
+        title={`「${deletingSet?.title ?? ''}」を削除しますか？`}
+        message={
+          deletingSet && statusOf(deletingSet, statuses) === 'localOnly'
+            ? 'この端末のセットリストと下書きを消します。元に戻せません。曲は消えません。'
+            : 'Drive のゴミ箱に移します（30 日以内なら Drive から戻せます）。曲は消えません。'
+        }
+        confirmLabel="削除する"
+        danger
+        busy={busy}
+        onCancel={() => setDeleteSetId(null)}
+        onConfirm={() => {
+          if (deletingSet) sets?.onDelete(deletingSet.songId);
+          setDeleteSetId(null);
         }}
       />
     </div>

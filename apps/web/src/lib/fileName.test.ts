@@ -11,6 +11,9 @@ describe('fileNameForTitle', () => {
   it('uses the .bandsheet extension', () => {
     expect(SONG_FILE_EXT).toBe('.bandsheet');
     expect(fileNameForTitle('Song')).toBe('Song.bandsheet');
+    // A setlist's id (#178) gives its own extension.
+    expect(fileNameForTitle('春ライブ', 'set-1')).toBe('春ライブ.bandset');
+    expect(fileNameForTitle('', 'set-1')).toBe('無題のセットリスト.bandset');
   });
   it('trims and collapses whitespace', () => {
     expect(fileNameForTitle('  A   B　C ')).toBe('A B C.bandsheet');

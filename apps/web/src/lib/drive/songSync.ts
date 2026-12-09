@@ -191,7 +191,7 @@ export function createSongFile(
   return guard(async () => {
     const meta = await c.create({
       folderId: a.folderId,
-      name: fileNameForTitle(titleOf(a.text)),
+      name: fileNameForTitle(titleOf(a.text), a.songId),
       text: a.text,
       appProperties: songProperties(a.songId, a.device),
     });
@@ -256,7 +256,7 @@ export function saveSong(
       }
     }
     const written = await c.update(base.fileId, {
-      name: fileNameForTitle(titleOf(a.text)),
+      name: fileNameForTitle(titleOf(a.text), a.songId),
       text: a.text,
       appProperties: songProperties(a.songId, a.device),
     });
@@ -296,7 +296,7 @@ export function exportSong(
     if (a.fileId === null) {
       const meta = await c.create({
         folderId: a.folderId,
-        name: fileNameForTitle(titleOf(a.text)),
+        name: fileNameForTitle(titleOf(a.text), a.songId),
         text: a.text,
         appProperties,
       });
@@ -304,7 +304,7 @@ export function exportSong(
     }
     if ((await metaOrNull(c, a.fileId)) === null) return { kind: 'missing' };
     const written = await c.update(a.fileId, {
-      name: fileNameForTitle(titleOf(a.text)),
+      name: fileNameForTitle(titleOf(a.text), a.songId),
       text: a.text,
       appProperties,
     });

@@ -1,5 +1,6 @@
 import { melodyParts } from './melodyPart';
 import { parseSong } from './parseSong';
+import { looksLikeBandset, setSummary } from './setlist';
 import { isDrumPart, isRawLine, type Song } from './song';
 import type {
   BaseRecord,
@@ -11,7 +12,7 @@ import type {
   SortOrder,
 } from './syncTypes';
 
-const FILE_EXT = '.bandsheet';
+const FILE_EXTS = ['.bandsheet', '.bandset'];
 const UNTITLED = '無題の曲';
 
 /** Title / "C ・ ♩=100 ・ 4/4" / "コード譜・メロディ・ドラム" of a parsed song. */
@@ -43,10 +44,20 @@ export function songSummary(song: Song): {
   };
 }
 
+/** Title / summary / parts of a song text, or of a setlist's (#178). */
+export function textSummary(text: string): {
+  title: string;
+  summary: string;
+  parts: string;
+} {
+  return looksLikeBandset(text)
+    ? setSummary(text)
+    : songSummary(parseSong(text));
+}
+
 function titleFromFileName(name: string): string {
-  const stem = name.toLowerCase().endsWith(FILE_EXT)
-    ? name.slice(0, -FILE_EXT.length)
-    : name;
+  const ext = FILE_EXTS.find((e) => name.toLowerCase().endsWith(e));
+  const stem = ext ? name.slice(0, -ext.length) : name;
   return stem.trim() || UNTITLED;
 }
 
@@ -76,7 +87,7 @@ export function entryFromFile(
   if (device) entry.device = device;
   if (f.appProperties?.sketch === '1') entry.sketch = true;
   if (base && base.fileId === f.id) {
-    const s = songSummary(parseSong(base.text));
+    const s = textSummary(base.text);
     entry.summary = s.summary;
     entry.parts = s.parts;
     if (base.version === f.version) entry.title = s.title;
@@ -235,10 +246,26 @@ export function filterSongs(
   songs: readonly SongEntry[],
   query: string,
 ): SongEntry[] {
+  return filterBy(songs, query, (e) => e.title);
+}
+
+/** Setlists (#178): a term may be in the name or in a song title (`parts`). */
+export function filterSets(
+  sets: readonly SongEntry[],
+  query: string,
+): SongEntry[] {
+  return filterBy(sets, query, (e) => `${e.title}\n${e.parts}`);
+}
+
+function filterBy(
+  entries: readonly SongEntry[],
+  query: string,
+  text: (e: SongEntry) => string,
+): SongEntry[] {
   const terms = fold(query).split(/\s+/).filter(Boolean);
-  if (terms.length === 0) return [...songs];
-  return songs.filter((e) => {
-    const t = fold(e.title);
+  if (terms.length === 0) return [...entries];
+  return entries.filter((e) => {
+    const t = fold(text(e));
     return terms.every((q) => t.includes(q));
   });
 }

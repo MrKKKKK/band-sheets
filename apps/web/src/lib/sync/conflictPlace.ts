@@ -4,7 +4,8 @@ import type { SyncConflict } from './syncTypes';
 export function conflictPlace(c: SyncConflict): string {
   switch (c.place) {
     case 'meta':
-      return '曲の情報';
+      // A setlist's meta lines carry their name (#178).
+      return c.label ? 'セットリストの名前・用途' : '曲の情報';
     case 'chart':
       return c.label ? c.label : '名前のないセクション';
     case 'section':
@@ -12,7 +13,10 @@ export function conflictPlace(c: SyncConflict): string {
     case 'part':
     case 'end':
       return `パート ${c.part ?? ''}`;
+    case 'song':
+      return 'セットリストの曲の行';
     case 'trivia':
+    case 'line':
       return 'その他の行';
   }
 }

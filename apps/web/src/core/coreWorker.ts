@@ -59,7 +59,11 @@ async function handle(req: CoreRequest): Promise<unknown> {
       songs.delete(req.song);
       return null;
     case 'syncCreate':
-      return keep(SyncProject.create(req.device, req.person, req.projectId));
+      return keep(
+        req.kind === 'parent'
+          ? SyncProject.createParent(req.device, req.person, req.projectId)
+          : SyncProject.create(req.device, req.person, req.projectId),
+      );
     case 'syncOpen':
       return keep(SyncProject.open(req.device, req.projectJson, req.ownFile));
     case 'syncTakeCreatedProject':

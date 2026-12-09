@@ -61,8 +61,12 @@ function wrap(p: SyncProject): SyncProjectApi {
 export async function directCore(): Promise<SyncCore> {
   await load();
   return {
-    createProject: async (device, person, projectId) =>
-      wrap(SyncProject.create(device, person, projectId)),
+    createProject: async (device, person, projectId, kind) =>
+      wrap(
+        kind === 'parent'
+          ? SyncProject.createParent(device, person, projectId)
+          : SyncProject.create(device, person, projectId),
+      ),
     openProject: async (device, projectJson, ownFile) =>
       wrap(SyncProject.open(device, projectJson, ownFile)),
   };
