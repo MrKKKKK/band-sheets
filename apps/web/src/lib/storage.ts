@@ -254,6 +254,47 @@ export function deviceSyncEnabled(storage: KeyValueStorage | null): boolean {
 }
 
 /**
+ * 「自動で採用」 (#173): a mainline device puts its own edits into the
+ * mainline at once, unless this key is '0' (then they stay proposals of
+ * this device until sent and adopted). Per device.
+ */
+export const AUTO_ADOPT_KEY = `${PREFIX}auto-adopt`;
+
+export function autoAdoptEnabled(storage: KeyValueStorage | null): boolean {
+  return read(storage, AUTO_ADOPT_KEY) !== '0';
+}
+
+export function setAutoAdopt(
+  storage: KeyValueStorage | null,
+  on: boolean,
+): void {
+  if (on) remove(storage, AUTO_ADOPT_KEY);
+  else write(storage, AUTO_ADOPT_KEY, '0');
+}
+
+/** Verdicts on my proposals already shown, per song: `<block id>@<at>` keys. */
+export const seenVerdictsKey = (songId: string) =>
+  `${PREFIX}seen-verdicts:${songId}`;
+
+export function loadSeenVerdicts(
+  storage: KeyValueStorage | null,
+  songId: string,
+): string[] {
+  const value = readJson(storage, seenVerdictsKey(songId));
+  return Array.isArray(value)
+    ? value.filter((v): v is string => typeof v === 'string')
+    : [];
+}
+
+export function saveSeenVerdicts(
+  storage: KeyValueStorage | null,
+  songId: string,
+  keys: string[],
+): void {
+  write(storage, seenVerdictsKey(songId), JSON.stringify(keys));
+}
+
+/**
  * The editor text this device's file on Drive holds for a song (the base a
  * draft is imported from on the next open, issue #144).
  */

@@ -11,7 +11,14 @@
  * in any order.
  */
 
-import type { SyncConflict, SyncProjectApi, SyncStatus } from './syncTypes';
+import type {
+  SyncConflict,
+  SyncInboxEntry,
+  SyncMyProposal,
+  SyncProjectApi,
+  SyncStatus,
+  SyncVerdict,
+} from './syncTypes';
 
 /** `choose`: settled, or the place had changed meanwhile. */
 export type ChooseResult = 'chosen' | 'stale';
@@ -27,6 +34,13 @@ export type EditorProject = Pick<
   | 'conflicts'
   | 'choose'
   | 'status'
+  | 'sendBlocks'
+  | 'unsendBlocks'
+  | 'revert'
+  | 'inbox'
+  | 'decide'
+  | 'myProposals'
+  | 'myResults'
   | 'dispose'
 >;
 
@@ -39,6 +53,18 @@ export interface SyncStats {
   unreadable: string[];
   /** Own devices registered on the mainline (Drive only). */
   registered: string[];
+}
+
+/** The proposals of the open song (#173), read together. */
+export interface ProposalState {
+  device: string;
+  isMainline: boolean;
+  /** Other layers' blocks sent and not decided yet (mainline devices act on them). */
+  inbox: SyncInboxEntry[];
+  /** My layer's changes, sent or not. */
+  mine: SyncMyProposal[];
+  /** Verdicts on what I last sent. */
+  results: SyncVerdict[];
 }
 
 /** What the editor holds when sync starts. */
@@ -76,6 +102,11 @@ export abstract class EditorSync {
   private savedImported: string | null = null;
   private queue: Promise<unknown> = Promise.resolve();
   private disposed = false;
+  /**
+   * A mainline device adopts my edits itself (the owner's 「自動で採用」).
+   * Off: my edits stay in my layer until sent and adopted (#173).
+   */
+  private autoAdopt = true;
   readonly stats: SyncStats = {
     writes: 0,
     bytesWritten: 0,
@@ -131,8 +162,17 @@ export abstract class EditorSync {
   }
 
   private async adoptIfMainline(): Promise<void> {
+    if (!this.autoAdopt) return;
     const project = this.need();
     if ((await project.status()).isMainline) await project.adoptOwn();
+  }
+
+  /** Turns 「自動で採用」 on or off (on adopts what my layer has now). */
+  setAutoAdopt(on: boolean): Promise<void> {
+    this.autoAdopt = on;
+    return this.run(async () => {
+      if (this.project && this.imported !== null) await this.adoptIfMainline();
+    });
   }
 
   private async applyText(text: string): Promise<void> {
@@ -233,6 +273,85 @@ export abstract class EditorSync {
       const view = await project.viewText();
       this.imported = view;
       return { view, result: still ? 'chosen' : 'stale' };
+    });
+  }
+
+  /** The inbox, my proposals and the verdicts on them. */
+  proposals(): Promise<ProposalState> {
+    return this.run(async () => {
+      const project = this.need();
+      const status = await project.status();
+      return {
+        device: status.device,
+        isMainline: status.isMainline,
+        inbox: status.isMainline ? await project.inbox() : [],
+        mine: await project.myProposals(),
+        results: await project.myResults(),
+      };
+    });
+  }
+
+  /**
+   * Runs `fn` after importing `current` (the editor's text); returns the
+   * view, which becomes the base of the next edit (the editor shows it).
+   */
+  private withView(
+    current: string,
+    fn: (project: EditorProject) => Promise<void>,
+  ): Promise<string> {
+    return this.run(async () => {
+      await this.applyText(current);
+      const project = this.need();
+      await fn(project);
+      const view = await project.viewText();
+      this.imported = view;
+      return view;
+    });
+  }
+
+  /** 「本線に提案」: marks blocks of my layer as sent. */
+  send(ids: string[], at: number, current: string): Promise<string> {
+    return this.withView(current, async (p) => {
+      await p.sendBlocks(ids, at);
+    });
+  }
+
+  /** Takes the sent mark off blocks of my layer. */
+  unsend(ids: string[], current: string): Promise<string> {
+    return this.withView(current, (p) => p.unsendBlocks(ids));
+  }
+
+  /** 「本線に戻す」: my layer takes the mainline's value for `ids`. */
+  revert(ids: string[], current: string): Promise<string> {
+    return this.withView(current, async (p) => {
+      await p.revert(ids);
+    });
+  }
+
+  /** Adopts or declines blocks of `writer`'s proposal (mainline devices). */
+  decide(
+    writer: string,
+    ids: string[],
+    adopt: boolean,
+    message: string,
+    at: number,
+    current: string,
+  ): Promise<string> {
+    return this.withView(current, async (p) => {
+      await p.decide(writer, ids, adopt, message, at);
+    });
+  }
+
+  /**
+   * A mainline device with 「自動で採用」 off puts blocks of its own layer
+   * into the mainline: sends and adopts them.
+   */
+  adoptMine(ids: string[], at: number, current: string): Promise<string> {
+    return this.withView(current, async (p) => {
+      const { device, isMainline } = await p.status();
+      if (!isMainline) return;
+      await p.sendBlocks(ids, at);
+      await p.decide(device, ids, true, '', at);
     });
   }
 

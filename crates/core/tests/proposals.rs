@@ -343,3 +343,58 @@ b",
     }
     assert!(validate_message(&"あ".repeat(100)).is_ok());
 }
+
+#[test]
+fn reverting_takes_the_mainline_value_back() {
+    let (_f, mut a, mut b) = shared("revert");
+    // Changed, added and removed blocks.
+    let text = b.view().text();
+    let changed = text.replace("[C]a", "[C]a by b");
+    let removed = changed.replace("{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n", "");
+    let added = format!("{removed}\n{{start_of_bridge: C}}\n[G]c\n{{end_of_bridge}}\n");
+    b.edit(|s| s.import_text(&added)).unwrap();
+    let verse = id_of(&mut b, "[C]a by b");
+    b.send(&[&verse], 1).unwrap();
+    relay(&mut b, &mut a);
+    a.decide("tab-b", &[&verse], Decision::Declined, "no", 2)
+        .unwrap();
+    relay(&mut a, &mut b);
+
+    let ids: Vec<String> = b
+        .my_proposals()
+        .unwrap()
+        .into_iter()
+        .map(|p| p.change.id)
+        .collect();
+    assert!(ids.len() >= 3);
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    assert_eq!(b.revert(&ids).unwrap(), ids.len());
+    assert_eq!(b.view().text(), b.mainline().text());
+    assert!(b.my_proposals().unwrap().is_empty());
+    // The verdict stays as history.
+    assert_eq!(b.my_results().len(), 1);
+    assert_eq!(b.revert(&ids).unwrap(), 0);
+}
+
+#[test]
+fn the_report_gives_both_texts_and_the_place() {
+    use band_sheets_core::report;
+    let (_f, mut a, mut b) = shared("report");
+    edit(&mut b, "[F]b", "[F]b by b");
+    let chorus = id_of(&mut b, "[F]b by b");
+    b.send(&[&chorus], 1).unwrap();
+    relay(&mut b, &mut a);
+    let inbox = report::inbox(&mut a).unwrap();
+    let block = &inbox[0].blocks[0];
+    assert_eq!((block.place, block.label.as_deref()), ("chart", Some("B")));
+    assert!(block.mainline.as_deref().unwrap().contains("[F]b\n"));
+    assert!(block.proposed.as_deref().unwrap().contains("[F]b by b"));
+    let json = serde_json::to_value(&inbox).unwrap();
+    assert_eq!(json[0]["blocks"][0]["kind"], "changed");
+
+    let mine = report::my_proposals(&mut b).unwrap();
+    let json = serde_json::to_value(&mine).unwrap();
+    assert_eq!(json[0]["state"], "sent");
+    assert_eq!(json[0]["place"], "chart");
+    assert!(json[0].get("verdict").is_none());
+}

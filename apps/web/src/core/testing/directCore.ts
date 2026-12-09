@@ -8,9 +8,12 @@ import init, { SyncProject } from '../pkg/core.js';
 import type {
   SyncConflict,
   SyncCore,
+  SyncInboxEntry,
+  SyncMyProposal,
   SyncProjectApi,
   SyncPulled,
   SyncStatus,
+  SyncVerdict,
 } from '../../lib/sync/syncTypes';
 
 let ready: Promise<unknown> | null = null;
@@ -40,6 +43,15 @@ function wrap(p: SyncProject): SyncProjectApi {
     conflicts: async () => JSON.parse(p.conflictsJson()) as SyncConflict[],
     choose: async (id, text) => p.choose(id, text),
     status: async () => JSON.parse(p.statusJson()) as SyncStatus,
+    sendBlocks: async (ids, at) => p.send(ids, at),
+    unsendBlocks: async (ids) => p.unsend(ids),
+    revert: async (ids) => p.revert(ids),
+    inbox: async () => JSON.parse(p.inboxJson()) as SyncInboxEntry[],
+    decide: async (writer, ids, adopt, message, at) =>
+      p.decide(writer, ids, adopt, message, at),
+    myProposals: async () =>
+      JSON.parse(p.myProposalsJson()) as SyncMyProposal[],
+    myResults: async () => JSON.parse(p.myResultsJson()) as SyncVerdict[],
     dispose: async () => p.free(),
   };
 }

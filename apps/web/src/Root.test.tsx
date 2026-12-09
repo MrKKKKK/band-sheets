@@ -11,6 +11,7 @@ import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { directCore } from './core/testing/directCore';
 import { fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
 import type { DesktopCommands } from './lib/sync/desktopSync';
+import { DesktopSync } from './lib/sync/desktopSync';
 import { DeviceSync } from './lib/sync/deviceSync';
 import type { SyncCore } from './lib/sync/syncTypes';
 import { Root } from './Root';
@@ -985,5 +986,59 @@ describe('Root in the desktop app (#156)', () => {
     );
     await user.click(screen.getByRole('button', { name: '閉じる' }));
     await waitFor(() => expect(row).toHaveTextContent('MrK（2台）'));
+  });
+  it("shows a member's proposal in the editor and adopts it from the inbox (#173)", async () => {
+    const SHARED =
+      '{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n' +
+      '{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n';
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    const owner = new DesktopSync({ commands: desktop, songId: 's-shared' });
+    await owner.start({ text: SHARED, draft: false, base: null });
+    await owner.save();
+    const member = new DesktopSync({
+      commands: fakeDesktop(core, folder, 'dmember'),
+      songId: 's-shared',
+    });
+    await member.start({ text: SHARED, draft: false, base: null });
+    const edited = SHARED.replace('[F]b', '[F]by b');
+    await member.edit(edited);
+    const [block] = (await member.proposals()).mine;
+    await member.send([block.id], 1000, edited);
+    await member.save();
+    await desktop.close('s-shared');
+
+    const { user } = setup({
+      status: 'unconfigured',
+      desktop,
+      hash: '#/edit/s-shared',
+    });
+    const notice = await screen.findByText(
+      'この曲に提案が届いています（1 か所）。',
+      undefined,
+      { timeout: 4000 },
+    );
+    expect(
+      screen.getByRole('button', { name: '提案・受信箱（1）' }),
+    ).toBeVisible();
+    await user.click(
+      within(notice.parentElement!).getByRole('button', {
+        name: '受信箱を開く',
+      }),
+    );
+    const dialog = screen.getByRole('dialog', { name: '提案・受信箱' });
+    await user.click(
+      within(dialog).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    await waitFor(async () =>
+      expect(await desktop.mainlineText('s-shared')).toContain('[F]by b'),
+    );
+    await waitFor(() =>
+      expect(
+        screen.queryByText('この曲に提案が届いています（1 か所）。'),
+      ).toBeNull(),
+    );
   });
 });

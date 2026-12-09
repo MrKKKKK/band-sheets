@@ -820,6 +820,53 @@ impl<S: ProjectStore> Project<S> {
         self.edit(|v| v.write_notes(&[], &delete))
     }
 
+    /// 「本線に戻す」: my layer takes the mainline's value for the blocks
+    /// `ids` it changes (a changed block gets the mainline's text back, an
+    /// added one goes, a removed one comes back after the nearest block
+    /// before it). The sent marks stay, so a verdict stays in
+    /// [`Self::my_results`] as history. Returns how many blocks.
+    pub fn revert(&mut self, ids: &[&str]) -> Result<usize, Error> {
+        let device = self.device.clone();
+        let (changes, _, _) = self.proposal_diff(&device)?;
+        let chosen: Vec<BlockChange> = changes
+            .into_iter()
+            .map(|(c, _)| c)
+            .filter(|c| ids.contains(&c.id.as_str()))
+            .collect();
+        if chosen.is_empty() {
+            return Ok(0);
+        }
+        let main: Vec<(String, String, String)> = self.mainline.entries();
+        let main_value = |id: &str| main.iter().find(|(m, _, _)| m == id);
+        let mut order = self.view.block_ids();
+        let mut put = Vec::new();
+        let mut delete = Vec::new();
+        for change in &chosen {
+            match change.kind {
+                ChangeKind::Added => {
+                    order.retain(|id| *id != change.id);
+                    delete.push(change.id.clone());
+                }
+                ChangeKind::Changed | ChangeKind::Removed => {
+                    let Some((id, key, text)) = main_value(&change.id) else {
+                        continue;
+                    };
+                    put.push((id.clone(), key.clone(), text.clone()));
+                    if change.kind == ChangeKind::Removed && !order.contains(id) {
+                        let at = main.iter().position(|(m, _, _)| m == id).unwrap_or(0);
+                        let after = main[..at]
+                            .iter()
+                            .rev()
+                            .find_map(|(prev, _, _)| order.iter().position(|o| o == prev));
+                        order.insert(after.map_or(0, |i| i + 1), id.clone());
+                    }
+                }
+            }
+        }
+        self.edit(|v| v.write_blocks(&put, &delete, &order, &[]))?;
+        Ok(chosen.len())
+    }
+
     /// The inbox: for each other layer, the blocks it sent that are still
     /// what it has and that the mainline has not decided on yet.
     pub fn inbox(&mut self) -> Result<Vec<InboxEntry>, Error> {

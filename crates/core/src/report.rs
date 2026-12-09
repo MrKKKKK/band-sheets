@@ -5,8 +5,9 @@
 
 use serde::Serialize;
 
+use crate::Error;
 use crate::blocks::{BlockKind, split};
-use crate::project::{MainlineWriter, Project};
+use crate::project::{ChangeKind, MainlineWriter, Project, SendState, Verdict};
 use crate::song_doc::{Conflict, SongDoc};
 use crate::store::ProjectStore;
 
@@ -85,22 +86,25 @@ pub struct ViewConflict {
     pub candidates: Vec<String>,
 }
 
+/// Where a block's text is in the song: `(place, part, label)`.
+fn place_of(text: Option<&str>) -> (&'static str, Option<String>, Option<String>) {
+    let kind = text
+        .and_then(|t| split(t).into_iter().next())
+        .map(|b| b.kind)
+        .unwrap_or(BlockKind::Trivia);
+    match kind {
+        BlockKind::Trivia => ("trivia", None, None),
+        BlockKind::Meta { .. } => ("meta", None, None),
+        BlockKind::Chart { label, .. } => ("chart", None, Some(label)),
+        BlockKind::PartPreamble { part } => ("part", Some(part), None),
+        BlockKind::PartSection { part, label } => ("section", Some(part), Some(label)),
+        BlockKind::PartEnd { part } => ("end", Some(part), None),
+    }
+}
+
 impl ViewConflict {
     pub fn of(c: &Conflict) -> Self {
-        let kind = c
-            .candidates
-            .first()
-            .and_then(|t| split(t).into_iter().next())
-            .map(|b| b.kind)
-            .unwrap_or(BlockKind::Trivia);
-        let (place, part, label) = match kind {
-            BlockKind::Trivia => ("trivia", None, None),
-            BlockKind::Meta { .. } => ("meta", None, None),
-            BlockKind::Chart { label, .. } => ("chart", None, Some(label)),
-            BlockKind::PartPreamble { part } => ("part", Some(part), None),
-            BlockKind::PartSection { part, label } => ("section", Some(part), Some(label)),
-            BlockKind::PartEnd { part } => ("end", Some(part), None),
-        };
+        let (place, part, label) = place_of(c.candidates.first().map(String::as_str));
         Self {
             id: c.id.clone(),
             place,
@@ -114,4 +118,96 @@ impl ViewConflict {
     pub fn all(doc: &SongDoc) -> Vec<Self> {
         doc.conflicts().iter().map(Self::of).collect()
     }
+}
+
+/// `SyncProposalBlock` (#173): a block a layer changes against the latest
+/// mainline, with both texts and where it is, for the inbox screen.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProposalBlock {
+    pub id: String,
+    pub kind: ChangeKind,
+    pub place: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// The mainline's text (`None`: the block is new).
+    pub mainline: Option<String>,
+    /// The proposed text (`None`: a removal).
+    pub proposed: Option<String>,
+}
+
+/// `SyncInboxEntry`: one layer's blocks waiting for a decision.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InboxView {
+    pub writer: String,
+    pub blocks: Vec<ProposalBlock>,
+}
+
+/// `SyncMyProposal`: one block of my layer, sent or not, with the verdict.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MyProposalView {
+    #[serde(flatten)]
+    pub block: ProposalBlock,
+    pub state: SendState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verdict: Option<Verdict>,
+}
+
+fn block_of<S: ProjectStore>(
+    project: &Project<S>,
+    id: &str,
+    kind: ChangeKind,
+    proposed: Option<String>,
+) -> ProposalBlock {
+    let mainline = project
+        .mainline()
+        .entries()
+        .into_iter()
+        .find(|(m, _, _)| m == id)
+        .map(|(_, _, text)| text);
+    let (place, part, label) = place_of(proposed.as_deref().or(mainline.as_deref()));
+    ProposalBlock {
+        id: id.to_string(),
+        kind,
+        place,
+        part,
+        label,
+        mainline,
+        proposed,
+    }
+}
+
+/// The inbox with both texts of each block.
+pub fn inbox<S: ProjectStore>(project: &mut Project<S>) -> Result<Vec<InboxView>, Error> {
+    let inbox = project.inbox()?;
+    Ok(inbox
+        .into_iter()
+        .map(|entry| InboxView {
+            blocks: entry
+                .changes
+                .into_iter()
+                .map(|c| block_of(project, &c.id, c.kind, c.text))
+                .collect(),
+            writer: entry.writer,
+        })
+        .collect())
+}
+
+/// My layer's blocks with both texts, their state and verdict.
+pub fn my_proposals<S: ProjectStore>(
+    project: &mut Project<S>,
+) -> Result<Vec<MyProposalView>, Error> {
+    let mine = project.my_proposals()?;
+    Ok(mine
+        .into_iter()
+        .map(|p| MyProposalView {
+            block: block_of(project, &p.change.id, p.change.kind, p.change.text),
+            state: p.state,
+            verdict: p.verdict,
+        })
+        .collect())
 }

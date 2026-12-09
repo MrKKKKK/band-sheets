@@ -148,6 +148,115 @@ describe('DesktopSync', () => {
   });
 });
 
+describe('proposals (#173)', () => {
+  async function pair() {
+    const folder = fakeFolder();
+    const a = new DesktopSync({
+      commands: fakeDesktop(core, folder, 'da'),
+      songId: 'song-1',
+    });
+    await a.start(copy(SONG));
+    await a.save();
+    const b = new DesktopSync({
+      commands: fakeDesktop(core, folder, 'db'),
+      songId: 'song-1',
+    });
+    await b.start(copy(SONG));
+    return { a, b };
+  }
+
+  it('sends, declines with a message, then reverts on the member side', async () => {
+    const { a, b } = await pair();
+    const edited = SONG.replace('[F]b', '[F]by b');
+    let mine = await b.proposals();
+    expect(mine.isMainline).toBe(false);
+    expect(mine.mine).toEqual([]);
+
+    await b.edit(edited);
+    mine = await b.proposals();
+    expect(mine.mine).toHaveLength(1);
+    expect(mine.mine[0]).toMatchObject({
+      kind: 'changed',
+      place: 'chart',
+      label: 'B',
+      state: 'unsent',
+    });
+    expect(mine.mine[0].proposed).toContain('[F]by b');
+    expect(mine.mine[0].mainline).toContain('[F]b\n');
+
+    // Nothing reaches the inbox until sent.
+    await b.save();
+    await a.pull();
+    expect((await a.proposals()).inbox).toEqual([]);
+
+    await b.send([mine.mine[0].id], 1000, edited);
+    await b.save();
+    await a.pull();
+    const inbox = (await a.proposals()).inbox;
+    expect(inbox).toHaveLength(1);
+    expect(inbox[0].writer).toBe('db');
+
+    const view = await a.decide(
+      'db',
+      [inbox[0].blocks[0].id],
+      false,
+      'また今度',
+      2000,
+      SONG,
+    );
+    expect(view).toBe(SONG);
+    expect((await a.proposals()).inbox).toEqual([]);
+    await a.save();
+
+    await b.pull();
+    mine = await b.proposals();
+    expect(mine.mine[0].verdict).toMatchObject({
+      decision: 'declined',
+      message: 'また今度',
+      by: 'p-1',
+    });
+    expect(mine.results).toHaveLength(1);
+    // The member keeps the value until choosing 「本線に戻す」.
+    expect(await b.viewText()).toBe(edited);
+    expect(await b.revert([mine.mine[0].id], edited)).toBe(SONG);
+    expect((await b.proposals()).mine).toEqual([]);
+  });
+
+  it('adopts a sent block into the mainline and the editor', async () => {
+    const { a, b } = await pair();
+    const edited = SONG.replace('[C]a', '[C]by b');
+    await b.edit(edited);
+    const id = (await b.proposals()).mine[0].id;
+    await b.send([id], 1, edited);
+    await b.save();
+    await a.pull();
+    expect(await a.decide('db', [id], true, '', 2, SONG)).toBe(edited);
+    expect(await a.mainlineText()).toBe(edited);
+  });
+
+  it('with 「自動で採用」 off a mainline device keeps its edits until put in', async () => {
+    const { a } = await pair();
+    await a.setAutoAdopt(false);
+    const edited = SONG.replace('[C]a', '[C]later');
+    await a.edit(edited);
+    expect(await a.mainlineText()).toBe(SONG);
+    const p = await a.proposals();
+    expect(p.mine).toHaveLength(1);
+    expect(p.inbox).toEqual([]); // my own layer is not my inbox
+    await a.adoptMine([p.mine[0].id], 5, edited);
+    expect(await a.mainlineText()).toBe(edited);
+    expect((await a.proposals()).mine).toEqual([]);
+
+    // Turned on again: what the layer has goes in at once.
+    await a.setAutoAdopt(false);
+    const more = edited.replace('[F]b', '[F]more');
+    await a.edit(more);
+    expect(await a.mainlineText()).toBe(edited);
+    await a.setAutoAdopt(true);
+    expect(await a.mainlineText()).toBe(more);
+  });
+});
+
 /** Registers `writer` for the founder's person through the fake's commands. */
 async function fakeRegister(s: DesktopSync, writer: string) {
   const o = (s as unknown as { o: { commands: { register: Function } } }).o;

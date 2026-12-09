@@ -13,7 +13,9 @@
  * dialog (a draft is merged as an edit), no conflict dialog, no leave
  * confirm; other devices' changes arrive as App's `incoming`, and 案A/案B
  * blocks show `SyncConflictNotice`, whose 「見比べて選ぶ」 opens
- * `VersionPickerDialog` (#149).
+ * `VersionPickerDialog` (#149). 「提案・受信箱」 (#173) opens
+ * `ProposalsDialog` from the header; `ProposalsNotice` tells when proposals
+ * wait or verdicts arrived.
  */
 
 import { useEffect, useRef, useState } from 'react';
@@ -24,6 +26,10 @@ import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
 import { ConflictDialog } from '../components/ConflictDialog/ConflictDialog';
 import { OpenDraftDialog } from '../components/OpenDraftDialog/OpenDraftDialog';
 import { SaveStatus } from '../components/SaveStatus/SaveStatus';
+import {
+  ProposalsDialog,
+  type ProposalsTab,
+} from '../components/Proposals/ProposalsDialog';
 import { VersionPickerDialog } from '../components/VersionPicker/VersionPickerDialog';
 import type { DriveSession, FailReason } from '../hooks/useDriveSession';
 import { useDeviceSync } from '../hooks/useDeviceSync';
@@ -38,6 +44,7 @@ import type { SyncCore } from '../lib/sync/syncTypes';
 import type { DesktopCommands } from '../lib/sync/desktopSync';
 import styles from './EditorScreen.module.css';
 import { StaleNotice } from './StaleNotice';
+import { ProposalsNotice } from './ProposalsNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
 
 export type EditorScreenProps = {
@@ -107,6 +114,18 @@ export function EditorScreen({
   });
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [picking, setPicking] = useState(false);
+  const [proposalsTab, setProposalsTab] = useState<ProposalsTab | null>(null);
+  const proposals = sync.active ? sync.proposals : null;
+  const waiting = proposals?.isMainline
+    ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)
+    : 0;
+  /** Verdicts new when the dialog opened (it marks them seen). */
+  const [newResults, setNewResults] = useState(sync.unseenResults);
+  const openProposals = (tab: ProposalsTab) => {
+    setNewResults(sync.unseenResults);
+    sync.markResultsSeen();
+    setProposalsTab(tab);
+  };
   const otherVersions = sync.active
     ? sync.conflicts.flatMap((c) =>
         c.place === 'chart' && c.label ? [c.label] : [],
@@ -266,6 +285,20 @@ export function EditorScreen({
       </span>
     );
 
+  const header = proposals ? (
+    <>
+      <Button
+        onClick={() => openProposals(waiting > 0 ? 'inbox' : 'mine')}
+        data-testid="open-proposals"
+      >
+        提案・受信箱{waiting > 0 ? `（${waiting}）` : ''}
+      </Button>
+      {saveUi}
+    </>
+  ) : (
+    saveUi
+  );
+
   return (
     <>
       {session.configured && doc.unconfirmed && !viewing && (
@@ -279,6 +312,13 @@ export function EditorScreen({
         <SyncConflictNotice
           conflicts={sync.conflicts}
           onPick={() => setPicking(true)}
+        />
+      )}
+      {proposals && !viewing && proposalsTab === null && (
+        <ProposalsNotice
+          waiting={waiting}
+          results={sync.unseenResults.length}
+          onOpen={openProposals}
         />
       )}
       <App
@@ -296,13 +336,24 @@ export function EditorScreen({
         onEnterView={onEnterView}
         onExitView={onExitView}
         headerStart={back}
-        headerEnd={saveUi}
+        headerEnd={header}
       />
       {picking && sync.active && !viewing && (
         <VersionPickerDialog
           conflicts={sync.conflicts}
           onChoose={sync.choose}
           onClose={() => setPicking(false)}
+        />
+      )}
+      {proposals && proposalsTab !== null && !viewing && (
+        <ProposalsDialog
+          state={proposals}
+          actions={sync.proposalActions}
+          autoAdopt={sync.autoAdopt}
+          onAutoAdopt={sync.setAutoAdopt}
+          unseen={newResults}
+          initialTab={proposalsTab}
+          onClose={() => setProposalsTab(null)}
         />
       )}
       {doc.conflict && (

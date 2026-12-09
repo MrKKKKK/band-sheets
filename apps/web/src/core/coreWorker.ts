@@ -96,6 +96,27 @@ async function handle(req: CoreRequest): Promise<unknown> {
       return null;
     case 'syncStatus':
       return JSON.parse(project(req.project).statusJson());
+    case 'syncSend':
+      return project(req.project).send(req.ids, req.at);
+    case 'syncUnsend':
+      project(req.project).unsend(req.ids);
+      return null;
+    case 'syncRevert':
+      return project(req.project).revert(req.ids);
+    case 'syncInbox':
+      return JSON.parse(project(req.project).inboxJson());
+    case 'syncDecide':
+      return project(req.project).decide(
+        req.writer,
+        req.ids,
+        req.adopt,
+        req.message,
+        req.at,
+      );
+    case 'syncMyProposals':
+      return JSON.parse(project(req.project).myProposalsJson());
+    case 'syncMyResults':
+      return JSON.parse(project(req.project).myResultsJson());
     case 'syncDispose':
       projects.get(req.project)?.free();
       projects.delete(req.project);

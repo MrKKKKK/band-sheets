@@ -12,9 +12,12 @@ import type {
 import type {
   SyncConflict,
   SyncCore,
+  SyncInboxEntry,
+  SyncMyProposal,
   SyncProjectApi,
   SyncPulled,
   SyncStatus,
+  SyncVerdict,
 } from '../lib/sync/syncTypes';
 
 export type { CoreBlock, CoreConflict } from './coreTypes';
@@ -111,6 +114,24 @@ export function createCoreClient(
     choose: (id, text) =>
       call<void>({ method: 'syncChoose', project, id, text }),
     status: () => call<SyncStatus>({ method: 'syncStatus', project }),
+    sendBlocks: (ids, at) =>
+      call<number>({ method: 'syncSend', project, ids, at }),
+    unsendBlocks: (ids) => call<void>({ method: 'syncUnsend', project, ids }),
+    revert: (ids) => call<number>({ method: 'syncRevert', project, ids }),
+    inbox: () => call<SyncInboxEntry[]>({ method: 'syncInbox', project }),
+    decide: (writer, ids, adopt, message, at) =>
+      call<number>({
+        method: 'syncDecide',
+        project,
+        writer,
+        ids,
+        adopt,
+        message,
+        at,
+      }),
+    myProposals: () =>
+      call<SyncMyProposal[]>({ method: 'syncMyProposals', project }),
+    myResults: () => call<SyncVerdict[]>({ method: 'syncMyResults', project }),
     dispose: () => call<void>({ method: 'syncDispose', project }),
   });
 
