@@ -26,7 +26,7 @@ mod syntax;
 mod web_folder;
 
 pub use automerge::ChangeHash;
-pub use blocks::{Block, BlockKind, MetaField, join, split};
+pub use blocks::{Block, BlockKind, DocKind, MetaField, join, set_song_id, split, split_parent};
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
 pub use project::{

@@ -5,19 +5,21 @@
 //! ```text
 //! <root>/<songId>/project.json
 //! <root>/<songId>/devices/<device>.bin
+//! <root>/.ice/parents/<parentId>/…              parent projects (#178), same layout
 //! ```
 //!
-//! Or the web app's folder (#162, [`Library::web`]): every song in
-//! `<root>/sync/`, see [`crate::web_folder`].
+//! Or the web app's folder (#162, [`Library::web`]): every song and parent
+//! project in `<root>/sync/`, see [`crate::web_folder`]; a parent's
+//! `project.json` says `kind: "parent"`.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::Error;
-use crate::project::Project;
+use crate::project::{Project, project_kind};
 use crate::store::{DirStore, ProjectStore, SongStore};
 use crate::web_folder::WebStore;
+use crate::{DocKind, Error};
 
 /// Names Windows keeps for devices, in any case (`CON`, `COM1`, …): a
 /// folder cannot have them.
@@ -86,13 +88,40 @@ impl Library {
         })
     }
 
+    /// The parent project's store as `device` uses it (#178).
+    pub fn parent_store(&self, parent: &str, device: &str) -> Result<SongStore, Error> {
+        validate_song(parent)?;
+        Ok(match &self.pending {
+            None => SongStore::Dir(DirStore::new(self.parents_dir().join(parent))),
+            Some(_) => self.store(parent, device)?,
+        })
+    }
+
+    fn parents_dir(&self) -> PathBuf {
+        self.root.join(".ice").join("parents")
+    }
+
     /// Songs with a `project.json`, sorted. Other folders and files (a
-    /// cloud client's own, a song still arriving) are skipped.
+    /// cloud client's own, a song still arriving) are skipped, and so are
+    /// parent projects.
     pub fn songs(&self) -> Result<Vec<String>, Error> {
+        self.projects(DocKind::Song)
+    }
+
+    /// Parent projects with a `project.json`, sorted (#178).
+    pub fn parents(&self) -> Result<Vec<String>, Error> {
+        self.projects(DocKind::Parent)
+    }
+
+    fn projects(&self, kind: DocKind) -> Result<Vec<String>, Error> {
         if let Some(pending) = &self.pending {
-            return self.web_songs(pending);
+            return self.web_projects(pending, Some(kind));
         }
-        let entries = match fs::read_dir(&self.root) {
+        let dir = match kind {
+            DocKind::Song => self.root.clone(),
+            DocKind::Parent => self.parents_dir(),
+        };
+        let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(e) => return Err(e.into()),
@@ -106,6 +135,7 @@ impl Library {
             if let Some(name) = entry.file_name().to_str()
                 && validate_song(name).is_ok()
                 && entry.path().join("project.json").is_file()
+                && kind_of(&entry.path().join("project.json"))? == kind
             {
                 songs.push(name.to_string());
             }
@@ -124,16 +154,61 @@ impl Library {
         device: &str,
         person: &str,
     ) -> Result<(Project<SongStore>, bool), Error> {
-        let store = self.store(song, device)?;
+        self.open_or_found_kind(song, device, person, DocKind::Song)
+    }
+
+    /// [`Self::open_or_found`] for a parent project (#178).
+    pub fn open_or_found_parent(
+        &self,
+        parent: &str,
+        device: &str,
+        person: &str,
+    ) -> Result<(Project<SongStore>, bool), Error> {
+        self.open_or_found_kind(parent, device, person, DocKind::Parent)
+    }
+
+    fn open_or_found_kind(
+        &self,
+        id: &str,
+        device: &str,
+        person: &str,
+        kind: DocKind,
+    ) -> Result<(Project<SongStore>, bool), Error> {
+        let open = |store: SongStore| -> Result<Project<SongStore>, Error> {
+            let project = Project::open(store, device)?;
+            if project.kind() != kind {
+                return Err(Error::InvalidProject(format!(
+                    "{id:?} is a {:?} project",
+                    project.kind()
+                )));
+            }
+            Ok(project)
+        };
+        let store = self.store_of(id, device, kind)?;
         if store.read_project()?.is_some() {
-            return Ok((Project::open(store, device)?, false));
+            return Ok((open(store)?, false));
         }
-        match Project::create(store, device, person, song) {
+        match Project::create_kind(store, device, person, id, kind) {
             Ok(project) => Ok((project, true)),
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::AlreadyExists => {
-                Ok((Project::open(self.store(song, device)?, device)?, false))
+                Ok((open(self.store_of(id, device, kind)?)?, false))
             }
             Err(e) => Err(e),
         }
     }
+
+    fn store_of(&self, id: &str, device: &str, kind: DocKind) -> Result<SongStore, Error> {
+        match kind {
+            DocKind::Song => self.store(id, device),
+            DocKind::Parent => self.parent_store(id, device),
+        }
+    }
+}
+
+/// The kind `project.json` at `path` names; one that cannot be read counts
+/// as a song (it is listed, and opening it reports why).
+pub(crate) fn kind_of(path: &Path) -> Result<DocKind, Error> {
+    Ok(crate::store::read_if_there(path)?
+        .and_then(|bytes| project_kind(&bytes))
+        .unwrap_or_default())
 }

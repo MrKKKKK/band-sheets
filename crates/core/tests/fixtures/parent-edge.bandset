@@ -1,0 +1,15 @@
+﻿{TITLE:  端のケース }
+{title: 二つ目は読まない行}
+{kind:}
+{kind: medley}
+
+{song:}
+{song: | 名前だけ}
+{song}
+{SONG:  s-1 |  大文字  | tempo: fast | transpose: +3 | next: gap | memo: a: b }
+{song: s_2|詰めた|base:latest|next:count 2}
+{start_of_verse: 曲のつもり}
+	 
+ただのメモlone CR
+{song: s-1 | 二回目 | unknown: x | no colon}
+{x_note: 最後の行は改行なし}
