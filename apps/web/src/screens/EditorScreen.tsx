@@ -124,6 +124,7 @@ export function EditorScreen({
   const [proposalsTab, setProposalsTab] = useState<ProposalsTab | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [promotedHere, setPromotedHere] = useState(false);
+  const [promoteError, setPromoteError] = useState<string>();
   const sketchState = promoting
     ? 'promoting'
     : sync.sketch
@@ -336,13 +337,20 @@ export function EditorScreen({
           state={sketchState}
           onPromote={() => {
             setPromoting(true);
+            setPromoteError(undefined);
             void sync
               .promoteSketch()
               .then(() => setPromotedHere(true))
-              .catch((e) => console.warn('[band-sheets] promote sketch', e))
+              .catch((e) => {
+                console.warn('[band-sheets] promote sketch', e);
+                setPromoteError(
+                  '曲にできませんでした。通信を確かめて、もう一度お試しください。',
+                );
+              })
               .finally(() => setPromoting(false));
           }}
           onDecline={onDeclineSketch}
+          error={promoteError}
           onClose={() => setPromotedHere(false)}
         />
       )}

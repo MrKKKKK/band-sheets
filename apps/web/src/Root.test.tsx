@@ -33,6 +33,7 @@ import {
   INDEX_KEY,
   loadDraftRecord,
   loadIndex,
+  pendingSketches,
 } from './lib/storage';
 
 const FOLDER: FakeSeedFile = {
@@ -1074,6 +1075,8 @@ describe('Root rough sketches (#175)', () => {
     expect(
       loadIndex(storage).songs.find((s) => s.songId === 'new-1'),
     ).toMatchObject({ sketch: true });
+    // Saved with the mark: nothing pending any more.
+    await waitFor(() => expect(pendingSketches(storage)).toEqual([]));
 
     await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
     const sketchRow = await screen.findByTestId('sketch-row-new-1');

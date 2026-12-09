@@ -14,6 +14,8 @@ export type SketchNoticeProps = {
   /** No button when omitted (the desktop app has no trash yet). */
   onDecline?(): void;
   onClose(): void;
+  /** 「曲にする」 failed. */
+  error?: string;
 };
 
 export function SketchNotice({
@@ -21,6 +23,7 @@ export function SketchNotice({
   onPromote,
   onDecline,
   onClose,
+  error,
 }: SketchNoticeProps) {
   if (state === 'promoted') {
     return (
@@ -33,7 +36,8 @@ export function SketchNotice({
   return (
     <div className={styles.info} role="status" data-testid="sketch-notice">
       <p className={styles.text}>
-        これはスケッチです。思いついたコード進行や歌詞をメモしておけます。曲にすると曲の一覧に並びます。
+        {error ??
+          'これはスケッチです。思いついたコード進行や歌詞をメモしておけます。曲にすると曲の一覧に並びます。'}
       </p>
       <Button
         variant="primary"

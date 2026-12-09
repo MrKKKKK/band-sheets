@@ -10,6 +10,7 @@
 import { ensureFolder, exportSong } from '../drive/songSync';
 import type { DriveClient } from '../drive/driveClient';
 import {
+  autoAdoptEnabled,
   type KeyValueStorage,
   loadBase,
   loadDraftRecord,
@@ -95,6 +96,8 @@ export async function promoteSketch(
     });
   }
   try {
+    // As the editor does: with 「自動で採用」 off a draft stays in my layer.
+    await sync.setAutoAdopt(autoAdoptEnabled(storage));
     await sync.start({
       text,
       draft: draft !== null && draft.text !== base?.text,

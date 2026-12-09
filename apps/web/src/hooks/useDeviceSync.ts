@@ -227,7 +227,8 @@ export function useDeviceSync(
     async () => 'stale',
   );
   const actNow = useRef<(op: ProposalOp) => Promise<void>>(async () => {});
-  const promoteNow = useRef<() => Promise<void>>(async () => {});
+  /** Set while sync runs (or starts) for this song (#175). */
+  const promoteNow = useRef<(() => Promise<void>) | null>(null);
 
   useEffect(() => {
     if (active && !wanted) log('waiting for the first edit', songId);
@@ -372,7 +373,15 @@ export function useDeviceSync(
         await s.edit(textRef.current);
         const wrote = await s.save();
         if (wrote) log('saved', songId, { ...s.stats });
-        if (s.savedText !== null) saveSyncBase(storage, songId, s.savedText);
+        if (s.savedText !== null) {
+          saveSyncBase(storage, songId, s.savedText);
+          // The device file now carries the sketch mark (#175).
+          if (
+            pendingSketches(storage).includes(songId) &&
+            (await s.status()).isSketch
+          )
+            setSketchPending(storage, songId, false);
+        }
         await exportMainline();
         await refreshConflicts();
         if (!cadence.pending) setSave({ kind: 'saved', at: now() });
@@ -460,8 +469,8 @@ export function useDeviceSync(
         // A sketch made here (#175): the project carries the mark from now.
         if (pendingSketches(storage).includes(songId)) {
           const at = (live.current.o.now?.() ?? new Date()).getTime();
+          // Pending until a save holds it (mark_sketch is idempotent).
           await s.markSketch(at);
-          setSketchPending(storage, songId, false);
           saveWanted = true;
         }
         setSave({ kind: 'saved', at: now() });
@@ -516,6 +525,9 @@ export function useDeviceSync(
       cadence.flush();
     };
     promoteNow.current = async () => {
+      // Still starting: promote once the project is open, never just the
+      // local marks (the mainline would bring the sketch back).
+      if (!sync) await start();
       if (!sync || stopped) return;
       await sync.promoteSketch();
       log('promoted the sketch', songId);
@@ -551,7 +563,7 @@ export function useDeviceSync(
       flushNow.current = () => {};
       chooseNow.current = async () => 'stale';
       actNow.current = async () => {};
-      promoteNow.current = async () => {};
+      promoteNow.current = null;
     };
   }, [wanted, client, storage, songId, loadCore, desktop]);
 
@@ -625,7 +637,7 @@ export function useDeviceSync(
     proposals: state.proposals,
     sketch: state.sketch,
     promoteSketch: useCallback(async () => {
-      if (syncRef.current) return promoteNow.current();
+      if (promoteNow.current) return promoteNow.current();
       // Sync never started (nothing typed yet): only the local marks.
       setSketchPending(storage, songId, false);
       const entry = findEntry(storage, songId);
