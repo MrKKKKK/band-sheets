@@ -15,6 +15,7 @@ import type { ViewerClock } from '../components/Viewer/viewerClock';
 import type { DriveSession } from '../hooks/useDriveSession';
 import { useSongView } from '../hooks/useSongDocument';
 import { parseSong } from '../lib/parseSong';
+import type { SetCarry, ViewerSet } from '../lib/setPlay';
 import { UNTITLED } from '../lib/serializeSong';
 import styles from './ViewerScreen.module.css';
 import { StaleNotice } from './StaleNotice';
@@ -26,6 +27,9 @@ export type ViewerScreenProps = {
   clock?: ViewerClock;
   /** Default 「‹ 曲の一覧」 (a setlist's song goes back to the setlist). */
   backLabel?: string;
+  /** Played as part of a setlist (#186). */
+  set?: ViewerSet;
+  carry?: SetCarry;
 };
 
 const BACK = '‹ 曲の一覧';
@@ -41,6 +45,8 @@ export function ViewerScreen({
   onBack,
   clock,
   backLabel = BACK,
+  set,
+  carry,
 }: ViewerScreenProps) {
   const view = useSongView(session, songId);
   const song = useMemo(() => parseSong(view.text), [view.text]);
@@ -102,6 +108,8 @@ export function ViewerScreen({
             onExit={onBack}
             backLabel={backLabel}
             clock={clock}
+            set={set}
+            carry={carry}
           />
         </EditorErrorBoundary>
       </div>

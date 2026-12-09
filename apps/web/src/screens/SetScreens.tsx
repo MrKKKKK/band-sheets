@@ -5,13 +5,14 @@
  * opens (`useSongView`: the cached text at once, Drive checked once; no
  * draft is written).
  */
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Button } from '../components/Button/Button';
 import { SetView } from '../components/SetView/SetView';
 import type { ViewerClock } from '../components/Viewer/viewerClock';
 import type { DriveSession } from '../hooks/useDriveSession';
 import { useSongView } from '../hooks/useSongDocument';
 import { parseBandset } from '../lib/bandset';
+import { setPlayContext, type SetCarry } from '../lib/setPlay';
 import type { SongEntry } from '../lib/syncTypes';
 import styles from './ViewerScreen.module.css';
 import { StaleNotice } from './StaleNotice';
@@ -89,18 +90,42 @@ export function SetViewScreen({
   );
 }
 
+/**
+ * The `at`-th song in the viewer, with the setlist bar (#186). Kept mounted
+ * from song to song (keyed by the setlist), so a move carries play mode and
+ * auto-scroll over to the next song's viewer; the fullscreen of play mode
+ * is the document's and ends when the setlist is left.
+ */
 export function SetPlayScreen({
   session,
   setId,
   songs,
   at,
   onBackToSet,
+  onGo,
   clock,
-}: Common & { at: number; onBackToSet: () => void; clock?: ViewerClock }) {
+}: Common & {
+  at: number;
+  onBackToSet: () => void;
+  /** Shows the `at`-th song (replacing this one in the history). */
+  onGo: (at: number) => void;
+  clock?: ViewerClock;
+}) {
   const view = useSongView(session, setId);
-  const entry = useMemo(
-    () => parseBandset(view.text).songs[at - 1],
-    [view.text, at],
+  const set = useMemo(() => parseBandset(view.text), [view.text]);
+  const entry = set.songs[at - 1];
+  const context = useMemo(
+    () => setPlayContext(set, songs, at),
+    [set, songs, at],
+  );
+  const [carried, setCarried] = useState<{ at: number; carry: SetCarry }>();
+  useEffect(
+    () => () => {
+      if (document.fullscreenElement === document.documentElement) {
+        document.exitFullscreen().catch(() => {});
+      }
+    },
+    [],
   );
   if (view.phase !== 'ready') {
     return <Waiting view={view} back="‹ セットリスト" onBack={onBackToSet} />;
@@ -127,6 +152,18 @@ export function SetPlayScreen({
       onBack={onBackToSet}
       backLabel="‹ セットリスト"
       clock={clock}
+      set={
+        context
+          ? {
+              ...context,
+              onGo: (n, carry) => {
+                setCarried({ at: n, carry });
+                onGo(n);
+              },
+            }
+          : undefined
+      }
+      carry={carried?.at === at ? carried.carry : undefined}
     />
   );
 }

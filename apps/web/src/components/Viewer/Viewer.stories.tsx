@@ -6,6 +6,7 @@ import {
   viewerSongText,
 } from '../../lib/fixtures/viewerFixtures';
 import { parseSong } from '../../lib/parseSong';
+import type { SetCarry, ViewerSet } from '../../lib/setPlay';
 import {
   createMemoryStorage,
   viewerSettingsKey,
@@ -23,13 +24,15 @@ interface FrameProps {
   /** Stored settings the viewer starts from. */
   initial?: Partial<ViewerSettings>;
   clock?: ViewerClock;
+  set?: ViewerSet;
+  carry?: SetCarry;
 }
 
 /**
  * The viewer in a 1194×834 (tablet landscape) frame with its own memory
  * storage; the last saved settings JSON is mirrored into `data-saved`.
  */
-function Frame({ text, initial, clock }: FrameProps) {
+function Frame({ text, initial, clock, set, carry }: FrameProps) {
   const song = useMemo(() => parseSong(text), [text]);
   const [saved, setSaved] = useState('');
   const [storage] = useState<KeyValueStorage>(() => {
@@ -57,6 +60,8 @@ function Frame({ text, initial, clock }: FrameProps) {
         storage={storage}
         onExit={onExit}
         clock={clock}
+        set={set}
+        carry={carry}
       />
     </div>
   );
@@ -640,6 +645,236 @@ export const CountInFollowsSpeed: Story = {
     autoClock.advance(600);
     await waitFor(() =>
       expect(c.getByTestId('count-in')).toHaveTextContent('2'),
+    );
+  },
+};
+
+// ---- setlists (#186) -------------------------------------------------------
+
+const onGo = fn();
+
+/** The song as the 2nd of 4 (the 3rd is missing), −2 and ♩=90 by the setlist. */
+function setOf(after: ViewerSet['after']): ViewerSet {
+  return {
+    name: '2027 春ライブ',
+    kindLabel: 'セットリスト',
+    at: 2,
+    total: 4,
+    prev: { at: 1, title: '夜明けのうた' },
+    next: { at: 4, title: 'きらきら星' },
+    skipped: [{ at: 3, title: '古い夜明け' }],
+    list: [
+      {
+        at: 1,
+        title: '夜明けのうた',
+        detail: 'B♭',
+        missing: false,
+        current: false,
+      },
+      {
+        at: 2,
+        title: '帰り道',
+        detail: 'いま ・ F（−2）',
+        missing: false,
+        current: true,
+      },
+      {
+        at: 3,
+        title: '古い夜明け',
+        detail: '見つかりません',
+        missing: true,
+        current: false,
+      },
+      {
+        at: 4,
+        title: 'きらきら星',
+        detail: 'C',
+        missing: false,
+        current: false,
+      },
+    ],
+    transpose: -2,
+    tempo: 90,
+    after,
+    onGo,
+  };
+}
+
+/**
+ * Page mode in a setlist: the bar (前 / where / 次, chips), the setlist's
+ * transpose instead of the control, the jump list, and 「次へ」 past the last
+ * page going on to the next song.
+ */
+export const SetlistPages: Story = {
+  args: {
+    initial: { zoom: 1.4 },
+    set: setOf({ kind: 'card', seconds: 8 }),
+  },
+  play: async ({ canvasElement }) => {
+    onGo.mockClear();
+    const c = within(canvasElement);
+    await waitReady(canvasElement);
+    const bar = c.getByRole('navigation', { name: 'セットリストの曲' });
+    expect(bar).toHaveTextContent('2 / 4 曲目');
+    expect(bar).toHaveTextContent('移調 −2 ・ キー F（セットリスト）');
+    expect(bar).toHaveTextContent('テンポ 90（セットリスト）');
+    expect(c.queryByRole('group', { name: /移調/ })).toBeNull();
+    expect(c.queryByRole('button', { name: /^移調/ })).toBeNull();
+
+    // The jump list: missing songs cannot be chosen.
+    await userEvent.click(
+      within(bar).getByRole('button', { name: /2 \/ 4 曲目/ }),
+    );
+    const list = await c.findByRole('dialog', { name: '曲へ飛ぶ' });
+    expect(within(list).getByTestId('set-jump-3')).toBeDisabled();
+    expect(within(list).getByTestId('set-jump-2')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await userEvent.click(within(list).getByTestId('set-jump-1'));
+    expect(onGo).toHaveBeenLastCalledWith(1, {
+      playMode: false,
+      autoStart: undefined,
+    });
+
+    // To the last page: 「次」 now names the next song and goes there.
+    const total = pageCount(canvasElement);
+    for (let i = 1; i < total; i++) await userEvent.keyboard('{PageDown}');
+    await waitFor(() => expect(pageNo(canvasElement)).toBe(total));
+    expect(c.getByTestId('tap-next')).toBeEnabled();
+    expect(
+      c.getAllByRole('button', { name: '次の曲: 4 曲目「きらきら星」' }),
+    ).not.toHaveLength(0);
+    await userEvent.keyboard('{PageDown}');
+    expect(onGo).toHaveBeenLastCalledWith(4, {
+      playMode: false,
+      autoStart: undefined,
+    });
+  },
+};
+
+const cardClock = createManualClock();
+
+/**
+ * Auto mode in a setlist: at the end 「8 秒あける」 shows the end card
+ * counting down, and at 0 the next song starts (auto-scroll carried over).
+ * The setlist's ♩=90 drives it.
+ */
+export const SetlistEndCard: Story = {
+  args: {
+    initial: { nav: 'auto', countIn: false },
+    clock: cardClock,
+    set: setOf({ kind: 'card', seconds: 8 }),
+  },
+  play: async ({ canvasElement }) => {
+    onGo.mockClear();
+    const c = within(canvasElement);
+    const viewer = await waitReady(canvasElement);
+    expect(c.getByTestId('auto-scroll-tempo')).toHaveTextContent('♩=90');
+    await userEvent.click(c.getByRole('button', { name: '再生' }));
+    // Half a second at a time, so the countdown starts near the end.
+    for (let i = 0; i < 200 && viewer.dataset.playState !== 'ended'; i++) {
+      cardClock.advance(500, 100);
+      await sleep(20);
+    }
+    expect(viewer).toHaveAttribute('data-play-state', 'ended');
+    const card = await c.findByTestId('next-song-card');
+    expect(card).toHaveTextContent('次は 4 曲目「きらきら星」');
+    expect(card).toHaveTextContent(
+      '3 曲目「古い夜明け」は見つからないので飛ばします。',
+    );
+    expect(c.getByTestId('next-song-seconds')).toHaveTextContent('8');
+    expect(c.getByTestId('viewer-live')).toHaveTextContent(
+      '次は 4 曲目「きらきら星」、8 秒後に始まります',
+    );
+    expect(c.getByRole('button', { name: '今すぐ始める' })).toHaveFocus();
+    cardClock.advance(3000, 100);
+    await waitFor(() =>
+      expect(c.getByTestId('next-song-seconds')).toHaveTextContent('5'),
+    );
+    expect(onGo).not.toHaveBeenCalled();
+    cardClock.advance(5100, 100);
+    await waitFor(() =>
+      expect(onGo).toHaveBeenCalledWith(4, {
+        playMode: false,
+        autoStart: { countIn: null },
+      }),
+    );
+  },
+};
+
+const waitClock = createManualClock();
+
+/** 止まって待つ: the card waits; ここで止める closes it, nothing moves on. */
+export const SetlistWaits: Story = {
+  args: {
+    initial: { nav: 'auto', countIn: false },
+    clock: waitClock,
+    set: setOf({ kind: 'card', seconds: null }),
+  },
+  play: async ({ canvasElement }) => {
+    onGo.mockClear();
+    const c = within(canvasElement);
+    await waitReady(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: '再生' }));
+    waitClock.advance(90000, 100);
+    const card = await c.findByTestId('next-song-card');
+    expect(card).toHaveTextContent('「今すぐ始める」で次の曲へ進みます。');
+    expect(c.queryByTestId('next-song-seconds')).toBeNull();
+    waitClock.advance(30000, 100);
+    expect(onGo).not.toHaveBeenCalled();
+    await userEvent.click(c.getByRole('button', { name: 'ここで止める' }));
+    expect(c.queryByTestId('next-song-card')).toBeNull();
+    expect(onGo).not.toHaveBeenCalled();
+  },
+};
+
+const goClock = createManualClock();
+
+/** すぐ続ける: no card, the next song is asked for at once. */
+export const SetlistAttacca: Story = {
+  args: {
+    initial: { nav: 'auto', countIn: false },
+    clock: goClock,
+    set: setOf({ kind: 'go', countIn: 0 }),
+  },
+  play: async ({ canvasElement }) => {
+    onGo.mockClear();
+    const c = within(canvasElement);
+    await waitReady(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: '再生' }));
+    goClock.advance(90000, 100);
+    await waitFor(() =>
+      expect(onGo).toHaveBeenCalledWith(4, {
+        playMode: false,
+        autoStart: { countIn: 0 },
+      }),
+    );
+    expect(c.queryByTestId('next-song-card')).toBeNull();
+  },
+};
+
+const carryClock = createManualClock();
+
+/** Carried over (「4 拍数えてから」): auto-scroll starts itself, 4 beats in. */
+export const SetlistCarriedStart: Story = {
+  args: {
+    initial: { nav: 'auto', countIn: false },
+    clock: carryClock,
+    set: setOf({ kind: 'card', seconds: 8 }),
+    carry: { playMode: false, autoStart: { countIn: 4 } },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const viewer = await waitReady(canvasElement);
+    await waitFor(() =>
+      expect(viewer).toHaveAttribute('data-play-state', 'countIn'),
+    );
+    expect(c.getByTestId('viewer-live')).toHaveTextContent('カウントイン 4 拍');
+    expect(c.getByTestId('viewer-viewport')).toHaveFocus();
+    carryClock.advance(3000, 100);
+    await waitFor(() =>
+      expect(viewer).toHaveAttribute('data-play-state', 'playing'),
     );
   },
 };

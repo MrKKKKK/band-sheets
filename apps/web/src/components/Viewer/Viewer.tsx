@@ -22,6 +22,12 @@ import {
   sectionAt,
 } from '../../lib/autoScroll';
 import { pageIndexAt, paginate, type Page } from '../../lib/pagination';
+import {
+  setTransposeChip,
+  skippedText,
+  type SetCarry,
+  type ViewerSet,
+} from '../../lib/setPlay';
 import type { Song } from '../../lib/song';
 import {
   loadViewerSettings,
@@ -39,8 +45,10 @@ import {
 } from '../../lib/viewerSettings';
 import { AutoScrollBar } from '../AutoScrollBar/AutoScrollBar';
 import { CountIn } from '../CountIn/CountIn';
+import { NextSongCard } from '../NextSongCard/NextSongCard';
 import { PageNav } from '../PageNav/PageNav';
 import { PlayModeChrome } from '../PlayModeChrome/PlayModeChrome';
+import { SetBar } from '../SetBar/SetBar';
 import { SettingsDrawer } from '../SettingsDrawer/SettingsDrawer';
 import {
   sheetAnchorAt,
@@ -65,6 +73,14 @@ export interface ViewerProps {
   backLabel?: string;
   /** Time source of auto-scroll (tests pass a manual clock). */
   clock?: ViewerClock;
+  /**
+   * The song is played as part of a setlist (#186): the setlist bar, its
+   * transpose / tempo (display only, never saved), 「次へ」 past the end
+   * and auto-scroll's end going on to the next song.
+   */
+  set?: ViewerSet;
+  /** Carried over from the previous song of the setlist. */
+  carry?: SetCarry;
 }
 
 type PlayState = 'idle' | 'countIn' | 'playing' | 'paused' | 'ended';
@@ -130,6 +146,8 @@ export function Viewer({
   onExit,
   backLabel,
   clock = browserClock,
+  set,
+  carry,
 }: ViewerProps) {
   // ---- settings ---------------------------------------------------------
   const [raw, setRaw] = useState<unknown>(() =>
@@ -141,8 +159,17 @@ export function Viewer({
   );
   const partNames = useMemo(() => song.parts.map((p) => p.name), [song]);
   const title = song.meta.title || '無題の曲';
-  const hasTempo = song.meta.tempo !== undefined && song.meta.tempo > 0;
-  const tempo = hasTempo ? song.meta.tempo! : DEFAULT_TEMPO;
+  const setTempo = set?.tempo !== undefined && set.tempo > 0;
+  const hasTempo =
+    setTempo || (song.meta.tempo !== undefined && song.meta.tempo > 0);
+  const tempo = setTempo
+    ? set!.tempo!
+    : hasTempo
+      ? song.meta.tempo!
+      : DEFAULT_TEMPO;
+  /** A setlist's transpose wins over the song's own (and is not saved). */
+  const setTranspose = set?.transpose;
+  const transpose = setTranspose ?? settings.transpose;
 
   // ---- live region --------------------------------------------------------
   const [liveMsg, setLiveMsg] = useState('');
@@ -156,7 +183,7 @@ export function Viewer({
   const [layout, setLayout] = useState<SheetLayout>(EMPTY_LAYOUT);
   const { units, timedUnits } = layout;
   const [vh, setVh] = useState(0);
-  const [playMode, setPlayMode] = useState(false);
+  const [playMode, setPlayMode] = useState(carry?.playMode ?? false);
   const [chromeVisible, setChromeVisible] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
 
@@ -324,6 +351,8 @@ export function Viewer({
   };
 
   const tickRef = useRef<() => void>(() => {});
+  /** The end of auto-scroll (the setlist's next song: `songEnded`). */
+  const songEndedRef = useRef<() => void>(() => {});
   const tick = () => {
     const p = playRef.current;
     p.frame = null;
@@ -360,7 +389,7 @@ export function Viewer({
         p.t = plan.duration;
         p.state = 'ended';
         setPlayState('ended');
-        say('最後まで来ました');
+        songEndedRef.current();
       }
       showSection(p.t);
     }
@@ -375,7 +404,8 @@ export function Viewer({
     tickRef.current = tick;
   });
 
-  const play = (fromStart: boolean) => {
+  /** `countIn`: beats (0 = none) instead of the setting (a setlist's next). */
+  const play = (fromStart: boolean, countIn: number | null = null) => {
     const p = playRef.current;
     const el = viewportRef.current;
     const { timedUnits: tu, speedPct, ready } = live.current;
@@ -402,10 +432,11 @@ export function Viewer({
     p.settle = true;
     p.userAt = Number.NEGATIVE_INFINITY;
     p.last = clock.now();
-    if (settings.countIn) {
+    if (countIn === null ? settings.countIn : countIn > 0) {
       const bar = barAt(tu, tempo, speedPct, p.t) ?? FALLBACK_BAR;
-      p.beats = countInBeats(bar);
-      p.beatSec = barSeconds(bar, tempo, speedPct) / p.beats;
+      const barBeats = countInBeats(bar);
+      p.beats = countIn ?? barBeats;
+      p.beatSec = barSeconds(bar, tempo, speedPct) / barBeats;
       p.countElapsed = 0;
       p.state = 'countIn';
       setBeat(1);
@@ -454,6 +485,94 @@ export function Viewer({
     },
     [clock],
   );
+
+  // ---- setlist: the next song (#186) --------------------------------------
+  /** Moves to another song of the setlist, keeping play mode. */
+  const goTo = (at: number, autoStart?: SetCarry['autoStart']) => {
+    if (!set) return;
+    stopPlayback();
+    set.onGo(at, { playMode, autoStart });
+  };
+  /** The end card: counting down to `until` (clock ms), or waiting (null). */
+  const [card, setCard] = useState<{ until: number | null } | null>(null);
+  const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
+
+  /** Auto-scroll reached the end: the setlist's 「次の曲へ」 decides. */
+  const songEnded = () => {
+    const next = set?.next;
+    if (!set || !next) {
+      say(set ? `${set.kindLabel}の最後の曲です` : '最後まで来ました');
+      return;
+    }
+    if (set.after.kind === 'go') {
+      goTo(next.at, { countIn: set.after.countIn });
+      return;
+    }
+    const { seconds } = set.after;
+    setCard({ until: seconds === null ? null : clock.now() + seconds * 1000 });
+    setSecondsLeft(seconds);
+    say(
+      `「${title}」が終わりました。次は ${next.at} 曲目「${next.title}」` +
+        (seconds === null ? '' : `、${seconds} 秒後に始まります`),
+    );
+  };
+
+  useLayoutEffect(() => {
+    songEndedRef.current = songEnded;
+  });
+
+  const startNext = () => {
+    setCard(null);
+    if (set?.next) goTo(set.next.at, { countIn: null });
+  };
+  const stopHere = () => {
+    setCard(null);
+    say('ここで止めました');
+    viewportRef.current?.focus({ preventScroll: true });
+  };
+
+  // The countdown of 「N 秒あける」, on the viewer's clock.
+  const startNextRef = useRef(startNext);
+  useLayoutEffect(() => {
+    startNextRef.current = startNext;
+  });
+  const until = card?.until ?? null;
+  useEffect(() => {
+    if (until === null) return;
+    let frame: number | null = null;
+    const step = () => {
+      const left = Math.ceil((until - clock.now()) / 1000);
+      if (left <= 0) {
+        frame = null;
+        startNextRef.current();
+        return;
+      }
+      setSecondsLeft(left);
+      frame = clock.requestFrame(step);
+    };
+    frame = clock.requestFrame(step);
+    return () => {
+      if (frame !== null) clock.cancelFrame(frame);
+    };
+  }, [until, clock]);
+
+  // Carried over from the previous song: start auto-scroll once laid out.
+  const autoStartRef = useRef(carry?.autoStart);
+  useEffect(() => {
+    const auto = autoStartRef.current;
+    if (!auto || !layout.ready) return;
+    autoStartRef.current = undefined;
+    // Not synchronously inside the effect (play sets state).
+    if (settings.nav === 'auto')
+      queueMicrotask(() => play(false, auto.countIn));
+    // play() reads the committed values through refs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [layout.ready]);
+  // The sheet takes the keys (pedal) after a move within the setlist.
+  useEffect(() => {
+    if (carry) viewportRef.current?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // ---- settings changes (one place: toolbar, drawer, play-mode bar) -------
   /** Reading position of the current navigation mode. */
@@ -557,6 +676,10 @@ export function Viewer({
 
   const goPage = (dir: 1 | -1) => {
     const k = pageIdx + dir;
+    if (k >= pages.length && set?.next) {
+      goTo(set.next.at);
+      return;
+    }
     if (k < 0 || k >= pages.length) {
       bump(dir);
       say(dir > 0 ? '最後のページです' : '最初のページです');
@@ -572,10 +695,12 @@ export function Viewer({
     const el = viewportRef.current;
     if (!el) return;
     const max = el.scrollHeight - el.clientHeight;
-    if (
-      (dir > 0 && el.scrollTop >= max - 1) ||
-      (dir < 0 && el.scrollTop <= 0)
-    ) {
+    const atEnd = dir > 0 && el.scrollTop >= max - 1;
+    if (atEnd && set?.next && nav === 'scroll') {
+      goTo(set.next.at);
+      return;
+    }
+    if (atEnd || (dir < 0 && el.scrollTop <= 0)) {
       bump(dir);
       return;
     }
@@ -590,13 +715,19 @@ export function Viewer({
   };
 
   /** Play mode put the viewer in fullscreen (so leaving it ends play mode). */
-  const fullscreenRef = useRef(false);
+  const fullscreenRef = useRef(
+    carry?.playMode === true &&
+      typeof document !== 'undefined' &&
+      document.fullscreenElement === document.documentElement,
+  );
   const enterPlayMode = () => {
     setPlayMode(true);
     setChromeVisible(false);
     say('演奏モード。上端をタップすると操作バーが出ます。Esc で終了');
     viewportRef.current?.focus({ preventScroll: true });
-    const root = rootRef.current;
+    // A setlist's songs share one fullscreen (the document), so a move to
+    // the next song (a new viewer) stays in it.
+    const root = set ? document.documentElement : rootRef.current;
     if (root && typeof root.requestFullscreen === 'function') {
       root.requestFullscreen().then(
         () => {
@@ -664,16 +795,24 @@ export function Viewer({
   }, [wantWakeLock]);
 
   // ---- keys (pedal) -------------------------------------------------------
-  const actions: Record<ViewerAction, () => void> = {
-    next: () => (nav === 'page' ? goPage(1) : scrollStep(1)),
-    prev: () => (nav === 'page' ? goPage(-1) : scrollStep(-1)),
-    togglePlay: () => {
-      if (nav === 'auto') togglePlay();
-    },
-    exitPlayMode: () => {
-      if (playMode) exitPlayMode();
-    },
-  };
+  const actions: Record<ViewerAction, () => void> = card
+    ? {
+        // The end card: 「次へ」 = 今すぐ始める, Esc = ここで止める.
+        next: startNext,
+        prev: () => {},
+        togglePlay: startNext,
+        exitPlayMode: stopHere,
+      }
+    : {
+        next: () => (nav === 'page' ? goPage(1) : scrollStep(1)),
+        prev: () => (nav === 'page' ? goPage(-1) : scrollStep(-1)),
+        togglePlay: () => {
+          if (nav === 'auto') togglePlay();
+        },
+        exitPlayMode: () => {
+          if (playMode) exitPlayMode();
+        },
+      };
   const keyState = useRef({ actions, nav, playMode, drawerOpen });
   useLayoutEffect(() => {
     keyState.current = { actions, nav, playMode, drawerOpen };
@@ -731,6 +870,14 @@ export function Viewer({
   };
 
   // ---- render -------------------------------------------------------------
+  const setChips = set
+    ? [
+        ...(setTranspose !== undefined
+          ? [setTransposeChip(song.meta.key, setTranspose, set.kindLabel)]
+          : []),
+        ...(setTempo ? [`テンポ ${tempo}（${set.kindLabel}）`] : []),
+      ]
+    : [];
   const fontPx = Math.round(BASE_FONT_PX * settings.zoom);
   const shownPage = nav === 'page' ? pageIdx : scrollPage;
   const highlight =
@@ -767,6 +914,7 @@ export function Viewer({
           onZoomOut={() => zoomBy(-1)}
           transpose={settings.transpose}
           onTransposeChange={changeTranspose}
+          transposeLocked={setTranspose !== undefined}
           songKey={song.meta.key}
           onZoomIn={() => zoomBy(1)}
           onBack={onExit}
@@ -775,6 +923,9 @@ export function Viewer({
           onOpenSettings={() => setDrawerOpen(true)}
           settingsRef={settingsBtnRef}
         />
+      )}
+      {set && !playMode && (
+        <SetBar set={set} chips={setChips} onGo={(at) => goTo(at)} />
       )}
       <div className={styles.stage}>
         {/* Focusable so keyboard users can scroll it (and pedal keys land here). */}
@@ -806,7 +957,7 @@ export function Viewer({
               scoreHidden={settings.scoreHidden}
               scoreChart={settings.scoreChart}
               zoom={settings.zoom}
-              transpose={settings.transpose}
+              transpose={transpose}
               playingSection={highlight}
               onLayout={setLayout}
             />
@@ -842,6 +993,11 @@ export function Viewer({
               onPrev={() => goPage(-1)}
               onNext={() => goPage(1)}
               playMode={playMode}
+              nextSong={
+                set?.next
+                  ? `${set.next.at} 曲目「${set.next.title}」`
+                  : undefined
+              }
             />
           </div>
         )}
@@ -883,9 +1039,21 @@ export function Viewer({
           </>
         )}
 
+        {card && set?.next && (
+          <NextSongCard
+            finished={title}
+            next={set.next}
+            skipped={skippedText(set.skipped)}
+            secondsLeft={card.until === null ? null : secondsLeft}
+            gapSeconds={set.after.kind === 'card' ? set.after.seconds : null}
+            onStart={startNext}
+            onStop={stopHere}
+          />
+        )}
+
         {playMode && (
           <PlayModeChrome
-            title={title}
+            title={set ? `${title}（${set.at} / ${set.total} 曲目）` : title}
             page={shownPage + 1}
             pageCount={pages.length}
             visible={chromeVisible}

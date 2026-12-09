@@ -1247,6 +1247,46 @@ describe('Root setlists (#178)', () => {
     expect(await screen.findByTestId('song-row-s1')).toBeInTheDocument();
   });
 
+  it('moves through a setlist from the viewer, skipping a missing song', async () => {
+    const twice: FakeSeedFile = {
+      ...SET,
+      text:
+        '{title: 春ライブ}\n{kind: setlist}\n\n' +
+        '{song: s1 | きらきら星 | transpose: -2 | tempo: 90}\n' +
+        '{song: gone | 古い曲}\n{song: s1 | きらきら星}\n',
+    };
+    const { user } = setup({ files: [SONG, twice], tablet: true });
+    await user.click(await screen.findByTestId('set-card-set-1'));
+    await user.click(
+      await screen.findByRole('button', { name: '▶ 演奏を始める' }),
+    );
+    expect(window.location.hash).toBe('#/set/set-1/1');
+    const bar = await screen.findByRole('navigation', {
+      name: 'セットリストの曲',
+    });
+    expect(bar).toHaveTextContent('春ライブ・ 1 / 3 曲目');
+    expect(bar).toHaveTextContent('テンポ 90（セットリスト）');
+    const depth = window.history.length;
+    // 「次の曲」 skips the missing 2nd song and replaces the history entry.
+    await user.click(
+      within(bar).getByRole('button', { name: '次の曲: 3 曲目「きらきら星」' }),
+    );
+    expect(window.location.hash).toBe('#/set/set-1/3');
+    expect(window.history.length).toBe(depth);
+    const third = await screen.findByRole('navigation', {
+      name: 'セットリストの曲',
+    });
+    await waitFor(() => expect(third).toHaveTextContent('3 / 3 曲目'));
+    expect(third).not.toHaveTextContent('テンポ');
+    expect(within(third).queryByRole('button', { name: /^次の曲/ })).toBeNull();
+    await user.click(
+      within(third).getByRole('button', {
+        name: '前の曲: 1 曲目「きらきら星」',
+      }),
+    );
+    expect(window.location.hash).toBe('#/set/set-1/1');
+  });
+
   it('makes a setlist on the PC, syncs it as a parent project and lists it in its tab', async () => {
     const { user, drive } = setup({ files: [SONG], sync: true });
     await user.click(await screen.findByRole('tab', { name: /^セットリスト/ }));
