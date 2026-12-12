@@ -17,6 +17,7 @@ import {
   humBpmFromSongTempo,
   humCandidates,
   humDraftEvents,
+  keyScale,
   proposeOctave,
   type HumDraftOk,
   type HumDraftOptions,
@@ -514,12 +515,13 @@ describe('humCandidates', () => {
     const d = ok(r, opts);
     const c = humCandidates(r, d, opts)[1]!;
     expect(c.pitch).toEqual([
-      { midi: 60, pitch: 'C5', original: true, selected: true },
+      { midi: 60, pitch: 'C5', original: true, fitted: false, selected: true },
       {
         midi: 61,
         pitch: 'Db5',
         confidence: 0.4,
         original: false,
+        fitted: false,
         selected: false,
       },
       {
@@ -527,6 +529,7 @@ describe('humCandidates', () => {
         pitch: 'B4',
         confidence: 0.2,
         original: false,
+        fitted: false,
         selected: false,
       },
       {
@@ -534,6 +537,7 @@ describe('humCandidates', () => {
         pitch: 'C6',
         confidence: 0.1,
         original: false,
+        fitted: false,
         selected: false,
       },
     ]);
@@ -622,5 +626,104 @@ describe('humCandidates', () => {
     expect(c.position).toEqual([
       { startTick: 0, ticks: 8, original: true, selected: true },
     ]);
+  });
+});
+
+describe('fitting to the key (#202)', () => {
+  const pitches = (d: HumDraftOk) =>
+    d.events.flatMap((e) => (e.kind === 'note' ? [e.pitch] : []));
+
+  it('reads the key scale: major 7 notes, minor 7 plus the leading tone', () => {
+    expect([...keyScale('G')!].sort((a, b) => a - b)).toEqual([
+      0, 2, 4, 6, 7, 9, 11,
+    ]);
+    expect([...keyScale('Am')!].sort((a, b) => a - b)).toEqual([
+      0, 2, 4, 5, 7, 8, 9, 11,
+    ]);
+    expect(keyScale('Bb')!.has(10)).toBe(true);
+    expect(keyScale(undefined)).toBeNull();
+    expect(keyScale('H')).toBeNull();
+  });
+
+  // C major: D4, C#4 (out, no alternatives; previous D4 is above → up to D4),
+  // F#4 (out, an in-key alternative G4 30% → G4), E4, D#4 (out; previous E4
+  // above → E4), confident too.
+  const r = made([
+    note(0, 16, 62),
+    note(16, 16, 61),
+    note(32, 16, 66, {
+      candidates: [
+        { midi: 65, confidence: 0.1 },
+        { midi: 67, confidence: 0.3 },
+      ],
+    }),
+    note(48, 16, 64),
+    note(64, 16, 63, { confidence: 0.9 }),
+    rest(80, 48),
+  ]);
+
+  it('moves notes outside the key to key notes; off, or without a key, nothing moves', () => {
+    const on = ok(r, { key: 'C', fitKey: true });
+    expect(pitches(on)).toEqual(['D4', 'D4', 'G4', 'E4', 'E4']);
+    expect(on.fitted).toBe(3);
+    expect(pitches(ok(r, { key: 'C', fitKey: false }))).toEqual([
+      'D4',
+      'C#4',
+      'F#4',
+      'E4',
+      'D#4',
+    ]);
+    expect(ok(r, { fitKey: true }).fitted).toBe(0);
+  });
+
+  it('goes down when both neighbours are key notes and there is no previous note, or it is below', () => {
+    const first = made([note(0, 16, 61), rest(16, 48)]);
+    expect(pitches(ok(first, { key: 'C', fitKey: true }))).toEqual(['C4']);
+    const below = made([note(0, 16, 57), note(16, 16, 61), rest(32, 32)]);
+    expect(pitches(ok(below, { key: 'C', fitKey: true }))).toEqual([
+      'A3',
+      'C4',
+    ]);
+  });
+
+  it('judges the written pitch (after transpose), and keeps a chosen pitch', () => {
+    // +1 semitone: D4 is written D#4 (out → D4), C#4 is written D4 (in key).
+    const up = ok(r, { key: 'C', fitKey: true, transpose: 1 });
+    expect(pitches(up).slice(0, 2)).toEqual(['D4', 'D4']);
+    const upCands = humCandidates(r, up, {
+      ...OPTS,
+      key: 'C',
+      fitKey: true,
+      transpose: 1,
+    });
+    expect(upCands[0]!.fitted).toBe(61);
+    expect(upCands[1]!.fitted).toBeUndefined();
+    const chosen = ok(r, {
+      key: 'C',
+      fitKey: true,
+      chosen: { 1: { midi: 61 } },
+    });
+    expect(pitches(chosen)[1]).toBe('C#4');
+    expect(chosen.fitted).toBe(2);
+  });
+
+  it('offers the sung pitch first and the key note it moved to', () => {
+    const opts = { ...OPTS, key: 'C', fitKey: true };
+    const d = ok(r, opts);
+    const cs = humCandidates(r, d, opts);
+    expect(cs[0]!.fitted).toBeUndefined();
+    expect(cs[1]!.fitted).toBe(62);
+    expect(
+      cs[1]!.pitch.map((o) => [o.pitch, o.original, o.fitted, o.selected]),
+    ).toEqual([
+      ['C#4', true, false, false],
+      ['D4', false, true, true],
+    ]);
+    // An alternative that is the key note keeps its confidence.
+    expect(cs[2]!.pitch.find((o) => o.fitted)).toMatchObject({
+      pitch: 'G4',
+      confidence: 0.3,
+      selected: true,
+    });
   });
 });

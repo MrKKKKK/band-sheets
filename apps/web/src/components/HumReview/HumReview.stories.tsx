@@ -74,6 +74,17 @@ export const Default: Story = {
   },
 };
 
+/** #202: a semitone up puts notes outside C major; they move to key notes and their names are underlined. */
+export const KeyFit: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: '半音上げる' }));
+    await expect(c.getByTestId('hum-key-fit')).toHaveTextContent(
+      /キーにない音 [1-9]\d* 個を、近い音にしました/,
+    );
+  },
+};
+
 /** A mic take: 「録音を保存（wav）」 is offered (a picked file never shows it). */
 export const SaveTake: Story = {
   args: { onSaveTake: fn() },

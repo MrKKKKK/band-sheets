@@ -52,7 +52,7 @@ export const Idle: Story = {
     const c = within(canvasElement);
     expect(c.getByRole('button', { name: '解析する' })).toBeDisabled();
     expect(c.getByRole('heading', { name: '録り方' })).toBeVisible();
-    expect(c.getByText(/音の候補を並べる順番/)).toBeVisible();
+    expect(c.getByText(/キーにない音を近い音に寄せる/)).toBeVisible();
     expect(c.getByRole('option', { name: /サビ/ })).toBeDisabled();
     await userEvent.click(c.getByRole('button', { name: 'テンポを 1 上げる' }));
     expect(args.onChange).toHaveBeenCalledWith(

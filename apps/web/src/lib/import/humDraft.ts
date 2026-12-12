@@ -12,6 +12,7 @@ import {
   type TimeSig,
 } from '../melody';
 import { MAX_MIDI, MIN_MIDI } from '../melodyInput';
+import { parseKey } from '../keys';
 import { formatPitch, midiToPitch } from '../pitch';
 import { groupsFitBars, tupletDen } from '../tuplet';
 
@@ -39,6 +40,15 @@ import { groupsFitBars, tupletDen } from '../tuplet';
  * position wins over an unchosen one); a rest fills every gap and the last
  * bar. An analyzer triplet beat (`tuplet: {n: 3}` slots, rests included)
  * moves as one block and has no position alternatives.
+ *
+ * Key (#202, `fitKey`): with a key, a note whose written pitch is not in
+ * the key's scale (major: its 7 notes; minor: the natural minor's 7 plus the
+ * leading tone) moves to a key note — the most confident analyzer
+ * alternative that is one, else the key note a semitone up or down (both:
+ * the one nearer the previous note's written pitch, none: down). Confident
+ * notes move too (confidence measures the match with the recording, not
+ * whether the singing was in tune); a note with a chosen pitch never moves.
+ * The previous note is the one before in the analyzer's order, as written.
  *
  * Tempo: the analyzer's `bpm` counts the time signature's beat (64 / den
  * ticks: eighths in 6/8, halves in 2/2), the song's `{tempo}` counts quarter
@@ -75,6 +85,8 @@ export interface HumDraftOptions {
   /** 歌い始めのずらし: ticks added to every note (positive = later); a whole number of 16ths. */
   shiftTicks: number;
   chosen: HumChosen;
+  /** Move notes outside the key's scale to key notes (#202); needs `key`. */
+  fitKey?: boolean;
 }
 
 export interface HumDraftOk {
@@ -86,6 +98,8 @@ export interface HumDraftOk {
   ids: (number | null)[];
   /** Notes left out (before bar 1, or overlapped by another note). */
   dropped: number;
+  /** Notes of `events` moved to the key (`fitKey`). */
+  fitted: number;
   /** Second in the recording of the draft's tick 0 (bar 1 head after the shift). */
   startSec: number;
   /** Song `{tempo}` (quarter notes per minute) of the analysis bpm; for playback. */
@@ -150,6 +164,74 @@ const spell = (midi: number, key?: string) =>
 const quantizedEvents = (result: HumAnalysisResult): QEvent[] =>
   result.melody.quantized.events as QEvent[];
 
+const LETTER_PC: Record<string, number> = {
+  C: 0,
+  D: 2,
+  E: 4,
+  F: 5,
+  G: 7,
+  A: 9,
+  B: 11,
+};
+const MAJOR = [0, 2, 4, 5, 7, 9, 11];
+/** Natural minor plus the leading tone. */
+const MINOR = [0, 2, 3, 5, 7, 8, 10, 11];
+
+/** The key's scale as pitch classes, or null for no / an unreadable key. */
+export function keyScale(key: string | undefined): ReadonlySet<number> | null {
+  const k = key ? parseKey(key) : null;
+  if (!k) return null;
+  const tonic =
+    (LETTER_PC[k.tonic] +
+      (k.accidental === '#' ? 1 : k.accidental === 'b' ? -1 : 0) +
+      12) %
+    12;
+  return new Set((k.minor ? MINOR : MAJOR).map((d) => (tonic + d) % 12));
+}
+
+const pcOf = (midi: number) => ((midi % 12) + 12) % 12;
+
+/**
+ * `fitKey`: note id -> the analyzer midi it moves to (only notes that move).
+ * Empty without `fitKey` or a readable key.
+ */
+export function keyFits(
+  result: HumAnalysisResult,
+  opts: HumDraftOptions,
+): ReadonlyMap<number, number> {
+  const out = new Map<number, number>();
+  const scale = opts.fitKey ? keyScale(opts.key) : null;
+  if (!scale) return out;
+  const inKey = (analyzerMidi: number) =>
+    scale.has(pcOf(writtenMidi(analyzerMidi, opts).midi));
+  let prev: number | null = null; // written midi of the previous note
+  const evs = quantizedEvents(result);
+  for (let id = 0; id < evs.length; id++) {
+    const e = evs[id];
+    if (e.kind !== 'note') continue;
+    const chosen = opts.chosen[id]?.midi;
+    let midi = chosen ?? e.midi;
+    if (chosen === undefined && !inKey(midi)) {
+      const alt = [...e.candidates]
+        .filter((c) => inKey(c.midi))
+        .sort((a, b) => b.confidence - a.confidence)[0];
+      if (alt) midi = alt.midi;
+      else {
+        const up = inKey(midi + 1);
+        const down = inKey(midi - 1);
+        const written = writtenMidi(midi, opts).midi;
+        midi =
+          up && (!down || (prev !== null && prev > written))
+            ? midi + 1
+            : midi - 1;
+      }
+      out.set(id, midi);
+    }
+    prev = writtenMidi(midi, opts).midi;
+  }
+  return out;
+}
+
 const tsOf = (result: HumAnalysisResult): TimeSig => ({
   num: result.melody.quantized.ts[0],
   den: result.melody.quantized.ts[1],
@@ -173,8 +255,12 @@ function items(
   opts: HumDraftOptions,
 ): Item[] | null {
   const evs = quantizedEvents(result);
+  const fits = keyFits(result, opts);
   const pitch = (id: number, e: QuantizedNote) =>
-    spell(writtenMidi(opts.chosen[id]?.midi ?? e.midi, opts).midi, opts.key);
+    spell(
+      writtenMidi(opts.chosen[id]?.midi ?? fits.get(id) ?? e.midi, opts).midi,
+      opts.key,
+    );
   const out: Item[] = [];
   for (let i = 0; i < evs.length; i++) {
     const e = evs[i];
@@ -296,12 +382,14 @@ export function humDraftEvents(
 
   const q = result.melody.quantized;
   const tickSec = 60 / (q.bpm * beatTicks(ts));
+  const fits = keyFits(result, opts);
   return {
     ok: true,
     ts,
     events,
     ids,
     dropped,
+    fitted: ids.filter((id) => id !== null && fits.has(id)).length,
     startSec: q.startSec - opts.shiftTicks * tickSec,
     tempo: songTempo(q.bpm, ts),
   };
@@ -350,8 +438,10 @@ export interface HumPitchOption {
   pitch: string;
   /** The analyzer's confidence of this alternative; absent on the original reading. */
   confidence?: number;
-  /** The analyzer's own reading (listed first). */
+  /** The analyzer's own reading (listed first): 「歌った音」 when the note moved to the key. */
   original: boolean;
+  /** The key note the note moved to (`fitKey`, #202). */
+  fitted: boolean;
   /** The option the draft currently uses. */
   selected: boolean;
 }
@@ -374,6 +464,11 @@ export interface HumNoteCandidates {
   low: boolean;
   /** The pitch was outside C3–C7 after octave / transpose and was folded in by octaves. */
   folded: boolean;
+  /**
+   * The analyzer midi the note moved to with `fitKey` (#202), absent when it
+   * did not move. Choosing any other pitch (the sung one too) keeps it.
+   */
+  fitted?: number;
   /** Original first, then at most 3 alternatives. */
   pitch: HumPitchOption[];
   /** Original first, then at most 2 alternatives (none for triplet notes). */
@@ -390,21 +485,31 @@ export function humCandidates(
   opts: HumDraftOptions,
 ): (HumNoteCandidates | null)[] {
   const evs = quantizedEvents(result);
+  const fits = keyFits(result, opts);
   return draft.ids.map((id) => {
     if (id === null) return null;
     const e = evs[id] as QuantizedNote & TupletTag;
     const choice = opts.chosen[id] ?? {};
-    const chosenMidi = choice.midi ?? e.midi;
-    const pitch: HumPitchOption[] = [
+    const fitted = fits.get(id);
+    const chosenMidi = choice.midi ?? fitted ?? e.midi;
+    const alts: { midi: number; confidence?: number }[] = e.candidates.slice(
+      0,
+      PITCH_ALTERNATIVES,
+    );
+    // The key note it moved to is always offered (second, after the sung one).
+    const listed = [
       { midi: e.midi },
-      ...e.candidates.slice(0, PITCH_ALTERNATIVES),
-    ].map((c, k) => ({
+      ...(fitted !== undefined && !alts.some((c) => c.midi === fitted)
+        ? [{ midi: fitted }]
+        : []),
+      ...alts,
+    ];
+    const pitch: HumPitchOption[] = listed.map((c, k) => ({
       midi: c.midi,
       pitch: spell(writtenMidi(c.midi, opts).midi, opts.key),
-      ...(k > 0
-        ? { confidence: (c as { confidence: number }).confidence }
-        : {}),
+      ...(c.confidence !== undefined ? { confidence: c.confidence } : {}),
       original: k === 0,
+      fitted: fitted !== undefined && c.midi === fitted,
       selected: c.midi === chosenMidi,
     }));
     const pos = e.tuplet ? undefined : choice.position;
@@ -428,6 +533,7 @@ export function humCandidates(
       confidence: e.confidence,
       low: folded || (!anyChoice && e.confidence < LOW_CONFIDENCE),
       folded,
+      ...(fitted !== undefined ? { fitted } : {}),
       pitch,
       position,
     };

@@ -265,3 +265,30 @@ describe('HumReview: 録音を保存（wav）', () => {
     expect(onSaveTake).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('HumReview: キーに合わせる (#202)', () => {
+  it('moves notes outside the key, counts them, and can be turned off', async () => {
+    setup();
+    // A semitone up puts some of the sample's notes outside C major.
+    await press('半音上げる');
+    const count = () =>
+      Number(
+        /(\d+) 個/.exec(
+          screen.getByTestId('hum-fitted').textContent ?? '',
+        )?.[1],
+      );
+    expect(count()).toBeGreaterThan(0);
+    expect(screen.getByTestId('hum-key-fit').textContent).toMatch(
+      /キー C：キーにない音 \d+ 個を、近い音にしました/,
+    );
+    expect(screen.getByTestId('hum-summary').textContent).toMatch(
+      /キーに合わせた音 \d+ 個/,
+    );
+    await press('合わせない');
+    expect(screen.getByTestId('hum-fitted')).toHaveTextContent('なし');
+    expect(fixes()).toContain('キーに合わせない');
+    expect(screen.getByTestId('hum-key-fit')).toHaveTextContent(
+      '歌ったままの音です',
+    );
+  });
+});

@@ -47,6 +47,7 @@ describe('initialFixes', () => {
       transpose: 0,
       shiftTicks: 0,
       chosen: {},
+      fitKey: true,
     });
   });
 });
@@ -218,5 +219,30 @@ describe('applyFixes', () => {
       ok: false,
       message: IMPORT_ERROR_MESSAGES.internal,
     });
+  });
+});
+
+describe('fitting to the key (#202)', () => {
+  it('picking the sung pitch of a moved note is a choice; picking the key note is none', () => {
+    const r = humSampleResult();
+    const f = { ...initialFixes(r), transpose: 1 };
+    const d = humDraftEvents(r, { ...f, key: 'C' });
+    if (!d.ok) throw new Error('draft');
+    const cands = humCandidates(r, d, { ...f, key: 'C' });
+    const moved = cands.find((c) => c?.fitted !== undefined);
+    if (!moved) throw new Error('no moved note');
+    const sung = moved.pitch[0].midi;
+    expect(mergeChoice({}, moved, { midi: sung })).toEqual({
+      [moved.id]: { midi: sung },
+    });
+    expect(mergeChoice({}, moved, { midi: moved.fitted! })).toEqual({});
+  });
+
+  it('says 「キーに合わせない」 only with a key', () => {
+    expect(fixSummary(base({ fitKey: false }), 0, TS, 'C')).toEqual([
+      'キーに合わせない',
+    ]);
+    expect(fixSummary(base({ fitKey: false }), 0, TS)).toEqual([]);
+    expect(fixSummary(base({ fitKey: true }), 0, TS, 'C')).toEqual([]);
   });
 });

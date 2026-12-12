@@ -12,6 +12,7 @@ import { formatClock } from '../../lib/import/format';
 import {
   humCandidates,
   humDraftEvents,
+  keyScale,
   type HumChoice,
   type HumDraftOk,
   type HumDraftOptions,
@@ -55,6 +56,7 @@ import {
   type TimeSig,
 } from '../../lib/melody';
 import { parsePitch, pitchToMidi } from '../../lib/pitch';
+import { displayKey } from '../../lib/transpose';
 import type { TonePlayer } from '../../hooks/tonePlayer.types';
 import type { AudioPlayerDeps } from '../../hooks/useAudioPlayer';
 import {
@@ -206,6 +208,17 @@ export function HumReview({
     [cands],
   );
 
+  // Notes moved to the key (#202): their note names are underlined.
+  const fittedNotes = useMemo(
+    () =>
+      new Set(
+        cands.flatMap((c, i) => (c?.fitted !== undefined ? [i] : [])),
+      ) as ReadonlySet<number>,
+    [cands],
+  );
+  const canFit = keyScale(keySig) !== null;
+  const fittedCount = fittedNotes.size;
+
   const noteCount = events.filter((e) => e.kind === 'note').length;
   const lowCount = marked.size;
   const bars = Math.round(totalTicks(events) / barTicks(ts));
@@ -214,7 +227,7 @@ export function HumReview({
   const step = SHIFT_STEP_TICKS;
   const tickSec = ok ? 60 / (ok.tempo * (WHOLE_TICKS / 4)) : 0;
 
-  const summary = fixSummary(fixes, proposed, ts);
+  const summary = fixSummary(fixes, proposed, ts, keySig);
 
   /** Applies a fix if the draft still works out; returns the new draft (null = refused). */
   const update = (
@@ -488,6 +501,36 @@ export function HumReview({
                 </span>
               </span>
             </div>
+            {canFit ? (
+              <div className={styles.row}>
+                <span className={styles.label} id={`${ids.fix}-key`}>
+                  キーに合わせる
+                </span>
+                <SegmentedControl
+                  label="キーに合わせる"
+                  options={[
+                    { value: 'on', label: '合わせる' },
+                    { value: 'off', label: '合わせない' },
+                  ]}
+                  value={fixes.fitKey === false ? 'off' : 'on'}
+                  onChange={(v) => {
+                    const d = update({ fitKey: v === 'on' });
+                    if (d)
+                      say(
+                        v === 'on'
+                          ? `キーに合わせました。キーにない音 ${d.fitted} 個を、近い音にしました`
+                          : 'キーに合わせるのをやめました。歌ったままの音です',
+                      );
+                  }}
+                />
+                <span className={styles.note} data-testid="hum-key-fit">
+                  {fixes.fitKey === false
+                    ? `キー ${displayKey(keySig ?? '')}：歌ったままの音です。`
+                    : `キー ${displayKey(keySig ?? '')}：キーにない音 ${fittedCount} 個を、近い音にしました。`}{' '}
+                  歌った音が少しずれてキーにない音になったところを、キーの音に寄せます。寄せた音は音名に下線が付きます。音を押すと、歌ったままの音に戻せます。
+                </span>
+              </div>
+            ) : null}
           </section>
 
           <section className={styles.card} aria-labelledby={ids.score}>
@@ -498,6 +541,9 @@ export function HumReview({
               <span className={styles.muted} data-testid="hum-summary">
                 {label} ・ {bars} 小節 ・ 音 {noteCount} 個 ・ 自信がない音{' '}
                 {lowCount} 個
+                {canFit && fixes.fitKey !== false
+                  ? ` ・ キーに合わせた音 ${fittedCount} 個`
+                  : ''}
               </span>
             </div>
             <p className={styles.muted}>
@@ -539,6 +585,7 @@ export function HumReview({
               selectOnly
               playhead={playhead}
               markedNotes={marked}
+              underlinedNotes={fittedNotes}
             />
 
             {open && selected >= 0 ? (
@@ -592,6 +639,12 @@ export function HumReview({
                 自信がない（先に聞いてみてください）
               </span>
               <span>青い縦線: いま再生している場所</span>
+              {canFit ? (
+                <span>
+                  <span className={styles.fittedLegend}>下線の音名</span>:
+                  キーに合わせた音
+                </span>
+              ) : null}
             </div>
           </section>
         </main>
@@ -618,6 +671,14 @@ export function HumReview({
                   {lowCount} 個
                 </dd>
               </div>
+              {canFit ? (
+                <div>
+                  <dt>キーに合わせた音</dt>
+                  <dd data-testid="hum-fitted">
+                    {fixes.fitKey === false ? 'なし' : `${fittedCount} 個`}
+                  </dd>
+                </div>
+              ) : null}
               <div>
                 <dt>全体の直し</dt>
                 <dd data-testid="hum-fixes">
@@ -828,7 +889,9 @@ function CandidatePanel({
               selected={o.selected}
               onClick={() => onPitch(o.midi, o.pitch)}
             >
-              ▶ {pitchText(o)} {pct(o.confidence)}
+              ▶ {pitchText(o)}
+              {cand.fitted !== undefined && o.original ? '（歌った音）' : ''}
+              {o.fitted ? '（キーに合わせた）' : ''} {pct(o.confidence)}
             </Chip>
           ))}
         </span>
