@@ -31,9 +31,21 @@ async function pull(page: Page) {
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
 }
 
-async function device(page: Page, shareWith?: FakeDrive): Promise<FakeDrive> {
+/**
+ * `autoAdopt`: 「この端末の編集を自動で本線に入れる」 on (off by default on
+ * the web since #194), for two mainline devices whose edits meet.
+ */
+async function device(
+  page: Page,
+  shareWith?: FakeDrive,
+  autoAdopt = false,
+): Promise<FakeDrive> {
   const drive = await installFakeDrive(page, { shareWith });
   await freshStart(page);
+  if (autoAdopt)
+    await page.evaluate(() =>
+      localStorage.setItem('band-sheets:auto-adopt', '1'),
+    );
   await signIn(page);
   return drive;
 }
@@ -46,7 +58,7 @@ test('two devices: an edit reaches the other open editor; 案A/案B shows a noti
   const b = await (await browser.newContext()).newPage();
 
   // a makes the song: device file + exported .bandsheet.
-  const drive = await device(a);
+  const drive = await device(a, undefined, true);
   await expect(a.getByTestId('song-list-empty')).toBeVisible();
   await a.getByRole('button', { name: '新しい曲', exact: true }).click();
   await expect(a).toHaveURL(/#\/edit\//);
@@ -61,7 +73,7 @@ test('two devices: an edit reaches the other open editor; 案A/案B shows a noti
   ).toEqual(['device', 'project']);
 
   // b opens it from the list; a registers b (same account).
-  const driveB = await device(b, drive);
+  const driveB = await device(b, drive, true);
   await b.getByRole('button', { name: '同期の曲を開く' }).click();
   await b.getByRole('button', { name: '編集' }).click();
   await b.getByRole('button', { name: 'テキスト入力' }).click();

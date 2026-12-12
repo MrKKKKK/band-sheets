@@ -260,21 +260,27 @@ export function deviceSyncEnabled(storage: KeyValueStorage | null): boolean {
 
 /**
  * 「自動で採用」 (#173): a mainline device puts its own edits into the
- * mainline at once, unless this key is '0' (then they stay proposals of
- * this device until sent and adopted). Per device.
+ * mainline at once; off, they stay in this device's layer until put in or
+ * sent and adopted. Per device: '1' = on, '0' = off. Unset (#194): off in
+ * the web app (edits are saved in my own layer), on in the desktop app
+ * (it writes the mainline). Before #194 unset meant on everywhere, so web
+ * devices that never touched it switched to off.
  */
 export const AUTO_ADOPT_KEY = `${PREFIX}auto-adopt`;
 
-export function autoAdoptEnabled(storage: KeyValueStorage | null): boolean {
-  return read(storage, AUTO_ADOPT_KEY) !== '0';
+export function autoAdoptEnabled(
+  storage: KeyValueStorage | null,
+  desktop = false,
+): boolean {
+  const v = read(storage, AUTO_ADOPT_KEY);
+  return v === null ? desktop : v === '1';
 }
 
 export function setAutoAdopt(
   storage: KeyValueStorage | null,
   on: boolean,
 ): void {
-  if (on) remove(storage, AUTO_ADOPT_KEY);
-  else write(storage, AUTO_ADOPT_KEY, '0');
+  write(storage, AUTO_ADOPT_KEY, on ? '1' : '0');
 }
 
 /**

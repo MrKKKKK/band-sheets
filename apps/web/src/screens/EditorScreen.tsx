@@ -159,6 +159,11 @@ export function EditorScreen({
   const waiting = proposals?.isMainline
     ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)
     : 0;
+  /** My layer's changes not sent yet (#194); a device adopting its own has none to show. */
+  const pending =
+    proposals && !(proposals.isMainline && sync.autoAdopt)
+      ? proposals.mine.filter((p) => p.state !== 'sent').length
+      : 0;
   /** Verdicts new when the dialog opened (it marks them seen). */
   const [newResults, setNewResults] = useState(sync.unseenResults);
   const openProposals = (tab: ProposalsTab) => {
@@ -386,6 +391,8 @@ export function EditorScreen({
         <ProposalsNotice
           waiting={waiting}
           results={sync.unseenResults.length}
+          pending={pending}
+          mainline={proposals.isMainline}
           onOpen={openProposals}
         />
       )}

@@ -283,6 +283,11 @@ export function ProposalsDialog({
           この端末の編集は、保存のたびに本線に入ります。提案として送りたいときは、上のチェックを外してください。
         </p>
       )}
+      {state.isMainline && !autoAdopt && (
+        <p className={styles.note}>
+          この端末の編集は自分のレイヤーに保存されます。本線に入れるところを下で選んでください。
+        </p>
+      )}
 
       {state.results.length > 0 && (
         <section className={styles.group} aria-label="送った提案の結果">
