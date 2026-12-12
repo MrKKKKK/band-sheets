@@ -2,6 +2,8 @@
   display: grid;
   grid-template-columns: 220px 1fr;
   gap: var(--space-5);
+  /* The dialog scrolls as a whole: never squeeze the content under the footer. */
+  flex-shrink: 0;
   min-height: 360px;
 }
 
@@ -120,6 +122,7 @@
 @media (max-width: 760px) {
   .layout {
     grid-template-columns: 1fr;
+    min-height: 0;
   }
 
   .nav {
