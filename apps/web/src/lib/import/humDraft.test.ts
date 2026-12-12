@@ -705,6 +705,20 @@ describe('fitting to the key (#202)', () => {
     });
     expect(pitches(chosen)[1]).toBe('C#4');
     expect(chosen.fitted).toBe(2);
+    // the key note stays a candidate of the chosen note, which is not moved
+    const chosenCands = humCandidates(r, chosen, {
+      ...OPTS,
+      key: 'C',
+      fitKey: true,
+      chosen: { 1: { midi: 61 } },
+    });
+    expect(chosenCands[1]).toMatchObject({ fitted: 62, moved: false });
+    expect(
+      chosenCands[1]!.pitch.map((o) => [o.pitch, o.fitted, o.selected]),
+    ).toEqual([
+      ['C#4', false, true],
+      ['D4', true, false],
+    ]);
   });
 
   it('offers the sung pitch first and the key note it moved to', () => {
@@ -713,6 +727,8 @@ describe('fitting to the key (#202)', () => {
     const cs = humCandidates(r, d, opts);
     expect(cs[0]!.fitted).toBeUndefined();
     expect(cs[1]!.fitted).toBe(62);
+    expect(cs[1]!.moved).toBe(true);
+    expect(cs[0]!.moved).toBe(false);
     expect(
       cs[1]!.pitch.map((o) => [o.pitch, o.original, o.fitted, o.selected]),
     ).toEqual([

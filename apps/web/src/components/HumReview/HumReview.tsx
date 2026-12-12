@@ -212,7 +212,7 @@ export function HumReview({
   const fittedNotes = useMemo(
     () =>
       new Set(
-        cands.flatMap((c, i) => (c?.fitted !== undefined ? [i] : [])),
+        cands.flatMap((c, i) => (c?.moved ? [i] : [])),
       ) as ReadonlySet<number>,
     [cands],
   );

@@ -192,8 +192,10 @@ export function keyScale(key: string | undefined): ReadonlySet<number> | null {
 const pcOf = (midi: number) => ((midi % 12) + 12) % 12;
 
 /**
- * `fitKey`: note id -> the analyzer midi it moves to (only notes that move).
- * Empty without `fitKey` or a readable key.
+ * `fitKey`: note id -> the analyzer midi the note moves to, for every note
+ * whose sung pitch is not in the key, also when a pitch was chosen for it (the
+ * choice wins in the draft; the target stays a candidate). Empty without
+ * `fitKey` or a readable key.
  */
 export function keyFits(
   result: HumAnalysisResult,
@@ -209,9 +211,8 @@ export function keyFits(
   for (let id = 0; id < evs.length; id++) {
     const e = evs[id];
     if (e.kind !== 'note') continue;
-    const chosen = opts.chosen[id]?.midi;
-    let midi = chosen ?? e.midi;
-    if (chosen === undefined && !inKey(midi)) {
+    let midi = e.midi;
+    if (!inKey(midi)) {
       const alt = [...e.candidates]
         .filter((c) => inKey(c.midi))
         .sort((a, b) => b.confidence - a.confidence)[0];
@@ -227,7 +228,7 @@ export function keyFits(
       }
       out.set(id, midi);
     }
-    prev = writtenMidi(midi, opts).midi;
+    prev = writtenMidi(opts.chosen[id]?.midi ?? midi, opts).midi;
   }
   return out;
 }
@@ -389,7 +390,10 @@ export function humDraftEvents(
     events,
     ids,
     dropped,
-    fitted: ids.filter((id) => id !== null && fits.has(id)).length,
+    fitted: ids.filter(
+      (id) =>
+        id !== null && fits.has(id) && opts.chosen[id]?.midi === undefined,
+    ).length,
     startSec: q.startSec - opts.shiftTicks * tickSec,
     tempo: songTempo(q.bpm, ts),
   };
@@ -465,10 +469,13 @@ export interface HumNoteCandidates {
   /** The pitch was outside C3–C7 after octave / transpose and was folded in by octaves. */
   folded: boolean;
   /**
-   * The analyzer midi the note moved to with `fitKey` (#202), absent when it
-   * did not move. Choosing any other pitch (the sung one too) keeps it.
+   * The analyzer midi `fitKey` (#202) moves the note to when no pitch is
+   * chosen, absent for a note in the key. Choosing any other pitch (the sung
+   * one too) keeps that choice.
    */
   fitted?: number;
+  /** The draft uses `fitted` now (no pitch chosen): the note name is underlined. */
+  moved: boolean;
   /** Original first, then at most 3 alternatives. */
   pitch: HumPitchOption[];
   /** Original first, then at most 2 alternatives (none for triplet notes). */
@@ -534,6 +541,7 @@ export function humCandidates(
       low: folded || (!anyChoice && e.confidence < LOW_CONFIDENCE),
       folded,
       ...(fitted !== undefined ? { fitted } : {}),
+      moved: fitted !== undefined && choice.midi === undefined,
       pitch,
       position,
     };
