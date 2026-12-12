@@ -134,9 +134,11 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   expect(drive.songs()).toHaveLength(1);
 
   // Back to the list after a reload (list from Drive), open it (alt=media download).
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await page.reload();
   await page.getByRole('button', { name: 'CSPの確認を開く' }).click();
+  await page.getByRole('button', { name: '編集' }).click();
   await expect(textarea(page)).toHaveValue(/CSPの確認/);
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'saved');
 
@@ -162,7 +164,7 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   }
 
   // Viewer: one alphaTab per section, melody + drums tracks.
-  await page.getByRole('button', { name: '閲覧モード' }).click();
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await expect(page.getByTestId('viewer')).toHaveAttribute(
     'data-ready',
     'true',
@@ -257,8 +259,8 @@ test('録音から新しい曲 (lazy screen + analysis + <audio> on a blob: URL 
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  // #190: the sample opens in the viewer, which goes back without asking.
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
-  await page.getByRole('button', { name: '保存せずに戻る' }).click();
   await page.getByRole('button', { name: '録音から新しい曲' }).click();
   await page
     .getByTestId('audio-file-input')
@@ -290,6 +292,7 @@ test('鼻歌から下書き (lazy screen from the editor + hum Worker + <audio> 
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await page.getByRole('tab', { name: 'メロディ' }).click();
   await page.getByRole('button', { name: '鼻歌から下書き' }).click();
   await page.getByRole('combobox', { name: '歌い始めの拍' }).selectOption('2');

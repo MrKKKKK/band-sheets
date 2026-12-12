@@ -34,10 +34,9 @@ async function openImport(page: Page): Promise<string[]> {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
-  await expect(page).toHaveURL(/#\/edit\//);
+  // #190: the sample opens in the viewer, which goes back without asking.
+  await expect(page).toHaveURL(/#\/view\//);
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
-  // the sample is a device-only song: leave it unsaved
-  await page.getByRole('button', { name: '保存せずに戻る' }).click();
   const offOrigin = offOriginRequests(
     page,
     new URL(test.info().project.use.baseURL!).origin,

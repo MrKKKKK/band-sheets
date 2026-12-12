@@ -40,6 +40,8 @@ export type ViewerToolbarProps = {
   onBack: () => void;
   /** Label of the back button. Default 「← 編集に戻る」. */
   backLabel?: string;
+  /** 「✎ 編集」 (#190): shown only when given. */
+  onEdit?: () => void;
   onPlayMode: () => void;
   onOpenSettings: () => void;
   /** Lets the settings drawer return focus to the 設定 button. */
@@ -113,6 +115,7 @@ export function ViewerToolbar({
   songKey,
   onBack,
   backLabel = '← 編集に戻る',
+  onEdit,
   onPlayMode,
   onOpenSettings,
   settingsRef,
@@ -251,6 +254,11 @@ export function ViewerToolbar({
             A＋
           </Button>
         </div>
+      )}
+      {onEdit && (
+        <Button variant="secondary" className={styles.nowrap} onClick={onEdit}>
+          <span aria-hidden="true">✎ </span>編集
+        </Button>
       )}
       <Button variant="primary" className={styles.nowrap} onClick={onPlayMode}>
         演奏モード

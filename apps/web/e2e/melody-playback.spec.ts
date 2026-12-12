@@ -9,6 +9,7 @@ async function openSampleMelody(page: Page) {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await page.getByRole('tab', { name: 'メロディ' }).click();
   const panel = page.getByRole('tabpanel', { name: 'メロディ' });
   const staff = panel.getByRole('application');

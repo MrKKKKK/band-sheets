@@ -31,6 +31,7 @@ async function openHum(page: Page): Promise<string[]> {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await expect(page).toHaveURL(/#\/edit\//);
   await page.getByRole('tab', { name: 'メロディ' }).click();
   const offOrigin = offOriginRequests(
@@ -125,7 +126,10 @@ test('happy path: analyse the synthetic hum, check it, replace section B, the ed
   await expect.poll(sectionB).toMatch(/:4 r (D#4|Eb4) G4 (G#4|Ab4) \|/);
   const text = await draftText(page, songId);
   expect(text).not.toMatch(/下書き/);
-  // the insert consumed the screens' history entry: back goes to the list as before
+  // the insert consumed the screens' history entry: back goes to the viewer
+  // the editor was opened from (#190), then to the list
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/view\//);
   await page.goBack();
   await expect(page).toHaveURL(/#\/$/);
   expect(offOrigin).toEqual([]);
@@ -159,7 +163,7 @@ test('cancel: stops the analysis, neutral notice, back to the editor', async ({
   expect(offOrigin).toEqual([]);
 });
 
-test('browser back: S2 → the editor; S4 with a fix asks first; back from the editor still goes to the list', async ({
+test('browser back: S2 → the editor; S4 with a fix asks first; back from the editor goes to the viewer, then the list', async ({
   page,
 }) => {
   const offOrigin = await openHum(page);
@@ -193,7 +197,9 @@ test('browser back: S2 → the editor; S4 with a fix asks first; back from the e
   await expect(entry).toBeFocused();
   expect(page.url()).toBe(editUrl);
 
-  // the screens left nothing behind in the history
+  // the screens left nothing behind in the history: the viewer (#190), the list
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/view\//);
   await page.goBack();
   await expect(page).toHaveURL(/#\/$/);
   expect(offOrigin).toEqual([]);

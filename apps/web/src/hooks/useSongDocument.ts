@@ -1058,7 +1058,15 @@ export function useSongView(session: DriveSession, songId: string): SongView {
       reconnecting: false,
     };
     if (draft && isDirty(draft, base)) {
-      return { ...none, phase: 'ready', text: draft.text, notice: 'draft' };
+      // A device-only song (no base, never on Drive: a new song, the sample)
+      // IS its draft: nothing else to differ from, so no notice (#190).
+      const deviceOnly = !base && fileId === null;
+      return {
+        ...none,
+        phase: 'ready',
+        text: draft.text,
+        notice: deviceOnly ? null : 'draft',
+      };
     }
     if (base) {
       return {

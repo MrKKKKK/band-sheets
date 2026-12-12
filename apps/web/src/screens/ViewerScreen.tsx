@@ -27,6 +27,8 @@ export type ViewerScreenProps = {
   clock?: ViewerClock;
   /** Default 「‹ 曲の一覧」 (a setlist's song goes back to the setlist). */
   backLabel?: string;
+  /** 「✎ 編集」 (#190): opens the editor. No button when omitted. */
+  onEdit?: () => void;
   /** Played as part of a setlist (#186). */
   set?: ViewerSet;
   carry?: SetCarry;
@@ -45,6 +47,7 @@ export function ViewerScreen({
   onBack,
   clock,
   backLabel = BACK,
+  onEdit,
   set,
   carry,
 }: ViewerScreenProps) {
@@ -107,6 +110,7 @@ export function ViewerScreen({
             storage={session.storage}
             onExit={onBack}
             backLabel={backLabel}
+            onEdit={onEdit}
             clock={clock}
             set={set}
             carry={carry}

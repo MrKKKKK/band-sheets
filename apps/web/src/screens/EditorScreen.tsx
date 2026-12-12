@@ -55,6 +55,12 @@ export type EditorScreenProps = {
   session: DriveSession;
   songId: string;
   viewing: boolean;
+  /**
+   * The viewer comes first (#190): the header's back button is 「‹ 表示に戻る」
+   * (`onEnterView`), the viewer's 「‹ 曲の一覧」 leaves (with the unsaved
+   * confirm) and its 「✎ 編集」 calls `onExitView`. Not for setlists.
+   */
+  viewFirst?: boolean;
   onEnterView: () => void;
   onExitView: () => void;
   /** Navigate to the list (after the unsaved-changes confirm, if any). */
@@ -98,6 +104,7 @@ export function EditorScreen({
   session,
   songId,
   viewing,
+  viewFirst = false,
   onEnterView,
   onExitView,
   onBackToList,
@@ -246,6 +253,12 @@ export function EditorScreen({
   const back = (
     <Button variant="ghost" onClick={leave}>
       ‹ 曲の一覧
+    </Button>
+  );
+
+  const backToView = (
+    <Button variant="ghost" onClick={onEnterView}>
+      ‹ 表示に戻る
     </Button>
   );
 
@@ -405,8 +418,10 @@ export function EditorScreen({
           analysisClient={analysisClient}
           onEnterView={onEnterView}
           onExitView={onExitView}
-          headerStart={back}
+          headerStart={viewFirst ? backToView : back}
           headerEnd={header}
+          viewFirst={viewFirst}
+          onViewerBack={leave}
         />
       )}
       {picking && sync.active && !viewing && (

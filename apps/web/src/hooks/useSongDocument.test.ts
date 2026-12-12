@@ -809,6 +809,19 @@ describe('useSongView', () => {
     expect(drive.calls).toEqual([]);
   });
 
+  it('a device-only song (never on Drive) is its draft: no notice (#190)', async () => {
+    const { view, drive } = openView({
+      init: { [draftKey('s1')]: draftJson('mine', null) },
+    });
+    expect(view()).toMatchObject({
+      phase: 'ready',
+      text: 'mine',
+      notice: null,
+    });
+    await act(async () => {});
+    expect(drive.calls).toEqual([]);
+  });
+
   it('nothing cached → downloads (signed in) or unavailable', async () => {
     const a = openView({ init: { [INDEX_KEY]: indexJson('f1') } });
     expect(a.view().phase).toBe('loading');

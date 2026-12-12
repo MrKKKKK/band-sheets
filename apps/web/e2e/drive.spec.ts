@@ -98,6 +98,7 @@ test('sign in → empty list → new song → Ctrl+S saves → reload shows it s
   await expect(saveStatus(page)).toHaveAttribute('data-state', 'saved');
   await expect(songTextarea(page)).toHaveValue(/きらきら星/);
 
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await expect(row(page, songId)).toHaveAttribute('data-status', 'synced');
   await expect(row(page, songId)).toContainText('きらきら星');
@@ -204,6 +205,7 @@ async function draftOnList(page: Page) {
   await expect
     .poll(async () => (await readDraft(page, songId))?.text ?? '')
     .toContain('PCの下書き');
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await page.getByRole('button', { name: '保存せずに戻る' }).click();
   await expect(row(page, songId)).toHaveAttribute('data-status', 'dirty');
@@ -215,6 +217,7 @@ test('open with a newer local draft (B): resume the draft', async ({
 }) => {
   const { songId } = await draftOnList(page);
   await page.getByRole('button', { name: '下書き曲を開く' }).click();
+  await page.getByRole('button', { name: '編集' }).click();
   const dialog = page.getByRole('dialog', {
     name: '保存していない下書きが残っています',
   });
@@ -231,6 +234,7 @@ test('open with a newer local draft (B): open Drive, draft discarded', async ({
 }) => {
   const { songId } = await draftOnList(page);
   await page.getByRole('button', { name: '下書き曲を開く' }).click();
+  await page.getByRole('button', { name: '編集' }).click();
   await page
     .getByRole('dialog', { name: '保存していない下書きが残っています' })
     .getByRole('button', { name: 'Drive のバージョンを開く（下書きは破棄）' })
@@ -249,6 +253,7 @@ test('open when Drive moved on after my draft (C): open Drive / keep a copy', as
     songText('下書き曲', 'iPadのバージョン'),
   );
   await page.getByRole('button', { name: '下書き曲を開く' }).click();
+  await page.getByRole('button', { name: '編集' }).click();
   const dialog = page.getByRole('dialog', {
     name: 'Drive のバージョンが新しくなっています',
   });
@@ -318,6 +323,7 @@ test('offline: the cached list is shown; sign out clears it', async ({
 }) => {
   const drive = await startSignedIn(page);
   const songId = await newSavedSong(page, drive, songText('キャッシュ曲'));
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await expect(row(page, songId)).toBeVisible();
 
@@ -375,6 +381,7 @@ test('expired + body never downloaded: the editor offers reconnect and opens (R1
   const drive = await startSignedIn(page);
   const songId = await newSavedSong(page, drive, songText('未読込曲'));
   // The list knows the song, but this device never kept its body.
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
   await expect(row(page, songId)).toBeVisible();
   await page.evaluate((id) => {

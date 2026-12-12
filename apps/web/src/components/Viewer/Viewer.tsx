@@ -71,6 +71,8 @@ export interface ViewerProps {
   onExit: () => void;
   /** Label of the back button (default 「← 編集に戻る」). */
   backLabel?: string;
+  /** 「✎ 編集」 in the toolbar (#190: the editor is entered from the viewer). */
+  onEdit?: () => void;
   /** Time source of auto-scroll (tests pass a manual clock). */
   clock?: ViewerClock;
   /**
@@ -145,6 +147,7 @@ export function Viewer({
   storage,
   onExit,
   backLabel,
+  onEdit,
   clock = browserClock,
   set,
   carry,
@@ -935,6 +938,7 @@ export function Viewer({
           onZoomIn={() => zoomBy(1)}
           onBack={onExit}
           backLabel={backLabel}
+          onEdit={onEdit}
           onPlayMode={enterPlayMode}
           onOpenSettings={() => setDrawerOpen(true)}
           settingsRef={settingsBtnRef}

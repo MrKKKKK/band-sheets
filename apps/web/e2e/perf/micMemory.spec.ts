@@ -26,6 +26,7 @@ test('mic memory while recording', async ({ page }) => {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await page.getByRole('tab', { name: 'メロディ' }).click();
   await page.getByRole('button', { name: '鼻歌から下書き' }).click();
   await page.getByRole('button', { name: 'マイクで録る' }).click();

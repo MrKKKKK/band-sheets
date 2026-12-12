@@ -13,6 +13,7 @@ async function openSampleMelody(page: Page) {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await expect(page).toHaveURL(/#\/edit\//);
   await page.getByRole('tab', { name: 'メロディ' }).click();
   const staff = page.getByRole('application', {

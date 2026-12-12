@@ -135,6 +135,8 @@ export const ListEditSaveConflict: Story = {
     await userEvent.click(
       await c.findByRole('button', { name: 'きらきら星を開く' }),
     );
+    // #190: the song opens in the viewer; 「編集」 opens the editor.
+    await userEvent.click(await c.findByRole('button', { name: '編集' }));
     await expect(
       await c.findByRole('heading', { level: 1, name: 'きらきら星' }),
     ).toBeVisible();
@@ -172,7 +174,9 @@ export const LeaveWithUnsavedChanges: Story = {
     await c.findByRole('heading', { level: 1, name: 'きらきら星' });
     await userEvent.click(c.getByRole('button', { name: 'テキスト入力' }));
     await userEvent.type(c.getByLabelText('ChordPro テキスト'), '{End}X');
-    await userEvent.click(c.getByRole('button', { name: '‹ 曲の一覧' }));
+    // #190: back to the viewer, whose 「‹ 曲の一覧」 leaves.
+    await userEvent.click(c.getByRole('button', { name: '‹ 表示に戻る' }));
+    await userEvent.click(await c.findByRole('button', { name: '‹ 曲の一覧' }));
     await expect(
       await body.findByText('保存せずに一覧に戻りますか？'),
     ).toBeVisible();
@@ -212,6 +216,7 @@ export const Unconfigured: Story = {
     await userEvent.click(
       c.getByRole('button', { name: '前からある曲を開く' }),
     );
+    await userEvent.click(await c.findByRole('button', { name: '編集' }));
     await expect(
       await c.findByTestId('save-status-unconfigured'),
     ).toBeVisible();

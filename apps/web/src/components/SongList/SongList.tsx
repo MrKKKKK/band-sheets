@@ -56,7 +56,9 @@ export type SongListProps = {
   onAddSample?: () => void;
   /** 「録音から新しい曲」 (PC only; docs/audio-integration-plan.md §4). No button when omitted. */
   onImport?: () => void;
+  /** A sketch's 「開く」 and a setlist's 「直す」: the editor. */
   onOpen: (songId: string) => void;
+  /** A song's 「開く」: the viewer (#190; editing starts there). */
   onOpenView: (songId: string) => void;
   /**
    * Whether 「名前を変える」 is allowed (the library's `canRename`: on Drive
@@ -528,16 +530,10 @@ export function SongList({
                     <div className={styles.actions}>
                       <Button
                         variant="primary"
-                        onClick={() => onOpen(s.songId)}
+                        onClick={() => onOpenView(s.songId)}
                         aria-label={`${s.title}を開く`}
                       >
                         開く
-                      </Button>
-                      <Button
-                        onClick={() => onOpenView(s.songId)}
-                        aria-label={`${s.title}を閲覧で開く`}
-                      >
-                        閲覧で開く
                       </Button>
                       <PopoverAnchor>
                         <Button
