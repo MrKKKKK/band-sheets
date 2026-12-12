@@ -15,8 +15,6 @@ export const IMPORT_ERROR_MESSAGES: Record<AnalysisErrorCode, string> = {
   'non-finite':
     'このファイルは壊れているようです。別のファイルを選んでください。',
   silent: '音が聞こえませんでした。音量を確かめて、別の録音を選んでください。',
-  'no-beats':
-    '拍を見つけられませんでした。リズムがはっきりした録音を選んでください。',
   'invalid-info':
     '入力した内容では解析できません。テンポ・拍子・歌い始めの位置を確かめてください。',
   'out-of-memory':
@@ -88,8 +86,6 @@ const TAKE_ERROR_MESSAGES: Partial<Record<AnalysisErrorCode, string>> = {
   'non-finite': '録音が壊れているようです。録り直してください。',
   silent:
     '音が聞こえませんでした。マイクの音量を確かめて、録り直してください。',
-  'no-beats':
-    '拍を見つけられませんでした。リズムをはっきりさせて、録り直してください。',
   internal:
     '解析できませんでした。もう一度試してください。直らないときは、録り直してください。',
 };

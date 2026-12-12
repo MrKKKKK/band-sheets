@@ -22,11 +22,6 @@ export type CreateWorker = (kind: AnalysisKind) => WorkerLike;
 // scripts/check-bundle.mjs looks for that prefix to find this module leaking into the entry chunk.
 export const createAnalysisWorker: CreateWorker = (kind) => {
   switch (kind) {
-    case 'chords':
-      return new Worker(new URL('./chords.worker.ts', import.meta.url), {
-        type: 'module',
-        name: 'band-sheets-analysis-chords',
-      });
     case 'hum':
       return new Worker(new URL('./hum.worker.ts', import.meta.url), {
         type: 'module',

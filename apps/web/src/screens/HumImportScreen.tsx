@@ -5,7 +5,9 @@
  *
  * Shown by App in place of the editor (which stays mounted, hidden: its draft / autosave keep working) and
  * loaded ONLY with React.lazy from there: this module and the analysis client it imports statically are their
- * own chunk (scripts/check-bundle.mjs; see ImportScreen for why the client is a static import here). Nothing is
+ * own chunk (scripts/check-bundle.mjs). The client is imported statically (by useAnalysisRun) on purpose: a second
+ * dynamic import() would put rolldown's namespace helper in the app's entry chunk, which the CSP e2e harness page
+ * (sharing the client chunk) would then have to load. Nothing is
  * stored: the file, the result and the choices live in this component's state only (plan §5); only the note-name
  * display mode is remembered per device.
  */
@@ -46,7 +48,7 @@ import {
 import { fileHumSource } from './humFileSource';
 import { isRecording } from '../lib/mic/recorderState';
 import { micHumSource } from './humMicSource';
-import styles from './ImportScreen.module.css';
+import styles from './HumImportScreen.module.css';
 
 export type HumImportScreenProps = {
   song: Song;

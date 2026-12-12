@@ -1,19 +1,9 @@
 import type { AnalysisProgress } from './analysisTypes';
 
-/** The progress view of the import screens (S1b / S2b): steps table and its state for the last progress event. */
-
-/** The six steps shown to the user, each covering consecutive analyzer stages (in order). */
-export const CHORD_STEPS: readonly ImportStep[] = [
-  { label: '音声を読み込む', stages: ['decode'] },
-  { label: '音を変換する', stages: ['resample', 'load'] },
-  { label: '拍と小節の頭を探す', stages: ['beats'] },
-  {
-    label: 'コードを調べる',
-    stages: ['chroma', 'chords', 'downbeat', 'merge'],
-  },
-  { label: 'セクションに分ける', stages: ['sections'] },
-  { label: 'キーを調べる', stages: ['key', 'keytrack', 'chords2', 'merge2'] },
-];
+/**
+ * The progress view of the import screen (S2b): steps table and its state for the last progress event. The steps
+ * of a kind live with it (`humImport.ts` `HUM_STEPS`).
+ */
 
 export type StepState = 'done' | 'now' | 'wait';
 

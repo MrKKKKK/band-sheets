@@ -10,8 +10,6 @@
  */
 
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -85,12 +83,6 @@ import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSetti
 import { ViewerScreen } from './screens/ViewerScreen';
 import { SetPlayScreen, SetViewScreen } from './screens/SetScreens';
 
-// 「録音から新しい曲」: its own chunk, and it loads the analysis client itself,
-// so the list / editor / tablet viewer never load analysis code (check-bundle).
-const ImportScreen = lazy(() =>
-  import('./screens/ImportScreen').then((m) => ({ default: m.ImportScreen })),
-);
-
 export type RootProps = {
   auth: DriveAuth;
   storage: KeyValueStorage | null;
@@ -105,7 +97,7 @@ export type RootProps = {
   now?: () => Date;
   /** Viewer auto-scroll clock (tests). */
   clock?: ViewerClock;
-  /** Audio analysis for 「録音から新しい曲」 (tests). Default: the real one, loaded lazily. */
+  /** Audio analysis for humming input (tests). Default: the real one, loaded lazily. */
   analysisClient?: AnalysisClient;
   /** The device sync core (tests). Default: the Worker, loaded on first use. */
   loadCore?: () => Promise<SyncCore>;
@@ -435,16 +427,6 @@ export function Root({
     })();
   };
 
-  // 「この内容で曲を作る」 on the import screen: a new device-only song like
-  // the sample, then the editor. Replaces `#/import` in the history, so Back
-  // from the editor goes to the list, not to an empty import screen.
-  const addImported = (text: string) => {
-    const songId = newId();
-    created.add(songId);
-    addLocalSong(storage, songId, text, now?.() ?? new Date());
-    navigate({ screen: 'edit', songId }, { replace: true });
-  };
-
   // Drafts written by the editor (flushed when it unmounts) don't notify
   // the library: re-read when the list is shown.
   const { reload } = library;
@@ -548,7 +530,7 @@ export function Root({
   // Signed in: wait for the running / first listing, then list once more;
   // still unknown → explain, with a way back.
   const songIdOf =
-    route.screen === 'list' || route.screen === 'import'
+    route.screen === 'list'
       ? null
       : route.screen === 'set'
         ? route.setId
@@ -621,24 +603,6 @@ export function Root({
           </Button>
         )}
       </main>
-    );
-  } else if (route.screen === 'import' && !tablet) {
-    // PC only (plan §4): a touch device shows the list instead.
-    screen = (
-      <Suspense
-        fallback={
-          <main className={styles.loading}>
-            <p role="status">読み込んでいます…</p>
-          </main>
-        }
-      >
-        <ImportScreen
-          client={analysisClient}
-          onBackToList={() => navigate({ screen: 'list' })}
-          onCreate={addImported}
-          now={now}
-        />
-      </Suspense>
     );
   } else if (
     route.screen === 'edit' ||
@@ -834,7 +798,6 @@ export function Root({
         }
         onNew={() => navigate({ screen: 'new' })}
         onAddSample={addSample}
-        onImport={() => navigate({ screen: 'import' })}
         onOpen={(id) => {
           links.opened(id);
           navigate({ screen: 'edit', songId: id });
@@ -948,8 +911,7 @@ export function Root({
     );
   }
 
-  const listShown =
-    route.screen === 'list' || (route.screen === 'import' && tablet);
+  const listShown = route.screen === 'list';
   return (
     <>
       {screen}

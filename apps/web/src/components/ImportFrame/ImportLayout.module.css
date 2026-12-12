@@ -1,11 +1,13 @@
+/*
+ * The look the import screens share (humming: HumSetup, HumReview compose
+ * these rules). Moved here from ChordReview when chord analysis from audio
+ * left the app (#196).
+ */
+
 .muted {
   margin: 0;
   color: var(--text-muted);
   font-size: var(--font-size-sm);
-  line-height: 1.7;
-}
-
-.headerNote {
   line-height: 1.7;
 }
 
@@ -14,12 +16,6 @@
   color: var(--text-muted);
   font-size: 0.8125rem;
   line-height: 1.6;
-}
-
-.mono {
-  font-family: var(--font-chord);
-  font-variant-ligatures: none;
-  font-weight: 600;
 }
 
 .layout {
@@ -49,10 +45,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-3);
-}
-
-.h1 {
-  composes: h1 from '../ImportFrame/ImportFrame.module.css';
 }
 
 .badge {
@@ -119,31 +111,6 @@
   gap: var(--space-2);
 }
 
-.titleField {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
-}
-
-.input {
-  box-sizing: border-box;
-  width: 260px;
-  min-height: var(--control-h);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--font-size-md);
-}
-
-.input:focus-visible,
-.sectionName:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring);
-  outline-offset: 1px;
-}
-
 .value {
   min-width: 76px;
   font-family: var(--font-chord);
@@ -161,13 +128,6 @@
   font-family: var(--font-ui);
   font-size: 0.75rem;
   font-weight: 400;
-}
-
-.shift {
-  min-width: 96px;
-  font-size: var(--font-size-sm);
-  font-weight: 700;
-  text-align: center;
 }
 
 .dropped {
@@ -218,134 +178,6 @@
   font-size: 0.8125rem;
 }
 
-.chart {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-}
-
-.section {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin-top: var(--space-2);
-}
-
-.sectionHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.sectionName {
-  box-sizing: border-box;
-  width: 96px;
-  min-height: var(--control-h);
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
-  font-weight: 700;
-}
-
-.line {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-}
-
-.gutter {
-  flex: none;
-  width: 84px;
-  color: var(--text-muted);
-  font-size: 0.8125rem;
-  text-align: right;
-}
-
-.dash {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow-x: auto;
-  padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--border);
-  border-radius: 6px;
-  background: var(--surface);
-  font-family: var(--font-chord);
-  font-size: 0.9375rem;
-  font-variant-ligatures: none;
-  line-height: 1.9;
-  white-space: pre;
-}
-
-.barText {
-  border-radius: var(--radius-sm);
-  /* scrollIntoView('nearest') must not leave the bar under the sticky player */
-  scroll-margin-top: 96px;
-}
-
-.current {
-  background: var(--accent-bg);
-  box-shadow: 0 0 0 2px var(--accent);
-}
-
-.chord {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  border-bottom: 1px dotted var(--accent);
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.chord:hover {
-  background: var(--accent-bg);
-}
-
-.chord:focus-visible {
-  outline: var(--focus-ring-width) solid var(--focus-ring);
-  outline-offset: 2px;
-  border-radius: var(--radius-sm);
-}
-
-.low,
-.lowSample {
-  border-bottom: 2px solid var(--warning-border);
-  background: var(--warning-bg);
-  color: var(--warning);
-}
-
-.selected {
-  outline: var(--focus-ring-width) solid var(--accent);
-  outline-offset: 2px;
-  border-radius: 3px;
-}
-
-.nc {
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.playLine {
-  flex: none;
-}
-
-.panel {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: var(--space-1) var(--space-6) var(--space-2) 96px;
-  padding: 14px var(--space-4);
-  border: 1px solid var(--accent-border);
-  border-radius: var(--radius-md);
-  background: var(--accent-bg);
-}
-
 .panelHead {
   display: flex;
   align-items: center;
@@ -368,14 +200,6 @@
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.8125rem;
-}
-
-.legend .mono {
-  color: var(--text);
-}
-
-.legend .lowSample {
-  color: var(--warning);
 }
 
 .side {

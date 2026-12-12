@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import type {
   Harness,
   HarnessOutcome,
+  HarnessRunOptions,
 } from '../../src/analysis/testing/harness';
 import type { MicHarness } from '../../src/audio/testing/micHarness';
 import type { CoreBlock, CoreClient } from '../../src/core/coreClient';
@@ -116,7 +117,12 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   const drive = await installFakeDrive(page);
   await page.goto('./');
   await expectPolicy(page);
-  await page.evaluate(() => localStorage.clear());
+  // Edits go into the mainline at once, so the reopened song's edit is
+  // uploaded to its .bandsheet (off by default on the web since #194).
+  await page.evaluate(() => {
+    localStorage.clear();
+    localStorage.setItem('band-sheets:auto-adopt', '1');
+  });
   await page.reload();
 
   // GIS (the stub at https://accounts.google.com/gsi/client) + Drive list.
@@ -190,7 +196,7 @@ test('sign in, list, new song, save, reopen, edit, save, editor scores, viewer: 
   await expectNoViolations(page, w);
 });
 
-test('analysis Worker (harness page of the build): chords run, no CSP violation', async ({
+test('analysis Worker (harness page of the build): hum run, no CSP violation', async ({
   page,
 }) => {
   const w = await watchCsp(page);
@@ -199,15 +205,22 @@ test('analysis Worker (harness page of the build): chords run, no CSP violation'
   await page.goto('e2e/harness/analysis.html');
   await expectPolicy(page);
   await page.waitForFunction(() => '__analysis' in window);
-  await page.setInputFiles('#file', join(FIXTURES, 'chords.wav'));
-  const out: HarnessOutcome = await page.evaluate(() =>
-    (window as unknown as { __analysis: Harness }).__analysis.run('chords'),
+  await page.setInputFiles('#file', join(FIXTURES, 'hum.wav'));
+  const { info } = JSON.parse(
+    readFileSync(join(FIXTURES, 'hum.expected.json'), 'utf8'),
+  ) as { info: NonNullable<HarnessRunOptions['info']> };
+  const out: HarnessOutcome = await page.evaluate(
+    (i) =>
+      (window as unknown as { __analysis: Harness }).__analysis.run('hum', {
+        info: i,
+      }),
+    info,
   );
   expect(out).toMatchObject({ ok: true });
   // a same-origin chunk of the build (worker-src 'self'), not blob:/data:
   expect(workers).toHaveLength(1);
   expect(workers[0]).toMatch(
-    /^http:\/\/localhost:5175\/band-sheets\/assets\/chords\.worker-[\w-]+\.js$/,
+    /^http:\/\/localhost:5175\/band-sheets\/assets\/hum\.worker-[\w-]+\.js$/,
   );
   await expectNoViolations(page, w);
 });
@@ -244,39 +257,6 @@ test('mic capture AudioWorklet (harness page of the build, fake mic): addModule 
   await page.evaluate(() =>
     (window as unknown as { __mic: MicHarness }).__mic.close(),
   );
-  await expectNoViolations(page, w);
-});
-
-test('録音から新しい曲 (lazy screen + analysis + <audio> on a blob: URL + new song): no CSP violation', async ({
-  page,
-}) => {
-  const w = await watchCsp(page);
-  await installFakeDrive(page);
-  await page.goto('./');
-  await expectPolicy(page);
-  await page.evaluate(() => localStorage.clear());
-  await page.reload();
-  await page
-    .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
-    .click();
-  // #190: the sample opens in the viewer, which goes back without asking.
-  await page.getByRole('button', { name: '‹ 曲の一覧' }).click();
-  await page.getByRole('button', { name: '録音から新しい曲' }).click();
-  await page
-    .getByTestId('audio-file-input')
-    .setInputFiles(join(FIXTURES, 'chords.wav'));
-  await expect(page.getByTestId('picked-file')).toContainText('長さ 0:07');
-  await page.getByRole('button', { name: '解析を始める' }).click();
-  await expect(
-    page.getByRole('heading', { name: 'コード譜の下書きを確かめる' }),
-  ).toBeVisible({ timeout: 60_000 });
-  await page.getByRole('button', { name: '録音を再生' }).click();
-  await expect(page.locator('[data-current]')).toHaveCount(1);
-  await page.getByRole('button', { name: '録音を止める' }).click();
-  await page.getByRole('button', { name: 'この内容で曲を作る' }).click();
-  await expect(
-    page.getByRole('heading', { level: 1, name: 'chords（下書き）' }),
-  ).toBeVisible();
   await expectNoViolations(page, w);
 });
 

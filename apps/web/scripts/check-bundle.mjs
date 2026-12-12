@@ -49,7 +49,6 @@ const CORE_WASM_BUDGET_GZIP = 800_000;
 const WORKER_MARKERS = [
   'FFT size must be a power of two', // fft.js
   'librosa development team', // the license banner
-  'dsp-v1', // chords analyzer config name
 ];
 const HUM_MARKERS = ['hum-v3']; // hum analyzer config name
 const CLIENT_MARKERS = ['band-sheets-analysis-']; // Worker names (src/analysis/kinds.ts)
@@ -167,10 +166,8 @@ const rows = [];
 // --- probe build: Worker notices + size, and positive control for the markers
 await probeBuild();
 const probeWorkers = workerChunks(PROBE);
-if (probeWorkers.length < 2)
-  fail(
-    `probe: expected the chords and hum Worker chunks, found ${probeWorkers.length}`,
-  );
+if (probeWorkers.length < 1)
+  fail(`probe: expected the hum Worker chunk, found ${probeWorkers.length}`);
 rows.push(...checkWorkers('probe', probeWorkers, texts));
 const probeAll = readdirSync(path.join(PROBE, 'assets'))
   .filter((f) => f.endsWith('.js'))
@@ -302,7 +299,7 @@ for (const r of rows)
   console.log(
     `  ${r.build.padEnd(18)} ${r.file.padEnd(36)} ${Number.isNaN(r.raw) ? ''.padStart(8) : String(r.raw).padStart(8)}  gzip ${String(r.gzip).padStart(7)}`,
   );
-console.log(`  Worker budget: ${kb(BUDGET_GZIP)} gzip (chords + hum)`);
+console.log(`  Worker budget: ${kb(BUDGET_GZIP)} gzip (hum)`);
 console.log(`  core .wasm budget: ${kb(CORE_WASM_BUDGET_GZIP)} gzip`);
 if (distWorkers.length === 0)
   console.log(

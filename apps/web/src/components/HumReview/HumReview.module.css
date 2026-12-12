@@ -1,94 +1,94 @@
-/* Same look as S3 (ChordReview): shared rules are composed from there, not copied. */
+/* The import screens' shared look: rules are composed from there, not copied. */
 .layout {
-  composes: layout from '../ChordReview/ChordReview.module.css';
+  composes: layout from '../ImportFrame/ImportLayout.module.css';
 }
 .main {
-  composes: main from '../ChordReview/ChordReview.module.css';
+  composes: main from '../ImportFrame/ImportLayout.module.css';
 }
 .titleRow {
-  composes: titleRow from '../ChordReview/ChordReview.module.css';
+  composes: titleRow from '../ImportFrame/ImportLayout.module.css';
 }
 .h1 {
   composes: h1 from '../ImportFrame/ImportFrame.module.css';
 }
 .badge {
-  composes: badge from '../ChordReview/ChordReview.module.css';
+  composes: badge from '../ImportFrame/ImportLayout.module.css';
 }
 .draftNote {
-  composes: draftNote from '../ChordReview/ChordReview.module.css';
+  composes: draftNote from '../ImportFrame/ImportLayout.module.css';
 }
 .card {
-  composes: card from '../ChordReview/ChordReview.module.css';
+  composes: card from '../ImportFrame/ImportLayout.module.css';
 }
 .cardHead {
-  composes: chartHead from '../ChordReview/ChordReview.module.css';
+  composes: chartHead from '../ImportFrame/ImportLayout.module.css';
 }
 .h2 {
-  composes: h2 from '../ChordReview/ChordReview.module.css';
+  composes: h2 from '../ImportFrame/ImportLayout.module.css';
 }
 .h2small {
-  composes: h2small from '../ChordReview/ChordReview.module.css';
+  composes: h2small from '../ImportFrame/ImportLayout.module.css';
 }
 .row {
-  composes: row from '../ChordReview/ChordReview.module.css';
+  composes: row from '../ImportFrame/ImportLayout.module.css';
 }
 .label {
-  composes: label from '../ChordReview/ChordReview.module.css';
+  composes: label from '../ImportFrame/ImportLayout.module.css';
   width: 136px;
 }
 .inline {
-  composes: inline from '../ChordReview/ChordReview.module.css';
+  composes: inline from '../ImportFrame/ImportLayout.module.css';
 }
 .note {
-  composes: note from '../ChordReview/ChordReview.module.css';
+  composes: note from '../ImportFrame/ImportLayout.module.css';
 }
 .muted {
-  composes: muted from '../ChordReview/ChordReview.module.css';
+  composes: muted from '../ImportFrame/ImportLayout.module.css';
 }
 .chip {
-  composes: chip from '../ChordReview/ChordReview.module.css';
+  composes: chip from '../ImportFrame/ImportLayout.module.css';
 }
 .small {
-  composes: small from '../ChordReview/ChordReview.module.css';
+  composes: small from '../ImportFrame/ImportLayout.module.css';
 }
 .dropped {
-  composes: dropped from '../ChordReview/ChordReview.module.css';
+  composes: dropped from '../ImportFrame/ImportLayout.module.css';
 }
 .player {
-  composes: player from '../ChordReview/ChordReview.module.css';
+  composes: player from '../ImportFrame/ImportLayout.module.css';
 }
 .playButton {
-  composes: playButton from '../ChordReview/ChordReview.module.css';
+  composes: playButton from '../ImportFrame/ImportLayout.module.css';
 }
 .seek {
-  composes: seek from '../ChordReview/ChordReview.module.css';
+  composes: seek from '../ImportFrame/ImportLayout.module.css';
 }
 .time {
-  composes: time from '../ChordReview/ChordReview.module.css';
+  composes: time from '../ImportFrame/ImportLayout.module.css';
 }
 .panelHead {
-  composes: panelHead from '../ChordReview/ChordReview.module.css';
+  composes: panelHead from '../ImportFrame/ImportLayout.module.css';
 }
 .panelTitle {
-  composes: panelTitle from '../ChordReview/ChordReview.module.css';
+  composes: panelTitle from '../ImportFrame/ImportLayout.module.css';
 }
 .legend {
-  composes: legend from '../ChordReview/ChordReview.module.css';
+  composes: legend from '../ImportFrame/ImportLayout.module.css';
 }
 .side {
-  composes: side from '../ChordReview/ChordReview.module.css';
+  composes: side from '../ImportFrame/ImportLayout.module.css';
 }
 .sideCard {
-  composes: sideCard from '../ChordReview/ChordReview.module.css';
+  composes: sideCard from '../ImportFrame/ImportLayout.module.css';
 }
 .summary {
-  composes: summary from '../ChordReview/ChordReview.module.css';
+  composes: summary from '../ImportFrame/ImportLayout.module.css';
 }
 .warn {
-  composes: warn from '../ChordReview/ChordReview.module.css';
+  composes: warn from '../ImportFrame/ImportLayout.module.css';
 }
 .wide {
-  composes: wide from '../ChordReview/ChordReview.module.css';
+  composes: wide from '../ImportFrame/ImportLayout.module.css';
 }
 
 .fixValue {

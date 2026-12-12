@@ -1,16 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { ANALYSIS_STAGES } from '../../analysis/types';
-import { CHORD_STEPS, importProgressView } from './importProgress';
+import { importProgressView, type ImportStep } from './importProgress';
+
+/** Four steps over six stages. */
+const STEPS: readonly ImportStep[] = [
+  { label: 'a', stages: ['s1'] },
+  { label: 'b', stages: ['s2', 's3'] },
+  { label: 'c', stages: ['s4', 's5'] },
+  { label: 'd', stages: ['s6'] },
+];
 
 describe('importProgressView', () => {
-  it('covers exactly the chords stages, in order', () => {
-    expect(CHORD_STEPS.flatMap((s) => s.stages)).toEqual([
-      ...ANALYSIS_STAGES.chords,
-    ]);
-  });
-
   it('starts with the first step running', () => {
-    const v = importProgressView(null, CHORD_STEPS);
+    const v = importProgressView(null, STEPS);
     expect(v.current).toBe(1);
     expect(v.fraction).toBe(0);
     expect(v.steps.map((s) => s.state)).toEqual([
@@ -18,30 +19,26 @@ describe('importProgressView', () => {
       'wait',
       'wait',
       'wait',
-      'wait',
-      'wait',
     ]);
   });
 
   it('marks finished steps and the running one', () => {
-    // decode, resample, load, beats, chroma done -> step 4 (chords) running
-    const v = importProgressView({ done: 5, total: 13 }, CHORD_STEPS);
+    // s1, s2, s3 done -> step 3 running
+    const v = importProgressView({ done: 3, total: 6 }, STEPS);
     expect(v.steps.map((s) => s.state)).toEqual([
-      'done',
       'done',
       'done',
       'now',
       'wait',
-      'wait',
     ]);
-    expect(v.current).toBe(4);
-    expect(v.fraction).toBeCloseTo(5 / 13);
+    expect(v.current).toBe(3);
+    expect(v.fraction).toBeCloseTo(3 / 6);
   });
 
   it('is all done at the end', () => {
-    const v = importProgressView({ done: 13, total: 13 }, CHORD_STEPS);
+    const v = importProgressView({ done: 6, total: 6 }, STEPS);
     expect(v.steps.every((s) => s.state === 'done')).toBe(true);
-    expect(v.current).toBe(6);
+    expect(v.current).toBe(4);
     expect(v.fraction).toBe(1);
   });
 });

@@ -5,7 +5,6 @@
  * `src/analysis/`) must never pull analyzer code into a main-thread chunk; the analyzers run only inside the
  * Workers (`*.worker.ts`). `scripts/check-bundle.mjs` checks the built entry chunk for analyzer markers.
  */
-import type { TsAnalysisResult } from '../lib/analysis/chords/result';
 import type { HumAnalysisResult, HumInput } from '../lib/analysis/hum/types';
 import { MAX_DURATION_SEC } from '../lib/import/analysisTypes';
 import type {
@@ -32,11 +31,6 @@ export interface DecodedAudio {
  */
 export type AnalysisSource = { file: Blob } | { audio: DecodedAudio };
 
-export interface ChordsRequest {
-  kind: 'chords';
-  source: AnalysisSource;
-}
-
 export interface HumRequest {
   kind: 'hum';
   source: AnalysisSource;
@@ -51,33 +45,17 @@ export interface HumRequest {
   firstNoteAuto?: boolean;
 }
 
-export type AnalysisRequest = ChordsRequest | HumRequest;
+export type AnalysisRequest = HumRequest;
 
 export interface AnalysisResultMap {
-  chords: TsAnalysisResult;
   hum: HumAnalysisResult;
 }
 
 /**
- * Stage names per kind, in order, including the main-thread `decode`. Literal copies of the analyzers' `STAGES` /
+ * Stage names per kind, in order, including the main-thread `decode`. Literal copies of the analyzers'
  * `HUM_STAGES` (importing those would pull analyzer code into the main thread); `types.test.ts` checks they match.
  */
 export const ANALYSIS_STAGES = {
-  chords: [
-    'decode',
-    'resample',
-    'load',
-    'beats',
-    'chroma',
-    'chords',
-    'downbeat',
-    'merge',
-    'sections',
-    'key',
-    'keytrack',
-    'chords2',
-    'merge2',
-  ],
   hum: ['decode', 'validate', 'resample', 'f0', 'level', 'notes', 'quantize'],
 } as const satisfies Record<AnalysisKind, readonly string[]>;
 

@@ -3,7 +3,7 @@
  * Errors are reduced to a code (plus the analyzer's own Japanese message for unusable input): other error texts
  * could hold song content and are never posted (plan section 5).
  */
-import type { InputErrorCode } from '../../lib/analysis/chords/analyze';
+import type { InputErrorCode } from '../../lib/analysis/core/input';
 import type { RunMessage, WorkerMessage } from '../protocol';
 import type { AnalysisErrorCode } from '../types';
 
@@ -14,7 +14,7 @@ export type Runner<M extends RunMessage> = (
   onStage: PostStage,
 ) => unknown;
 
-/** Error codes thrown by runners on purpose (see runChords / runHum). */
+/** Error codes thrown by runners on purpose (see runHum). */
 export class RunnerError extends Error {
   readonly code: AnalysisErrorCode;
   readonly userMessage?: string;
@@ -32,7 +32,6 @@ const INPUT_CODE_TABLE: Record<InputErrorCode, true> = {
   'too-short': true,
   'non-finite': true,
   silent: true,
-  'no-beats': true,
 };
 const INPUT_CODES = new Set<string>(Object.keys(INPUT_CODE_TABLE));
 

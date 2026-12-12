@@ -12,7 +12,7 @@
  * No ground truth is read here (plan design decision 4). No network, no DOM: runs in Node, tests and the Worker.
  * The result never holds more than counts in warnings; callers (CLI, Worker) must not print notes.
  */
-import { AnalysisInputError, validateInput } from '../chords/analyze';
+import { AnalysisInputError, validateInput } from '../core/input';
 import { resampleSinc } from '../core/resample';
 import { humConfigHash, resolveHumConfig, type HumConfig } from './config';
 import { estimateF0 } from './f0';

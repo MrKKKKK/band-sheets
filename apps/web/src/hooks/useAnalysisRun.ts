@@ -1,5 +1,5 @@
 /**
- * The state machine the two import screens share (ImportScreen: chords, HumImportScreen: humming): pick a file
+ * The state machine of the import screen (HumImportScreen; chord analysis from audio left the app in #196): pick a file
  * (its length is probed), start an analysis, show progress, cancel, fail with a Japanese notice, and land on the
  * review. Also owns what goes with it: the screen's ONE live region text, where focus goes after each phase
  * change, and stopping a running analysis when the screen unmounts (plan §6.2). The screens keep only what

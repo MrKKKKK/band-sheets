@@ -45,18 +45,10 @@ const harness: Harness = {
     const onProgress = (p: AnalysisProgress) => harness.progress.push(p);
     const t0 = performance.now();
     try {
-      const result =
-        kind === 'chords'
-          ? await client.run({ kind, source: { file } }, onProgress)
-          : await client.run(
-              {
-                kind,
-                source: { file },
-                info: opts.info!,
-                f0Track: opts.f0Track,
-              },
-              onProgress,
-            );
+      const result = await client.run(
+        { kind, source: { file }, info: opts.info!, f0Track: opts.f0Track },
+        onProgress,
+      );
       const ms = performance.now() - t0;
       const json = JSON.stringify(result);
       return {

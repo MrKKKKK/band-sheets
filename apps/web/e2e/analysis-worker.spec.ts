@@ -35,7 +35,7 @@ async function open(page: Page): Promise<{ offOrigin: string[] }> {
 
 function run(
   page: Page,
-  kind: 'chords' | 'hum',
+  kind: 'hum',
   opts?: HarnessRunOptions,
 ): Promise<HarnessOutcome> {
   return page.evaluate(
@@ -55,33 +55,17 @@ function trackWorkers(page: Page) {
   return s;
 }
 
-test('chords: the real Worker reproduces the golden result, no off-origin request, Worker terminated', async ({
+/** What the user knows about the golden hum take. */
+const HUM_INFO = () =>
+  readFixtureJson<{ info: NonNullable<HarnessRunOptions['info']> }>(
+    'hum.expected.json',
+  ).info;
+
+test('hum: the real Worker reproduces the golden result (f0 track, notes, quantized melody), no off-origin request, Worker terminated', async ({
   page,
 }) => {
   const { offOrigin } = await open(page);
   const workers = trackWorkers(page);
-  await page.setInputFiles('#file', join(FIXTURES, 'chords.wav'));
-  const out = await run(page, 'chords');
-  expect(out).toMatchObject({ ok: true });
-  if (!out.ok) return;
-  const expected = readFixtureJson<unknown>('chords.expected.json');
-  expect(diffJson(out.result, expected)).toEqual([]);
-  const stages = await page.evaluate(() =>
-    (window as unknown as { __analysis: Harness }).__analysis.progress.map(
-      (p) => `${p.stage}:${p.done}/${p.total}`,
-    ),
-  );
-  expect(stages[0]).toBe('decode:1/13');
-  expect(stages.at(-1)).toBe('merge2:13/13');
-  await expect.poll(() => workers.closed).toBe(1);
-  expect(workers.created).toBe(1);
-  expect(offOrigin).toEqual([]);
-});
-
-test('hum: the real Worker reproduces the golden result (f0 track, notes, quantized melody)', async ({
-  page,
-}) => {
-  const { offOrigin } = await open(page);
   await page.setInputFiles('#file', join(FIXTURES, 'hum.wav'));
   const exp = readFixtureJson<{
     info: NonNullable<HarnessRunOptions['info']>;
@@ -98,6 +82,15 @@ test('hum: the real Worker reproduces the golden result (f0 track, notes, quanti
     source: { ...exp.result.source, kind: 'recording' },
   };
   expect(diffJson(got, expected)).toEqual([]);
+  const stages = await page.evaluate(() =>
+    (window as unknown as { __analysis: Harness }).__analysis.progress.map(
+      (p) => `${p.stage}:${p.done}/${p.total}`,
+    ),
+  );
+  expect(stages[0]).toBe('decode:1/7');
+  expect(stages.at(-1)).toBe('quantize:7/7');
+  await expect.poll(() => workers.closed).toBe(1);
+  expect(workers.created).toBe(1);
   expect(offOrigin).toEqual([]);
 });
 
@@ -106,13 +99,14 @@ test('cancel: terminates the Worker at once and reports cancelled; a new run wor
 }) => {
   const { offOrigin } = await open(page);
   const workers = trackWorkers(page);
-  const { y, sr } = readFixtureWav('chords.wav');
+  const info = HUM_INFO();
+  const { y, sr } = readFixtureWav('hum.wav');
   await page.setInputFiles(
     '#file',
-    await writeWav16('chords-60s.wav', loopTo(y, sr, 60), sr),
+    await writeWav16('hum-300s.wav', loopTo(y, sr, 300), sr),
   );
-  const pending = run(page, 'chords', { summaryOnly: true });
-  // wait until the Worker is busy (past decode and resample), then cancel
+  const pending = run(page, 'hum', { info, summaryOnly: true });
+  // wait until the Worker is busy (past decode and validate), then cancel
   await page.waitForFunction(
     () =>
       (window as unknown as { __analysis: Harness }).__analysis.progress
@@ -128,8 +122,8 @@ test('cancel: terminates the Worker at once and reports cancelled; a new run wor
   expect(Date.now() - cancelledAt).toBeLessThan(1000);
   await expect.poll(() => workers.closed).toBe(1);
 
-  await page.setInputFiles('#file', join(FIXTURES, 'chords.wav'));
-  expect(await run(page, 'chords', { summaryOnly: true })).toMatchObject({
+  await page.setInputFiles('#file', join(FIXTURES, 'hum.wav'));
+  expect(await run(page, 'hum', { info, summaryOnly: true })).toMatchObject({
     ok: true,
   });
   await expect.poll(() => workers.closed).toBe(2);
@@ -137,7 +131,7 @@ test('cancel: terminates the Worker at once and reports cancelled; a new run wor
   expect(offOrigin).toEqual([]);
 });
 
-for (const kind of ['chords', 'hum'] as const) {
+for (const kind of ['hum'] as const) {
   test(`${kind} Worker: every network path throws inside the Worker`, async ({
     page,
   }) => {
@@ -198,7 +192,8 @@ test('errors: undecodable file, silent audio, unusable hum info', async ({
     mimeType: 'text/plain',
     buffer: Buffer.from('this is not audio'),
   });
-  expect(await run(page, 'chords')).toMatchObject({
+  const info = HUM_INFO();
+  expect(await run(page, 'hum', { info })).toMatchObject({
     ok: false,
     code: 'decode-failed',
   });
@@ -207,7 +202,7 @@ test('errors: undecodable file, silent audio, unusable hum info', async ({
     '#file',
     await writeWav16('silent-3s.wav', new Float32Array(3 * 22050), 22050),
   );
-  const silent = await run(page, 'chords');
+  const silent = await run(page, 'hum', { info });
   expect(silent).toMatchObject({ ok: false, code: 'silent' });
   if (!silent.ok) expect(silent.userMessage).toContain('無音');
 
