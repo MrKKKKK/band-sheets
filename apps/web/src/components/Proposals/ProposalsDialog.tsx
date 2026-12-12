@@ -11,24 +11,21 @@
  *   declined block. The 「自動で採用」 switch of this device.
  */
 
-import { useEffect, useId, useState, type ReactNode } from 'react';
-import { compareView } from '../../lib/sync/compareVersions';
+import { useEffect, useState } from 'react';
 import type { ProposalState } from '../../lib/sync/editorSync';
 import {
   MY_STATUS_LABEL,
-  asPair,
   blockPlace,
-  changeLabel,
   formatAt,
   myStatus,
-  writerLabel,
 } from '../../lib/sync/proposals';
-import type { SyncProposalBlock, SyncResult } from '../../lib/sync/syncTypes';
+import type { SyncResult } from '../../lib/sync/syncTypes';
 import type { ProposalActions } from '../../hooks/useDeviceSync';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 import { Tabs } from '../Tabs/Tabs';
-import { CompareBody } from '../VersionPicker/VersionPickerDialog';
+import { BlockHead, Compare } from './ProposalCards';
+import { ProposalGroup } from './ProposalGroup';
 import styles from './ProposalsDialog.module.css';
 
 export type ProposalsTab = 'inbox' | 'mine';
@@ -47,74 +44,7 @@ export type ProposalsDialogProps = {
   onClose(): void;
 };
 
-const MESSAGE_MAX = 100;
 const FAILED = 'できませんでした。もう一度お試しください。';
-
-export function Compare({
-  block,
-  proposedTitle,
-}: {
-  block: SyncProposalBlock;
-  proposedTitle: string;
-}) {
-  const pair = asPair(block);
-  return (
-    <div className={styles.cards}>
-      <div role="group" className={styles.card} aria-label="いまの本線">
-        <h4 className={styles.cardTitle}>いまの本線</h4>
-        {block.mainline === null ? (
-          <p className={styles.muted}>（このブロックはまだありません）</p>
-        ) : (
-          <CompareBody view={compareView(pair, 1)} />
-        )}
-      </div>
-      <div
-        role="group"
-        className={`${styles.card} ${styles.proposed}`}
-        aria-label={proposedTitle}
-      >
-        <h4 className={styles.cardTitle}>{proposedTitle}</h4>
-        {block.proposed === null ? (
-          <p className={styles.muted}>（このブロックを消す）</p>
-        ) : (
-          <CompareBody view={compareView(pair, 0)} />
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function BlockHead({
-  block,
-  checked,
-  onCheck,
-  extra,
-}: {
-  block: SyncProposalBlock;
-  checked?: boolean;
-  onCheck?: (on: boolean) => void;
-  extra?: ReactNode;
-}) {
-  const place = blockPlace(block);
-  return (
-    <div className={styles.blockHead}>
-      {onCheck ? (
-        <label className={styles.check}>
-          <input
-            type="checkbox"
-            checked={checked}
-            onChange={(e) => onCheck(e.target.checked)}
-          />
-          <strong>{place}</strong>
-        </label>
-      ) : (
-        <strong>{place}</strong>
-      )}
-      <span className={styles.kind}>{changeLabel(block)}</span>
-      {extra}
-    </div>
-  );
-}
 
 export function ProposalsDialog({
   state,
@@ -140,8 +70,6 @@ export function ProposalsDialog({
     setLive((prev) => (prev === text ? `${text} ` : text));
   /** Unchecked blocks (everything starts checked): `<writer>/<id>`. */
   const [off, setOff] = useState<Set<string>>(() => new Set());
-  const [messages, setMessages] = useState<Record<string, string>>({});
-  const messageId = useId();
 
   const isOn = (key: string) => !off.has(key);
   const toggle = (key: string, on: boolean) =>
@@ -177,84 +105,21 @@ export function ProposalsDialog({
       {state.inbox.length === 0 ? (
         <p className={styles.empty}>届いている提案はありません。</p>
       ) : (
-        state.inbox.map((entry) => {
-          const keys = entry.blocks.map((b) => `${entry.writer}/${b.id}`);
-          const chosen = entry.blocks.filter((_, i) => isOn(keys[i]));
-          const ids = chosen.map((b) => b.id);
-          const message = messages[entry.writer] ?? '';
-          const tooLong = [...message.trim()].length > MESSAGE_MAX;
-          return (
-            <section
-              key={entry.writer}
-              className={styles.group}
-              aria-label={`${writerLabel(entry.writer)}からの提案`}
-            >
-              <h3 className={styles.groupTitle}>
-                {writerLabel(entry.writer)}からの提案（{entry.blocks.length}{' '}
-                か所）
-              </h3>
-              {entry.blocks.map((b, i) => (
-                <div key={b.id} className={styles.block}>
-                  <BlockHead
-                    block={b}
-                    checked={isOn(keys[i])}
-                    onCheck={(on) => toggle(keys[i], on)}
-                  />
-                  <Compare block={b} proposedTitle="提案" />
-                </div>
-              ))}
-              <label
-                className={styles.message}
-                htmlFor={`${messageId}-${entry.writer}`}
-              >
-                一言（任意、{MESSAGE_MAX} 文字まで）
-              </label>
-              <input
-                id={`${messageId}-${entry.writer}`}
-                className={styles.input}
-                value={message}
-                maxLength={MESSAGE_MAX * 2}
-                placeholder="例: サビのリズムと合わないので今回は見送ります"
-                onChange={(e) =>
-                  setMessages((m) => ({ ...m, [entry.writer]: e.target.value }))
-                }
-              />
-              {tooLong && (
-                <p className={styles.error}>
-                  一言は {MESSAGE_MAX} 文字までです。
-                </p>
-              )}
-              <div className={styles.actions}>
-                <Button
-                  variant="primary"
-                  disabled={busy || ids.length === 0 || tooLong}
-                  onClick={() =>
-                    void run(
-                      () => actions.decide(entry.writer, ids, true, message),
-                      `${ids.length} か所を本線に取り込みました。`,
-                    )
-                  }
-                >
-                  選んだ {ids.length} か所を本線に取り込む
-                </Button>
-                <Button
-                  disabled={busy || ids.length === 0 || tooLong}
-                  onClick={() =>
-                    void run(
-                      () => actions.decide(entry.writer, ids, false, message),
-                      `${ids.length} か所を見送りました。`,
-                    )
-                  }
-                >
-                  見送る
-                </Button>
-              </div>
-              <p className={styles.note}>
-                取り込むと、ほかの端末に新しいバージョンとして届きます。見送っても本線は変わりません。提案した人には結果と一言が届きます。
-              </p>
-            </section>
-          );
-        })
+        state.inbox.map((entry) => (
+          <ProposalGroup
+            key={entry.writer}
+            entry={entry}
+            busy={busy}
+            onDecide={(ids, adopt, message) =>
+              void run(
+                () => actions.decide(entry.writer, ids, adopt, message),
+                adopt
+                  ? `${ids.length} か所を本線に取り込みました。`
+                  : `${ids.length} か所を見送りました。`,
+              )
+            }
+          />
+        ))
       )}
     </div>
   );

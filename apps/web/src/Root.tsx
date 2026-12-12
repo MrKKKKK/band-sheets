@@ -60,7 +60,12 @@ import {
   type ListTab,
   type KeyValueStorage,
 } from './lib/storage';
-import { promoteSketch } from './lib/sync/promoteSketch';
+import {
+  decideFromInbox,
+  promoteSketch,
+  StaleProposal,
+  type PromoteSketchDeps,
+} from './lib/sync/promoteSketch';
 import { appCore } from './hooks/useDeviceSync';
 import noticeStyles from './screens/StaleNotice.module.css';
 import type { SortOrder } from './lib/syncTypes';
@@ -80,7 +85,7 @@ import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
 import { inboxCounts } from './lib/sync/inboxScan';
-import { InboxScreen } from './screens/InboxScreen';
+import { InboxScreen, type InboxDecision } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
@@ -402,40 +407,60 @@ export function Root({
     setTabletMode(mode);
     saveTabletMode(storage, mode);
   };
-  const promoteFromList = (songId: string) => {
-    if (promoting) return;
+  /** The deps of acting on a song not open in the editor (`promoteSketch.ts`). */
+  const songSyncDeps = (): PromoteSketchDeps => ({
+    storage,
+    findEntry: (id) => findEntry(storage, id),
+    upsertEntry: (e) => upsertEntry(storage, e),
+    entryFor,
+    desktop,
+    client: session.client,
+    loadCore: loadCore ?? appCore,
+    device: session.device,
+  });
+  /** 「曲にする」 from the list or the inbox: resolves false when it failed. */
+  const promoteFromList = (songId: string): Promise<boolean> => {
+    if (promoting) return Promise.resolve(false);
     const title = findEntry(storage, songId)?.title ?? '';
     // In the click, before any await (GIS popups).
     const token = desktop ? null : session.ensureToken();
     setPromoting(songId);
     setPromoted(null);
-    void (async () => {
+    return (async () => {
       try {
         if (token) await token;
-        await promoteSketch(
-          {
-            storage,
-            findEntry: (id) => findEntry(storage, id),
-            upsertEntry: (e) => upsertEntry(storage, e),
-            entryFor,
-            desktop,
-            client: session.client,
-            loadCore: loadCore ?? appCore,
-            device: session.device,
-          },
-          songId,
-        );
+        await promoteSketch(songSyncDeps(), songId);
         setPromoted(title);
+        return true;
       } catch (e) {
         console.warn('[band-sheets] promote sketch', e);
         setMessage(
           '曲にできませんでした。通信を確かめて、もう一度お試しください。',
         );
+        return false;
       } finally {
         setPromoting(null);
         library.reload();
       }
     })();
+  };
+  /** 取り込む / 見送る from the cross-song inbox (#200). */
+  const decideFromList = async (d: InboxDecision) => {
+    // In the click, before any await (GIS popups).
+    const token = session.ensureToken();
+    await token;
+    try {
+      await decideFromInbox(songSyncDeps(), d.songId, {
+        ...d,
+        at: Date.now(),
+      });
+      return 'done' as const;
+    } catch (e) {
+      if (e instanceof StaleProposal) return 'stale' as const;
+      throw e;
+    } finally {
+      library.reload();
+    }
   };
 
   // Drafts written by the editor (flushed when it unmounts) don't notify
@@ -730,6 +755,14 @@ export function Root({
           links.opened(id);
           navigate({ screen: 'edit', songId: id });
         }}
+        onDecide={decideFromList}
+        onPromote={promoteFromList}
+        onDecline={(id) =>
+          library.remove(id).then((r) => {
+            if (r.ok) setSketchPending(storage, id, false);
+            return r.ok;
+          })
+        }
       />
     );
   } else if (

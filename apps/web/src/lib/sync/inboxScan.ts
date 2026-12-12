@@ -37,10 +37,16 @@ export interface SongScan {
   waiting: SyncMyProposal[];
   /** Verdicts on what I sent (adopted ones included). */
   results: SyncResult[];
+  /**
+   * The mainline text of a rough sketch (#175) this device writes the
+   * mainline of (「新しい曲のもと」, #200), else null.
+   */
+  sketch: string | null;
 }
 
 export interface InboxScan {
-  v: 1;
+  /** 2 since #200 (`sketch`): older scans are read again in full. */
+  v: 2;
   /** The device the scan was made for. */
   device: string;
   /** Milliseconds since the Unix epoch. */
@@ -139,6 +145,10 @@ async function readSong(
       inbox,
       waiting: mine.filter((p) => p.state === 'sent' && !p.verdict),
       results,
+      sketch:
+        status.isSketch && status.isMainline
+          ? await project.mainlineText()
+          : null,
     };
   } finally {
     await project.dispose();
@@ -189,7 +199,7 @@ export async function scanInbox(o: ScanOptions): Promise<InboxScan> {
   );
 
   return {
-    v: 1,
+    v: 2,
     device: o.device,
     scannedAt: o.now(),
     // In the listing's order (stable from scan to scan).
@@ -206,7 +216,7 @@ export function loadInboxScan(
     const raw = storage?.getItem(INBOX_SCAN_KEY);
     if (!raw) return null;
     const v = JSON.parse(raw) as InboxScan;
-    if (v?.v !== 1 || !Array.isArray(v.songs)) return null;
+    if (v?.v !== 2 || !Array.isArray(v.songs)) return null;
     if (device !== null && v.device !== device) return null;
     return v;
   } catch {

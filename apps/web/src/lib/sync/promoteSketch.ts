@@ -1,10 +1,14 @@
 /**
- * Issue #175: 「曲にする」 from the song list, for a sketch that is not open
- * in the editor. Opens the song's sync project for a moment, takes the
- * sketch note off, saves this device's file and (on Drive) exports the
- * `.bandsheet` again with `appProperties.sketch` '0', so every device's
- * list moves it among the songs. A sketch whose project was never made
- * (left before the first edit) only loses its local mark.
+ * Acting on a song that is not open in the editor (`withSongSync`): opens
+ * its sync project for a moment, acts, saves this device's file and (on
+ * Drive) exports the mainline to the `.bandsheet` again, then closes it.
+ *
+ * - Issue #175: 「曲にする」 from the song list. Takes the sketch note off
+ *   and exports with `appProperties.sketch` '0', so every device's list
+ *   moves it among the songs. A sketch whose project was never made (left
+ *   before the first edit) only loses its local mark.
+ * - Issue #200: 取り込む / 見送る from the cross-song inbox
+ *   (`decideFromInbox`).
  */
 
 import { ensureFolder, exportSong } from '../drive/songSync';
@@ -76,6 +80,24 @@ export async function promoteSketch(
     unmark(d, songId);
     return;
   }
+  await withSongSync(d, songId, async (sync) => {
+    await sync.promoteSketch();
+    return false;
+  });
+  unmark(d, songId);
+}
+
+/**
+ * Opens `songId`'s sync for a moment, runs `act` (which returns whether the
+ * song is still a sketch), saves and exports the mainline, closes.
+ */
+export async function withSongSync(
+  d: PromoteSketchDeps,
+  songId: string,
+  act: (sync: EditorSync) => Promise<boolean>,
+): Promise<void> {
+  const { storage } = d;
+  const entry = d.findEntry(songId);
   const base = loadBase(storage, songId);
   const draft = loadDraftRecord(storage, songId);
   const text = draft?.text ?? base?.text ?? '';
@@ -103,7 +125,7 @@ export async function promoteSketch(
       draft: draft !== null && draft.text !== base?.text,
       base: loadSyncBase(storage, songId) ?? base?.text ?? null,
     });
-    await sync.promoteSketch();
+    const sketch = await act(sync);
     await sync.save();
     if (sync.savedText !== null) saveSyncBase(storage, songId, sync.savedText);
     if (!d.desktop) {
@@ -114,7 +136,7 @@ export async function promoteSketch(
         fileId: base?.fileId ?? entry?.fileId ?? null,
         text: mainline,
         device: d.device,
-        sketch: false,
+        sketch,
       });
       if (r.kind === 'saved') {
         saveBase(storage, songId, r.base);
@@ -125,5 +147,49 @@ export async function promoteSketch(
   } finally {
     await sync.dispose();
   }
-  unmark(d, songId);
+}
+
+/** The proposal changed since the inbox was read: nothing was decided. */
+export class StaleProposal extends Error {
+  constructor() {
+    super('the proposal changed');
+    this.name = 'StaleProposal';
+  }
+}
+
+/**
+ * 取り込む / 見送る blocks of `writer`'s proposal from the cross-song inbox
+ * (#200). Throws `StaleProposal` (deciding nothing) when one of `ids` is no
+ * longer in that proposal as it was sent.
+ */
+export async function decideFromInbox(
+  d: PromoteSketchDeps,
+  songId: string,
+  decision: {
+    writer: string;
+    ids: string[];
+    adopt: boolean;
+    message: string;
+    at: number;
+  },
+): Promise<void> {
+  await withSongSync(d, songId, async (sync) => {
+    const { inbox } = await sync.proposals();
+    const waiting = new Set(
+      inbox
+        .find((e) => e.writer === decision.writer)
+        ?.blocks.map((b) => b.id) ?? [],
+    );
+    if (!decision.ids.every((id) => waiting.has(id))) throw new StaleProposal();
+    const { writer, ids, adopt, message, at } = decision;
+    await sync.decide(
+      writer,
+      ids,
+      adopt,
+      message.trim(),
+      at,
+      await sync.viewText(),
+    );
+    return (await sync.status()).isSketch;
+  });
 }
