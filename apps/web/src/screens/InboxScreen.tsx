@@ -45,6 +45,8 @@ export type InboxDecision = {
   ids: string[];
   adopt: boolean;
   message: string;
+  /** Block id → the proposed text shown (a block sent again is not decided). */
+  seen: Record<string, string | null>;
 };
 
 export type InboxScreenProps = {
@@ -240,6 +242,9 @@ export function InboxScreen({
                       ids,
                       adopt,
                       message,
+                      seen: Object.fromEntries(
+                        e.blocks.map((b) => [b.id, b.proposed]),
+                      ),
                     });
                     if (r === 'stale')
                       return {

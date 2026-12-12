@@ -160,7 +160,8 @@ export class StaleProposal extends Error {
 /**
  * 取り込む / 見送る blocks of `writer`'s proposal from the cross-song inbox
  * (#200). Throws `StaleProposal` (deciding nothing) when one of `ids` is no
- * longer in that proposal as it was sent.
+ * longer in that proposal, or (with `seen`: block id → the proposed text
+ * the inbox showed) proposes another text now (sent again meanwhile).
  */
 export async function decideFromInbox(
   d: PromoteSketchDeps,
@@ -171,16 +172,21 @@ export async function decideFromInbox(
     adopt: boolean;
     message: string;
     at: number;
+    seen?: Record<string, string | null>;
   },
 ): Promise<void> {
   await withSongSync(d, songId, async (sync) => {
     const { inbox } = await sync.proposals();
-    const waiting = new Set(
-      inbox
-        .find((e) => e.writer === decision.writer)
-        ?.blocks.map((b) => b.id) ?? [],
+    const waiting = new Map(
+      (inbox.find((e) => e.writer === decision.writer)?.blocks ?? []).map(
+        (b) => [b.id, b.proposed],
+      ),
     );
-    if (!decision.ids.every((id) => waiting.has(id))) throw new StaleProposal();
+    const { seen } = decision;
+    const still = (id: string) =>
+      waiting.has(id) &&
+      (!seen || !(id in seen) || seen[id] === waiting.get(id));
+    if (!decision.ids.every(still)) throw new StaleProposal();
     const { writer, ids, adopt, message, at } = decision;
     await sync.decide(
       writer,

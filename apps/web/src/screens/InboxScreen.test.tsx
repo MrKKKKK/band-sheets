@@ -138,6 +138,9 @@ describe('InboxScreen', () => {
       ids: ['verse'],
       adopt: true,
       message: 'ありがとう',
+      seen: expect.objectContaining({
+        verse: expect.stringContaining('[Am7]'),
+      }),
     });
     expect(
       await screen.findByText(
