@@ -120,6 +120,12 @@ async function openTextEditor(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole('button', { name: 'テキスト入力' }));
 }
 
+/** #190: the editor goes back to the viewer, whose 「‹ 曲の一覧」 leaves. */
+async function leaveEditor(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole('button', { name: '‹ 表示に戻る' }));
+  await user.click(await screen.findByRole('button', { name: '‹ 曲の一覧' }));
+}
+
 const ctrlS = (target: Element | Document = document, extra = {}) =>
   fireEvent.keyDown(target, {
     key: 's',
@@ -187,7 +193,7 @@ describe('Root routing', () => {
     await openTextEditor(user);
     await user.type(textarea(), 'X');
     expect(loadIndex(storage).songs.map((s) => s.songId)).toEqual(['new-1']);
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     await user.click(
       await screen.findByRole('button', { name: '保存せずに戻る' }),
     );
@@ -202,9 +208,12 @@ describe('Root sample song', () => {
     await user.click(
       screen.getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' }),
     );
+    // #190: it opens in the viewer; 「編集」 opens the editor.
     expect(
       await screen.findByRole('heading', { level: 1, name: '聖者の行進' }),
     ).toBeInTheDocument();
+    expect(window.location.hash).toBe('#/view/new-1');
+    await user.click(screen.getByRole('button', { name: '編集' }));
     expect(window.location.hash).toBe('#/edit/new-1');
     await openTextEditor(user);
     expect(textarea()).toHaveValue(saintsSampleText);
@@ -214,7 +223,7 @@ describe('Root sample song', () => {
     });
     // Back on the list it is an ordinary device-only song (not on Drive
     // yet, so leaving asks like any unsaved new song).
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     await user.click(
       await screen.findByRole('button', { name: '保存せずに戻る' }),
     );
@@ -231,7 +240,9 @@ describe('Root sample song', () => {
     expect(
       await screen.findByRole('heading', { level: 1, name: '聖者の行進' }),
     ).toBeInTheDocument();
-    expect(window.location.hash).toBe('#/edit/new-1');
+    expect(window.location.hash).toBe('#/view/new-1');
+    await user.click(screen.getByRole('button', { name: '編集' }));
+    await screen.findByTestId('save-status');
     act(() => {
       ctrlS();
     });
@@ -246,14 +257,14 @@ describe('Root sample song', () => {
     expect(saved[0].meta.appProperties?.songId).toBe('new-1');
 
     // A second press makes a second, separate song.
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     await user.click(
       await screen.findByRole('button', { name: 'サンプル曲を追加' }),
     );
     expect(
       await screen.findByRole('heading', { level: 1, name: '聖者の行進' }),
     ).toBeInTheDocument();
-    expect(window.location.hash).toBe('#/edit/new-2');
+    expect(window.location.hash).toBe('#/view/new-2');
   });
 });
 
@@ -261,7 +272,7 @@ describe('Root viewer', () => {
   it('opening the viewer from the list never writes a draft', async () => {
     const { user, storage } = setup({ files: [SONG] });
     await user.click(
-      await screen.findByRole('button', { name: 'きらきら星を閲覧で開く' }),
+      await screen.findByRole('button', { name: 'きらきら星を開く' }),
     );
     expect(window.location.hash).toBe('#/view/s1');
     expect(
@@ -275,17 +286,44 @@ describe('Root viewer', () => {
     expect(storage.getItem(draftKey('s1'))).toBeNull();
   });
 
-  it('the editor 「閲覧モード」 pushes #/view and keeps the editor mounted', async () => {
-    const { user } = setup({ hash: '#/edit/s1', files: [SONG] });
+  it('「編集」 in the viewer pushes #/edit; 「表示に戻る」 goes back with the editor mounted (#190)', async () => {
+    const { user } = setup({ files: [SONG] });
+    await user.click(
+      await screen.findByRole('button', { name: 'きらきら星を開く' }),
+    );
+    expect(window.location.hash).toBe('#/view/s1');
+    await user.click(await screen.findByRole('button', { name: '編集' }));
+    expect(window.location.hash).toBe('#/edit/s1');
+    expect(screen.queryByRole('button', { name: '閲覧モード' })).toBeNull();
     await openTextEditor(user);
     await user.type(textarea(), 'X');
-    await user.click(screen.getByRole('button', { name: '閲覧モード' }));
-    expect(window.location.hash).toBe('#/view/s1');
+    await user.click(screen.getByRole('button', { name: '‹ 表示に戻る' }));
+    // Back to the entry the viewer had (history.back, not a new entry).
+    await waitFor(() => expect(window.location.hash).toBe('#/view/s1'));
     // Ctrl+S is ignored while viewing.
     expect(ctrlS()).toBe(true);
-    await user.click(await screen.findByRole('button', { name: /編集に戻る/ }));
+    await user.click(await screen.findByRole('button', { name: '編集' }));
     await waitFor(() => expect(window.location.hash).toBe('#/edit/s1'));
     await waitFor(() => expect(textarea()).toHaveValue(SONG_TEXT + 'X'));
+  });
+
+  it('a song opened by URL in the editor goes back to its viewer (replace)', async () => {
+    const { user } = setup({ hash: '#/edit/s1', files: [SONG] });
+    await user.click(
+      await screen.findByRole('button', { name: '‹ 表示に戻る' }),
+    );
+    expect(window.location.hash).toBe('#/view/s1');
+    expect(
+      await screen.findByRole('button', { name: '編集' }),
+    ).toBeInTheDocument();
+  });
+
+  it('the tablet viewer has no 「編集」', async () => {
+    setup({ hash: '#/view/s1', files: [SONG], tablet: true });
+    expect(
+      await screen.findByRole('button', { name: '演奏モード' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '編集' })).toBeNull();
   });
 });
 
@@ -364,12 +402,13 @@ describe('Root editor', () => {
     const { user, storage } = setup({ hash: '#/edit/s1', files: [SONG] });
     await openTextEditor(user);
     await user.type(textarea(), 'X');
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     expect(
       await screen.findByText('保存せずに一覧に戻りますか？'),
     ).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'キャンセル' }));
-    expect(textarea()).toBeInTheDocument();
+    // Still in the viewer, the editor kept.
+    expect(window.location.hash).toBe('#/view/s1');
     await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
     await user.click(
       await screen.findByRole('button', { name: '保存せずに戻る' }),
@@ -388,7 +427,7 @@ describe('Root editor', () => {
     const { user, drive } = setup({ hash: '#/edit/s1', files: [SONG] });
     await openTextEditor(user);
     await user.type(textarea(), 'X');
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     await user.click(
       await screen.findByRole('button', { name: '保存して戻る' }),
     );
@@ -401,7 +440,7 @@ describe('Root editor', () => {
   it('leaves without asking when nothing changed', async () => {
     const { user } = setup({ hash: '#/edit/s1', files: [SONG] });
     await screen.findByRole('heading', { level: 1, name: 'きらきら星' });
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    await leaveEditor(user);
     expect(
       await screen.findByRole('heading', { name: '曲の一覧' }),
     ).toBeInTheDocument();
@@ -1196,7 +1235,8 @@ describe('Root rough sketches (#175)', () => {
         ).toBe('0'),
       { timeout: 4000 },
     );
-    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    // Now a song: its editor goes back to the viewer (#190).
+    await leaveEditor(user);
     expect(await screen.findByTestId('song-row-new-1')).toBeInTheDocument();
   });
 });

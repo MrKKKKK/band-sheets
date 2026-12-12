@@ -17,6 +17,7 @@ test('sample song: added from the sign-in screen, every section editable in the 
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await expect(page).toHaveURL(/#\/edit\//);
   await expect(
     page.getByRole('heading', { level: 1, name: '聖者の行進' }),

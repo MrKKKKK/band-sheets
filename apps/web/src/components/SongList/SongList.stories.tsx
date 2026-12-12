@@ -141,12 +141,11 @@ export const Default: Story = {
     expect(
       within(c.getByTestId('song-row-s3')).getByText('Drive が新しい'),
     ).toBeVisible();
+    // #190: a song's 「開く」 opens the viewer; there is no second button.
     await userEvent.click(c.getByRole('button', { name: 'きらきら星を開く' }));
-    expect(args.onOpen).toHaveBeenCalledWith('s1');
-    await userEvent.click(
-      c.getByRole('button', { name: '週末ブルースを閲覧で開く' }),
-    );
-    expect(args.onOpenView).toHaveBeenCalledWith('s2');
+    expect(args.onOpenView).toHaveBeenCalledWith('s1');
+    expect(args.onOpen).not.toHaveBeenCalled();
+    expect(c.queryByRole('button', { name: /閲覧で開く/ })).toBeNull();
     await userEvent.click(c.getByRole('button', { name: '新しい曲' }));
     expect(args.onNew).toHaveBeenCalledTimes(1);
     await userEvent.click(c.getByRole('button', { name: 'サンプル曲を追加' }));

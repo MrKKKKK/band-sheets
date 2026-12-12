@@ -96,6 +96,13 @@ export type AppProps = {
   onExitView?: () => void;
   /** Label of the viewer's back button (default 「← 編集に戻る」). */
   viewBackLabel?: string;
+  /**
+   * The viewer comes first (#190): no 「閲覧モード」 in the header (the
+   * caller's `headerStart` goes back to the viewer); the viewer's back button
+   * is 「‹ 曲の一覧」 (`onViewerBack`) and its 「✎ 編集」 calls `onExitView`.
+   */
+  viewFirst?: boolean;
+  onViewerBack?: () => void;
 };
 
 const MODE_HINT =
@@ -146,6 +153,8 @@ function App({
   onEnterView,
   onExitView,
   viewBackLabel,
+  viewFirst = false,
+  onViewerBack,
 }: AppProps) {
   const store = useMemo(
     () => (storage === undefined ? getLocalStorage() : storage),
@@ -388,8 +397,9 @@ function App({
               song={song}
               songId={songId}
               storage={store}
-              onExit={exitView}
-              backLabel={viewBackLabel}
+              onExit={viewFirst && onViewerBack ? onViewerBack : exitView}
+              backLabel={viewFirst ? '‹ 曲の一覧' : viewBackLabel}
+              onEdit={viewFirst ? exitView : undefined}
             />
           </EditorErrorBoundary>
         </div>
@@ -440,9 +450,11 @@ function App({
               </div>
             </div>
             <div className={styles.headerActions}>
-              <Button variant="secondary" onClick={enterView}>
-                閲覧モード
-              </Button>
+              {!viewFirst && (
+                <Button variant="secondary" onClick={enterView}>
+                  閲覧モード
+                </Button>
+              )}
               {headerEnd}
             </div>
           </div>

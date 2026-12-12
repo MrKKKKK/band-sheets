@@ -9,6 +9,9 @@ const STEPS = [0.8, 0.9, 1, 1.1, 1.2, 1.3, 1.4];
 
 type SpyProps = {
   onBack: () => void;
+  /** 「✎ 編集」 (#190): only stories that pass it show the button. */
+  onEdit?: () => void;
+  backLabel?: string;
   onPlayMode: () => void;
   onOpenSettings: () => void;
   onPartChange: (p: string | null) => void;
@@ -78,6 +81,8 @@ function Demo(spy: SpyProps) {
         }}
         songKey={'songKey' in spy ? spy.songKey : 'C'}
         onBack={spy.onBack}
+        backLabel={spy.backLabel}
+        onEdit={spy.onEdit}
         onPlayMode={spy.onPlayMode}
         onOpenSettings={spy.onOpenSettings}
       />
@@ -225,6 +230,40 @@ export const Tablet1194Score: Story = {
     await expect(
       dialog.getByRole('button', { name: 'ベース' }),
     ).toHaveAttribute('aria-pressed', 'false');
+  },
+};
+
+/** #190: the viewer comes first, 「✎ 編集」 sits left of 演奏モード. */
+export const WithEdit: Story = {
+  args: { onEdit: fn(), backLabel: '‹ 曲の一覧' },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    const edit = c.getByRole('button', { name: '編集' });
+    const play = c.getByRole('button', { name: '演奏モード' });
+    await expect(
+      edit.compareDocumentPosition(play) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await userEvent.click(edit);
+    await expect(args.onEdit).toHaveBeenCalledOnce();
+    await userEvent.click(c.getByRole('button', { name: '‹ 曲の一覧' }));
+    await expect(args.onBack).toHaveBeenCalledOnce();
+  },
+};
+
+/** The compact bar keeps 「編集」 and still fits (score layout = the widest). */
+export const WithEdit1194Score: Story = {
+  args: {
+    onEdit: fn(),
+    backLabel: '‹ 曲の一覧',
+    frameWidth: 1194,
+    initialLayout: 'score',
+    title: LONG,
+  },
+  play: async ({ canvasElement }) => {
+    await expectFits(canvasElement);
+    await expect(
+      within(canvasElement).getByRole('button', { name: '編集' }),
+    ).toBeVisible();
   },
 };
 

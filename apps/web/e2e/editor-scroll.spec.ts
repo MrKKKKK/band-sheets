@@ -16,6 +16,7 @@ async function openSampleTab(page: Page, tab: 'メロディ' | 'ドラム') {
   await page
     .getByRole('button', { name: 'サンプル曲で試す（聖者の行進）' })
     .click();
+  await page.getByRole('button', { name: '編集' }).click();
   await page.getByRole('tab', { name: tab }).click();
   const panel = page.getByRole('tabpanel', { name: tab });
   // The preview has rendered once before we start measuring.

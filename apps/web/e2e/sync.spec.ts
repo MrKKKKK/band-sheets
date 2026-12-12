@@ -63,6 +63,7 @@ test('two devices: an edit reaches the other open editor; 案A/案B shows a noti
   // b opens it from the list; a registers b (same account).
   const driveB = await device(b, drive);
   await b.getByRole('button', { name: '同期の曲を開く' }).click();
+  await b.getByRole('button', { name: '編集' }).click();
   await b.getByRole('button', { name: 'テキスト入力' }).click();
   await expect(songTextarea(b)).toHaveValue(SONG);
   await saveNow(b);

@@ -290,6 +290,8 @@ export function Root({
   );
   // Whether the current view entry was pushed by the editor's 「閲覧モード」.
   const pushedView = useRef(false);
+  // Whether the current edit entry was pushed by the viewer's 「編集」 (#190).
+  const pushedEdit = useRef(false);
 
   // The editor stays mounted (hidden) while viewing the song it was editing.
   const [editorSong, setEditorSong] = useState<string | null>(() =>
@@ -320,6 +322,7 @@ export function Root({
       if (parsed.screen === 'new')
         window.history.replaceState(null, '', routeHash(next));
       pushedView.current = false;
+      pushedEdit.current = false;
       setRoute((cur) => (routeHash(cur) === routeHash(next) ? cur : next));
     };
     window.addEventListener('hashchange', onNav);
@@ -342,13 +345,14 @@ export function Root({
   );
 
   // 「サンプル曲を追加」: a new song (new id, like `#/new`) that starts as a
-  // device-only draft of the sample text, then opens in the editor. Saved
-  // to Drive like any new song; pressing twice makes two copies.
+  // device-only draft of the sample text, then opens in the viewer (#190).
+  // Saved to Drive like any new song once edited; pressing twice makes two
+  // copies.
   const addSample = () => {
     const songId = newId();
     created.add(songId);
     addLocalSong(storage, songId, saintsSampleText, now?.() ?? new Date());
-    navigate({ screen: 'edit', songId });
+    navigate({ screen: 'view', songId });
   };
 
   // 「スケッチを書く」 (#175): a new song like the sample, marked as a
@@ -643,18 +647,37 @@ export function Root({
     const songId = route.songId;
     // A setlist has no viewer of its own (yet): #/view opens its editor.
     const viewing = route.screen === 'view' && !isSetId(songId);
+    // #190: on the PC a song is shown first and edited from the viewer;
+    // sketches and setlists are written, so they keep the editor first.
+    const viewFirst =
+      !tablet &&
+      !isSetId(songId) &&
+      !library.songs.some((s) => s.songId === songId && s.sketch);
     screen = (
       <EditorScreen
         key={songId}
         session={session}
         songId={songId}
         viewing={viewing}
+        viewFirst={viewFirst}
         onEnterView={() => {
-          pushedView.current = true;
-          navigate({ screen: 'view', songId });
+          if (!viewFirst) {
+            pushedView.current = true;
+            navigate({ screen: 'view', songId });
+          } else if (pushedEdit.current) {
+            // 「‹ 表示に戻る」 to the viewer this editor was opened from.
+            pushedEdit.current = false;
+            window.history.back();
+          } else {
+            navigate({ screen: 'view', songId }, { replace: true });
+          }
         }}
         onExitView={() => {
-          if (pushedView.current) {
+          if (viewFirst) {
+            // The viewer's 「✎ 編集」.
+            pushedEdit.current = true;
+            navigate({ screen: 'edit', songId });
+          } else if (pushedView.current) {
             pushedView.current = false;
             window.history.back();
           } else {
@@ -715,6 +738,14 @@ export function Root({
         session={session}
         songId={route.songId}
         onBack={() => navigate({ screen: 'list' })}
+        onEdit={
+          tablet
+            ? undefined
+            : () => {
+                pushedEdit.current = true;
+                navigate({ screen: 'edit', songId: route.songId });
+              }
+        }
         clock={clock}
       />
     );
