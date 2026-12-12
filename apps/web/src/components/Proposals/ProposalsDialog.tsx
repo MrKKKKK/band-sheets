@@ -21,6 +21,7 @@ import {
   changeLabel,
   formatAt,
   myStatus,
+  writerLabel,
 } from '../../lib/sync/proposals';
 import type { SyncProposalBlock, SyncResult } from '../../lib/sync/syncTypes';
 import type { ProposalActions } from '../../hooks/useDeviceSync';
@@ -49,11 +50,7 @@ export type ProposalsDialogProps = {
 const MESSAGE_MAX = 100;
 const FAILED = 'できませんでした。もう一度お試しください。';
 
-/** Who a layer is, until devices have names here. */
-const writerLabel = (writer: string) =>
-  writer.startsWith('d') ? `デスクトップ（${writer}）` : `端末（${writer}）`;
-
-function Compare({
+export function Compare({
   block,
   proposedTitle,
 }: {
@@ -87,7 +84,7 @@ function Compare({
   );
 }
 
-function BlockHead({
+export function BlockHead({
   block,
   checked,
   onCheck,

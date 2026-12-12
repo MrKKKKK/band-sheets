@@ -78,6 +78,9 @@ import { folderRow } from './lib/sync/desktopFolder';
 import { DeviceBand } from './components/SyncSettings/DeviceBand';
 import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
+import { useInboxScan } from './hooks/useInboxScan';
+import { inboxCounts } from './lib/sync/inboxScan';
+import { InboxScreen } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
@@ -264,6 +267,14 @@ export function Root({
     onReceived: () => void library.refresh(),
   });
   const [linkOpen, setLinkOpen] = useState(false);
+  // The cross-song inbox (#198): Web with device sync, PC only.
+  const inbox = useInboxScan(session, { loadCore });
+  const inboxOn = inbox.available && !desktopApp.commands && !tablet;
+  const inboxCount = inboxCounts(
+    inbox.scan,
+    (id) => library.songs.some((s) => s.songId === id),
+    inbox.seen,
+  );
 
   // Ids made by `#/new` in this tab: the only unknown ids that may open as
   // an empty new song (m7-review.md R6).
@@ -530,7 +541,7 @@ export function Root({
   // Signed in: wait for the running / first listing, then list once more;
   // still unknown → explain, with a way back.
   const songIdOf =
-    route.screen === 'list'
+    route.screen === 'list' || route.screen === 'inbox'
       ? null
       : route.screen === 'set'
         ? route.setId
@@ -709,6 +720,18 @@ export function Root({
         clock={clock}
       />
     );
+  } else if (route.screen === 'inbox' && inboxOn) {
+    screen = (
+      <InboxScreen
+        songs={library.songs.filter((s) => !isSetId(s.songId))}
+        state={inbox}
+        onBack={() => navigate({ screen: 'list' })}
+        onOpenSong={(id) => {
+          links.opened(id);
+          navigate({ screen: 'edit', songId: id });
+        }}
+      />
+    );
   } else if (
     library.songs.length === 0 &&
     // The desktop app has no Drive sign-in: its list tells about the folder.
@@ -860,6 +883,14 @@ export function Root({
             : undefined
         }
         fromDesktop={links.fromDesktop}
+        inbox={
+          inboxOn
+            ? {
+                count: inboxCount.proposals + inboxCount.newResults,
+                onOpen: () => navigate({ screen: 'inbox' }),
+              }
+            : undefined
+        }
         canRename={library.canRename}
         onRename={(id, title) =>
           void library.rename(id, title).then(report('名前の変更'))

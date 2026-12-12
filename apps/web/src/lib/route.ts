@@ -1,6 +1,8 @@
 export type Route =
   | { screen: 'list' }
   | { screen: 'new' }
+  /** The cross-song inbox (#198, PC with device sync). */
+  | { screen: 'inbox' }
   | { screen: 'edit'; songId: string }
   | { screen: 'view'; songId: string }
   /**
@@ -17,6 +19,7 @@ export function parseRoute(hash: string): Route {
   const parts = body.split('/');
   if (parts[0] !== '') return LIST;
   if (parts[1] === 'new' && parts.length === 2) return { screen: 'new' };
+  if (parts[1] === 'inbox' && parts.length === 2) return { screen: 'inbox' };
   if ((parts[1] === 'edit' || parts[1] === 'view') && parts.length === 3) {
     let songId: string;
     try {
@@ -48,6 +51,8 @@ export function routeHash(route: Route): string {
       return '#/';
     case 'new':
       return '#/new';
+    case 'inbox':
+      return '#/inbox';
     case 'edit':
       return `#/edit/${encodeURIComponent(route.songId)}`;
     case 'view':
