@@ -154,6 +154,18 @@ export const Default: Story = {
   },
 };
 
+/** The cross-song inbox's entry (#198): waiting proposals + new results. */
+export const WithInbox: Story = {
+  args: { inbox: { count: 3, onOpen: fn() } },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    await userEvent.click(
+      c.getByRole('button', { name: '受信箱（新しいもの 3 件）' }),
+    );
+    expect(args.inbox?.onOpen).toHaveBeenCalledTimes(1);
+  },
+};
+
 export const Empty: Story = {
   args: { songs: [], statuses: {} },
   play: async ({ canvasElement, args }) => {

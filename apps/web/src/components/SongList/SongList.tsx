@@ -49,6 +49,12 @@ export type SongListProps = {
   notice?: ReactNode;
   /** Songs received from a desktop, not opened here yet: 「デスクトップから」. */
   fromDesktop?: ReadonlySet<string>;
+  /**
+   * The cross-song inbox (#198, signed in with device sync, not in the
+   * desktop app): 「受信箱（N）」 in the top bar, N = the last scan's
+   * waiting proposals + new results.
+   */
+  inbox?: { count: number; onOpen: () => void };
 
   // Actions (the caller owns Drive / navigation)
   onNew: () => void;
@@ -255,6 +261,7 @@ export function SongList({
   now,
   desktopFolder,
   accountDesktop,
+  inbox,
   notice,
   fromDesktop,
   sketches,
@@ -839,6 +846,18 @@ export function SongList({
         {(desktopFolder ? desktopFolder.root : signedIn) && onRefresh ? (
           <Button onClick={onRefresh} disabled={refreshing}>
             {refreshing ? '更新中…' : '最新の状態に更新'}
+          </Button>
+        ) : null}
+        {inbox && !desktopFolder ? (
+          <Button
+            onClick={inbox.onOpen}
+            aria-label={
+              inbox.count > 0
+                ? `受信箱（新しいもの ${inbox.count} 件）`
+                : '受信箱'
+            }
+          >
+            {inbox.count > 0 ? `受信箱（${inbox.count}）` : '受信箱'}
           </Button>
         ) : null}
         {desktopFolder ? (

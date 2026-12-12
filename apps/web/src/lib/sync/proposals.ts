@@ -81,3 +81,7 @@ export function formatAt(at: number): string {
   const two = (n: number) => String(n).padStart(2, '0');
   return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
+
+/** Who a layer is, until devices have names here. */
+export const writerLabel = (writer: string) =>
+  writer.startsWith('d') ? `デスクトップ（${writer}）` : `端末（${writer}）`;

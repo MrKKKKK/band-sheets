@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -12,7 +13,7 @@ import { directCore } from './core/testing/directCore';
 import { fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
 import type { DesktopCommands } from './lib/sync/desktopSync';
 import { DesktopSync } from './lib/sync/desktopSync';
-import { DeviceSync } from './lib/sync/deviceSync';
+import { DeviceSync, ensureSyncFolder } from './lib/sync/deviceSync';
 import type { SyncCore } from './lib/sync/syncTypes';
 import { Root } from './Root';
 import { saintsSampleText } from './lib/saintsSample';
@@ -35,6 +36,7 @@ import {
   loadListTab,
   loadTabletMode,
   pendingSketches,
+  SYNC_DEVICE_KEY,
 } from './lib/storage';
 
 const FOLDER: FakeSeedFile = {
@@ -1444,5 +1446,86 @@ describe('Root setlists (#178)', () => {
     );
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.getByTestId('set-row-0')).toHaveTextContent('きらきら星');
+  });
+});
+
+describe('Root cross-song inbox (#198)', () => {
+  /** Song s1's mainline written by this browser (`wme`), a member's proposal for it. */
+  async function proposal(drive: ReturnType<typeof createFakeDriveClient>) {
+    const folderId = await ensureSyncFolder(drive, 'folder');
+    const mine = new DeviceSync({
+      client: drive,
+      core,
+      folderId,
+      songId: 's1',
+      device: 'wme',
+    });
+    await mine.start({ text: SONG_TEXT, draft: false, base: null });
+    await mine.save();
+    await mine.dispose();
+    const id = (name: string) =>
+      drive.files().find((f) => f.meta.name === name)!.meta.id;
+    const member = await core.openProject(
+      'wm',
+      drive.bytesOf(id('s1.project.json'))!,
+    );
+    await member.putFile('wme', drive.bytesOf(id('s1.wme.bin'))!);
+    await member.pull();
+    await member.importText(SONG_TEXT.replace('{key: C}', '{key: D}'));
+    await member.sendBlocks(
+      (await member.myProposals()).map((p) => p.id),
+      1000,
+    );
+    drive.externalCreateBytes({
+      folderId,
+      name: 's1.wm.bin',
+      bytes: (await member.save())!,
+      appProperties: { songId: 's1', kind: 'device', device: 'wm' },
+      owner: 'acct-2',
+    });
+    await member.dispose();
+  }
+
+  it('opens from the list, shows the proposal, and counts it on the list afterwards', async () => {
+    const { user, drive } = setup({
+      files: [SONG],
+      sync: true,
+      init: { [SYNC_DEVICE_KEY]: 'wme' },
+    });
+    await proposal(drive);
+    await user.click(await screen.findByRole('button', { name: '受信箱' }));
+    expect(window.location.hash).toBe('#/inbox');
+    expect(
+      await screen.findByRole(
+        'region',
+        { name: 'きらきら星への提案' },
+        { timeout: 3000 },
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/1 曲を調べました/)).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
+    expect(
+      await screen.findByRole('button', { name: '受信箱（新しいもの 1 件）' }),
+    ).toBeInTheDocument();
+    // 「曲を開く」 goes to the song's editor.
+    await user.click(screen.getByRole('button', { name: /受信箱/ }));
+    await user.click(
+      await screen.findByRole(
+        'button',
+        { name: '曲を開く ›' },
+        { timeout: 3000 },
+      ),
+    );
+    expect(window.location.hash).toBe('#/edit/s1');
+  });
+
+  it('is not offered without device sync or on a tablet; #/inbox shows the list then', async () => {
+    setup({ hash: '#/inbox', files: [SONG] });
+    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /受信箱/ })).toBeNull();
+    cleanup();
+    setup({ hash: '#/inbox', files: [SONG], sync: true, tablet: true });
+    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /受信箱/ })).toBeNull();
   });
 });

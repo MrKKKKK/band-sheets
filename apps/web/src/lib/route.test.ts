@@ -43,6 +43,9 @@ describe('parseRoute', () => {
     expect(parseRoute('#/set/set-1/0')).toEqual({ screen: 'list' });
     expect(parseRoute('#/set/set-1/x')).toEqual({ screen: 'list' });
     expect(parseRoute('#/set/')).toEqual({ screen: 'list' });
+    expect(parseRoute('#/inbox')).toEqual({ screen: 'inbox' });
+    expect(parseRoute('#/inbox/x')).toEqual({ screen: 'list' });
+    expect(routeHash({ screen: 'inbox' })).toBe('#/inbox');
     for (const r of [
       { screen: 'set', setId: 'set-1' },
       { screen: 'set', setId: 'set-1', at: 12 },
