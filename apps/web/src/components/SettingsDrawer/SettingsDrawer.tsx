@@ -318,7 +318,9 @@ export function SettingsDrawer({
           </section>
         </div>
 
-        <p className={styles.footer}>この曲につき設定を記憶します</p>
+        <p className={styles.footer}>
+          パート・移調・速さはこの曲につき記憶します。めくり方と文字の大きさは曲を閉じるまで有効です
+        </p>
       </div>
     </div>
   );

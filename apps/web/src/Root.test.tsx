@@ -27,10 +27,12 @@ import {
   baseKey,
   createMemoryStorage,
   AUTO_ADOPT_KEY,
+  DEVICE_SETTINGS_KEY,
   DEVICE_SYNC_KEY,
   draftKey,
   HW_KEYBOARD_KEY,
   INDEX_KEY,
+  loadDeviceSettings,
   loadDraftRecord,
   loadIndex,
   loadListTab,
@@ -177,6 +179,38 @@ describe('Root routing', () => {
       await screen.findByRole('heading', { level: 1, name: '無題の曲' }),
     ).toBeInTheDocument();
     expect(window.location.hash).toBe('#/edit/new-1');
+  });
+
+  it('「すぐ曲一覧」 starts on the list even signed out with no songs (#102)', async () => {
+    setup({
+      status: 'signedOut',
+      init: { [DEVICE_SETTINGS_KEY]: JSON.stringify({ startScreen: 'list' }) },
+    });
+    expect(
+      await screen.findByRole('button', { name: '設定' }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: 'Google でログイン' }),
+    ).toBeNull();
+  });
+
+  it("the list's 「設定」 opens the settings, saved on this device (#102)", async () => {
+    const { user, storage } = setup({ files: [SONG] });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = await screen.findByRole('dialog', { name: '設定' });
+    await user.click(within(dialog).getByRole('button', { name: '大' }));
+    expect(loadDeviceSettings(storage).fontSize).toBe('large');
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('the tablet list has 「設定」 too (#102)', async () => {
+    const { user } = setup({ files: [SONG], tablet: true });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = await screen.findByRole('dialog', { name: '設定' });
+    expect(
+      within(dialog).queryByRole('button', { name: 'デスクトップ版とつなぐ' }),
+    ).toBeNull();
   });
 
   it('signing in from the sign-in screen shows the list', async () => {
@@ -840,13 +874,23 @@ describe('Root linking a desktop (#162)', () => {
       );
       return within(await screen.findByRole('dialog', { name: 'アカウント' }));
     };
+    // #102: linking is in the settings; the account menu tells the state.
+    const linkButton = async (name: string) => {
+      await user.keyboard('{Escape}');
+      await user.click(screen.getByRole('button', { name: '設定' }));
+      const settings = within(
+        await screen.findByRole('dialog', { name: '設定' }),
+      );
+      await user.click(
+        settings.getByRole('button', { name: 'デスクトップ版とつなぐ' }),
+      );
+      await user.click(settings.getByRole('button', { name }));
+    };
     let m = await menu();
     expect(m.getByTestId('desktop-link-summary')).toHaveTextContent(
       'つないでいるデスクトップはありません。',
     );
-    await user.click(
-      m.getByRole('button', { name: 'デスクトップ版とつなぐ…' }),
-    );
+    await linkButton('デスクトップ版とつなぐ…');
     await user.type(
       await screen.findByLabelText('デスクトップのコード'),
       '7k3mq2',
@@ -896,7 +940,7 @@ describe('Root linking a desktop (#162)', () => {
         'デスクトップから返事が届いています',
       );
     });
-    await user.click(m.getByRole('button', { name: 'つないだデスクトップ…' }));
+    await linkButton('つないだデスクトップ…');
     await user.click(
       await screen.findByRole('button', { name: '確かめてつなぐ' }),
     );
