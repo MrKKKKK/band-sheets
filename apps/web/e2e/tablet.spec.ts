@@ -31,10 +31,10 @@ test('tablet: sign in → list → open for viewing only (no draft is created)',
     'data-ready',
     'true',
   );
-  // Viewing never writes a draft, and there is no way into the editor.
+  // Viewing never writes a draft; the editor is behind 「編集」 (#192).
   const keys = await page.evaluate(() => Object.keys(localStorage));
   expect(keys.filter((k) => k.startsWith('band-sheets:draft:'))).toEqual([]);
-  await expect(page.getByRole('button', { name: '閲覧モード' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '編集' })).toBeVisible();
 
   await page.getByRole('button', { name: '‹ 曲の一覧' }).first().tap();
   await expect(page.getByTestId('tablet-song-list')).toBeVisible();

@@ -647,10 +647,10 @@ export function Root({
     const songId = route.songId;
     // A setlist has no viewer of its own (yet): #/view opens its editor.
     const viewing = route.screen === 'view' && !isSetId(songId);
-    // #190: on the PC a song is shown first and edited from the viewer;
-    // sketches and setlists are written, so they keep the editor first.
+    // #190: a song is shown first and edited from the viewer (the tablet
+    // too since #192); sketches and setlists are written, so they keep the
+    // editor first.
     const viewFirst =
-      !tablet &&
       !isSetId(songId) &&
       !library.songs.some((s) => s.songId === songId && s.sketch);
     screen = (
@@ -738,14 +738,10 @@ export function Root({
         session={session}
         songId={route.songId}
         onBack={() => navigate({ screen: 'list' })}
-        onEdit={
-          tablet
-            ? undefined
-            : () => {
-                pushedEdit.current = true;
-                navigate({ screen: 'edit', songId: route.songId });
-              }
-        }
+        onEdit={() => {
+          pushedEdit.current = true;
+          navigate({ screen: 'edit', songId: route.songId });
+        }}
         clock={clock}
       />
     );

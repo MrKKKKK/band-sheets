@@ -72,7 +72,8 @@ async function seed(page: Page) {
 }
 
 async function openViewer(page: Page) {
-  await page.getByRole('button', { name: '閲覧モード' }).click();
+  // #192: the tablet editor goes back to the viewer like the PC's.
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).click();
   await expect(page.getByTestId('viewer')).toHaveAttribute(
     'data-ready',
     'true',
@@ -191,29 +192,34 @@ test('viewer: typed song, page flip by tap and keys, layouts, zoom, persistence,
   await dlg2.getByRole('button', { name: '閉じる' }).tap();
 
   // Opened by URL (not from the editor): the back button leads to the list.
-  // The draft is untouched; go to the editor by URL.
+  // The draft is untouched; 「編集」 opens the editor (#192).
   await expect(
     page.getByRole('button', { name: '‹ 曲の一覧' }).first(),
   ).toBeVisible();
-  await page.evaluate((id) => {
-    window.location.hash = `#/edit/${id}`;
-  }, songId);
-  await expect(page.getByRole('button', { name: '閲覧モード' })).toBeVisible();
+  await page.getByRole('button', { name: '編集' }).tap();
+  await expect(page).toHaveURL(new RegExp(`#/edit/${songId}$`));
+  await expect(
+    page.getByRole('button', { name: '‹ 表示に戻る' }),
+  ).toBeVisible();
+  // A tablet edits the chord chart only.
+  await expect(page.getByRole('tab', { name: 'コード譜' })).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'メロディ' })).toHaveCount(0);
   expect((await readDraft(page, songId))?.text).toBe(SONG);
 
-  // Back to the editor with the button (entered from the editor this time).
-  await page.getByRole('button', { name: '閲覧モード' }).tap();
+  // Back to the viewer with the button (history back to its entry).
+  await page.getByRole('button', { name: '‹ 表示に戻る' }).tap();
+  await expect(page).toHaveURL(new RegExp(`#/view/${songId}$`));
   await expect(page.getByTestId('viewer')).toBeVisible();
-  await page.getByRole('button', { name: '編集に戻る' }).tap();
-  await expect(page.getByRole('button', { name: '閲覧モード' })).toBeVisible();
   expect((await readDraft(page, songId))?.text).toBe(SONG);
 
-  // ... and with the browser's back button.
-  await page.getByRole('button', { name: '閲覧モード' }).tap();
-  await expect(page.getByTestId('viewer')).toBeVisible();
+  // ... and back into the editor, then out with the browser's back button.
+  await page.getByRole('button', { name: '編集' }).tap();
+  await expect(
+    page.getByRole('button', { name: '‹ 表示に戻る' }),
+  ).toBeVisible();
   await page.goBack();
-  await expect(page.getByRole('button', { name: '閲覧モード' })).toBeVisible();
-  await expect(page.getByTestId('viewer')).toHaveCount(0);
+  await expect(page.getByTestId('viewer')).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`#/view/${songId}$`));
   expect((await readDraft(page, songId))?.text).toBe(SONG);
 });
 

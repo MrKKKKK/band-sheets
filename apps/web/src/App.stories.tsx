@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, fireEvent, userEvent, within } from 'storybook/test';
 import App from './App';
 import { sampleSongText } from './lib/fixtures/sampleSong';
 import { EDITOR_MODE_KEY, createMemoryStorage } from './lib/storage';
@@ -12,9 +12,12 @@ import { EDITOR_MODE_KEY, createMemoryStorage } from './lib/storage';
 function Demo({
   initialText,
   editorMode,
+  touchOnly,
 }: {
   initialText?: string;
   editorMode?: 'easy' | 'text';
+  /** A tablet (#192): the chord chart only until a keyboard is seen. */
+  touchOnly?: boolean;
 }) {
   const [storage] = useState(() =>
     createMemoryStorage(editorMode ? { [EDITOR_MODE_KEY]: editorMode } : {}),
@@ -25,6 +28,7 @@ function Demo({
       songId="story"
       initialText={initialText}
       baseVersion={null}
+      touchOnly={touchOnly}
     />
   );
 }
@@ -92,6 +96,32 @@ export const MelodyTab: Story = {
     const canvas = within(canvasElement);
     await userEvent.click(canvas.getByRole('tab', { name: 'メロディ' }));
     await expect(canvas.getByRole('application')).toBeVisible();
+  },
+};
+
+/**
+ * A tablet (#192): only the コード譜 tab, with the note beside it. A
+ * character key pressed outside a text field brings the other tabs.
+ */
+export const TabletChartOnly: Story = {
+  args: { initialText: sampleSongText, touchOnly: true },
+  parameters: { viewport: { defaultViewport: 'tablet' } },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getAllByRole('tab')).toHaveLength(1);
+    const note = canvas.getByTestId('keyboard-note');
+    await expect(note).toBeVisible();
+    // The note sits beside the tab, not under it, on a tablet-wide bar.
+    const tab = canvas
+      .getByRole('tab', { name: 'コード譜' })
+      .getBoundingClientRect();
+    const n = note.getBoundingClientRect();
+    await expect(n.left).toBeGreaterThan(tab.right);
+    fireEvent.keyDown(document.body, { key: 'k' });
+    await expect(
+      await canvas.findByRole('tab', { name: 'メロディ' }),
+    ).toBeVisible();
+    await expect(canvas.queryByTestId('keyboard-note')).toBeNull();
   },
 };
 
