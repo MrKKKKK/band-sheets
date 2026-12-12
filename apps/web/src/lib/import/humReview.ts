@@ -18,7 +18,7 @@ import {
 /**
  * The fixes S4 (the humming review screen) lets the user make: the whole-draft ones and the per-note choices,
  * i.e. `HumDraftOptions` without the song key (the key is the editor's, not a fix). The pure logic of the
- * screen's state lives here, like `chordReview.ts` does for S3.
+ * screen's state lives here.
  */
 export type HumFixes = Omit<HumDraftOptions, 'key'>;
 

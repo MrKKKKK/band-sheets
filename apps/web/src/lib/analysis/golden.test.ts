@@ -1,17 +1,16 @@
 /**
- * Frozen ("golden") tests: the ported analyzers must give the same results as the research branch's
- * TS analyzers did at `ORIGIN_COMMIT` (docs/audio-integration-plan.md section 2.4).
+ * Frozen ("golden") tests: the ported analyzer must give the same results as the research branch's
+ * TS analyzer did at `ORIGIN_COMMIT` (docs/audio-integration-plan.md section 2.4). The chords analyzer and its
+ * fixture left the app in #196 (gen-golden.ts.txt still writes both; keep only the hum files).
  *
- * Fixtures (src/lib/analysis/fixtures/, SYNTHETIC audio only, ~485 KB of wav in total):
- *   chords.wav  7 s, 22050 Hz mono 16-bit: the first 7 s of the research variant `etude-full-t140-straight`
- *               (render/cli.ts: alphaTab + sonivox soundfont; piano + drums + melody, 140 BPM, 4/4).
+ * Fixtures (src/lib/analysis/fixtures/, SYNTHETIC audio only):
  *   hum.wav     8 s, 11025 Hz mono 16-bit: 8 s of the research variant `syn-h0-saints-s1` (render/hum/cli.ts,
  *               tuning split, not held out) starting 94500 samples (2.142857 s) into the 44.1 kHz render.
- *   *.expected.json  what the research branch's `analyze()` / `analyzeHum()` produced for exactly these samples.
- *               Chords: `analyze(y, { timings: false })`. Hum: `analyzeHum(y, sr, info, { f0Track: true,
- *               sourceKind: 'synthetic' })` with `hum.meta.timings` removed (timings are not reproducible).
+ *   hum.expected.json  what the research branch's `analyzeHum()` produced for exactly these samples:
+ *               `analyzeHum(y, sr, info, { f0Track: true, sourceKind: 'synthetic' })` with `hum.meta.timings`
+ *               removed (timings are not reproducible).
  * To regenerate (only when re-porting from the research branch): in a worktree of `research/audio-analysis`
- * render the two variants (`npx tsx render/cli.ts --out OUT --only etude-full-t140-straight`,
+ * render the variants (`npx tsx render/cli.ts --out OUT --only etude-full-t140-straight`,
  * `npx tsx render/hum/cli.ts --out OUT --only syn-h0-saints-s1`) and run fixtures/gen-golden.ts.txt (copy it to
  * spikes/analysis/_gen-golden.ts there) with `npx tsx _gen-golden.ts GOLD_DIR FIXTURES_DIR`.
  *
@@ -20,7 +19,6 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { analyze } from './chords/analyze';
 import { analyzeHum } from './hum/analyze';
 import { melodyRoundTrip } from './hum/toMelody';
 import type { HumInput, QuantizedMelody } from './hum/types';
@@ -98,20 +96,6 @@ describe('golden: ported analyzers reproduce the research branch', () => {
     expect(diff({ a: [1] }, { a: [1, 2] })).toHaveLength(1);
     expect(diff({ a: 'x' }, { a: 'y' })).toHaveLength(1);
     expect(diff({ a: 1 }, { b: 1 })).toHaveLength(1);
-  });
-
-  it('chords / beats / sections / key: analyze() equals chords.expected.json', () => {
-    const { y, sr } = readPcmWav('chords.wav');
-    expect(sr).toBe(22050);
-    const { result } = analyze(y, { timings: false });
-    const expected = readJson('chords.expected.json') as {
-      chords: unknown[];
-      beats: unknown[];
-    };
-    // the fixture is not degenerate
-    expect(expected.chords.length).toBeGreaterThanOrEqual(4);
-    expect(expected.beats.length).toBeGreaterThanOrEqual(10);
-    expect(diff(viaJson(result), expected)).toEqual([]);
   });
 
   it('hum: analyzeHum() equals hum.expected.json (f0 track, notes, quantized melody)', () => {

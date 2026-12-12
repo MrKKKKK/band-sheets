@@ -19,7 +19,7 @@
  * spike-3 ts/dsp/config.ts), so the key order of an object never changes the hash. Numbers are written the
  * way pyCanonicalJson does (integral -> int, else Python float repr): keep that stable when editing defaults.
  */
-import { pyCanonicalJson, sha256Hex } from '../chords/config';
+import { pyCanonicalJson, sha256Hex } from '../core/pyjson';
 
 export interface HumConfig {
   name: string;

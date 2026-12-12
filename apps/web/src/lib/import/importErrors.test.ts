@@ -14,7 +14,6 @@ const CODES: AnalysisErrorCode[] = [
   'too-short',
   'non-finite',
   'silent',
-  'no-beats',
   'invalid-info',
   'out-of-memory',
   'worker-crashed',

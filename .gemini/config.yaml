@@ -12,7 +12,5 @@ ignore_patterns:
   - 'package-lock.json'
   - 'Cargo.lock'
   - 'crates/core/tests/fixtures/*.bandsheet'
-  - 'apps/web/src/lib/analysis/tables/**'
   - 'apps/web/src/lib/analysis/fixtures/**'
-  - 'apps/web/src/lib/analysis/chords/keytrack.cases.json'
   - 'docs/format-spike/**'

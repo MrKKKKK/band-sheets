@@ -2,11 +2,11 @@
  * One-off speed / memory measurement of the real analysis path in Chromium (plan sections 6.1 and 7), skipped
  * unless ANALYSIS_PERF=1:
  *   ANALYSIS_PERF=1 npx playwright test e2e/analysis-perf.spec.ts --project chromium
- * Input: the SYNTHETIC golden fixtures looped to 5 minutes (chords: 48 kHz stereo, hum: 44.1 kHz mono, so decode
- * and resample do real work), written under test-results/ (gitignored). Never user recordings.
+ * Input: the SYNTHETIC golden hum fixture looped to 5 minutes (44.1 kHz mono, so decode and resample do real
+ * work), written under test-results/ (gitignored). Never user recordings.
  * Time = harness run (decode on the page + Worker analysis). Memory = renderer-process VmRSS from /proc, polled
  * every 100 ms (before = just before the run, increase = peak - before), as in spikes 3 and 4.
- * Targets (plan section 6.1): chords <= 40 s / +300 MB, hum <= 10 s / +150 MB.
+ * Target (plan section 6.1): hum <= 10 s / +150 MB (the chords analyzer left the app in #196).
  */
 import { expect, test } from '@playwright/test';
 import { writeFileSync } from 'node:fs';
@@ -29,21 +29,6 @@ test.skip(!process.env.ANALYSIS_PERF, 'set ANALYSIS_PERF=1 to measure');
 test.setTimeout(300_000);
 
 const CASES = [
-  {
-    kind: 'chords' as const,
-    make: async () => {
-      const { y, sr } = readFixtureWav('chords.wav');
-      return await writeWav16(
-        'chords-5min-48k-stereo.wav',
-        loopTo(y, sr, 300, 48000),
-        48000,
-        2,
-      );
-    },
-    opts: {} as HarnessRunOptions,
-    targetSec: 40,
-    targetMb: 300,
-  },
   {
     kind: 'hum' as const,
     make: async () => {

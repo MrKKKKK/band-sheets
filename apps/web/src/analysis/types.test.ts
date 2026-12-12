@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { STAGES } from '../lib/analysis/chords/analyze';
 import { HUM_STAGES } from '../lib/analysis/hum/analyze';
 import { ANALYSIS_STAGES, AnalysisError, isAnalysisError } from './types';
 
 describe('ANALYSIS_STAGES', () => {
-  it('chords = decode, resample, then the analyzer stages in order', () => {
-    expect(ANALYSIS_STAGES.chords).toEqual(['decode', 'resample', ...STAGES]);
-  });
-
   it('hum = decode, then the hum analyzer stages in order', () => {
     expect(ANALYSIS_STAGES.hum).toEqual(['decode', ...HUM_STAGES]);
   });

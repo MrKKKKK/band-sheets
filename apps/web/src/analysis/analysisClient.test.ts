@@ -67,6 +67,9 @@ async function codeOf(p: Promise<unknown>): Promise<string> {
   }
 }
 
+/** What the user knows about a humming take. */
+const INFO = { bpm: 100, ts: [4, 4] as [number, number], startSec: 0 };
+
 const audio = (n = 4): DecodedAudio => ({
   samples: new Float32Array(n),
   sampleRate: 22050,
@@ -79,32 +82,32 @@ describe('createAnalysisClient', () => {
     const { client, workers, decode } = setup();
     const progress: AnalysisProgress[] = [];
     const file = new Blob(['x']);
-    const p = client.run({ kind: 'chords', source: { file } }, (e) =>
+    const p = client.run({ kind: 'hum', info: INFO, source: { file } }, (e) =>
       progress.push(e),
     );
     await flush();
     expect(decode).toHaveBeenCalledWith(file, expect.anything());
     expect(workers).toHaveLength(1);
     const w = workers[0];
-    expect(w.kind).toBe('chords');
+    expect(w.kind).toBe('hum');
     const { msg, transfer } = w.posted[0];
     expect(msg).toMatchObject({
       type: 'run',
-      kind: 'chords',
+      kind: 'hum',
       sampleRate: 8000,
     });
     expect(transfer).toEqual([msg.samples.buffer]);
+    w.send({ type: 'stage', stage: 'validate', ms: 1 });
     w.send({ type: 'stage', stage: 'resample', ms: 1 });
-    w.send({ type: 'stage', stage: 'load', ms: 1 });
-    const result = { beats: [] };
+    const result = { melody: {} };
     w.send({ type: 'result', result });
     expect(await p).toBe(result);
     expect(w.terminated).toBe(true);
     expect(w.onmessage).toBeNull();
     expect(progress.map((e) => [e.stage, e.next, e.done, e.total])).toEqual([
-      ['decode', 'resample', 1, 13],
-      ['resample', 'load', 2, 13],
-      ['load', 'beats', 3, 13],
+      ['decode', 'validate', 1, 7],
+      ['validate', 'resample', 2, 7],
+      ['resample', 'f0', 3, 7],
     ]);
   });
 
@@ -158,7 +161,11 @@ describe('createAnalysisClient', () => {
 
   it('a Worker error message becomes an AnalysisError with its code and Japanese message', async () => {
     const { client, workers } = setup();
-    const p = client.run({ kind: 'chords', source: { audio: audio() } });
+    const p = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { audio: audio() },
+    });
     await flush();
     workers[0].send({ type: 'error', code: 'silent', userMessage: '無音です' });
     await expect(p).rejects.toMatchObject({
@@ -170,14 +177,22 @@ describe('createAnalysisClient', () => {
 
   it('an uncaught Worker error is worker-crashed (out-of-memory when it says so)', async () => {
     const { client, workers } = setup();
-    const p1 = client.run({ kind: 'chords', source: { audio: audio() } });
+    const p1 = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { audio: audio() },
+    });
     await flush();
     workers[0].onerror?.({
       message: 'Uncaught Error',
       preventDefault() {},
     } as ErrorEvent);
     expect(await codeOf(p1)).toBe('worker-crashed');
-    const p2 = client.run({ kind: 'chords', source: { audio: audio() } });
+    const p2 = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { audio: audio() },
+    });
     await flush();
     workers[1].onerror?.({
       message: 'Uncaught RangeError: Array buffer allocation failed',
@@ -191,7 +206,7 @@ describe('createAnalysisClient', () => {
     const { client, workers } = setup();
     const progress = vi.fn();
     const p = client.run(
-      { kind: 'chords', source: { audio: audio() } },
+      { kind: 'hum', info: INFO, source: { audio: audio() } },
       progress,
     );
     await flush();
@@ -209,7 +224,11 @@ describe('createAnalysisClient', () => {
     const { client, workers, decode } = setup(
       () => new Promise((r) => (finishDecode = r)),
     );
-    const p = client.run({ kind: 'chords', source: { file: new Blob(['x']) } });
+    const p = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { file: new Blob(['x']) },
+    });
     await flush();
     const signal = decode.mock.calls[0][1].signal as AbortSignal;
     client.cancel();
@@ -226,22 +245,34 @@ describe('createAnalysisClient', () => {
     );
     expect(
       await codeOf(
-        client.run({ kind: 'chords', source: { file: new Blob([]) } }),
+        client.run({ kind: 'hum', info: INFO, source: { file: new Blob([]) } }),
       ),
     ).toBe('decode-failed');
     const other = setup(() => Promise.reject(new Error('boom')));
     expect(
       await codeOf(
-        other.client.run({ kind: 'chords', source: { file: new Blob([]) } }),
+        other.client.run({
+          kind: 'hum',
+          info: INFO,
+          source: { file: new Blob([]) },
+        }),
       ),
     ).toBe('internal');
   });
 
   it('a new run cancels the active one; each run gets its own Worker', async () => {
     const { client, workers } = setup();
-    const p1 = client.run({ kind: 'chords', source: { audio: audio() } });
+    const p1 = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { audio: audio() },
+    });
     await flush();
-    const p2 = client.run({ kind: 'chords', source: { audio: audio() } });
+    const p2 = client.run({
+      kind: 'hum',
+      info: INFO,
+      source: { audio: audio() },
+    });
     expect(await codeOf(p1)).toBe('cancelled');
     await flush();
     expect(workers).toHaveLength(2);
