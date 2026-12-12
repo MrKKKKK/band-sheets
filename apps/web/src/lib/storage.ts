@@ -13,6 +13,7 @@ import type {
   SortOrder,
 } from './syncTypes';
 import type { ViewerSettings } from './viewerSettings';
+import { normalizeDeviceSettings, type DeviceSettings } from './deviceSettings';
 
 /** The subset of the Web Storage API these helpers use. */
 export type KeyValueStorage = Pick<
@@ -500,6 +501,28 @@ export function rememberHardwareKeyboard(
   storage: KeyValueStorage | null,
 ): boolean {
   return write(storage, HW_KEYBOARD_KEY, '1');
+}
+
+/** The settings dialog's values (#102), per device: JSON, see deviceSettings.ts. */
+export const DEVICE_SETTINGS_KEY = `${PREFIX}settings`;
+
+export function loadDeviceSettings(
+  storage: KeyValueStorage | null,
+): DeviceSettings {
+  const text = read(storage, DEVICE_SETTINGS_KEY);
+  if (text === null) return normalizeDeviceSettings(undefined);
+  try {
+    return normalizeDeviceSettings(JSON.parse(text));
+  } catch {
+    return normalizeDeviceSettings(undefined);
+  }
+}
+
+export function saveDeviceSettings(
+  storage: KeyValueStorage | null,
+  s: DeviceSettings,
+): boolean {
+  return write(storage, DEVICE_SETTINGS_KEY, JSON.stringify(s));
 }
 
 /** The song lists' sort order (#180), per device; PC and tablet share it. */

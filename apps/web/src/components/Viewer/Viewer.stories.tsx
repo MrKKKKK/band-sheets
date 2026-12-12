@@ -8,7 +8,13 @@ import {
 import { parseSong } from '../../lib/parseSong';
 import type { SetCarry, ViewerSet } from '../../lib/setPlay';
 import {
+  DEFAULT_DEVICE_SETTINGS,
+  FONT_ZOOM,
+  type FontSize,
+} from '../../lib/deviceSettings';
+import {
   createMemoryStorage,
+  saveDeviceSettings,
   viewerSettingsKey,
   type KeyValueStorage,
 } from '../../lib/storage';
@@ -21,7 +27,11 @@ const onExit = fn();
 
 interface FrameProps {
   text: string;
-  /** Stored settings the viewer starts from. */
+  /**
+   * Stored settings the viewer starts from: `nav` and `zoom` go to this
+   * device's settings (#102: the mode it opens in, the font size), the rest
+   * to the song's.
+   */
   initial?: Partial<ViewerSettings>;
   clock?: ViewerClock;
   set?: ViewerSet;
@@ -39,6 +49,17 @@ function Frame({ text, initial, clock, set, carry }: FrameProps) {
     const mem = createMemoryStorage(
       initial ? { [viewerSettingsKey(SONG_ID)]: JSON.stringify(initial) } : {},
     );
+    if (initial?.nav !== undefined || initial?.zoom !== undefined) {
+      const fontSize = (Object.keys(FONT_ZOOM) as FontSize[]).find(
+        (f) => FONT_ZOOM[f] === initial.zoom,
+      );
+      saveDeviceSettings(mem, {
+        ...DEFAULT_DEVICE_SETTINGS,
+        pageTurn: initial.nav === 'scroll' ? 'scroll' : 'page',
+        autoStart: initial.nav === 'auto' ? 'auto' : 'stopped',
+        fontSize: fontSize ?? 'normal',
+      });
+    }
     return {
       getItem: mem.getItem,
       removeItem: mem.removeItem,
@@ -274,9 +295,8 @@ export const ZoomKeepsPosition: Story = {
     expect(r.bottom).toBeGreaterThan(vp.top);
     expect(r.top).toBeLessThan(visibleBottom(canvasElement));
     expect(pageNo(canvasElement)).toBeGreaterThan(1);
-    // Saved for this song.
-    const saved = JSON.parse(c.getByTestId('frame').dataset.saved!);
-    expect(saved.zoom).toBe(1.2);
+    // #102: lasts until the song is closed; nothing is saved.
+    expect(c.getByTestId('frame').dataset.saved).toBe('');
   },
 };
 
@@ -473,7 +493,10 @@ export const PlayMode: Story = {
   },
 };
 
-/** Drawer changes are saved per song; 編集に戻る calls onExit. */
+/**
+ * Drawer changes are saved per song, except the page turn (#102: until the
+ * song is closed); 編集に戻る calls onExit.
+ */
 export const SettingsAndBack: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
@@ -488,7 +511,7 @@ export const SettingsAndBack: Story = {
       within(dialog).getByRole('button', { name: /縦スクロール/ }),
     );
     const saved = JSON.parse(c.getByTestId('frame').dataset.saved!);
-    expect(saved).toMatchObject({ layout: 'score', nav: 'scroll' });
+    expect(saved).toMatchObject({ layout: 'score', nav: 'page' });
     // Pedal keys do nothing while the drawer is open.
     await userEvent.keyboard('{PageDown}');
     expect(c.getByTestId('viewer-viewport').scrollTop).toBe(0);

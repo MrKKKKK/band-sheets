@@ -68,9 +68,7 @@ export const FocusAndClose: Story = {
     const dialog = body.getByRole('dialog', { name: '曲・表示の設定' });
     await expect(dialog).toBeInTheDocument();
     await expect(body.getByRole('button', { name: '閉じる' })).toHaveFocus();
-    await expect(
-      body.getByText('この曲につき設定を記憶します'),
-    ).toBeInTheDocument();
+    await expect(body.getByText(/この曲につき記憶します/)).toBeInTheDocument();
     // Tab never leaves the dialog.
     for (let i = 0; i < 25; i++) {
       await userEvent.tab();
