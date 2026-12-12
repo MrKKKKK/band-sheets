@@ -427,9 +427,6 @@ export function Root({
     })();
   };
 
-  // 「この内容で曲を作る」 on the import screen: a new device-only song like
-  // the sample, then the editor. Replaces `#/import` in the history, so Back
-  // from the editor goes to the list, not to an empty import screen.
   // Drafts written by the editor (flushed when it unmounts) don't notify
   // the library: re-read when the list is shown.
   const { reload } = library;
