@@ -42,6 +42,8 @@ export type EasyEditorProps = {
   onKeepDraft: () => void;
   /** Section labels with another version (案A/案B, #149): marked. */
   otherVersions?: readonly string[];
+  /** Focus step 1's lyrics field when mounted there (a new 歌詞 sketch, #205). */
+  focusOnMount?: boolean;
 };
 
 export type Step = 'lyrics' | 'chords';
@@ -122,6 +124,7 @@ export function EasyEditor({
   onResetDraft,
   onKeepDraft,
   otherVersions = [],
+  focusOnMount = false,
 }: EasyEditorProps) {
   const [draftError, setDraftError] = useState<string | null>(null);
   const [target, setTarget] = useState<Target | null>(null);
@@ -135,6 +138,12 @@ export function EasyEditor({
   const errorId = useId();
 
   const hasLyrics = lyricsText(song) !== '';
+
+  const lyricsRef = useRef<HTMLTextAreaElement>(null);
+  const [focusFirst] = useState(focusOnMount);
+  useEffect(() => {
+    if (focusFirst) lyricsRef.current?.focus();
+  }, [focusFirst]);
 
   // After a commit the clicked button may have been re-created (segments
   // split / merge); move focus to its successor so keyboard users stay put.
@@ -265,6 +274,7 @@ export function EasyEditor({
           )}
           <textarea
             id={textareaId}
+            ref={lyricsRef}
             className={styles.textarea}
             value={draft}
             onChange={(e) => {

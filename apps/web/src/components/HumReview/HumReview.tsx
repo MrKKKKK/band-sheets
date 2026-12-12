@@ -89,6 +89,8 @@ export type HumReviewProps = {
   onNoteNamesChange: (mode: NoteNameMode) => void;
   /** 「このセクションに下書きを入れる」 (after the confirmation when needed). */
   onInsert: (events: MelodyEvent[], ts: TimeSig) => void;
+  /** 鼻歌で残す (#205): the draft makes a new sketch (「このスケッチにする」). */
+  sketch?: boolean;
   onBack: () => void;
   /** A new value = the browser's back button: same as 「やめて戻る」. */
   backRequest?: number;
@@ -138,6 +140,7 @@ export function HumReview({
   initialNoteNames,
   onNoteNamesChange,
   onInsert,
+  sketch = false,
   onBack,
   backRequest,
   onStay,
@@ -309,13 +312,15 @@ export function HumReview({
     if (backRequest !== firstBack) backRef.current('browser');
   }, [backRequest, firstBack]);
 
-  const where = `${songTitle}${partName ? ` / ${partName}` : ''} / ${label}`;
+  const where = sketch
+    ? '新しいスケッチ'
+    : `${songTitle}${partName ? ` / ${partName}` : ''} / ${label}`;
 
   return (
     <ImportFrame
       backLabel="‹ やめて戻る"
       onBack={() => back()}
-      note="鼻歌から下書き ・ 2 / 2（確かめる）"
+      note={`${sketch ? '鼻歌でスケッチ' : '鼻歌から下書き'} ・ 2 / 2（確かめる）`}
     >
       <div className={styles.layout}>
         <main className={styles.main}>
@@ -703,7 +708,7 @@ export function HumReview({
               disabled={noteCount === 0}
               onClick={insert}
             >
-              このセクションに下書きを入れる
+              {sketch ? 'このスケッチにする' : 'このセクションに下書きを入れる'}
             </Button>
             <p className={styles.note}>
               入れたあとは、ふつうの音符です。曲のテキストに「下書き」の印は付きません。この画面でだけ、下書きと示します。

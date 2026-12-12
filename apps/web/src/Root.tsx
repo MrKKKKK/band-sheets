@@ -10,6 +10,8 @@
  */
 
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -22,7 +24,14 @@ import { AccountMenu } from './components/AccountMenu/AccountMenu';
 import { Button } from './components/Button/Button';
 import { ConnectionBanner } from './components/ConnectionBanner/ConnectionBanner';
 import { SignInScreen } from './components/SignInScreen/SignInScreen';
-import { SongList } from './components/SongList/SongList';
+import { SongList, type SketchKind } from './components/SongList/SongList';
+import type { AppStart } from './App';
+import type { MicSession } from './audio/micSession';
+import { useOverlayHistoryEntry } from './hooks/useOverlayHistoryEntry';
+import type { TimeSig } from './lib/melody';
+import { parseSong } from './lib/parseSong';
+import { serializeSong } from './lib/serializeSong';
+import type { Song } from './lib/song';
 import {
   TabletSongList,
   type TabletMode,
@@ -107,6 +116,10 @@ export type RootProps = {
   clock?: ViewerClock;
   /** Audio analysis for humming input (tests). Default: the real one, loaded lazily. */
   analysisClient?: AnalysisClient;
+  /** 「鼻歌で残す」's mic (tests). Default: the real one, made when the screen opens. */
+  micSession?: MicSession;
+  /** 「鼻歌で残す」's file length check (tests). Default: probeDuration. */
+  humProbe?: (file: Blob) => Promise<number | null>;
   /** The device sync core (tests). Default: the Worker, loaded on first use. */
   loadCore?: () => Promise<SyncCore>;
   /**
@@ -115,6 +128,17 @@ export type RootProps = {
    */
   desktop?: DesktopCommands | null;
 };
+
+// 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
+// screens and the analysis client are their own chunk, as from App).
+const HumImportScreen = lazy(() =>
+  import('./screens/HumImportScreen').then((m) => ({
+    default: m.HumImportScreen,
+  })),
+);
+/** The section a 鼻歌 sketch's draft goes into (the sketch has none yet). */
+const HUM_SKETCH_LABEL = 'A';
+const HUM_SKETCH_TS: TimeSig = { num: 4, den: 4 };
 
 /** Edit/view routes only: 'new' is resolved to an id before it is stored. */
 type Screen = Exclude<Route, { screen: 'new' }>;
@@ -251,6 +275,8 @@ export function Root({
   now,
   clock,
   analysisClient,
+  micSession,
+  humProbe,
   loadCore,
   desktop: desktopProp,
 }: RootProps) {
@@ -363,17 +389,64 @@ export function Root({
     navigate({ screen: 'view', songId });
   };
 
-  // 「スケッチを書く」 (#175): a new song like the sample, marked as a
-  // sketch in the list at once; its project gets the sketch note when the
-  // editor first starts sync for it.
-  const addSketch = () => {
+  // A new sketch (#175): a new song like the sample, marked as a sketch in
+  // the list at once; its project gets the sketch note when the editor first
+  // starts sync for it. #205: it opens where its entry says (`start`).
+  const makeSketch = (text: string, start: AppStart) => {
     const songId = newId();
     created.add(songId);
-    addLocalSong(storage, songId, SKETCH_TEXT, now?.() ?? new Date());
+    addLocalSong(storage, songId, text, now?.() ?? new Date());
     const entry = findEntry(storage, songId);
     if (entry) upsertEntry(storage, { ...entry, sketch: true });
     setSketchPending(storage, songId, true);
-    navigate({ screen: 'edit', songId });
+    setSketchStart({ songId, start });
+    return songId;
+  };
+  /** Where the sketch made last opens (read once by its editor). */
+  const [sketchStart, setSketchStart] = useState<{
+    songId: string;
+    start: AppStart;
+  } | null>(null);
+  // Only for the first open: leaving the sketch's editor forgets it.
+  const editingId = route.screen === 'edit' ? route.songId : null;
+  if (sketchStart && editingId !== null && editingId !== sketchStart.songId)
+    setSketchStart(null);
+  if (sketchStart && route.screen === 'list') setSketchStart(null);
+  // 「鼻歌で残す」: the humming screens over the list, with their own history
+  // entry (browser back = 「やめて戻る」); nothing is made until 「このスケッチにする」.
+  const humOverlay = useOverlayHistoryEntry();
+  const [humSketch, setHumSketch] = useState(false);
+  const humBase = useMemo(() => parseSong(SKETCH_TEXT), []);
+  const addSketch = (kind: SketchKind) => {
+    if (kind === 'hum') {
+      humOverlay.enter();
+      setHumSketch(true);
+      return;
+    }
+    navigate({ screen: 'edit', songId: makeSketch(SKETCH_TEXT, kind) });
+  };
+  const leaveHumSketch = () => {
+    humOverlay.leave();
+    setHumSketch(false);
+  };
+  const insertHumSketch = (
+    song: Song,
+    _label: string,
+    setup: { tempo: number; key?: string },
+  ) => {
+    const text = serializeSong({
+      ...song,
+      meta: {
+        ...song.meta,
+        tempo: setup.tempo,
+        ...(setup.key ? { key: setup.key } : {}),
+      },
+    });
+    const songId = makeSketch(text, 'melody');
+    // The screens' history entry becomes the editor's (no back + push race).
+    humOverlay.release();
+    setHumSketch(false);
+    navigate({ screen: 'edit', songId }, { replace: true });
   };
 
   /** 「セットリストを作る」 (#178): a new device-only setlist, opened at once. */
@@ -660,6 +733,7 @@ export function Root({
         songId={songId}
         viewing={viewing}
         viewFirst={viewFirst}
+        start={sketchStart?.songId === songId ? sketchStart.start : undefined}
         onEnterView={() => {
           if (!viewFirst) {
             pushedView.current = true;
@@ -978,7 +1052,33 @@ export function Root({
   const listShown = route.screen === 'list';
   return (
     <>
-      {screen}
+      {humSketch && listShown ? (
+        <Suspense
+          fallback={
+            <p role="status" className={styles.loading}>
+              読み込んでいます…
+            </p>
+          }
+        >
+          <HumImportScreen
+            song={humBase}
+            partIndex={-1}
+            initialLabel={HUM_SKETCH_LABEL}
+            ts={HUM_SKETCH_TS}
+            storage={storage}
+            client={analysisClient}
+            micSession={micSession}
+            {...(humProbe ? { probe: humProbe } : {})}
+            sketch
+            onInsert={insertHumSketch}
+            onBack={leaveHumSketch}
+            backRequest={humOverlay.backRequest}
+            onStay={humOverlay.stay}
+          />
+        </Suspense>
+      ) : (
+        screen
+      )}
       {listShown &&
       desktopSettingsOpen &&
       desktopApp.commands &&

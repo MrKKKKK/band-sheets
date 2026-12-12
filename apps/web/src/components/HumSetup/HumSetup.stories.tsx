@@ -122,3 +122,25 @@ export const Cancelled: Story = {
     expect(within(n).queryByRole('button')).toBeNull();
   },
 };
+
+/** 鼻歌で残す (#205): no song yet, so no section field; the draft makes a new sketch. */
+export const Sketch: Story = {
+  args: {
+    sketch: true,
+    songTitle: '無題のスケッチ',
+    targets: [{ label: 'A', writable: true, notes: 0, bars: 0 }],
+    value: { label: 'A', tempo: 100, key: '', bar: 1, beat: 1 },
+    source: fileSource(FILE),
+  },
+  play: async ({ canvasElement, args }) => {
+    const c = within(canvasElement);
+    expect(
+      c.getByRole('heading', { level: 1, name: '鼻歌でスケッチを残す' }),
+    ).toBeVisible();
+    expect(c.queryByRole('combobox', { name: 'セクション' })).toBeNull();
+    expect(c.getAllByText('新しいスケッチ').length).toBeGreaterThan(0);
+    expect(c.getByText(/スケッチは 4\/4 で始めます/)).toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: '解析する' }));
+    expect(args.onStart).toHaveBeenCalled();
+  },
+};

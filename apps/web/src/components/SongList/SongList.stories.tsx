@@ -574,7 +574,8 @@ export const Sketches: Story = {
     const list = c.getByTestId('sketch-list');
     expect(list).toBeVisible();
     expect(c.getByRole('heading', { name: 'スケッチ' })).toBeVisible();
-    expect(c.getByRole('button', { name: 'スケッチを書く' })).toBeVisible();
+    for (const name of ['鼻歌で残す', '歌詞を書く', 'コード進行を書く'])
+      expect(c.getByRole('button', { name })).toBeVisible();
     expect(c.queryByRole('button', { name: '新しい曲' })).toBeNull();
     await userEvent.type(
       c.getByRole('searchbox', { name: 'スケッチを検索' }),
@@ -607,7 +608,7 @@ export const Sketches: Story = {
   },
 };
 
-/** The sketch tab (#180) with no sketch yet: its own button and a hint. */
+/** The sketch tab (#180) with no sketch yet: the three entries (#205) and a hint. */
 export const SketchTabEmpty: Story = {
   args: {
     songs: songs.slice(0, 2),
@@ -621,8 +622,14 @@ export const SketchTabEmpty: Story = {
       'true',
     );
     expect(c.getByTestId('sketch-list-empty')).toBeVisible();
-    await userEvent.click(c.getByRole('button', { name: 'スケッチを書く' }));
-    expect(args.sketches?.onNew).toHaveBeenCalled();
+    const lyrics = c.getByRole('button', { name: '歌詞を書く' });
+    expect(lyrics).toHaveAccessibleDescription(/歌詞の欄が開きます/);
+    await userEvent.click(lyrics);
+    expect(args.sketches?.onNew).toHaveBeenCalledWith('lyrics');
+    await userEvent.click(c.getByRole('button', { name: '鼻歌で残す' }));
+    expect(args.sketches?.onNew).toHaveBeenCalledWith('hum');
+    await userEvent.click(c.getByRole('button', { name: 'コード進行を書く' }));
+    expect(args.sketches?.onNew).toHaveBeenCalledWith('chords');
   },
 };
 

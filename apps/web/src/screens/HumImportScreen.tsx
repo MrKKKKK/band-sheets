@@ -35,6 +35,7 @@ import {
   humTargets,
   insertHumDraft,
 } from '../lib/import/humImport';
+import { songTempo } from '../lib/import/humDraft';
 import { humNoVoiceNotice, takeNoticeFor } from '../lib/import/importErrors';
 import type { MelodyEvent, TimeSig } from '../lib/melody';
 import { humTakeFileName } from '../lib/fileName';
@@ -62,8 +63,21 @@ export type HumImportScreenProps = {
   ts: TimeSig;
   keySig?: string;
   storage: KeyValueStorage | null;
-  /** The song with the draft written into `label`. */
-  onInsert: (song: Song, label: string) => void;
+  /**
+   * The song with the draft written into `label`, and the tempo the analysis
+   * used (`{tempo}` quarters) and S2's key (a 鼻歌 sketch puts them in the song info).
+   */
+  onInsert: (
+    song: Song,
+    label: string,
+    setup: { tempo: number; key?: string },
+  ) => void;
+  /**
+   * 鼻歌で残す (#205): no song yet; the draft goes into section `initialLabel`
+   * of a new sketch. The mic is chosen first, there is no section field and
+   * the insert button says 「このスケッチにする」.
+   */
+  sketch?: boolean;
   onBack: () => void;
   /** A new value = the browser's back button: same as 「やめて戻る」 (S4 may ask first). */
   backRequest?: number;
@@ -104,10 +118,14 @@ export function HumImportScreen({
   playbackDeps,
   micSession,
   save = saveFile,
+  sketch = false,
 }: HumImportScreenProps) {
   const targets = useMemo(
-    () => humTargets(song, partIndex, ts),
-    [song, partIndex, ts],
+    () =>
+      sketch
+        ? [{ label: initialLabel, writable: true, notes: 0, bars: 0 }]
+        : humTargets(song, partIndex, ts),
+    [song, partIndex, ts, sketch, initialLabel],
   );
   const [value, setValue] = useState<HumSetupValue>(() => ({
     label:
@@ -148,7 +166,9 @@ export function HumImportScreen({
 
   // 「ファイルを選ぶ」 / 「マイクで録る」: both the picked file (useAnalysisRun) and the take (the recorder) are kept
   // across switches; the chosen one is analysed. The recorder lives as long as the screen: leaving closes the mic.
-  const [sourceKind, setSourceKind] = useState<SourceKind>('file');
+  const [sourceKind, setSourceKind] = useState<SourceKind>(
+    sketch ? 'mic' : 'file',
+  );
   const [session] = useState(() => micSession ?? createMicSession());
   const recorder = useMicRecorder({
     session,
@@ -162,7 +182,7 @@ export function HumImportScreen({
    * The source the notice box belongs to (a pick's too-long, or the last run's failure / cancel): its buttons
    * (retake, 「もう一度試す」) act on the source shown, so it is shown only with that source.
    */
-  const [noticeFrom, setNoticeFrom] = useState<SourceKind>('file');
+  const [noticeFrom, setNoticeFrom] = useState<SourceKind>(sourceKind);
   /** The take a mic notice belongs to: a new take (after 録り直す) does not bring the old notice back. */
   const [noticeTake, setNoticeTake] = useState<File | null>(null);
   const switchRef = useRef<HTMLDivElement>(null);
@@ -185,6 +205,13 @@ export function HumImportScreen({
       ?.querySelector<HTMLButtonElement>('button[aria-pressed="true"]')
       ?.focus();
   }, [sourceKind]);
+
+  // A sketch starts on the mic (#205): opened once, right after the click that opened the screen.
+  const [micFirst] = useState(sourceKind === 'mic');
+  const openMic = useRef(recorder.open);
+  useEffect(() => {
+    if (micFirst) openMic.current();
+  }, [micFirst]);
 
   usePageDropGuard();
 
@@ -234,6 +261,13 @@ export function HumImportScreen({
       onInsert(
         insertHumDraft(song, partIndex, value.label, events, draftTs),
         value.label,
+        {
+          tempo:
+            phase.kind === 'review'
+              ? songTempo(phase.result.melody.quantized.bpm, draftTs)
+              : value.tempo,
+          ...(value.key ? { key: value.key } : {}),
+        },
       );
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
@@ -255,6 +289,7 @@ export function HumImportScreen({
         initialNoteNames={loadNoteNameMode(storage)}
         onNoteNamesChange={(m) => saveNoteNameMode(storage, m)}
         onInsert={insert}
+        sketch={sketch}
         onBack={onBack}
         backRequest={backRequest}
         onStay={onStay}
@@ -327,9 +362,10 @@ export function HumImportScreen({
       backLabel="‹ やめて戻る"
       onBack={onBack}
       backDisabled={recording}
-      note="鼻歌から下書き ・ 1 / 2（受け取る）"
+      note={`${sketch ? '鼻歌でスケッチ' : '鼻歌から下書き'} ・ 1 / 2（受け取る）`}
     >
       <HumSetup
+        sketch={sketch}
         songTitle={songTitle}
         partName={partName}
         targets={targets}

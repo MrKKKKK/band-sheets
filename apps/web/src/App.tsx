@@ -23,12 +23,14 @@ import { SongInfoPopover } from './components/SongInfoPopover/SongInfoPopover';
 import { Tabs } from './components/Tabs/Tabs';
 import { TextEditor } from './components/TextEditor/TextEditor';
 import { Viewer } from './components/Viewer/Viewer';
+import { useOverlayHistoryEntry } from './hooks/useOverlayHistoryEntry';
 import { useAutosave } from './hooks/useAutosave';
 import { isHardwareKey } from './lib/hardwareKeyboard';
 import { lyricsText } from './lib/lyrics';
 import { clearStaleMetaLines, type MetaField } from './lib/meta';
 import { parseSong } from './lib/parseSong';
 import { newSongText, serializeSong, UNTITLED } from './lib/serializeSong';
+import { sectionLabels } from './lib/sections';
 import type { AnalysisClient } from './analysis/types';
 import type { MicSession } from './audio/micSession.types';
 import type { Song, SongMeta } from './lib/song';
@@ -106,7 +108,16 @@ export type AppProps = {
    */
   viewFirst?: boolean;
   onViewerBack?: () => void;
+  /**
+   * Where a new sketch opens (#205), read once at mount: 'lyrics' = かんたん
+   * 入力 step 1 with the lyrics field focused, 'chords' = テキスト入力 focused,
+   * 'melody' = the メロディ tab on the first section (a 鼻歌 sketch). The
+   * editor mode saved for this device does not change.
+   */
+  start?: AppStart;
 };
+
+export type AppStart = 'lyrics' | 'chords' | 'melody';
 
 const MODE_HINT =
   'どちらも同じ ChordPro テキストを編集するので、いつ切り替えても内容はそのままです。';
@@ -158,6 +169,7 @@ function App({
   viewBackLabel,
   viewFirst = false,
   onViewerBack,
+  start,
 }: AppProps) {
   const store = useMemo(
     () => (storage === undefined ? getLocalStorage() : storage),
@@ -204,8 +216,17 @@ function App({
     if (text !== openedText) changedRef.current = true;
   }, [text, openedText]);
   const song = useMemo(() => parseSong(text), [text]);
-  const [mode, setMode] = useState<EditorMode>(() => loadEditorMode(store));
-  const [instrument, setInstrument] = useState<Instrument>('chart');
+  const [startAt] = useState(start);
+  const [mode, setMode] = useState<EditorMode>(() =>
+    startAt === 'lyrics'
+      ? 'easy'
+      : startAt === 'chords'
+        ? 'text'
+        : loadEditorMode(store),
+  );
+  const [instrument, setInstrument] = useState<Instrument>(() =>
+    startAt === 'melody' && !touchOnly ? 'melody' : 'chart',
+  );
   // Editor A's step-1 draft, lifted out of EasyEditor so it survives
   // switching to editor B and back without applying (m3-review.md R3).
   // `easyBase` is the lyrics text the draft was created from; comparing the
@@ -265,7 +286,8 @@ function App({
 
   // The humming import screens replace the editor (which stays mounted, hidden) until inserted / cancelled.
   // Opening them pushes ONE history entry (same URL, so Root's hash routing does not see it): browser back acts
-  // like 「やめて戻る」, and leaving by a button consumes the entry, so back from the editor still goes to the list.
+  // like 「やめて戻る」, and leaving by a button consumes the entry, so back from the editor still goes to the list
+  // (`useOverlayHistoryEntry`).
   const [hum, setHum] = useState<HumImportRequest | null>(null);
   const humEntry = !touchOnly;
 
@@ -288,47 +310,21 @@ function App({
   const [shownSection, setShownSection] = useState<{
     label: string;
     seq: number;
-  } | null>(null);
+  } | null>(() => {
+    const first = sectionLabels(song)[0]?.label;
+    return startAt === 'melody' && first ? { label: first, seq: 0 } : null;
+  });
   /** A new value = focus the 「鼻歌から下書き」 button again (after 「やめて戻る」). */
   const [entryFocus, setEntryFocus] = useState(0);
-  /** A new value = the browser's back button was pressed on the humming screens. */
-  const [humBack, setHumBack] = useState(0);
-  /** The entry was already popped by the browser (do not consume it again). */
-  const humPopped = useRef(false);
-  /** Our own history.back() (consuming the entry) must not count as the user's back. */
-  const ignorePop = useRef(false);
+  const overlay = useOverlayHistoryEntry();
 
   const openHum = (req: HumImportRequest) => {
-    window.history.pushState({ bandSheetsHum: true }, '', window.location.href);
-    humPopped.current = false;
-    ignorePop.current = false;
+    overlay.enter();
     setHum(req);
   };
   const closeHum = () => {
-    if (!humPopped.current) {
-      ignorePop.current = true;
-      window.history.back();
-    }
-    humPopped.current = false;
+    overlay.leave();
     setHum(null);
-  };
-  useEffect(() => {
-    if (!hum) return;
-    const onPop = () => {
-      if (ignorePop.current) {
-        ignorePop.current = false;
-        return;
-      }
-      humPopped.current = true;
-      setHumBack((n) => n + 1);
-    };
-    window.addEventListener('popstate', onPop);
-    return () => window.removeEventListener('popstate', onPop);
-  }, [hum]);
-  // Browser back cancelled on the confirmation: stay, with the entry back in place.
-  const stayOnHum = () => {
-    window.history.pushState({ bandSheetsHum: true }, '', window.location.href);
-    humPopped.current = false;
   };
   const leaveHum = () => {
     closeHum();
@@ -391,6 +387,7 @@ function App({
           onResetDraft={resetEasyDraft}
           onKeepDraft={keepEasyDraft}
           otherVersions={otherVersions}
+          focusOnMount={startAt === 'lyrics'}
         />
       ) : (
         <div className={styles.textEditor}>
@@ -398,6 +395,7 @@ function App({
             text={text}
             onTextChange={setText}
             otherVersions={otherVersions}
+            focusOnMount={startAt === 'chords'}
           />
         </div>
       )}
@@ -488,8 +486,8 @@ function App({
             storage={store}
             onInsert={insertHum}
             onBack={leaveHum}
-            backRequest={humBack}
-            onStay={stayOnHum}
+            backRequest={overlay.backRequest}
+            onStay={overlay.stay}
           />
         </Suspense>
       )}

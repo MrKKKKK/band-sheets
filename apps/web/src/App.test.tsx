@@ -672,7 +672,7 @@ describe('App: 鼻歌から下書き entry (plan §4: PC only)', () => {
     await user.click(screen.getByRole('tab', { name: 'メロディ' }));
     await user.click(screen.getByRole('button', { name: '鼻歌から下書き' }));
     await screen.findByRole('heading', { name: '鼻歌から下書きを作る' });
-    expect(window.history.state).toEqual({ bandSheetsHum: true });
+    expect(window.history.state).toEqual({ bandSheetsOverlay: true });
     act(() => window.history.back());
     await waitFor(() =>
       expect(

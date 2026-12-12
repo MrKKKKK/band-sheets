@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
 import {
   filterSets,
@@ -77,12 +84,13 @@ export type SongListProps = {
   /** Disables the dialogs' action buttons while a request is running. */
   busy?: boolean;
   /**
-   * Rough sketches (#175): the 「スケッチ」 tab (#180) with 「スケッチを書く」
-   * and the sketches (entries with `sketch`). Without it there are no tabs
-   * and a sketch is listed with the songs.
+   * Rough sketches (#175): the 「スケッチ」 tab (#180) with the entries
+   * 「鼻歌で残す」 / 「歌詞を書く」 / 「コード進行を書く」 (#205) and the sketches
+   * (entries with `sketch`). Without it there are no tabs and a sketch is
+   * listed with the songs.
    */
   sketches?: {
-    onNew: () => void;
+    onNew: (kind: SketchKind) => void;
     /** 「曲にする」. */
     onPromote: (songId: string) => void;
     /** 「見送る」 after the user confirmed; no button when omitted. */
@@ -140,6 +148,33 @@ const STATUS_LABEL: Record<SongStatus, string> = {
   driveNewer: 'Drive が新しい',
   localOnly: 'この端末だけ',
 };
+
+/** How a new sketch starts (#205). */
+export type SketchKind = 'hum' | 'lyrics' | 'chords';
+
+const SKETCH_ENTRIES: { kind: SketchKind; title: string; note: ReactNode }[] = [
+  {
+    kind: 'hum',
+    title: '鼻歌で残す',
+    note: 'マイクで歌うか、録音ファイルを選びます。メロディの下書きが入ったスケッチになります。',
+  },
+  {
+    kind: 'lyrics',
+    title: '歌詞を書く',
+    note: '歌詞だけを書きます。「かんたん入力」の歌詞の欄が開きます。コードはあとから付けられます。',
+  },
+  {
+    kind: 'chords',
+    title: 'コード進行を書く',
+    note: (
+      <>
+        コードだけを書きます。「テキスト入力」が開き、
+        <code className={styles.nowrap}>[C]--------|</code>
+        の書き方で小節を並べられます。
+      </>
+    ),
+  },
+];
 
 const ORDER_LABEL: Record<SortOrder, string> = {
   modified: '更新が新しい順',
@@ -277,6 +312,7 @@ export function SongList({
   const query = queries.songs;
   const setQuery = (q: string) => setQueries((qs) => ({ ...qs, songs: q }));
   const sketchQuery = queries.sketches;
+  const sketchEntriesId = useId();
   const [tabState, setTabState] = useState<ListTab>(() =>
     sketches?.ask ? 'sketches' : 'songs',
   );
@@ -746,11 +782,38 @@ export function SongList({
         >
           並び順: {ORDER_LABEL[order]}
         </Button>
-        <Button variant="primary" onClick={sketches?.onNew}>
-          <PlusIcon />
-          スケッチを書く
-        </Button>
       </div>
+      <section
+        className={styles.sketchEntries}
+        aria-labelledby={`${sketchEntriesId}-h`}
+      >
+        <h3 id={`${sketchEntriesId}-h`} className={styles.sketchEntriesHeading}>
+          スケッチを残す
+        </h3>
+        <p className={styles.sketchEntriesNote}>
+          思いついたものを、すぐに残します。残したスケッチは下の一覧と受信箱の「新しい曲のもと」に並び、あとで曲にできます。
+        </p>
+        <div className={styles.sketchEntryGrid}>
+          {SKETCH_ENTRIES.map((e) => (
+            <button
+              key={e.kind}
+              type="button"
+              className={styles.sketchEntry}
+              onClick={() => sketches?.onNew(e.kind)}
+              aria-label={e.title}
+              aria-describedby={`${sketchEntriesId}-${e.kind}`}
+            >
+              <span className={styles.sketchEntryTitle}>{e.title}</span>
+              <span
+                id={`${sketchEntriesId}-${e.kind}`}
+                className={styles.sketchEntryNote}
+              >
+                {e.note}
+              </span>
+            </button>
+          ))}
+        </div>
+      </section>
       {allSketches.length === 0 ? (
         <div className={styles.empty} data-testid="sketch-list-empty">
           <h3>スケッチはまだありません</h3>
