@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
+  AUTO_ADOPT_KEY,
+  autoAdoptEnabled,
+  setAutoAdopt,
   LIST_ORDER_KEY,
   LIST_TAB_KEY,
   loadListOrder,
@@ -530,5 +533,24 @@ describe('pending sketches (#175)', () => {
     setSketchPending(storage, 'a', false);
     expect(pendingSketches(storage)).toEqual([]);
     expect(storage.getItem('band-sheets:sketch-pending')).toBeNull();
+  });
+});
+
+describe('「自動で採用」 (#173, #194)', () => {
+  it('is off by default in the web app and on in the desktop app', () => {
+    const storage = createMemoryStorage();
+    expect(autoAdoptEnabled(storage)).toBe(false);
+    expect(autoAdoptEnabled(storage, true)).toBe(true);
+    expect(autoAdoptEnabled(null)).toBe(false);
+  });
+
+  it('keeps what the device chose, on or off', () => {
+    const storage = createMemoryStorage();
+    setAutoAdopt(storage, true);
+    expect(storage.getItem(AUTO_ADOPT_KEY)).toBe('1');
+    expect(autoAdoptEnabled(storage)).toBe(true);
+    setAutoAdopt(storage, false);
+    expect(storage.getItem(AUTO_ADOPT_KEY)).toBe('0');
+    expect(autoAdoptEnabled(storage, true)).toBe(false);
   });
 });

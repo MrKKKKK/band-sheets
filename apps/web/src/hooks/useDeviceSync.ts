@@ -16,7 +16,9 @@ import {
   removeDraft,
   saveBase,
   saveSyncBase,
+  type KeyValueStorage,
 } from '../lib/storage';
+import { isSetId } from '../lib/setlist';
 import { SaveCadence, PULL_EVERY_MS } from '../lib/sync/saveCadence';
 import {
   DeviceSync,
@@ -163,6 +165,19 @@ const sameConflicts = (a: SyncConflict[], b: SyncConflict[]) =>
  * is in the folder or was edited, and each save records the saved text as
  * the song's base and list entry instead of exporting a `.bandsheet`.
  */
+/**
+ * Whether this device's edits of the song go into the mainline by
+ * themselves: the 「自動で採用」 switch (#194: off by default on the web),
+ * except a setlist, which has no proposals and always goes in.
+ */
+function adoptsOwn(
+  storage: KeyValueStorage | null,
+  songId: string,
+  desktop: boolean,
+): boolean {
+  return isSetId(songId) || autoAdoptEnabled(storage, desktop);
+}
+
 export function useDeviceSync(
   session: DriveSession,
   songId: string,
@@ -212,7 +227,7 @@ export function useDeviceSync(
     sketch: findEntry(storage, songId)?.sketch === true,
   }));
   const [autoAdopt, setAutoAdoptState] = useState(() =>
-    autoAdoptEnabled(storage),
+    adoptsOwn(storage, songId, desktop !== null),
   );
   const [seen, setSeen] = useState(() => loadSeenVerdicts(storage, songId));
   const textRef = useRef(open?.text ?? '');
@@ -449,11 +464,13 @@ export function useDeviceSync(
               text: opened.text,
               draft: opened.draft || outside,
               base: outside ? null : (savedBase ?? opened.driveText),
+              // Not on Drive (or in the folder) yet: made here (#194).
+              newSong: opened.fileId === null && opened.driveText === null,
             }
           : // Restarted (signed in again): what the editor holds now.
             { text: textRef.current, draft: true, base: savedBase };
         // Before start: starting adopts my edits on a mainline device.
-        await s.setAutoAdopt(autoAdoptEnabled(storage));
+        await s.setAutoAdopt(adoptsOwn(storage, songId, desktop !== null));
         await s.start(startText);
         if (stopped) {
           void s.dispose();

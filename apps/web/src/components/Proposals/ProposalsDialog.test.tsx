@@ -128,6 +128,9 @@ describe('ProposalsDialog', () => {
       name: 'この端末の編集を自動で本線に入れる',
     });
     expect(box).not.toBeChecked();
+    expect(
+      within(dialog).getByText(/この端末の編集は自分のレイヤーに保存されます/),
+    ).toBeInTheDocument();
     await user.click(box);
     expect(onAutoAdopt).toHaveBeenCalledWith(true);
     await user.click(

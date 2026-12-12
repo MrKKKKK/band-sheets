@@ -97,7 +97,7 @@ export async function promoteSketch(
   }
   try {
     // As the editor does: with 「自動で採用」 off a draft stays in my layer.
-    await sync.setAutoAdopt(autoAdoptEnabled(storage));
+    await sync.setAutoAdopt(autoAdoptEnabled(storage, d.desktop != null));
     await sync.start({
       text,
       draft: draft !== null && draft.text !== base?.text,

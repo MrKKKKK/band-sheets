@@ -20,6 +20,7 @@ import {
   type FakeDriveClient,
 } from '../lib/drive/fakeDriveClient';
 import {
+  AUTO_ADOPT_KEY,
   DEVICE_SYNC_KEY,
   SYNC_DEVICE_KEY,
   createMemoryStorage,
@@ -73,8 +74,15 @@ function device(
   drive: FakeDriveClient,
   init: Record<string, string>,
   open: SyncOpen | null,
+  /**
+   * 「自動で採用」 on: most of these tests follow the mainline's own changes
+   * (off is the web app's default since #194, tested on its own).
+   */
+  autoAdopt = true,
 ) {
-  const storage: KeyValueStorage = createMemoryStorage(init);
+  const storage = createMemoryStorage(
+    autoAdopt ? { [AUTO_ADOPT_KEY]: '1', ...init } : init,
+  );
   const incoming: string[] = [];
   const auth = createFakeAuth('signedIn');
   const hook = renderHook(
@@ -136,6 +144,56 @@ describe('useDeviceSync', () => {
     expect(loadBase(storage, 'song-1')?.text).toBe(edited);
     expect(loadSyncBase(storage, 'song-1')).toBe(edited);
     expect(storage.getItem(SYNC_DEVICE_KEY)).toMatch(/^w[a-z0-9]{12}$/);
+  });
+
+  it('keeps edits in my layer by default (#194): a new song goes in while it is made, later edits wait to be put in', async () => {
+    const drive = createFakeDriveClient();
+    const a = device(drive, {}, fresh(SONG), false);
+    expect(a.hook.result.current.autoAdopt).toBe(false);
+    act(() => a.hook.result.current.noteEdit(SONG));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(songFiles(drive)).toHaveLength(1));
+    const fileId = songFiles(drive)[0].meta.id;
+    // Made here: what I type while making it goes in.
+    const made = SONG.replace('[C]a', '[C]made');
+    act(() => a.hook.result.current.noteEdit(made));
+    act(() => a.hook.result.current.flush());
+    await waitFor(() => expect(textOf(drive, fileId)).toBe(made));
+    a.hook.unmount();
+
+    // Opened again on this device: my edits stay in my layer.
+    const b = device(
+      drive,
+      Object.fromEntries(a.storage.data),
+      {
+        text: made,
+        draft: false,
+        driveText: made,
+        fileId,
+      },
+      false,
+    );
+    await waitFor(() =>
+      expect(b.hook.result.current.saveState.kind).toBe('saved'),
+    );
+    const edited = SONG.replace('[C]a', '[C]mine');
+    act(() => b.hook.result.current.noteEdit(edited));
+    act(() => b.hook.result.current.flush());
+    await waitFor(() =>
+      expect(b.hook.result.current.proposals?.mine).toHaveLength(1),
+    );
+    expect(b.hook.result.current.proposals?.isMainline).toBe(true);
+    expect(textOf(drive, fileId)).toBe(made); // the export is the mainline
+    expect(loadSyncBase(b.storage, 'song-1')).toBe(edited); // in my layer
+
+    // Turned on: what my layer has goes in.
+    act(() => b.hook.result.current.setAutoAdopt(true));
+    await waitFor(() => expect(textOf(drive, fileId)).toBe(edited));
+    expect(b.storage.getItem(AUTO_ADOPT_KEY)).toBe('1');
+    await waitFor(() =>
+      expect(b.hook.result.current.proposals?.mine).toHaveLength(0),
+    );
+    b.hook.unmount();
   });
 
   it('imports the typing of one save as one change, not per keystroke', async () => {
@@ -357,6 +415,8 @@ describe('useDeviceSync in the desktop app (#156)', () => {
     const folder = fakeFolder();
     const a = desktopDevice(fakeDesktop(core, folder, 'da'), fresh(SONG));
     expect(a.hook.result.current.active).toBe(true);
+    // The desktop writes the mainline: 「自動で採用」 is on by default (#194).
+    expect(a.hook.result.current.autoAdopt).toBe(true);
     await new Promise((r) => setTimeout(r, 20));
     expect(folder.songs.size).toBe(0); // untouched: no files
 

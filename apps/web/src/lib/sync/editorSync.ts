@@ -85,6 +85,12 @@ export interface StartText {
    * unknown, my view is used (the draft's differences count as my edits).
    */
   base: string | null;
+  /**
+   * A song nobody has yet (not on Drive, not in the folder): if founded, my
+   * edits go into the mainline while this editor is open, whatever the
+   * 「自動で採用」 switch (#194).
+   */
+  newSong?: boolean;
 }
 
 /** `writeOwn`'s answer. */
@@ -109,6 +115,8 @@ export abstract class EditorSync {
    * Off: my edits stay in my layer until sent and adopted (#173).
    */
   private autoAdopt = true;
+  /** A new song founded by this `start` (`StartText.newSong`, #194). */
+  private making = false;
   readonly stats: SyncStats = {
     writes: 0,
     bytesWritten: 0,
@@ -148,8 +156,13 @@ export abstract class EditorSync {
       const { project, founded } = await this.openProject();
       this.project = project;
       await this.readOthers();
-      if (founded) await project.importText(start.text);
-      else if (start.draft) {
+      if (founded) {
+        await project.importText(start.text);
+        this.making = start.newSong === true;
+        // The song's first version is the mainline's, whatever the switch
+        // (#194): else it would start empty everywhere.
+        await this.adoptIfMainline(true);
+      } else if (start.draft) {
         const base = start.base ?? (await project.viewText());
         if (base !== start.text) await project.importEdit(base, start.text);
       }
@@ -163,10 +176,18 @@ export abstract class EditorSync {
     return this.project;
   }
 
-  private async adoptIfMainline(): Promise<void> {
-    if (!this.autoAdopt) return;
+  /**
+   * Whatever the switch (#194), my edits go in while I make a song founded
+   * in this editor (else a new song would stay an empty template everywhere
+   * until put in), and in a sketch, whose founder writes it in the mainline
+   * (the sketch is the proposal, #175).
+   */
+  private async adoptIfMainline(always = false): Promise<void> {
     const project = this.need();
-    if ((await project.status()).isMainline) await project.adoptOwn();
+    const status = await project.status();
+    if (!status.isMainline) return;
+    if (always || this.autoAdopt || this.making || status.isSketch)
+      await project.adoptOwn();
   }
 
   /** Turns 「自動で採用」 on or off (on adopts what my layer has now). */

@@ -28,6 +28,7 @@ import {
 import {
   baseKey,
   createMemoryStorage,
+  AUTO_ADOPT_KEY,
   DEVICE_SYNC_KEY,
   draftKey,
   HW_KEYBOARD_KEY,
@@ -782,6 +783,8 @@ describe('Root editor with device sync (issue #144)', () => {
       hash: '#/edit/s1',
       files: [SONG],
       sync: true,
+      // The owner's edits go into the mainline (the export) at once.
+      init: { [AUTO_ADOPT_KEY]: '1' },
     });
     await openTextEditor(user);
     await user.type(textarea(), 'X');
@@ -803,11 +806,46 @@ describe('Root editor with device sync (issue #144)', () => {
     );
   });
 
+  it('keeps the edit in my layer by default and puts it in from the band (#194)', async () => {
+    const { user, drive } = setup({
+      hash: '#/edit/s1',
+      files: [SONG],
+      sync: true,
+    });
+    await openTextEditor(user);
+    await user.type(textarea(), 'X');
+    act(() => {
+      ctrlS(textarea());
+    });
+    const band = await screen.findByText(
+      '本線にまだ入れていない変更があります（1 か所）。',
+      {},
+      { timeout: 3000 },
+    );
+    expect(band).toBeInTheDocument();
+    expect(deviceFiles(drive)).toHaveLength(1);
+    expect(songFile(drive).text).toBe(SONG_TEXT); // the export is the mainline
+    await user.click(
+      screen.getByRole('button', { name: '確かめて本線に入れる' }),
+    );
+    const dialog = await screen.findByRole('dialog');
+    await user.click(
+      await within(dialog).findByRole('button', {
+        name: '選んだ 1 か所を本線に入れる',
+      }),
+    );
+    await waitFor(() => expect(songFile(drive).text).toBe(SONG_TEXT + 'X'), {
+      timeout: 3000,
+    });
+  });
+
   it("shows another device's change in the open editor without reopening it", async () => {
     const { user, drive } = setup({
       hash: '#/edit/s1',
       files: [SONG],
       sync: true,
+      // The owner's edits go into the mainline (the export) at once.
+      init: { [AUTO_ADOPT_KEY]: '1' },
     });
     await openTextEditor(user);
     await user.type(textarea(), 'X');
