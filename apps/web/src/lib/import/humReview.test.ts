@@ -47,6 +47,7 @@ describe('initialFixes', () => {
       transpose: 0,
       shiftTicks: 0,
       chosen: {},
+      fitKey: true,
     });
   });
 });
@@ -218,5 +219,53 @@ describe('applyFixes', () => {
       ok: false,
       message: IMPORT_ERROR_MESSAGES.internal,
     });
+  });
+});
+
+describe('fitting to the key (#202)', () => {
+  it('picking the sung pitch of a moved note is a choice; picking the key note is none', () => {
+    const r = humSampleResult();
+    const f = { ...initialFixes(r), transpose: 1 };
+    const d = humDraftEvents(r, { ...f, key: 'C' });
+    if (!d.ok) throw new Error('draft');
+    const cands = humCandidates(r, d, { ...f, key: 'C' });
+    const moved = cands.find((c) => c?.fitted !== undefined);
+    if (!moved) throw new Error('no moved note');
+    const sung = moved.pitch[0].midi;
+    expect(mergeChoice({}, moved, { midi: sung })).toEqual({
+      [moved.id]: { midi: sung },
+    });
+    expect(mergeChoice({}, moved, { midi: moved.fitted! })).toEqual({});
+  });
+
+  it('keeps the sung pitch when it is picked again, until the key note is picked', () => {
+    const r = humSampleResult();
+    const opts = { ...initialFixes(r), transpose: 1, key: 'C' };
+    const ok = (d: ReturnType<typeof humDraftEvents>) => {
+      if (!d.ok) throw new Error('draft');
+      return d;
+    };
+    const cands0 = humCandidates(r, ok(humDraftEvents(r, opts)), opts);
+    const moved = cands0.find((c) => c?.fitted !== undefined)!;
+    const sung = moved.pitch[0].midi;
+    const chosen = mergeChoice({}, moved, { midi: sung });
+    const opts1 = { ...opts, chosen };
+    const again = humCandidates(r, ok(humDraftEvents(r, opts1)), opts1).find(
+      (c) => c?.id === moved.id,
+    )!;
+    // the key note stays a candidate, the note is no longer underlined
+    expect(again.fitted).toBe(moved.fitted);
+    expect(again.moved).toBe(false);
+    expect(again.pitch.some((o) => o.fitted)).toBe(true);
+    expect(mergeChoice(chosen, again, { midi: sung })).toEqual(chosen);
+    expect(mergeChoice(chosen, again, { midi: again.fitted! })).toEqual({});
+  });
+
+  it('says 「キーに合わせない」 only with a key', () => {
+    expect(fixSummary(base({ fitKey: false }), 0, TS, 'C')).toEqual([
+      'キーに合わせない',
+    ]);
+    expect(fixSummary(base({ fitKey: false }), 0, TS)).toEqual([]);
+    expect(fixSummary(base({ fitKey: true }), 0, TS, 'C')).toEqual([]);
   });
 });

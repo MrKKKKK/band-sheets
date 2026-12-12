@@ -72,8 +72,17 @@ test('happy path: analyse the synthetic hum, check it, replace section B, the ed
   await expect(page.getByTestId('hum-start')).toHaveText('1 小節目の 2 拍目');
   // the editor stays mounted (hidden) under S4: look inside S4's score
   const score = page.getByRole('region', { name: '下書きの譜面' });
-  await expect(score.getByTestId('lyric-1')).toHaveText(/^(レ♯|ミ♭)\??$/);
+  // the song's key (C) moves the sung D♯ to D (#202) ...
+  await expect(score.getByTestId('lyric-1')).toHaveText(/^レ\??$/);
+  await expect(page.getByTestId('hum-fitted')).not.toHaveText('なし');
   await shot(page, 's4-a-default');
+  // ... and 合わせない keeps the notes as sung
+  await page
+    .getByRole('group', { name: 'キーに合わせる' })
+    .getByRole('button', { name: '合わせない' })
+    .click();
+  await expect(score.getByTestId('lyric-1')).toHaveText(/^(レ♯|ミ♭)\??$/);
+  await expect(page.getByTestId('hum-fitted')).toHaveText('なし');
   await score.scrollIntoViewIfNeeded();
   await shot(page, 's4-a-score');
 

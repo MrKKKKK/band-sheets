@@ -97,6 +97,8 @@ export interface MelodyStaffProps {
   playhead?: number | null;
   /** Events drawn in --warning (S4: low-confidence notes), lyric row included. */
   markedNotes?: ReadonlySet<number>;
+  /** Events whose lyric (S4's note name) is underlined in the accent color (#202: moved to the key). */
+  underlinedNotes?: ReadonlySet<number>;
 }
 
 /** Must match the popover width in ChordPopover.module.css. */
@@ -264,6 +266,7 @@ export function MelodyStaff({
   selectOnly = false,
   playhead = null,
   markedNotes,
+  underlinedNotes,
 }: MelodyStaffProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const wrapperRef = useRef<HTMLDivElement>(null);
@@ -688,12 +691,16 @@ export function MelodyStaff({
                   y={p.lyric.y}
                   textAnchor="middle"
                   fontSize={s * 1.6}
-                  className={
-                    (mismatchFrom !== null && p.eventIndex >= mismatchFrom) ||
-                    markedNotes?.has(p.eventIndex)
-                      ? `${styles.lyric} ${styles.lyricWarn}`
-                      : styles.lyric
-                  }
+                  className={[
+                    styles.lyric,
+                    ((mismatchFrom !== null && p.eventIndex >= mismatchFrom) ||
+                      markedNotes?.has(p.eventIndex)) &&
+                      styles.lyricWarn,
+                    underlinedNotes?.has(p.eventIndex) &&
+                      styles.lyricUnderlined,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
                 >
                   {p.lyric.text}
                 </text>
