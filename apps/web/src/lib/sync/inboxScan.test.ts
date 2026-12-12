@@ -98,6 +98,16 @@ describe('scanInbox', () => {
     expect(forM.songs[0].results).toEqual([]);
   });
 
+  it("keeps the mainline text of my own sketch, not of a member's view", async () => {
+    const o = await setup();
+    await o.a.markSketch(1);
+    await o.a.save();
+    const forA = await scan(o, 'wa');
+    expect(forA.songs[0].sketch).toBe(SONG);
+    const forM = await scan(o, 'wm');
+    expect(forM.songs[0].sketch).toBeNull();
+  });
+
   it('writes nothing and founds nothing', async () => {
     const o = await setup();
     const before = o.drive.files().length;
@@ -209,7 +219,7 @@ describe('inboxCounts / storage', () => {
     place: 'chart' as const,
   });
   const s: InboxScan = {
-    v: 1,
+    v: 2,
     device: 'wa',
     scannedAt: 1,
     failed: [],
@@ -241,6 +251,7 @@ describe('inboxCounts / storage', () => {
         ],
         waiting: [],
         results: [result('r1', 1), result('r2', 2)],
+        sketch: null,
       },
       {
         songId: 'gone',
@@ -262,6 +273,7 @@ describe('inboxCounts / storage', () => {
         ],
         waiting: [],
         results: [],
+        sketch: null,
       },
     ],
   };

@@ -6,7 +6,7 @@ const at = (s: string) => Date.parse(s);
 
 /** Three songs as this device last scanned them (tests, stories). */
 export const INBOX_SCAN: InboxScan = {
-  v: 1,
+  v: 2,
   device: 'wme',
   scannedAt: at('2026-12-12T21:05:00+09:00'),
   failed: [],
@@ -44,6 +44,7 @@ export const INBOX_SCAN: InboxScan = {
       ],
       waiting: [],
       results: [],
+      sketch: null,
     },
     {
       songId: 'star',
@@ -67,6 +68,7 @@ export const INBOX_SCAN: InboxScan = {
       ],
       waiting: [],
       results: [],
+      sketch: null,
     },
     {
       songId: 'sea',
@@ -104,6 +106,17 @@ export const INBOX_SCAN: InboxScan = {
           label: 'サビ',
         },
       ],
+      sketch: null,
+    },
+    {
+      songId: 'riff',
+      fingerprint: 'f4',
+      isMainline: true,
+      inbox: [],
+      waiting: [],
+      results: [],
+      sketch:
+        '{title: 海辺のリフ}\n\n{start_of_verse: リフ}\n[Em]波の [C]音 [D]から\n{end_of_verse}\n',
     },
   ],
 };
@@ -120,6 +133,7 @@ export const INBOX_SONGS: SongEntry[] = [
   song('dawn', '夜明けの歌'),
   song('star', 'きらきら星'),
   song('sea', '海辺のテーマ'),
+  { ...song('riff', '海辺のリフ'), sketch: true },
 ];
 
 /** A state over `scan` (nothing runs; `run` resolves at once). */

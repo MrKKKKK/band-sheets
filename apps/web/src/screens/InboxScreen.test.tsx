@@ -5,7 +5,13 @@ import { InboxScreen } from './InboxScreen';
 import { INBOX_SCAN, INBOX_SONGS, inboxState } from './inboxFixtures';
 
 function setup(state = inboxState()) {
-  const o = { onBack: vi.fn(), onOpenSong: vi.fn() };
+  const o = {
+    onBack: vi.fn(),
+    onOpenSong: vi.fn(),
+    onDecide: vi.fn(() => Promise.resolve('done' as const)),
+    onPromote: vi.fn(() => Promise.resolve(true)),
+    onDecline: vi.fn(() => Promise.resolve(true)),
+  };
   const user = userEvent.setup();
   render(<InboxScreen songs={INBOX_SONGS} state={state} {...o} />);
   return { ...o, user };
@@ -29,7 +35,7 @@ describe('InboxScreen', () => {
     expect(
       within(detail).getAllByRole('group', { name: 'いまの本線' }),
     ).toHaveLength(2);
-    expect(screen.getByText(/3 曲を調べました/)).toBeInTheDocument();
+    expect(screen.getByText(/4 曲を調べました/)).toBeInTheDocument();
   });
 
   it('shows another song when chosen and opens it', async () => {
@@ -50,6 +56,9 @@ describe('InboxScreen', () => {
         state={inboxState()}
         onBack={() => undefined}
         onOpenSong={() => undefined}
+        onDecide={() => Promise.resolve('done')}
+        onPromote={() => Promise.resolve(true)}
+        onDecline={() => Promise.resolve(true)}
       />,
     );
     expect(screen.getByRole('tab', { name: '届いた提案 1' })).toBeVisible();
@@ -109,5 +118,74 @@ describe('InboxScreen', () => {
     expect(run).toHaveBeenCalledTimes(2);
     await user.click(screen.getByRole('button', { name: '‹ 曲の一覧' }));
     expect(onBack).toHaveBeenCalled();
+  });
+
+  it('decides the ticked blocks with the message, then scans again', async () => {
+    const run = vi.fn(() => Promise.resolve());
+    const { user, onDecide } = setup(inboxState({ run }));
+    const detail = screen.getByRole('region', { name: '夜明けの歌への提案' });
+    const [, chorus] = within(detail).getAllByRole('checkbox');
+    await user.click(chorus);
+    await user.type(within(detail).getByRole('textbox'), 'ありがとう');
+    await user.click(
+      within(detail).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    expect(onDecide).toHaveBeenCalledWith({
+      songId: 'dawn',
+      writer: 'wtablet',
+      ids: ['verse'],
+      adopt: true,
+      message: 'ありがとう',
+      seen: expect.objectContaining({
+        verse: expect.stringContaining('[Am7]'),
+      }),
+    });
+    expect(
+      await screen.findByText(
+        '「夜明けの歌」の 1 か所を本線に取り込みました。',
+      ),
+    ).toBeVisible();
+    expect(run).toHaveBeenCalledTimes(2);
+  });
+
+  it('says when the proposal changed since the scan, and when it failed', async () => {
+    const { user, onDecide } = setup();
+    onDecide.mockResolvedValueOnce('stale' as never);
+    await user.click(screen.getAllByRole('button', { name: '見送る' })[0]);
+    expect(onDecide).toHaveBeenCalledWith(
+      expect.objectContaining({ adopt: false, ids: ['verse', 'chorus'] }),
+    );
+    expect(await screen.findByText(/調べたあとに変わりました/)).toBeVisible();
+    onDecide.mockRejectedValueOnce(new Error('network'));
+    await user.click(screen.getAllByRole('button', { name: '見送る' })[0]);
+    expect(await screen.findByText(/できませんでした/)).toBeVisible();
+  });
+
+  it('lists my sketches with their content; 曲にする and 見送る (after the confirm)', async () => {
+    const { user, onPromote, onDecline } = setup();
+    await user.click(screen.getByRole('tab', { name: '新しい曲のもと 1' }));
+    const detail = screen.getByRole('region', {
+      name: 'スケッチ「海辺のリフ」',
+    });
+    expect(within(detail).getByText('波の')).toBeVisible();
+    await user.click(within(detail).getByRole('button', { name: '曲にする' }));
+    expect(onPromote).toHaveBeenCalledWith('riff');
+    expect(
+      await screen.findByText(
+        '「海辺のリフ」を曲にしました。曲の一覧に並んでいます。',
+      ),
+    ).toBeVisible();
+    await user.click(within(detail).getByRole('button', { name: '見送る' }));
+    const dialog = screen.getByRole('dialog');
+    expect(onDecline).not.toHaveBeenCalled();
+    await user.click(
+      within(dialog).getByRole('button', { name: '見送る（ゴミ箱へ）' }),
+    );
+    expect(onDecline).toHaveBeenCalledWith('riff');
+    expect(
+      await screen.findByText('「海辺のリフ」を見送りました。'),
+    ).toBeVisible();
   });
 });

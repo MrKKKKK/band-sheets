@@ -18,9 +18,10 @@ export type ChartPreviewProps = {
   /**
    * 「半角に直す」 under a line with full-width dash symbols. Gets the line's
    * text now, its half-width text, and which occurrence (0-based) of that
-   * text it is, so the caller can replace just that text line.
+   * text it is, so the caller can replace just that text line. Without it
+   * (a read-only preview, #200) there is no button.
    */
-  onFixFullWidth: (from: string, to: string, occurrence: number) => void;
+  onFixFullWidth?: (from: string, to: string, occurrence: number) => void;
   /** Section labels with another version (案A/案B, #149): marked. */
   otherVersions?: readonly string[];
 };
@@ -71,7 +72,7 @@ export function ChartPreview({
               const text = serializeLine(line);
               const occurrence = seen.get(text) ?? 0;
               seen.set(text, occurrence + 1);
-              if (fullWidthDashCandidate(line)) {
+              if (onFixFullWidth && fullWidthDashCandidate(line)) {
                 return (
                   <div key={key}>
                     <ChordLyricLine line={line} lineKey={key} />

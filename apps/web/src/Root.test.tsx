@@ -1519,6 +1519,90 @@ describe('Root cross-song inbox (#198)', () => {
     expect(window.location.hash).toBe('#/edit/s1');
   });
 
+  it('adopts a proposal from the inbox without opening the editor (#200)', async () => {
+    const { user, drive } = setup({
+      files: [SONG],
+      sync: true,
+      init: { [SYNC_DEVICE_KEY]: 'wme' },
+    });
+    await proposal(drive);
+    await user.click(await screen.findByRole('button', { name: '受信箱' }));
+    const detail = await screen.findByRole(
+      'region',
+      { name: 'きらきら星への提案' },
+      { timeout: 3000 },
+    );
+    await user.type(within(detail).getByRole('textbox'), 'いいね');
+    await user.click(
+      within(detail).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        '「きらきら星」の 1 か所を本線に取り込みました。',
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    // The mainline went to the .bandsheet; the inbox, scanned again, is empty.
+    expect(drive.files().find((f) => f.meta.id === 'f1')!.text).toBe(
+      SONG_TEXT.replace('{key: C}', '{key: D}'),
+    );
+    expect(
+      await screen.findByText(
+        '届いている提案はありません。',
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    expect(window.location.hash).toBe('#/inbox');
+  });
+
+  it('does not decide a block sent again with another text after the scan (#200)', async () => {
+    const { user, drive } = setup({
+      files: [SONG],
+      sync: true,
+      init: { [SYNC_DEVICE_KEY]: 'wme' },
+    });
+    await proposal(drive);
+    await user.click(await screen.findByRole('button', { name: '受信箱' }));
+    const detail = await screen.findByRole(
+      'region',
+      { name: 'きらきら星への提案' },
+      { timeout: 3000 },
+    );
+    // The member sends the same block again, now with another key.
+    const file = (name: string) =>
+      drive.files().find((f) => f.meta.name === name)!.meta.id;
+    const member = await core.openProject(
+      'wm',
+      drive.bytesOf(file('s1.project.json'))!,
+      drive.bytesOf(file('s1.wm.bin'))!,
+    );
+    await member.importText(SONG_TEXT.replace('{key: C}', '{key: E}'));
+    await member.sendBlocks(
+      (await member.myProposals()).map((p) => p.id),
+      2000,
+    );
+    drive.externalUpdateBytes(file('s1.wm.bin'), (await member.save())!);
+    await member.dispose();
+
+    await user.click(
+      within(detail).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    expect(
+      await screen.findByText(
+        /調べたあとに変わりました/,
+        {},
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    expect(drive.files().find((f) => f.meta.id === 'f1')!.text).toBe(SONG_TEXT);
+  });
+
   it('is not offered without device sync or on a tablet; #/inbox shows the list then', async () => {
     setup({ hash: '#/inbox', files: [SONG] });
     expect(await screen.findByText('きらきら星')).toBeInTheDocument();

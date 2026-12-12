@@ -207,3 +207,19 @@
   margin: 0;
   color: var(--danger);
 }
+
+.done {
+  margin: 0;
+  color: var(--success);
+}
+
+.done:empty,
+.error:empty {
+  display: none;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
