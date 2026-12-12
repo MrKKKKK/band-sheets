@@ -24,6 +24,7 @@ import { Tabs } from './components/Tabs/Tabs';
 import { TextEditor } from './components/TextEditor/TextEditor';
 import { Viewer } from './components/Viewer/Viewer';
 import { useAutosave } from './hooks/useAutosave';
+import { isHardwareKey } from './lib/hardwareKeyboard';
 import { lyricsText } from './lib/lyrics';
 import { clearStaleMetaLines, type MetaField } from './lib/meta';
 import { parseSong } from './lib/parseSong';
@@ -34,8 +35,10 @@ import type { Song, SongMeta } from './lib/song';
 import {
   LOCAL_SONG_ID,
   getLocalStorage,
+  hasHardwareKeyboard,
   loadDraftRecord,
   loadEditorMode,
+  rememberHardwareKeyboard,
   saveEditorMode,
   type EditorMode,
   type KeyValueStorage,
@@ -265,6 +268,23 @@ function App({
   // like 「やめて戻る」, and leaving by a button consumes the entry, so back from the editor still goes to the list.
   const [hum, setHum] = useState<HumImportRequest | null>(null);
   const humEntry = !touchOnly;
+
+  // #192: a touch-only device edits the chord chart only, until a character
+  // key pressed outside a text field shows it has a hardware keyboard (then
+  // the melody and drum tabs stay, per device).
+  const [keyboard, setKeyboard] = useState(
+    () => !touchOnly || hasHardwareKeyboard(store),
+  );
+  useEffect(() => {
+    if (keyboard) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isHardwareKey(e)) return;
+      rememberHardwareKeyboard(store);
+      setKeyboard(true);
+    };
+    document.addEventListener('keydown', onKey, true);
+    return () => document.removeEventListener('keydown', onKey, true);
+  }, [keyboard, store]);
   const [shownSection, setShownSection] = useState<{
     label: string;
     seq: number;
@@ -384,6 +404,50 @@ function App({
     </div>
   );
 
+  // The melody and drum editors (#192: only with a keyboard).
+  const keyboardTabs: { id: Instrument; label: string; content: ReactNode }[] =
+    [
+      {
+        id: 'melody',
+        label: 'メロディ',
+        // Each editor tab has its own error boundary (m5-review.md R1):
+        // every panel stays mounted, so an exception in one would
+        // otherwise blank the whole app. It resets when the text changes.
+        content: (
+          <EditorErrorBoundary
+            resetKey={text}
+            onRequestTextEdit={requestTextEdit}
+          >
+            <MelodyEditor
+              song={song}
+              onChange={(next) => setText(serializeSong(next))}
+              onRequestTextEdit={requestTextEdit}
+              onHumImport={humEntry ? openHum : undefined}
+              focusHumEntry={entryFocus}
+              showSection={shownSection}
+              active={instrument === 'melody' && !viewing && hum === null}
+            />
+          </EditorErrorBoundary>
+        ),
+      },
+      {
+        id: 'drums',
+        label: 'ドラム',
+        content: (
+          <EditorErrorBoundary
+            resetKey={text}
+            onRequestTextEdit={requestTextEdit}
+          >
+            <DrumEditor
+              song={song}
+              onChange={(next) => setText(serializeSong(next))}
+              onRequestTextEdit={requestTextEdit}
+            />
+          </EditorErrorBoundary>
+        ),
+      },
+    ];
+
   return (
     <>
       {viewing && (
@@ -461,52 +525,23 @@ function App({
         </header>
         <Tabs
           label="楽器"
-          selected={instrument}
+          selected={keyboard ? instrument : 'chart'}
           onSelect={setInstrument}
           barClassName={styles.tabBar}
-          listClassName={styles.tabList}
+          listClassName={keyboard ? styles.tabList : undefined}
+          rowClassName={styles.tabList}
           panelClassName={styles.main}
+          barEnd={
+            keyboard ? undefined : (
+              <p className={styles.tabNote} data-testid="keyboard-note">
+                メロディとドラムの編集はキーボードが要ります。キーボードをつないで文字のキーを
+                1 つ押すと出てきます。
+              </p>
+            )
+          }
           tabs={[
             { id: 'chart', label: 'コード譜', content: chartPanel },
-            {
-              id: 'melody',
-              label: 'メロディ',
-              // Each editor tab has its own error boundary (m5-review.md R1):
-              // every panel stays mounted, so an exception in one would
-              // otherwise blank the whole app. It resets when the text changes.
-              content: (
-                <EditorErrorBoundary
-                  resetKey={text}
-                  onRequestTextEdit={requestTextEdit}
-                >
-                  <MelodyEditor
-                    song={song}
-                    onChange={(next) => setText(serializeSong(next))}
-                    onRequestTextEdit={requestTextEdit}
-                    onHumImport={humEntry ? openHum : undefined}
-                    focusHumEntry={entryFocus}
-                    showSection={shownSection}
-                    active={instrument === 'melody' && !viewing && hum === null}
-                  />
-                </EditorErrorBoundary>
-              ),
-            },
-            {
-              id: 'drums',
-              label: 'ドラム',
-              content: (
-                <EditorErrorBoundary
-                  resetKey={text}
-                  onRequestTextEdit={requestTextEdit}
-                >
-                  <DrumEditor
-                    song={song}
-                    onChange={(next) => setText(serializeSong(next))}
-                    onRequestTextEdit={requestTextEdit}
-                  />
-                </EditorErrorBoundary>
-              ),
-            },
+            ...(keyboard ? keyboardTabs : []),
           ]}
         />
       </div>

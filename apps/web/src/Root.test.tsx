@@ -30,6 +30,7 @@ import {
   createMemoryStorage,
   DEVICE_SYNC_KEY,
   draftKey,
+  HW_KEYBOARD_KEY,
   INDEX_KEY,
   loadDraftRecord,
   loadIndex,
@@ -318,12 +319,42 @@ describe('Root viewer', () => {
     ).toBeInTheDocument();
   });
 
-  it('the tablet viewer has no 「編集」', async () => {
-    setup({ hash: '#/view/s1', files: [SONG], tablet: true });
+  it('the tablet viewer has 「編集」 too; its editor has the chord chart only (#192)', async () => {
+    const { user, storage } = setup({
+      hash: '#/view/s1',
+      files: [SONG],
+      tablet: true,
+    });
+    await user.click(await screen.findByRole('button', { name: '編集' }));
+    expect(window.location.hash).toBe('#/edit/s1');
     expect(
-      await screen.findByRole('button', { name: '演奏モード' }),
+      await screen.findByRole('tab', { name: 'コード譜' }),
     ).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '編集' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'メロディ' })).toBeNull();
+    expect(screen.queryByRole('tab', { name: 'ドラム' })).toBeNull();
+    expect(screen.getByTestId('keyboard-note')).toHaveTextContent(
+      'キーボードが要ります',
+    );
+    // A space (a foot pedal sends it) does not count; a character key does.
+    fireEvent.keyDown(document.body, { key: ' ' });
+    expect(screen.queryByRole('tab', { name: 'メロディ' })).toBeNull();
+    fireEvent.keyDown(document.body, { key: 'a' });
+    expect(
+      await screen.findByRole('tab', { name: 'メロディ' }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'ドラム' })).toBeInTheDocument();
+    expect(screen.queryByTestId('keyboard-note')).toBeNull();
+    expect(storage.getItem(HW_KEYBOARD_KEY)).toBe('1');
+    // 「‹ 表示に戻る」 goes back to the viewer, as on the PC.
+    await user.click(screen.getByRole('button', { name: '‹ 表示に戻る' }));
+    await waitFor(() => expect(window.location.hash).toBe('#/view/s1'));
+  });
+
+  it("typing in the tablet editor's text field does not count as a keyboard", async () => {
+    const { user } = setup({ hash: '#/edit/s1', files: [SONG], tablet: true });
+    await openTextEditor(user);
+    await user.type(textarea(), 'X');
+    expect(screen.queryByRole('tab', { name: 'メロディ' })).toBeNull();
   });
 });
 
@@ -334,7 +365,13 @@ describe('Root editor', () => {
   ])(
     'tablet=%s: the humming entry is shown=%s (Root checks touch once and passes it down)',
     async (tablet, shown) => {
-      const { user } = setup({ hash: '#/edit/s1', files: [SONG], tablet });
+      // A tablet with a keyboard seen before (#192) has the melody tab.
+      const { user } = setup({
+        hash: '#/edit/s1',
+        files: [SONG],
+        tablet,
+        init: { [HW_KEYBOARD_KEY]: '1' },
+      });
       await user.click(await screen.findByRole('tab', { name: 'メロディ' }));
       expect(
         screen.queryByRole('button', { name: '鼻歌から下書き' }) !== null,

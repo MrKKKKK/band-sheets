@@ -480,6 +480,22 @@ export function saveTabletMode(
   return write(storage, TABLET_MODE_KEY, mode);
 }
 
+/**
+ * A touch-only device saw a hardware keyboard once (#192): its editor then
+ * shows the melody and drum tabs too. Per device, never cleared.
+ */
+export const HW_KEYBOARD_KEY = `${PREFIX}hw-keyboard`;
+
+export function hasHardwareKeyboard(storage: KeyValueStorage | null): boolean {
+  return read(storage, HW_KEYBOARD_KEY) === '1';
+}
+
+export function rememberHardwareKeyboard(
+  storage: KeyValueStorage | null,
+): boolean {
+  return write(storage, HW_KEYBOARD_KEY, '1');
+}
+
 /** The song lists' sort order (#180), per device; PC and tablet share it. */
 export const LIST_ORDER_KEY = `${PREFIX}list-order`;
 

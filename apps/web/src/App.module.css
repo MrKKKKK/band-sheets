@@ -138,3 +138,12 @@
     height: auto;
   }
 }
+
+/* #192: why a touch-only device has only the chord chart tab. */
+.tabNote {
+  flex: 1 1 280px;
+  margin: 0;
+  padding-block: var(--space-2);
+  font-size: var(--font-size-sm);
+  color: var(--text-muted);
+}
