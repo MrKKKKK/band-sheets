@@ -1,8 +1,10 @@
 import {
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   type MouseEvent,
 } from 'react';
 import { nextSectionLabel } from '../../lib/lyrics';
@@ -28,6 +30,8 @@ export type TextEditorProps = {
   onTextChange: (text: string) => void;
   /** Section labels with another version (案A/案B, #149): marked in the preview. */
   otherVersions?: readonly string[];
+  /** Focus the textarea when mounted, caret at the end (a new コード進行 sketch, #205). */
+  focusOnMount?: boolean;
 };
 
 /** Keeps the textarea focused when a helper is clicked with the mouse. */
@@ -67,6 +71,7 @@ export function TextEditor({
   text,
   onTextChange,
   otherVersions,
+  focusOnMount = false,
 }: TextEditorProps) {
   const song = useMemo(() => parseSong(text), [text]);
   const { all } = paletteGroups(song);
@@ -76,6 +81,14 @@ export function TextEditor({
   const textareaId = useId();
   const previewId = useId();
   const chipsId = useId();
+
+  const [focusFirst] = useState(focusOnMount);
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!focusFirst || !el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, [focusFirst]);
 
   useLayoutEffect(() => {
     const caret = pendingCaret.current;

@@ -15,7 +15,7 @@ import type { DesktopCommands } from './lib/sync/desktopSync';
 import { DesktopSync } from './lib/sync/desktopSync';
 import { DeviceSync, ensureSyncFolder } from './lib/sync/deviceSync';
 import type { SyncCore } from './lib/sync/syncTypes';
-import { Root } from './Root';
+import { Root, type RootProps } from './Root';
 import { saintsSampleText } from './lib/saintsSample';
 import type { AuthStatus } from './lib/auth/gis';
 import { createFakeAuth } from './lib/auth/fakeAuth';
@@ -36,8 +36,13 @@ import {
   loadListTab,
   loadTabletMode,
   pendingSketches,
+  EDITOR_MODE_KEY,
   SYNC_DEVICE_KEY,
 } from './lib/storage';
+import { createFakeAnalysisClient } from './analysis/fakeAnalysisClient';
+import { createFakeMicSession } from './audio/fakeMicSession';
+import { humSampleResult } from './lib/import/fixtures/humResults';
+import { findEntry } from './hooks/useSongLibrary';
 
 const FOLDER: FakeSeedFile = {
   meta: {
@@ -84,6 +89,8 @@ function setup(
     sync?: boolean;
     /** The desktop app's commands (#156). */
     desktop?: DesktopCommands;
+    /** 「鼻歌で残す」 (#205): analysis, length check and mic. */
+    hum?: Pick<RootProps, 'analysisClient' | 'humProbe' | 'micSession'>;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -108,6 +115,7 @@ function setup(
       now={() => new Date('2026-10-06T12:00:00.000Z')}
       loadCore={loadCore}
       desktop={o.desktop ?? null}
+      {...o.hum}
     />,
   );
   return { auth, drive, storage, user };
@@ -1096,7 +1104,7 @@ describe('Root rough sketches (#175)', () => {
   it('writes a sketch on Drive, keeps it apart from the songs and declines it into the trash', async () => {
     const { user, drive, storage } = setup({ files: [SONG], sync: true });
     await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
-    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
+    await user.click(screen.getByRole('button', { name: 'コード進行を書く' }));
     expect(await screen.findByTestId('sketch-notice')).toHaveTextContent(
       'これはスケッチです',
     );
@@ -1153,7 +1161,7 @@ describe('Root rough sketches (#175)', () => {
     const desktop = fakeDesktop(core, folder, 'dme');
     const { user, storage } = setup({ status: 'unconfigured', desktop });
     await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
-    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
+    await user.click(screen.getByRole('button', { name: 'コード進行を書く' }));
     await screen.findByTestId('sketch-notice');
     await openTextEditor(user);
     await user.type(textarea(), '[C]メモ');
@@ -1190,7 +1198,7 @@ describe('Root rough sketches (#175)', () => {
   it('makes a sketch a song from the editor, and 見送る there asks on the list', async () => {
     const { user, drive } = setup({ files: [SONG], sync: true });
     await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
-    await user.click(screen.getByRole('button', { name: 'スケッチを書く' }));
+    await user.click(screen.getByRole('button', { name: 'コード進行を書く' }));
     const band = await screen.findByTestId('sketch-notice');
     // 見送る goes back to the list, which asks first.
     await user.click(within(band).getByRole('button', { name: '見送る' }));
@@ -1242,6 +1250,98 @@ describe('Root rough sketches (#175)', () => {
     // Now a song: its editor goes back to the viewer (#190).
     await leaveEditor(user);
     expect(await screen.findByTestId('song-row-new-1')).toBeInTheDocument();
+  });
+});
+
+describe('Root sketch entries (#205)', () => {
+  const hum = (): NonNullable<Parameters<typeof setup>[0]>['hum'] => ({
+    analysisClient: createFakeAnalysisClient({
+      results: { hum: humSampleResult() },
+    }),
+    humProbe: () => Promise.resolve(12),
+    micSession: createFakeMicSession({ sampleRate: 8000 }),
+  });
+
+  it('歌詞を書く opens a new sketch on the lyrics field; the saved editor mode stays', async () => {
+    const { user, storage } = setup({
+      files: [SONG],
+      sync: true,
+      init: { [EDITOR_MODE_KEY]: 'text' },
+    });
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: '歌詞を書く' }));
+    await screen.findByTestId('sketch-notice');
+    expect(window.location.hash).toBe('#/edit/new-1');
+    expect(
+      screen.getByRole('button', { name: 'かんたん入力' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    await waitFor(() =>
+      expect(document.activeElement?.tagName).toBe('TEXTAREA'),
+    );
+    expect(screen.queryByLabelText('ChordPro テキスト')).toBeNull();
+    expect(storage.getItem(EDITOR_MODE_KEY)).toBe('text');
+    expect(findEntry(storage, 'new-1')?.sketch).toBe(true);
+  });
+
+  it('コード進行を書く opens a new sketch in the text editor, focused', async () => {
+    const { user } = setup({ files: [SONG], sync: true });
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: 'コード進行を書く' }));
+    await screen.findByTestId('sketch-notice');
+    await waitFor(() => expect(textarea()).toHaveFocus());
+  });
+
+  it('鼻歌で残す: やめて戻る makes nothing', async () => {
+    const { user, storage } = setup({ files: [SONG], sync: true, hum: hum() });
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: '鼻歌で残す' }));
+    expect(
+      await screen.findByRole('heading', { name: '鼻歌でスケッチを残す' }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole('button', { name: 'マイクで録る' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('combobox', { name: 'セクション' })).toBeNull();
+    await user.click(screen.getAllByRole('button', { name: /やめて戻る/ })[0]);
+    expect(await screen.findByRole('tab', { name: /^スケッチ/ })).toBeVisible();
+    expect(findEntry(storage, 'new-1')).toBeUndefined();
+    expect(window.location.hash).toBe('#/');
+  });
+
+  it('鼻歌で残す: このスケッチにする makes the sketch with the draft, tempo and key, on the melody tab', async () => {
+    const { user, storage } = setup({ files: [SONG], sync: true, hum: hum() });
+    await user.click(await screen.findByRole('tab', { name: /^スケッチ/ }));
+    await user.click(screen.getByRole('button', { name: '鼻歌で残す' }));
+    await screen.findByRole('heading', { name: '鼻歌でスケッチを残す' });
+    await user.click(screen.getByRole('button', { name: 'ファイルを選ぶ' }));
+    await user.upload(
+      screen.getByTestId('audio-file-input'),
+      new File(['x'], 'hum.wav', { type: 'audio/wav' }),
+    );
+    await screen.findByTestId('picked-file');
+    await user.selectOptions(
+      screen.getByRole('combobox', { name: 'キー' }),
+      'G',
+    );
+    await user.click(screen.getByRole('button', { name: '解析する' }));
+    await user.click(
+      await screen.findByRole('button', { name: 'このスケッチにする' }),
+    );
+    await screen.findByTestId('sketch-notice');
+    expect(window.location.hash).toBe('#/edit/new-1');
+    expect(findEntry(storage, 'new-1')?.sketch).toBe(true);
+    const text = loadDraftRecord(storage, 'new-1')?.text ?? '';
+    expect(text).toMatch(/^\{title: 無題のスケッチ\}/);
+    expect(text).toMatch(/\{key: G\}/);
+    expect(text).toMatch(/\{tempo: \d+\}/);
+    expect(text).toMatch(/\\section "A"/);
+    expect(screen.getByRole('tab', { name: 'メロディ' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    // the screens' history entry became the editor's: back goes to the list
+    act(() => window.history.back());
+    await waitFor(() => expect(window.location.hash).toBe('#/'));
   });
 });
 

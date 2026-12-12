@@ -135,7 +135,7 @@ interface Item {
 const beatTicks = (ts: TimeSig) => WHOLE_TICKS / ts.den;
 
 /** Song `{tempo}` (quarters) from the analyzer bpm (the time signature's beat). */
-function songTempo(bpm: number, ts: TimeSig): number {
+export function songTempo(bpm: number, ts: TimeSig): number {
   return (bpm * beatTicks(ts)) / (WHOLE_TICKS / 4);
 }
 

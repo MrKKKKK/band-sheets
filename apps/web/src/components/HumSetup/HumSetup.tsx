@@ -65,6 +65,11 @@ export type HumSetupProps = {
   onStart: () => void;
   onBack: () => void;
   headingRef?: Ref<HTMLHeadingElement>;
+  /**
+   * 鼻歌で残す (#205): the draft makes a new sketch: no section field, and the
+   * tempo and key go into the sketch's song info.
+   */
+  sketch?: boolean;
 };
 
 const TEMPO_RANGE = { min: 40, max: 240 } as const;
@@ -126,6 +131,7 @@ export function HumSetup({
   onStart,
   onBack,
   headingRef,
+  sketch = false,
 }: HumSetupProps) {
   const id = useId();
   const busy = progress !== undefined && progress !== null;
@@ -146,7 +152,9 @@ export function HumSetup({
   };
   const tempo = (n: number) =>
     Math.min(TEMPO_RANGE.max, Math.max(TEMPO_RANGE.min, Math.round(n)));
-  const where = `${songTitle}${partName ? ` / ${partName}` : ''} / ${value.label}`;
+  const where = sketch
+    ? '新しいスケッチ'
+    : `${songTitle}${partName ? ` / ${partName}` : ''} / ${value.label}`;
   const start = `${value.bar} 小節目の ${value.beat} 拍目`;
   const summaryMeter = source.meter ?? { tempo: value.tempo, ts };
 
@@ -155,7 +163,7 @@ export function HumSetup({
       <main className={styles.main}>
         <div className={styles.titleRow}>
           <h1 ref={headingRef} tabIndex={-1} className={styles.h1}>
-            鼻歌から下書きを作る
+            {sketch ? '鼻歌でスケッチを残す' : '鼻歌から下書きを作る'}
           </h1>
           <span className={styles.badge}>下書き</span>
         </div>
@@ -211,38 +219,54 @@ export function HumSetup({
             <h2 id={`${id}-to`} className={styles.h2}>
               2. 入れる場所
             </h2>
-            <div className={styles.row}>
-              <span className={styles.label}>曲</span>
-              <strong>{songTitle}</strong>
-              {partName ? (
-                <span className={styles.muted}>パート {partName}</span>
-              ) : null}
-            </div>
-            <div className={styles.row}>
-              <label htmlFor={`${id}-sec`} className={styles.label}>
-                セクション
-              </label>
-              <select
-                id={`${id}-sec`}
-                className={styles.select}
-                value={value.label}
-                onChange={(e) => set({ label: e.target.value })}
-              >
-                {targets.map((t) => (
-                  <option key={t.label} value={t.label} disabled={!t.writable}>
-                    {targetLabel(t)}
-                  </option>
-                ))}
-              </select>
-              <span className={styles.note}>
-                いま音符が入っているセクションなら、入れる前に確認します。
-              </span>
-            </div>
+            {sketch ? (
+              <div className={styles.row}>
+                <span className={styles.label}>入れ先</span>
+                <strong>新しいスケッチ</strong>
+                <span className={styles.note}>
+                  次の画面の「このスケッチにする」で、スケッチができます。やめて戻ると、何も作りません。
+                </span>
+              </div>
+            ) : (
+              <>
+                <div className={styles.row}>
+                  <span className={styles.label}>曲</span>
+                  <strong>{songTitle}</strong>
+                  {partName ? (
+                    <span className={styles.muted}>パート {partName}</span>
+                  ) : null}
+                </div>
+                <div className={styles.row}>
+                  <label htmlFor={`${id}-sec`} className={styles.label}>
+                    セクション
+                  </label>
+                  <select
+                    id={`${id}-sec`}
+                    className={styles.select}
+                    value={value.label}
+                    onChange={(e) => set({ label: e.target.value })}
+                  >
+                    {targets.map((t) => (
+                      <option
+                        key={t.label}
+                        value={t.label}
+                        disabled={!t.writable}
+                      >
+                        {targetLabel(t)}
+                      </option>
+                    ))}
+                  </select>
+                  <span className={styles.note}>
+                    いま音符が入っているセクションなら、入れる前に確認します。
+                  </span>
+                </div>
+              </>
+            )}
           </section>
 
           <section className={styles.card} aria-labelledby={`${id}-info`}>
             <h2 id={`${id}-info`} className={styles.h2}>
-              3. 曲の情報（曲から入れてあります）
+              {sketch ? '3. 歌の設定' : '3. 曲の情報（曲から入れてあります）'}
             </h2>
             <div className={styles.row}>
               <span className={styles.label} id={`${id}-tempo`}>
@@ -284,6 +308,7 @@ export function HumSetup({
               </span>
               <span className={styles.note}>
                 録るときのクリックも、このテンポで鳴らします。
+                {sketch ? 'スケッチの曲の情報のテンポにもなります。' : ''}
               </span>
             </div>
             <div className={styles.row}>
@@ -292,7 +317,9 @@ export function HumSetup({
                 {ts.num}/{ts.den}
               </span>
               <span className={styles.note}>
-                セクションの拍子です（曲の情報で変えられます）。
+                {sketch
+                  ? 'スケッチは 4/4 で始めます（曲の情報であとから変えられます）。'
+                  : 'セクションの拍子です（曲の情報で変えられます）。'}
               </span>
             </div>
             <div className={styles.row}>
@@ -315,6 +342,9 @@ export function HumSetup({
               <span className={styles.note}>
                 キーは、♯・♭
                 の書き方と、キーにない音を近い音に寄せるのに使います（寄せるかどうかは次の画面で切り替えられます）。「指定しない」なら寄せません。
+                {sketch
+                  ? '決めたキーは、スケッチの曲の情報のキーにもなります。'
+                  : ''}
               </span>
             </div>
           </section>

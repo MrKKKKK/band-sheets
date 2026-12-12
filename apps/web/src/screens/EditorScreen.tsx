@@ -19,7 +19,7 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import App from '../App';
+import App, { type AppStart } from '../App';
 import type { AnalysisClient } from '../analysis/types';
 import { Button } from '../components/Button/Button';
 import { ConfirmDialog } from '../components/ConfirmDialog/ConfirmDialog';
@@ -61,6 +61,8 @@ export type EditorScreenProps = {
    * confirm) and its 「✎ 編集」 calls `onExitView`. Not for setlists.
    */
   viewFirst?: boolean;
+  /** Where a new sketch opens (#205, App `start`). */
+  start?: AppStart;
   onEnterView: () => void;
   onExitView: () => void;
   /** Navigate to the list (after the unsaved-changes confirm, if any). */
@@ -105,6 +107,7 @@ export function EditorScreen({
   songId,
   viewing,
   viewFirst = false,
+  start,
   onEnterView,
   onExitView,
   onBackToList,
@@ -429,6 +432,7 @@ export function EditorScreen({
           headerEnd={header}
           viewFirst={viewFirst}
           onViewerBack={leave}
+          start={start}
         />
       )}
       {picking && sync.active && !viewing && (
