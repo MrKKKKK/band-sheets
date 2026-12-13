@@ -24,6 +24,8 @@ The React + Vite web app. Repository layout, Git workflow, verification and the 
 
 Before building any editor or view screen, sketch it with **Claude Design** (Artifact `design` type) and get the user's agreement. Each editor screen has one purpose only (lesson from sheet-for-player's crowded single-screen form).
 
+Wording (L1, #219; docs/roadmap.md §0.5): the UI wording is moving into the repository's `locales/` by key, starting with the screens D1 touches (the workspace frame, `ProjectSideView`, the desktop settings dialog, the start offer); the rest moves over step by step. `lib/i18n/i18n.ts` (`MessageKey` = the keys of `ja.json`, so a missing key fails `tsc`; `createTranslate(locale)`, `format` for `{name}` parameters, `missingKeys`, `fallbackLocale`: a key `en.json` lacks shows in Japanese until `en.json` has every key, then in English); components call `hooks/useT` (`t('workspace.view.score')`), pure code keeps `MessageKey`s and the component translates them (`ACTIVITIES`, `DESKTOP_SETTINGS_PAGES`). `components/I18nProvider` gives the locale (`main.tsx`: `ja` until the 一般・言語 settings choose); without a provider it is Japanese, so stories and tests need none. A new key goes into `ja.json` AND `ja.context.json` (where it shows, what to keep as is) and is written whole in the code, never built from pieces: `lib/i18n/locales.test.ts` checks both, and that other locales hold only known keys. `en.json` is Gemini's (L3); never edit it here.
+
 UI wording: say 「バージョン」, never 「版」, for a version of a song / a Drive file (decided 2026-12-05: 「版」 reads like a book's edition). Product names like 「Web 版」 stay.
 
 ## Source layout

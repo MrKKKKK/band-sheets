@@ -7,6 +7,7 @@ import '@fontsource/jetbrains-mono/400.css';
 import '@fontsource/jetbrains-mono/600.css';
 import './index.css';
 import { Root } from './Root.tsx';
+import { I18nProvider } from './components/I18nProvider/I18nProvider';
 import { createGisAuth } from './lib/auth/gis.ts';
 import { getLocalStorage } from './lib/storage.ts';
 import { tauriInvoke } from './lib/sync/desktopSync.ts';
@@ -25,7 +26,10 @@ const auth = createGisAuth({
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {/* No `client`: Root uses the fetch Drive client (real Drive API). */}
-    <Root auth={auth} storage={storage} />
+    {/* Japanese until the 一般・言語 settings choose (#212, D1). */}
+    <I18nProvider locale="ja">
+      {/* No `client`: Root uses the fetch Drive client (real Drive API). */}
+      <Root auth={auth} storage={storage} />
+    </I18nProvider>
   </StrictMode>,
 );

@@ -9,6 +9,7 @@
     "build": "npm run build:core && tsc -b && vite build",
     "build:core": "node scripts/build-core.mjs",
     "check-bundle": "node scripts/check-bundle.mjs",
+    "check-locales": "node scripts/check-locales.mjs",
     "preview": "vite preview",
     "storybook": "storybook dev -p 6006",
     "build-storybook": "storybook build",

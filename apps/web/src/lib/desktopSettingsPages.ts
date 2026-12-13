@@ -3,6 +3,8 @@
  * 設定). `DesktopSettingsDialog` shows them in this order.
  */
 
+import type { MessageKey } from './i18n/i18n';
+
 export type DesktopSettingsPage =
   | 'general'
   | 'sheet'
@@ -15,54 +17,54 @@ export type DesktopSettingsPage =
 
 export type DesktopSettingsPageInfo = {
   id: DesktopSettingsPage;
-  label: string;
+  label: MessageKey;
   /** Not built yet: the stage that builds it, and what it will hold. */
-  later?: { stage: string; what: string };
+  later?: { stage: MessageKey; what: MessageKey };
 };
 
 /** The pages in the canvas' order (「ICE デスクトップUI案」 › 設定). */
 export const DESKTOP_SETTINGS_PAGES: readonly DesktopSettingsPageInfo[] = [
   {
     id: 'general',
-    label: '一般・言語',
+    label: 'settings.page.general',
     later: {
-      stage: '言語ファイル（L1）のあと',
-      what: '表示言語、音楽用語の表記（日本式・英語式）、親プロジェクトの呼び方',
+      stage: 'settings.stage.general',
+      what: 'settings.what.general',
     },
   },
-  { id: 'sheet', label: '譜面の表示' },
+  { id: 'sheet', label: 'settings.page.sheet' },
   {
     id: 'audio',
-    label: 'オーディオ',
+    label: 'settings.page.audio',
     later: {
-      stage: 'D5',
-      what: '音を出す機器と録音の入力、バッファの大きさ',
+      stage: 'settings.stage.d5',
+      what: 'settings.what.audio',
     },
   },
-  { id: 'midi', label: 'MIDI・操作の割り当て' },
-  { id: 'sync', label: '同期・端末' },
+  { id: 'midi', label: 'settings.page.midi' },
+  { id: 'sync', label: 'settings.page.sync' },
   {
     id: 'ai',
-    label: 'AI 連携（MCP）',
+    label: 'settings.page.ai',
     later: {
-      stage: 'D3',
-      what: 'AI ツール（Claude Code・Gemini CLI など）とのつなぎ方と、AI が書いた下書きの扱い',
+      stage: 'settings.stage.d3',
+      what: 'settings.what.ai',
     },
   },
   {
     id: 'plugins',
-    label: 'プラグイン',
+    label: 'settings.page.plugins',
     later: {
-      stage: 'D7',
-      what: 'VST3・CLAP プラグインを探すフォルダと、読み込んだプラグインの一覧',
+      stage: 'settings.stage.d7',
+      what: 'settings.what.plugins',
     },
   },
   {
     id: 'shortcuts',
-    label: 'ショートカット',
+    label: 'settings.page.shortcuts',
     later: {
-      stage: 'あとの段',
-      what: 'キーボードショートカットの一覧と割り当て',
+      stage: 'settings.stage.later',
+      what: 'settings.what.shortcuts',
     },
   },
 ];

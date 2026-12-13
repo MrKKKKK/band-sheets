@@ -44,6 +44,8 @@ jobs:
         working-directory: apps/web
       - name: Bundle check (no analysis code in the first load, Worker notices, size)
         run: npm run check-bundle
+      - name: Language files (keys en.json lacks; reports, never fails)
+        run: npm run check-locales -w apps/web
       # Rust core (crates/core). The toolchain comes from rust-toolchain.toml.
       # Only the core crate is built: apps/desktop (Tauri) needs WebKitGTK.
       - name: Rust format

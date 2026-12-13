@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { createTranslate } from './i18n/i18n';
 import {
   ACTIVITIES,
   activityNote,
@@ -37,8 +38,9 @@ describe('ACTIVITIES', () => {
   });
 
   it('says which stage builds a view not there yet', () => {
-    expect(activityNote(ACTIVITIES[0])).toBe('アレンジは D6 で作ります');
-    expect(activityNote(ACTIVITIES[1])).toBeUndefined();
+    const t = createTranslate('ja');
+    expect(activityNote(ACTIVITIES[0], t)).toBe('アレンジは D6 で作ります');
+    expect(activityNote(ACTIVITIES[1], t)).toBeUndefined();
   });
 });
 

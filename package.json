@@ -11,6 +11,7 @@
     "dev": "npm run dev -w apps/web",
     "build": "npm run build -w apps/web",
     "check-bundle": "npm run check-bundle -w apps/web",
+    "check-locales": "npm run check-locales -w apps/web",
     "lint": "oxlint",
     "format": "prettier --write .",
     "preview": "npm run preview -w apps/web",

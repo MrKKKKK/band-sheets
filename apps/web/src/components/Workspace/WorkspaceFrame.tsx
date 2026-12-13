@@ -14,6 +14,7 @@
  */
 
 import type { ReactNode } from 'react';
+import { useT } from '../../hooks/useT';
 import {
   ACTIVITIES,
   activityNote,
@@ -53,31 +54,51 @@ export function WorkspaceFrame({
   onOpenSettings,
   children,
 }: WorkspaceFrameProps) {
+  const t = useT();
   return (
     <div className={styles.frame} data-testid="workspace">
       <header className={styles.top}>
-        <span className={styles.brand}>ICE</span>
+        <span className={styles.brand}>{t('workspace.brand')}</span>
         <span className={styles.title} title={title}>
           {title}
         </span>
         <div
           className={styles.transport}
           role="group"
-          aria-label="トランスポート（音はまだ出ません）"
+          aria-label={t('workspace.transport.group')}
         >
-          <button type="button" disabled aria-label="先頭へ">
+          <button
+            type="button"
+            disabled
+            aria-label={t('workspace.transport.toStart')}
+          >
             ⏮
           </button>
-          <button type="button" disabled aria-label="再生">
+          <button
+            type="button"
+            disabled
+            aria-label={t('workspace.transport.play')}
+          >
             ▶
           </button>
-          <button type="button" disabled aria-label="録音">
+          <button
+            type="button"
+            disabled
+            aria-label={t('workspace.transport.record')}
+          >
             ●
           </button>
-          <button type="button" disabled aria-label="ループ">
+          <button
+            type="button"
+            disabled
+            aria-label={t('workspace.transport.loop')}
+          >
             ⟲
           </button>
-          <span className={styles.readout} aria-label="位置">
+          <span
+            className={styles.readout}
+            aria-label={t('workspace.transport.position')}
+          >
             001.1.000
           </span>
           <span className={styles.readout} data-testid="transport-tempo">
@@ -87,28 +108,32 @@ export function WorkspaceFrame({
             {transport.timeSig ?? '—/—'}
           </span>
           <span className={styles.readout} data-testid="transport-key">
-            Key {transport.key ?? '—'}
+            {t('workspace.transport.key', { key: transport.key ?? '—' })}
           </span>
         </div>
-        <div className={styles.modes} role="group" aria-label="モード">
+        <div
+          className={styles.modes}
+          role="group"
+          aria-label={t('workspace.modes')}
+        >
           <button type="button" aria-pressed="true" className={styles.mode}>
-            制作
+            {t('workspace.mode.production')}
           </button>
           <button
             type="button"
             disabled
             className={styles.mode}
-            title="セッションモードは D5 で作ります"
+            title={t('workspace.mode.sessionLater')}
           >
-            セッション
+            {t('workspace.mode.session')}
           </button>
         </div>
         <span className={styles.place}>{place}</span>
       </header>
       <div className={styles.activity}>
-        <nav className={styles.activityList} aria-label="ビュー">
+        <nav className={styles.activityList} aria-label={t('workspace.views')}>
           {ACTIVITIES.map((a) => {
-            const note = activityNote(a);
+            const note = activityNote(a, t);
             const current = a.view === view;
             return (
               <button
@@ -121,12 +146,13 @@ export function WorkspaceFrame({
                 onClick={() => onView(a.view)}
                 data-testid={`activity-${a.view}`}
               >
-                {a.label}
+                {t(a.label)}
                 {a.view === 'inbox' && inboxCount > 0 ? (
                   <span className={styles.badge}>
-                    <span className={styles.srOnly}>（</span>
-                    {inboxCount}
-                    <span className={styles.srOnly}> 件）</span>
+                    <span aria-hidden="true">{inboxCount}</span>
+                    <span className={styles.srOnly}>
+                      {t('workspace.inboxBadge', { count: inboxCount })}
+                    </span>
                   </span>
                 ) : null}
               </button>
@@ -139,17 +165,15 @@ export function WorkspaceFrame({
             className={`${styles.activityButton} ${styles.settings}`}
             onClick={onOpenSettings}
           >
-            アプリの設定
+            {t('workspace.appSettings')}
           </button>
         ) : null}
       </div>
-      <aside className={styles.side} aria-label="曲一覧">
+      <aside className={styles.side} aria-label={t('workspace.songList')}>
         {side}
       </aside>
       <div className={styles.view}>{children}</div>
-      <footer className={styles.status}>
-        エンジン：なし（譜面のみ。音は D4 から）
-      </footer>
+      <footer className={styles.status}>{t('workspace.engineNone')}</footer>
     </div>
   );
 }
