@@ -106,6 +106,17 @@
   background: var(--frame-surface);
 }
 
+.activityList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+/* 「設定」 is not a view: it sits at the foot of the bar. */
+.settings {
+  margin-top: auto;
+}
+
 .activityButton {
   position: relative;
   min-height: var(--control-h);

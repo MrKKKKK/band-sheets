@@ -94,7 +94,8 @@ import {
 import { folderRow } from './lib/sync/desktopFolder';
 import { DeviceBand } from './components/SyncSettings/DeviceBand';
 import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
-import { MidiSettingsDialog } from './components/MidiSettings/MidiSettingsDialog';
+import { MidiSettingsPage } from './components/MidiSettings/MidiSettingsPage';
+import { DesktopSettingsDialog } from './components/DesktopSettings/DesktopSettingsDialog';
 import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
@@ -103,7 +104,7 @@ import { useInboxScan } from './hooks/useInboxScan';
 import { inboxCounts } from './lib/sync/inboxScan';
 import { InboxScreen, type InboxDecision } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
-import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
+import { DesktopSyncPage } from './screens/DesktopSyncPage';
 import { ViewerScreen } from './screens/ViewerScreen';
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { formatWhen } from './components/Dialog/formatWhen';
@@ -614,7 +615,6 @@ export function Root({
     const invoke = tauriInvoke();
     return invoke ? desktopMidi(invoke) : null;
   });
-  const [midiOpen, setMidiOpen] = useState(false);
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
   >(false);
@@ -1103,7 +1103,6 @@ export function Root({
                 root: desktopApp.settings.root,
                 onOpenSettings: () =>
                   setDesktopSettingsOpen({ register: null }),
-                onOpenMidi: midi ? () => setMidiOpen(true) : undefined,
                 rowOf: desktop
                   ? (id, st) =>
                       folderRow(
@@ -1132,6 +1131,7 @@ export function Root({
         view={wsView}
         onView={setWsView}
         inboxCount={inboxWaiting}
+        onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
         side={
           <ProjectSideView
             songs={library.songs}
@@ -1177,20 +1177,33 @@ export function Root({
       ) : (
         screen
       )}
-      {listShown &&
+      {(listShown || wsSong) &&
       desktopSettingsOpen &&
       desktopApp.commands &&
       desktopApp.settings ? (
-        <DesktopSettingsScreen
-          register={desktopSettingsOpen.register}
-          commands={desktopApp.commands}
-          settings={desktopApp.settings}
-          onSettings={changeDesktopSettings}
+        <DesktopSettingsDialog
+          open
           onClose={() => {
             setDesktopSettingsOpen(false);
             // Registering changes the songs' writers: read the folder again.
             if (desktop) void library.refresh();
           }}
+          storage={storage}
+          sync={
+            <DesktopSyncPage
+              register={desktopSettingsOpen.register}
+              onRegisterEnd={() => setDesktopSettingsOpen({ register: null })}
+              commands={desktopApp.commands}
+              settings={desktopApp.settings}
+              onSettings={changeDesktopSettings}
+              folderLocked={
+                wsSong
+                  ? '曲を開いているあいだは、同期フォルダを変えられません。一覧に戻ってから変えてください。'
+                  : undefined
+              }
+            />
+          }
+          midi={midi ? <MidiSettingsPage midi={midi} /> : null}
         />
       ) : null}
       {listShown && settingsOpen && !desktopApp.commands ? (
@@ -1273,13 +1286,6 @@ export function Root({
           )}
         </div>
       )}
-      {listShown && midiOpen && midi ? (
-        <MidiSettingsDialog
-          open
-          onClose={() => setMidiOpen(false)}
-          midi={midi}
-        />
-      ) : null}
     </MidiProvider>
   );
 }

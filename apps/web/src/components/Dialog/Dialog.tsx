@@ -8,6 +8,12 @@ import {
 import { createPortal } from 'react-dom';
 import styles from './Dialog.module.css';
 
+/**
+ * Open dialogs, oldest first. Only the newest handles Esc and Tab, so a
+ * dialog opened over another (a confirm over the settings) closes alone.
+ */
+const stack: object[] = [];
+
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
@@ -62,8 +68,11 @@ export function Dialog({
     const focusables = () =>
       Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
     (initialFocusRef?.current ?? focusables()[0] ?? root).focus();
+    const token = {};
+    stack.push(token);
 
     const onKey = (e: KeyboardEvent) => {
+      if (stack[stack.length - 1] !== token) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
@@ -94,6 +103,7 @@ export function Dialog({
     document.addEventListener('keydown', onKey, true);
     return () => {
       document.removeEventListener('keydown', onKey, true);
+      stack.splice(stack.indexOf(token), 1);
       if (previous?.isConnected) previous.focus();
     };
     // initialFocusRef is a stable ref object; only (re)run on open/close.

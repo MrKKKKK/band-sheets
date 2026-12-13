@@ -1,19 +1,14 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useId, useState } from 'react';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 import { SegmentedControl } from '../SegmentedControl/SegmentedControl';
-import {
-  type AutoStart,
-  type DeviceSettings,
-  type FontSize,
-  type PageTurn,
-  type StartScreen,
-} from '../../lib/deviceSettings';
+import type { DeviceSettings, StartScreen } from '../../lib/deviceSettings';
 import {
   loadDeviceSettings,
   saveDeviceSettings,
   type KeyValueStorage,
 } from '../../lib/storage';
+import { SettingsRow, SheetSettings } from './SheetSettings';
 import styles from './SettingsDialog.module.css';
 
 export type SettingsAccount = {
@@ -46,23 +41,6 @@ export type SettingsDialogProps = {
   /** The section shown first (stories). */
   initialSection?: SettingsSection;
 };
-
-const PAGE_TURNS: { value: PageTurn; label: string }[] = [
-  { value: 'page', label: 'ページごとに譜めくり' },
-  { value: 'scroll', label: '縦にスクロール' },
-];
-
-const AUTO_STARTS: { value: AutoStart; label: string }[] = [
-  { value: 'stopped', label: '最初は止めておく' },
-  { value: 'auto', label: '再生と一緒に始める' },
-];
-
-const FONT_SIZE_OPTIONS: { value: FontSize; label: string }[] = [
-  { value: 'small', label: '小' },
-  { value: 'normal', label: '標準' },
-  { value: 'large', label: '大' },
-  { value: 'xlarge', label: '特大' },
-];
 
 const START_SCREENS: { value: StartScreen; label: string }[] = [
   { value: 'first', label: '最初の画面（ログインを選ぶ）' },
@@ -148,53 +126,10 @@ export function SettingsDialog({
             {SECTION_LABELS[section]}
           </h3>
           {section === 'sheet' ? (
-            <>
-              <p className={styles.lead}>
-                ビューアーと演奏モードを開いたときの最初の状態です。開いたあとにツールバーで変えた分は、その曲を閉じるまで有効です。
-              </p>
-              <Row
-                label="めくり方"
-                hint="ページごと：画面いっぱいに 1 ページずつ。縦スクロール：長い 1 枚として流す"
-                hintId={`${id}-page`}
-              >
-                <SegmentedControl
-                  label="めくり方"
-                  options={PAGE_TURNS}
-                  value={settings.pageTurn}
-                  onChange={(v) => change('pageTurn', v)}
-                  aria-describedby={`${id}-page`}
-                />
-              </Row>
-              <Row
-                label="自動スクロール"
-                hint="「再生と一緒に始める」にすると自動スクロールの状態で開き、▶ で流れ始めます。速さは曲ごとに覚えています"
-                hintId={`${id}-auto`}
-              >
-                <SegmentedControl
-                  label="自動スクロール"
-                  options={AUTO_STARTS}
-                  value={settings.autoStart}
-                  onChange={(v) => change('autoStart', v)}
-                  aria-describedby={`${id}-auto`}
-                />
-              </Row>
-              <Row
-                label="文字の大きさ"
-                hint="演奏モードでは、これより一段大きく表示します"
-                hintId={`${id}-font`}
-              >
-                <SegmentedControl
-                  label="文字の大きさ"
-                  options={FONT_SIZE_OPTIONS}
-                  value={settings.fontSize}
-                  onChange={(v) => change('fontSize', v)}
-                  aria-describedby={`${id}-font`}
-                />
-              </Row>
-            </>
+            <SheetSettings settings={settings} onChange={change} />
           ) : section === 'account' ? (
             <>
-              <Row label="アカウント">
+              <SettingsRow label="アカウント">
                 {!account.configured ? (
                   <p className={styles.value}>
                     Drive 未設定（この端末だけで使います）
@@ -220,8 +155,8 @@ export function SettingsDialog({
                     </Button>
                   </div>
                 )}
-              </Row>
-              <Row
+              </SettingsRow>
+              <SettingsRow
                 label="開いたときの画面"
                 hint="「すぐ曲一覧」にすると、ログインしていないときも最初の画面を出さず、この端末の曲だけで始めます"
                 hintId={`${id}-start`}
@@ -233,7 +168,7 @@ export function SettingsDialog({
                   onChange={(v) => change('startScreen', v)}
                   aria-describedby={`${id}-start`}
                 />
-              </Row>
+              </SettingsRow>
             </>
           ) : desktopLink ? (
             <>
@@ -241,7 +176,7 @@ export function SettingsDialog({
                 デスクトップ版（Windows）と、同じ Google
                 ドライブの曲を一緒に使えるようにします。
               </p>
-              <Row label="つながっているデスクトップ">
+              <SettingsRow label="つながっているデスクトップ">
                 <div className={styles.inline}>
                   <p
                     className={styles.value}
@@ -253,37 +188,11 @@ export function SettingsDialog({
                     {desktopLink.label}
                   </Button>
                 </div>
-              </Row>
+              </SettingsRow>
             </>
           ) : null}
         </section>
       </div>
     </Dialog>
-  );
-}
-
-function Row({
-  label,
-  hint,
-  hintId,
-  children,
-}: {
-  label: string;
-  hint?: string;
-  hintId?: string;
-  children: ReactNode;
-}) {
-  return (
-    <div className={styles.row}>
-      <p className={styles.label}>{label}</p>
-      <div className={styles.control}>
-        {children}
-        {hint ? (
-          <p id={hintId} className={styles.hint}>
-            {hint}
-          </p>
-        ) : null}
-      </div>
-    </div>
   );
 }
