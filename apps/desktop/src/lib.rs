@@ -26,7 +26,7 @@ pub fn run() {
             app.manage(sync::state(app.handle())?);
             app.manage(midi::state(app.handle())?);
             app.manage(mcp::state(app.handle()));
-            app.manage(engine::state());
+            app.manage(engine::state(app.path().app_config_dir().ok()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -73,6 +73,9 @@ pub fn run() {
             engine::engine_restart,
             engine::engine_status,
             engine::engine_call,
+            engine::engine_devices,
+            engine::engine_audio_settings,
+            engine::engine_set_audio,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
