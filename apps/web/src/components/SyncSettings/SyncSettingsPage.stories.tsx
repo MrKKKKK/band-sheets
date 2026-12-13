@@ -4,7 +4,7 @@ import type {
   DesktopDevices,
   DesktopSettings,
 } from '../../lib/sync/desktopSync';
-import { SyncSettingsDialog } from './SyncSettingsDialog';
+import { SyncSettingsPage } from './SyncSettingsPage';
 
 const settings: DesktopSettings = {
   root: 'G:\\マイドライブ\\ICE',
@@ -37,11 +37,10 @@ const devices: DesktopDevices = {
 };
 
 const meta = {
-  title: 'Sync/SyncSettingsDialog',
-  component: SyncSettingsDialog,
-  parameters: { a11y: { test: 'error' }, layout: 'fullscreen' },
+  title: 'Sync/SyncSettingsPage',
+  component: SyncSettingsPage,
+  parameters: { a11y: { test: 'error' }, layout: 'padded' },
   args: {
-    open: true,
     settings,
     devices,
     folder: { songs: 12, mainlineOf: () => 12, waiting: false },
@@ -51,30 +50,33 @@ const meta = {
     onIncludeOwnChange: fn(),
     onRegister: fn(),
     onUnregister: fn(),
-    onClose: fn(),
   },
-} satisfies Meta<typeof SyncSettingsDialog>;
+} satisfies Meta<typeof SyncSettingsPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const dialogOf = (el: HTMLElement) =>
-  within(el.ownerDocument.body).findByRole('dialog');
+const pageOf = (el: HTMLElement) => within(el);
 
 export const WithFolder: Story = {
   play: async ({ canvasElement, args }) => {
-    const dialog = within(await dialogOf(canvasElement));
+    const page = pageOf(canvasElement);
     expect(
-      dialog.getByText('Google ドライブ（パソコン版）のフォルダ'),
+      page.getByText('Google ドライブ（パソコン版）のフォルダ'),
     ).toBeVisible();
     await userEvent.click(
-      dialog.getByRole('button', { name: '確かめて登録する' }),
+      page.getByRole('button', { name: '確かめて登録する' }),
     );
     expect(args.onRegister).toHaveBeenCalledWith(devices.unregistered[0]);
 
     // 「本線から外す」 asks first.
-    await userEvent.click(dialog.getByRole('button', { name: '本線から外す' }));
-    const confirm = within(await dialogOf(canvasElement));
+    await userEvent.click(page.getByRole('button', { name: '本線から外す' }));
+    // The confirm opens over the page (over the settings dialog in the app).
+    const confirm = within(
+      await within(canvasElement.ownerDocument.body).findByRole('dialog', {
+        name: '「スタジオのノートPC」を本線から外しますか？',
+      }),
+    );
     await userEvent.click(
       confirm.getByRole('button', { name: '本線から外す' }),
     );
@@ -89,13 +91,13 @@ export const NoFolder: Story = {
     folder: null,
   },
   play: async ({ canvasElement, args }) => {
-    const dialog = within(await dialogOf(canvasElement));
-    expect(dialog.getByTestId('sync-folder-path')).toHaveTextContent(
+    const page = pageOf(canvasElement);
+    expect(page.getByTestId('sync-folder-path')).toHaveTextContent(
       '選ばれていません',
     );
-    expect(dialog.queryByRole('button', { name: '同期をやめる' })).toBeNull();
+    expect(page.queryByRole('button', { name: '同期をやめる' })).toBeNull();
     await userEvent.click(
-      dialog.getByRole('button', { name: 'フォルダを選ぶ…' }),
+      page.getByRole('button', { name: 'フォルダを選ぶ…' }),
     );
     expect(args.onPickFolder).toHaveBeenCalled();
   },
@@ -113,21 +115,35 @@ export const WaitingForRegistration: Story = {
     folder: { songs: 3, mainlineOf: () => 0, waiting: true },
   },
   play: async ({ canvasElement, args }) => {
-    const dialog = within(await dialogOf(canvasElement));
-    expect(dialog.getByTestId('sync-waiting')).toBeVisible();
+    const page = pageOf(canvasElement);
+    expect(page.getByTestId('sync-waiting')).toBeVisible();
     // It cannot register others yet.
-    expect(
-      dialog.queryByRole('button', { name: '確かめて登録する' }),
-    ).toBeNull();
-    expect(dialog.getByTestId('sync-my-code')).toHaveTextContent('D-9WQ1-HC');
-    const owner = dialog.getByLabelText('持ち主の名前');
+    expect(page.queryByRole('button', { name: '確かめて登録する' })).toBeNull();
+    expect(page.getByTestId('sync-my-code')).toHaveTextContent('D-9WQ1-HC');
+    const owner = page.getByLabelText('持ち主の名前');
     await userEvent.clear(owner);
     await userEvent.type(owner, 'けい');
-    await userEvent.click(dialog.getByRole('button', { name: '名前を保存' }));
+    await userEvent.click(page.getByRole('button', { name: '名前を保存' }));
     expect(args.onSaveProfile).toHaveBeenCalledWith('仕事部屋のPC', 'けい');
   },
 };
 
 export const Failed: Story = {
   args: { error: '同期フォルダを変えられませんでした。', busy: false },
+};
+
+/** A song is open in the workspace: the folder stays as it is. */
+export const FolderLocked: Story = {
+  args: {
+    folderLocked:
+      '曲を開いているあいだは、同期フォルダを変えられません。一覧に戻ってから変えてください。',
+  },
+  play: async ({ canvasElement }) => {
+    const page = pageOf(canvasElement);
+    expect(
+      page.getByRole('button', { name: 'フォルダを変える…' }),
+    ).toBeDisabled();
+    expect(page.getByRole('button', { name: '同期をやめる' })).toBeDisabled();
+    expect(page.getByTestId('sync-folder-locked')).toBeVisible();
+  },
 };

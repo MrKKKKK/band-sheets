@@ -472,7 +472,7 @@ export const DesktopFolder: Story = {
     );
     expect(c.getAllByText('保存済み').length).toBeGreaterThan(0);
     expect(c.queryByText('同期済み')).toBeNull();
-    expect(c.getByRole('button', { name: '同期・端末' })).toBeVisible();
+    expect(c.getByRole('button', { name: '設定' })).toBeVisible();
   },
 };
 

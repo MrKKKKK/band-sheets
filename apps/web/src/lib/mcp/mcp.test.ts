@@ -7,7 +7,7 @@ describe('mcp (#218)', () => {
     const invoke = vi.fn(async () => fakeStatus());
     const status = await desktopMcp(invoke).status();
     expect(invoke).toHaveBeenCalledWith('mcp_status');
-    expect(status.url).toBe('http://127.0.0.1:47321/mcp');
+    expect(status.url).toBe('http://127.0.0.1:37321/mcp');
   });
 
   it('writes the claude mcp add command, quoting paths with spaces', () => {

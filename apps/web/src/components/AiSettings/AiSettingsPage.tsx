@@ -1,6 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { Button } from '../Button/Button';
-import { Dialog } from '../Dialog/Dialog';
 import {
   MCP_PERMISSIONS,
   accessTime,
@@ -13,9 +12,7 @@ import styles from './AiSettings.module.css';
 /** How often the page reads the status (the access log) while open. */
 export const STATUS_EVERY_MS = 3000;
 
-export type AiSettingsDialogProps = {
-  open: boolean;
-  onClose: () => void;
+export type AiSettingsPageProps = {
   mcp: McpCommands;
   /** Puts text on the clipboard (tests / stories pass their own). */
   copy?: (text: string) => Promise<void>;
@@ -27,21 +24,16 @@ const clipboard = (text: string) => navigator.clipboard.writeText(text);
  * 設定 › AI 連携（MCP） (#218, D3; canvas 「足りなかった画面（デスクトップ）」
  * SetAI): the desktop app's MCP server — whether it runs, how an AI client
  * connects (the stdio command, the 127.0.0.1 address, the config to copy),
- * what an AI may do, and what AIs did lately. The page content is meant to
- * move into D1's settings dialog (#216).
+ * what an AI may do, and what AIs did lately. A page of the desktop settings
+ * (#216); it reads the status every few seconds while shown.
  */
-export function AiSettingsDialog({
-  open,
-  onClose,
-  mcp,
-  copy = clipboard,
-}: AiSettingsDialogProps) {
+export function AiSettingsPage({ mcp, copy = clipboard }: AiSettingsPageProps) {
+  const id = useId();
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState('');
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     const read = () =>
       mcp
@@ -58,7 +50,7 @@ export function AiSettingsDialog({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [open, mcp]);
+  }, [mcp]);
 
   const copyText = async (text: string, what: string) => {
     try {
@@ -72,20 +64,14 @@ export function AiSettingsDialog({
   };
 
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="AI 連携（MCP）"
-      size="lg"
-      footer={<Button onClick={onClose}>閉じる</Button>}
-    >
+    <>
       <p className={styles.live} aria-live="polite" data-testid="ai-live">
         {live}
       </p>
-      <section className={styles.card} aria-labelledby="ai-server">
-        <h3 id="ai-server" className={styles.heading}>
+      <section className={styles.card} aria-labelledby={`${id}-server`}>
+        <h4 id={`${id}-server`} className={styles.heading}>
           MCP サーバー
-        </h3>
+        </h4>
         <p className={styles.hint}>
           Claude Code・Gemini CLI など、この PC の AI
           から曲を読み、下書きを作るための入口です。AI
@@ -119,6 +105,11 @@ export function AiSettingsDialog({
                 <span className={styles.tag}>HTTP</span>
                 <code className={styles.code}>{status.url}</code>
               </div>
+              {status.note ? (
+                <p className={styles.hint} data-testid="ai-note">
+                  {status.note}
+                </p>
+              ) : null}
               <div className={styles.inline}>
                 <Button
                   variant="secondary"
@@ -159,10 +150,10 @@ export function AiSettingsDialog({
         ) : null}
       </section>
 
-      <section className={styles.section} aria-labelledby="ai-permissions">
-        <h3 id="ai-permissions" className={styles.heading}>
+      <section className={styles.section} aria-labelledby={`${id}-permissions`}>
+        <h4 id={`${id}-permissions`} className={styles.heading}>
           AI にさせてよいこと
-        </h3>
+        </h4>
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead>
@@ -189,10 +180,10 @@ export function AiSettingsDialog({
         </p>
       </section>
 
-      <section className={styles.section} aria-labelledby="ai-recent">
-        <h3 id="ai-recent" className={styles.heading}>
+      <section className={styles.section} aria-labelledby={`${id}-recent`}>
+        <h4 id={`${id}-recent`} className={styles.heading}>
           最近のアクセス
-        </h3>
+        </h4>
         {status && status.recent.length > 0 ? (
           <div className={styles.tableWrap}>
             <table className={styles.table} data-testid="ai-recent">
@@ -229,6 +220,6 @@ export function AiSettingsDialog({
           </p>
         ) : null}
       </section>
-    </Dialog>
+    </>
   );
 }

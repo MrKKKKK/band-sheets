@@ -1,29 +1,23 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import { createFakeMcp, FAKE_EXE } from '../../lib/mcp/fakeMcp';
-import { AiSettingsDialog } from './AiSettingsDialog';
+import { AiSettingsPage } from './AiSettingsPage';
 
 const meta = {
-  title: 'Desktop/AiSettingsDialog',
-  component: AiSettingsDialog,
-  parameters: { a11y: { test: 'error' }, layout: 'fullscreen' },
+  title: 'Desktop/AiSettingsPage',
+  component: AiSettingsPage,
+  parameters: { a11y: { test: 'error' }, layout: 'padded' },
   args: {
-    open: true,
-    onClose: fn(),
     mcp: createFakeMcp(),
     copy: fn(async () => {}),
   },
-} satisfies Meta<typeof AiSettingsDialog>;
+} satisfies Meta<typeof AiSettingsPage>;
 
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const dialogOf = async (el: HTMLElement) =>
-  within(
-    await within(el.ownerDocument.body).findByRole('dialog', {
-      name: 'AI 連携（MCP）',
-    }),
-  );
+/** The page as the settings dialog shows it (its subsections are h4). */
+const pageOf = async (el: HTMLElement) => within(el);
 
 const now = Date.now();
 
@@ -54,13 +48,13 @@ export const Running: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const dialog = await dialogOf(canvasElement);
+    const page = await pageOf(canvasElement);
     expect(
-      within(await dialog.findByTestId('ai-state')).getByText('動作中'),
+      within(await page.findByTestId('ai-state')).getByText('動作中'),
     ).toBeVisible();
-    expect(dialog.getByText(`${FAKE_EXE} mcp`)).toBeVisible();
-    expect(dialog.getByText('http://127.0.0.1:47321/mcp')).toBeVisible();
-    const recent = dialog.getByTestId('ai-recent');
+    expect(page.getByText(`${FAKE_EXE} mcp`)).toBeVisible();
+    expect(page.getByText('http://127.0.0.1:37321/mcp')).toBeVisible();
+    const recent = page.getByTestId('ai-recent');
     expect(within(recent).getByText('「曲A」を読む')).toBeVisible();
     expect(within(recent).getAllByText('claude-code')).toHaveLength(2);
   },
@@ -69,20 +63,20 @@ export const Running: Story = {
 /** 設定をコピー puts the mcpServers JSON on the clipboard and says so. */
 export const CopyConfig: Story = {
   play: async ({ canvasElement, args }) => {
-    const dialog = await dialogOf(canvasElement);
+    const page = await pageOf(canvasElement);
     await userEvent.click(
-      await dialog.findByRole('button', { name: '設定をコピー' }),
+      await page.findByRole('button', { name: '設定をコピー' }),
     );
     expect(args.copy).toHaveBeenCalledWith(
       expect.stringContaining('"mcpServers"'),
     );
     await waitFor(() =>
-      expect(dialog.getByTestId('ai-live')).toHaveTextContent(
+      expect(page.getByTestId('ai-live')).toHaveTextContent(
         '設定をコピーしました',
       ),
     );
     await userEvent.click(
-      dialog.getByRole('button', { name: 'Claude Code のコマンドをコピー' }),
+      page.getByRole('button', { name: 'Claude Code のコマンドをコピー' }),
     );
     expect(args.copy).toHaveBeenLastCalledWith(
       `claude mcp add band-sheets -- ${FAKE_EXE} mcp`,
@@ -98,32 +92,48 @@ export const CopyFailed: Story = {
     }),
   },
   play: async ({ canvasElement }) => {
-    const dialog = await dialogOf(canvasElement);
+    const page = await pageOf(canvasElement);
     await userEvent.click(
-      await dialog.findByRole('button', { name: '設定をコピー' }),
+      await page.findByRole('button', { name: '設定をコピー' }),
     );
     await waitFor(() =>
-      expect(dialog.getByTestId('ai-live')).toHaveTextContent(
+      expect(page.getByTestId('ai-live')).toHaveTextContent(
         'コピーできませんでした',
       ),
     );
-    expect(dialog.getByTestId('ai-config')).toHaveTextContent('mcpServers');
+    expect(page.getByTestId('ai-config')).toHaveTextContent('mcpServers');
   },
 };
 
-/** The port is taken by another app: said plainly. */
+/** 37321 was taken: running on a free port, and the page says so. */
+export const OtherPort: Story = {
+  args: {
+    mcp: createFakeMcp({
+      url: 'http://127.0.0.1:52345/mcp',
+      note: 'ポート 37321 を使えなかったため、ポート 52345 で動いています。URL は起動のたびに変わることがあります（stdio の設定はそのまま使えます）。',
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const page = await pageOf(canvasElement);
+    expect(await page.findByText('動作中')).toBeVisible();
+    expect(page.getByText('http://127.0.0.1:52345/mcp')).toBeVisible();
+    expect(page.getByTestId('ai-note')).toHaveTextContent('52345');
+  },
+};
+
+/** No port at all could be bound: said plainly. */
 export const PortTaken: Story = {
   args: {
     mcp: createFakeMcp({
       running: false,
       error:
-        'ポート 47321 を使えません（Address in use）。ほかのアプリが使っていないか確かめてください。',
+        'ポートを使えません（37321: Address in use / 0: Address in use）。ほかのアプリが使っていないか確かめてください。',
     }),
   },
   play: async ({ canvasElement }) => {
-    const dialog = await dialogOf(canvasElement);
-    expect(await dialog.findByText('止まっています')).toBeVisible();
-    expect(dialog.getByRole('alert')).toHaveTextContent('47321');
-    expect(dialog.getByText('まだありません')).toBeVisible();
+    const page = await pageOf(canvasElement);
+    expect(await page.findByText('止まっています')).toBeVisible();
+    expect(page.getByRole('alert')).toHaveTextContent('37321');
+    expect(page.getByText('まだありません')).toBeVisible();
   },
 };

@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../Button/Button';
-import { Dialog } from '../Dialog/Dialog';
 import {
   MIDI_ACTIONS,
   triggerLabel,
@@ -11,9 +10,7 @@ import {
 } from '../../lib/midi/midi';
 import styles from './MidiSettings.module.css';
 
-export type MidiSettingsDialogProps = {
-  open: boolean;
-  onClose: () => void;
+export type MidiSettingsPageProps = {
   midi: MidiCommands;
 };
 
@@ -22,13 +19,11 @@ export type MidiSettingsDialogProps = {
  * （デスクトップ）」 SetMidi): the MIDI inputs found and the viewer's
  * actions with their controls. 「学習」 waits for a control to move; the
  * mappings are this device's (the desktop saves them), never the song's.
- * The page content is meant to move into D1's settings dialog (#216).
+ * A page of the desktop settings (#216); leaving it while a learn waits
+ * cancels the learn.
  */
-export function MidiSettingsDialog({
-  open,
-  onClose,
-  midi,
-}: MidiSettingsDialogProps) {
+export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
+  const id = useId();
   const [devices, setDevices] = useState<MidiDevices | null>(null);
   const [scanning, setScanning] = useState(false);
   const [mappings, setMappings] = useState<MidiMappings | null>(null);
@@ -49,7 +44,6 @@ export function MidiSettingsDialog({
   };
 
   useEffect(() => {
-    if (!open) return;
     let cancelled = false;
     void Promise.all([midi.devices(), midi.mappings()])
       .then(([d, m]) => {
@@ -63,7 +57,7 @@ export function MidiSettingsDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, midi]);
+  }, [midi]);
 
   // Leaving while a learn waits: stop it, or the next press is taken.
   useEffect(
@@ -119,26 +113,15 @@ export function MidiSettingsDialog({
     }
   };
 
-  const close = () => {
-    if (learningRef.current) void midi.cancelLearn();
-    onClose();
-  };
-
   return (
-    <Dialog
-      open={open}
-      onClose={close}
-      title="MIDI・操作の割り当て"
-      size="lg"
-      footer={<Button onClick={close}>閉じる</Button>}
-    >
+    <>
       <p className={styles.live} aria-live="polite" data-testid="midi-live">
         {live}
       </p>
-      <section className={styles.card} aria-labelledby="midi-devices">
-        <h3 id="midi-devices" className={styles.heading}>
+      <section className={styles.card} aria-labelledby={`${id}-devices`}>
+        <h4 id={`${id}-devices`} className={styles.heading}>
           つながっている機器
-        </h3>
+        </h4>
         <div className={styles.grid}>
           <span className={styles.muted}>MIDI 入力</span>
           <div className={styles.inline} data-testid="midi-inputs">
@@ -175,10 +158,10 @@ export function MidiSettingsDialog({
         ) : null}
       </section>
 
-      <section className={styles.section} aria-labelledby="midi-mappings">
-        <h3 id="midi-mappings" className={styles.heading}>
+      <section className={styles.section} aria-labelledby={`${id}-mappings`}>
+        <h4 id={`${id}-mappings`} className={styles.heading}>
           割り当て
-        </h3>
+        </h4>
         <div className={styles.tableWrap}>
           <table className={styles.table}>
             <thead>
@@ -261,6 +244,6 @@ export function MidiSettingsDialog({
           → や Space を送るもの）は、割り当てなしでそのまま使えます。
         </p>
       </section>
-    </Dialog>
+    </>
   );
 }

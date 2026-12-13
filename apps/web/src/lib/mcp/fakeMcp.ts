@@ -8,7 +8,8 @@ export function fakeStatus(over: Partial<McpStatus> = {}): McpStatus {
   return {
     running: true,
     error: null,
-    url: 'http://127.0.0.1:47321/mcp',
+    note: null,
+    url: 'http://127.0.0.1:37321/mcp',
     command: FAKE_EXE,
     args: ['mcp'],
     config: JSON.stringify(

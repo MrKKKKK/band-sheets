@@ -36,6 +36,7 @@ import {
   draftKey,
   HW_KEYBOARD_KEY,
   INDEX_KEY,
+  LAST_SONG_KEY,
   loadDeviceSettings,
   loadDraftRecord,
   loadIndex,
@@ -1020,7 +1021,9 @@ describe('Root in the desktop app (#156)', () => {
     await user.click(
       within(note).getByRole('button', { name: '同期フォルダを選ぶ' }),
     );
-    const dialog = screen.getByRole('dialog', { name: '同期・端末' });
+    // The settings open on 同期・端末.
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    expect(within(dialog).getByTestId('settings-sync')).toBeInTheDocument();
     await user.click(
       within(dialog).getByRole('button', { name: 'フォルダを選ぶ…' }),
     );
@@ -1051,16 +1054,15 @@ describe('Root in the desktop app (#156)', () => {
     expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
   });
 
-  it('「MIDI・ペダル」 opens the MIDI mappings in the desktop app (#217)', async () => {
+  it('「設定」 holds the MIDI mappings in the desktop app (#217, #216)', async () => {
     const desktop = fakeDesktop(core, fakeFolder(), 'dme');
     const midi = createFakeMidi({ inputs: ['FS-6 Footswitch'] });
     const { user } = setup({ status: 'unconfigured', desktop, midi });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
     await user.click(
-      await screen.findByRole('button', { name: 'MIDI・ペダル' }),
+      within(dialog).getByRole('button', { name: 'MIDI・操作の割り当て' }),
     );
-    const dialog = screen.getByRole('dialog', {
-      name: 'MIDI・操作の割り当て',
-    });
     expect(
       await within(dialog).findByText('FS-6 Footswitch'),
     ).toBeInTheDocument();
@@ -1068,24 +1070,79 @@ describe('Root in the desktop app (#156)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('has no 「MIDI・ペダル」 or 「AI 連携」 outside the desktop app', async () => {
-    setup({ files: [SONG] });
-    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'MIDI・ペダル' })).toBeNull();
-    expect(screen.queryByRole('button', { name: 'AI 連携' })).toBeNull();
-  });
-
-  it('「AI 連携」 opens the MCP server settings in the desktop app (#218)', async () => {
+  it('「設定」 holds the MCP server page in the desktop app (#218, #216)', async () => {
     const desktop = fakeDesktop(core, fakeFolder(), 'dme');
     const mcp = createFakeMcp();
     const { user } = setup({ status: 'unconfigured', desktop, mcp });
-    await user.click(await screen.findByRole('button', { name: 'AI 連携' }));
-    const dialog = screen.getByRole('dialog', { name: 'AI 連携（MCP）' });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /AI 連携（MCP）/ }),
+    );
     expect(
-      await within(dialog).findByText('http://127.0.0.1:47321/mcp'),
+      await within(dialog).findByText('http://127.0.0.1:37321/mcp'),
     ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('settings-later')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('shows the pages of later stages with the stage that builds them (#216)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const { user, storage } = setup({ status: 'unconfigured', desktop });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /オーディオ/ }),
+    );
+    expect(within(dialog).getByTestId('settings-later')).toHaveTextContent(
+      'この項目は D5 で作ります。',
+    );
+    // 譜面の表示 is this device's, shared with the web app's settings.
+    await user.click(
+      within(dialog).getByRole('button', { name: '譜面の表示' }),
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: '縦にスクロール' }),
+    );
+    expect(loadDeviceSettings(storage).pageTurn).toBe('scroll');
+  });
+
+  it("opens the band's register dialog over the settings only once (#216)", async () => {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.open('s-mine');
+    await desktop.importText('s-mine', '{title: 自分の曲}\n');
+    await desktop.adoptOwn('s-mine');
+    await desktop.save('s-mine');
+    const other = fakeDesktop(core, folder, 'dwork');
+    await other.setProfile('仕事部屋のPC', 'MrK');
+    const { user } = setup({ status: 'unconfigured', desktop });
+
+    const band = await screen.findByTestId('device-band-unregistered');
+    await user.click(
+      within(band).getByRole('button', { name: '確かめて登録する' }),
+    );
+    const register = screen.getByRole('dialog', {
+      name: '未登録の端末を登録する',
+    });
+    expect(screen.getByRole('dialog', { name: '設定' })).toBeInTheDocument();
+    await user.click(
+      within(register).getByRole('button', { name: '登録しない' }),
+    );
+    const settings = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(settings).getByRole('button', { name: '譜面の表示' }),
+    );
+    await user.click(
+      within(settings).getByRole('button', { name: '同期・端末' }),
+    );
+    expect(
+      await within(settings).findByTestId('sync-unregistered-dwork'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: '未登録の端末を登録する' }),
+    ).toBeNull();
   });
 
   it('tells about an unregistered device and registers it from the band', async () => {
@@ -1109,8 +1166,8 @@ describe('Root in the desktop app (#156)', () => {
     // 「あとで」 hides it; 「確かめて登録する」 opens the register dialog.
     await user.click(within(band).getByRole('button', { name: 'あとで' }));
     expect(screen.queryByTestId('device-band-unregistered')).toBeNull();
-    await user.click(screen.getByRole('button', { name: '同期・端末' }));
-    const settings = screen.getByRole('dialog', { name: '同期・端末' });
+    await user.click(screen.getByRole('button', { name: '設定' }));
+    const settings = screen.getByRole('dialog', { name: '設定' });
     await user.click(
       await within(settings).findByRole('button', { name: '確かめて登録する' }),
     );
@@ -1184,6 +1241,202 @@ describe('Root in the desktop app (#156)', () => {
         screen.queryByText('この曲に提案が届いています（1 か所）。'),
       ).toBeNull(),
     );
+  });
+});
+
+describe('Root desktop workspace (#216)', () => {
+  const MINE =
+    '{title: 自分の曲}\n{key: G}\n{tempo: 96}\n{time: 3/4}\n\n' +
+    '{start_of_verse: A}\n[G]a\n{end_of_verse}\n';
+
+  async function folderWithMine() {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.open('s-mine');
+    await desktop.importText('s-mine', MINE);
+    await desktop.adoptOwn('s-mine');
+    await desktop.save('s-mine');
+    await desktop.open('s-two');
+    await desktop.importText('s-two', '{title: もう一曲}\n');
+    await desktop.adoptOwn('s-two');
+    await desktop.save('s-two');
+    await desktop.close('s-mine');
+    await desktop.close('s-two');
+    return desktop;
+  }
+
+  it('opens the settings from the frame, the folder kept while a song is open (D1-2)', async () => {
+    const desktop = await folderWithMine();
+    const { user } = setup({ status: 'unconfigured', desktop });
+    const row = await screen.findByTestId('song-row-s-mine');
+    await user.click(
+      within(row).getByRole('button', { name: '自分の曲を開く' }),
+    );
+    const frame = await screen.findByTestId('workspace');
+    await user.click(
+      within(frame).getByRole('button', { name: 'アプリの設定' }),
+    );
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    expect(within(dialog).getByTestId('sync-folder-locked')).toBeVisible();
+    expect(
+      within(dialog).getByRole('button', { name: 'フォルダを変える…' }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole('button', { name: '同期をやめる' }),
+    ).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('workspace')).toBeInTheDocument();
+  });
+
+  it('opens a song inside the frame and switches songs from the side view', async () => {
+    const desktop = await folderWithMine();
+    const { user, storage } = setup({ status: 'unconfigured', desktop });
+    const row = await screen.findByTestId('song-row-s-mine');
+    await user.click(
+      within(row).getByRole('button', { name: '自分の曲を開く' }),
+    );
+
+    const frame = await screen.findByTestId('workspace');
+    // The transport band shows the song (display only).
+    await waitFor(() =>
+      expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+        '♩96',
+      ),
+    );
+    expect(within(frame).getByTestId('transport-time')).toHaveTextContent(
+      '3/4',
+    );
+    expect(within(frame).getByTestId('transport-key')).toHaveTextContent(
+      'Key G',
+    );
+    expect(within(frame).getByRole('button', { name: '再生' })).toBeDisabled();
+    // 譜面 is the view; アレンジ / MIX / ブラウザ wait for their stage.
+    expect(screen.getByTestId('activity-score')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId('activity-arrange')).toBeDisabled();
+    expect(screen.getByTestId('activity-mix')).toBeDisabled();
+    expect(screen.getByTestId('activity-browser')).toBeDisabled();
+    // The side view marks the open song and remembers it for next start.
+    const side = screen.getByRole('complementary', { name: '曲一覧' });
+    expect(
+      within(side).getByRole('button', { name: '自分の曲' }),
+    ).toHaveAttribute('aria-current', 'page');
+    expect(JSON.parse(storage.getItem(LAST_SONG_KEY)!)).toMatchObject({
+      songId: 's-mine',
+    });
+
+    await user.click(within(side).getByRole('button', { name: 'もう一曲' }));
+    await waitFor(() =>
+      expect(
+        within(side).getByRole('button', { name: 'もう一曲' }),
+      ).toHaveAttribute('aria-current', 'page'),
+    );
+    expect(window.location.hash).toBe('#/view/s-two');
+
+    await user.click(
+      within(side).getByRole('button', { name: '一覧を広げる' }),
+    );
+    expect(await screen.findByTestId('song-row-s-mine')).toBeInTheDocument();
+    expect(screen.queryByTestId('workspace')).toBeNull();
+  });
+
+  it('offers the last song at start: 一覧のまま stays, 開く opens it', async () => {
+    const desktop = await folderWithMine();
+    const init = {
+      [LAST_SONG_KEY]: JSON.stringify({
+        songId: 's-mine',
+        at: '2026-10-06T09:30:00.000Z',
+      }),
+    };
+    const first = setup({ status: 'unconfigured', desktop, init });
+    const ask = await screen.findByRole('dialog', {
+      name: '前回のプロジェクトを開きますか？',
+    });
+    expect(ask).toHaveTextContent('「自分の曲」');
+    await first.user.click(
+      within(ask).getByRole('button', { name: '一覧のまま' }),
+    );
+    expect(
+      screen.queryByRole('dialog', {
+        name: '前回のプロジェクトを開きますか？',
+      }),
+    ).toBeNull();
+    expect(screen.queryByTestId('workspace')).toBeNull();
+    cleanup();
+
+    const again = setup({ status: 'unconfigured', desktop, init });
+    await again.user.click(
+      within(
+        await screen.findByRole('dialog', {
+          name: '前回のプロジェクトを開きますか？',
+        }),
+      ).getByRole('button', { name: '開く' }),
+    );
+    expect(await screen.findByTestId('workspace')).toBeInTheDocument();
+    expect(window.location.hash).toBe('#/view/s-mine');
+  });
+
+  it('never offers in the browser', async () => {
+    setup({
+      files: [SONG],
+      init: {
+        [LAST_SONG_KEY]: JSON.stringify({ songId: 's1', at: '2026-10-06' }),
+      },
+    });
+    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', {
+        name: '前回のプロジェクトを開きますか？',
+      }),
+    ).toBeNull();
+  });
+
+  it("shows the inbox as a view and adopts a member's proposal there", async () => {
+    const SHARED =
+      '{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n' +
+      '{start_of_chorus: B}\n[F]b\n{end_of_chorus}\n';
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    const owner = new DesktopSync({ commands: desktop, songId: 's-shared' });
+    await owner.start({ text: SHARED, draft: false, base: null });
+    await owner.save();
+    const member = new DesktopSync({
+      commands: fakeDesktop(core, folder, 'dmember'),
+      songId: 's-shared',
+    });
+    await member.start({ text: SHARED, draft: false, base: null });
+    const edited = SHARED.replace('[F]b', '[F]by b');
+    await member.edit(edited);
+    const [block] = (await member.proposals()).mine;
+    await member.send([block.id], 1000, edited);
+    await member.save();
+    await desktop.close('s-shared');
+
+    const { user } = setup({
+      status: 'unconfigured',
+      desktop,
+      hash: '#/view/s-shared',
+    });
+    const inboxButton = await screen.findByTestId('activity-inbox');
+    await waitFor(() => expect(inboxButton).toHaveTextContent('1'), {
+      timeout: 4000,
+    });
+    await user.click(inboxButton);
+    const inbox = screen.getByRole('region', { name: '受信箱' });
+    await user.click(
+      within(inbox).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    await waitFor(async () =>
+      expect(await desktop.mainlineText('s-shared')).toContain('[F]by b'),
+    );
+    // Back to 譜面: the viewer again.
+    await user.click(screen.getByTestId('activity-score'));
+    expect(screen.queryByRole('region', { name: '受信箱' })).toBeNull();
   });
 });
 

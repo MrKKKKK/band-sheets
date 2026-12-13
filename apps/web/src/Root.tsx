@@ -60,9 +60,11 @@ import {
   loadDeviceSettings,
   loadDraftRecord,
   loadListOrder,
+  loadLastSong,
   loadListTab,
   loadTabletMode,
   migrateLegacyLocal,
+  saveLastSong,
   saveListOrder,
   saveListTab,
   saveTabletMode,
@@ -92,10 +94,11 @@ import {
 import { folderRow } from './lib/sync/desktopFolder';
 import { DeviceBand } from './components/SyncSettings/DeviceBand';
 import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
-import { MidiSettingsDialog } from './components/MidiSettings/MidiSettingsDialog';
+import { MidiSettingsPage } from './components/MidiSettings/MidiSettingsPage';
+import { DesktopSettingsDialog } from './components/DesktopSettings/DesktopSettingsDialog';
 import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
-import { AiSettingsDialog } from './components/AiSettings/AiSettingsDialog';
+import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
@@ -103,8 +106,17 @@ import { useInboxScan } from './hooks/useInboxScan';
 import { inboxCounts } from './lib/sync/inboxScan';
 import { InboxScreen, type InboxDecision } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
-import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
+import { DesktopSyncPage } from './screens/DesktopSyncPage';
 import { ViewerScreen } from './screens/ViewerScreen';
+import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
+import { formatWhen } from './components/Dialog/formatWhen';
+import { ProjectSideView } from './components/Workspace/ProjectSideView';
+import { WorkspaceFrame } from './components/Workspace/WorkspaceFrame';
+import {
+  lastSongOffer,
+  type TransportInfo,
+  type WorkspaceView,
+} from './lib/workspace';
 import { SetPlayScreen, SetViewScreen } from './screens/SetScreens';
 
 export type RootProps = {
@@ -318,6 +330,8 @@ export function Root({
   // The cross-song inbox (#198): Web with device sync, PC only.
   const inbox = useInboxScan(session, { loadCore });
   const inboxOn = inbox.available && !desktopApp.commands && !tablet;
+  // The desktop app's workspace (#216): a song opens inside the frame.
+  const workspace = desktopApp.commands !== null && !tablet;
   const inboxCount = inboxCounts(
     inbox.scan,
     (id) => library.songs.some((s) => s.songId === id),
@@ -348,11 +362,13 @@ export function Root({
   const [editorSong, setEditorSong] = useState<string | null>(() =>
     route.screen === 'edit' ? route.songId : null,
   );
+  // In the workspace the viewer is the editor's too, so the frame always
+  // has the song's sync (受信箱) and its tempo / key.
   const wantEditor =
     route.screen === 'edit'
       ? route.songId
-      : route.screen === 'view' && route.songId === editorSong
-        ? editorSong
+      : route.screen === 'view' && (route.songId === editorSong || workspace)
+        ? route.songId
         : null;
   if (wantEditor !== editorSong) setEditorSong(wantEditor);
 
@@ -394,6 +410,44 @@ export function Root({
     },
     [resolve],
   );
+
+  // The desktop workspace (#216): the open song's view, what the frame
+  // shows of it, and the song to offer at start.
+  const wsSong =
+    workspace && (route.screen === 'edit' || route.screen === 'view')
+      ? route.songId
+      : null;
+  const [wsView, setWsView] = useState<WorkspaceView>('score');
+  const [songInfo, setSongInfo] = useState<TransportInfo>({});
+  const [inboxWaiting, setInboxWaiting] = useState(0);
+  const [wsFor, setWsFor] = useState<string | null>(null);
+  if (wsSong !== wsFor) {
+    setWsFor(wsSong);
+    setWsView('score');
+    setSongInfo({});
+    setInboxWaiting(0);
+  }
+  useEffect(() => {
+    if (wsSong)
+      saveLastSong(storage, {
+        songId: wsSong,
+        at: (now?.() ?? new Date()).toISOString(),
+      });
+  }, [wsSong, storage, now]);
+  /** A song opens in the viewer; sketches and setlists in their editor. */
+  const openSong = (songId: string) => {
+    const sketch = library.songs.some((s) => s.songId === songId && s.sketch);
+    navigate({
+      screen: sketch || isSetId(songId) ? 'edit' : 'view',
+      songId,
+    });
+  };
+  // 「前回のプロジェクトを開きますか？」: only at start on the list, once.
+  const [lastSong] = useState(() => loadLastSong(storage));
+  const [offerDone, setOfferDone] = useState(() => route.screen !== 'list');
+  if (!offerDone && route.screen !== 'list') setOfferDone(true);
+  const offer =
+    workspace && !offerDone ? lastSongOffer(lastSong, library.songs) : null;
 
   // 「サンプル曲を追加」: a new song (new id, like `#/new`) that starts as a
   // device-only draft of the sample text, then opens in the viewer (#190).
@@ -566,13 +620,11 @@ export function Root({
     const invoke = tauriInvoke();
     return invoke ? desktopMidi(invoke) : null;
   });
-  const [midiOpen, setMidiOpen] = useState(false);
   const [mcp] = useState(() => {
     if (mcpProp !== undefined) return mcpProp;
     const invoke = tauriInvoke();
     return invoke ? desktopMcp(invoke) : null;
   });
-  const [aiOpen, setAiOpen] = useState(false);
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
   >(false);
@@ -760,9 +812,17 @@ export function Root({
         key={songId}
         session={session}
         songId={songId}
-        viewing={viewing}
+        // The 受信箱 view unmounts the viewer (its keys are on document).
+        viewing={viewing && !(workspace && wsView === 'inbox')}
         viewFirst={viewFirst}
         start={sketchStart?.songId === songId ? sketchStart.start : undefined}
+        {...(workspace
+          ? {
+              panel: wsView === 'inbox' ? ('inbox' as const) : undefined,
+              onSongInfo: setSongInfo,
+              onInboxCount: setInboxWaiting,
+            }
+          : {})}
         onEnterView={() => {
           if (!viewFirst) {
             pushedView.current = true;
@@ -1053,8 +1113,6 @@ export function Root({
                 root: desktopApp.settings.root,
                 onOpenSettings: () =>
                   setDesktopSettingsOpen({ register: null }),
-                onOpenMidi: midi ? () => setMidiOpen(true) : undefined,
-                onOpenAi: mcp ? () => setAiOpen(true) : undefined,
                 rowOf: desktop
                   ? (id, st) =>
                       folderRow(
@@ -1069,6 +1127,33 @@ export function Root({
             : undefined
         }
       />
+    );
+  }
+
+  if (wsSong) {
+    const title =
+      library.songs.find((s) => s.songId === wsSong)?.title ?? '無題の曲';
+    screen = (
+      <WorkspaceFrame
+        title={title}
+        transport={songInfo}
+        place={desktop ? '同期フォルダに保存' : 'このパソコンだけに保存'}
+        view={wsView}
+        onView={setWsView}
+        inboxCount={inboxWaiting}
+        onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
+        side={
+          <ProjectSideView
+            songs={library.songs}
+            currentId={wsSong}
+            order={order}
+            onOpen={openSong}
+            onExpand={() => navigate({ screen: 'list' })}
+          />
+        }
+      >
+        {screen}
+      </WorkspaceFrame>
     );
   }
 
@@ -1102,20 +1187,34 @@ export function Root({
       ) : (
         screen
       )}
-      {listShown &&
+      {(listShown || wsSong) &&
       desktopSettingsOpen &&
       desktopApp.commands &&
       desktopApp.settings ? (
-        <DesktopSettingsScreen
-          register={desktopSettingsOpen.register}
-          commands={desktopApp.commands}
-          settings={desktopApp.settings}
-          onSettings={changeDesktopSettings}
+        <DesktopSettingsDialog
+          open
           onClose={() => {
             setDesktopSettingsOpen(false);
             // Registering changes the songs' writers: read the folder again.
             if (desktop) void library.refresh();
           }}
+          storage={storage}
+          sync={
+            <DesktopSyncPage
+              register={desktopSettingsOpen.register}
+              onRegisterEnd={() => setDesktopSettingsOpen({ register: null })}
+              commands={desktopApp.commands}
+              settings={desktopApp.settings}
+              onSettings={changeDesktopSettings}
+              folderLocked={
+                wsSong
+                  ? '曲を開いているあいだは、同期フォルダを変えられません。一覧に戻ってから変えてください。'
+                  : undefined
+              }
+            />
+          }
+          midi={midi ? <MidiSettingsPage midi={midi} /> : null}
+          ai={mcp ? <AiSettingsPage mcp={mcp} /> : null}
         />
       ) : null}
       {listShown && settingsOpen && !desktopApp.commands ? (
@@ -1170,6 +1269,20 @@ export function Root({
           onClose={() => setLinkOpen(false)}
         />
       ) : null}
+      {listShown && offer && lastSong ? (
+        <ConfirmDialog
+          open
+          title="前回のプロジェクトを開きますか？"
+          message={`「${offer.title}」・最後に開いたのは ${formatWhen(lastSong.at, now?.())}`}
+          confirmLabel="開く"
+          cancelLabel="一覧のまま"
+          onConfirm={() => {
+            setOfferDone(true);
+            openSong(offer.songId);
+          }}
+          onCancel={() => setOfferDone(true)}
+        />
+      ) : null}
       {listShown && (message || (signInError && library.songs.length > 0)) && (
         <div className={styles.toast} role="alert" data-testid="root-message">
           <span>{message ?? signInError}</span>
@@ -1184,16 +1297,6 @@ export function Root({
           )}
         </div>
       )}
-      {listShown && midiOpen && midi ? (
-        <MidiSettingsDialog
-          open
-          onClose={() => setMidiOpen(false)}
-          midi={midi}
-        />
-      ) : null}
-      {listShown && aiOpen && mcp ? (
-        <AiSettingsDialog open onClose={() => setAiOpen(false)} mcp={mcp} />
-      ) : null}
     </MidiProvider>
   );
 }

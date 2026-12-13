@@ -540,6 +540,28 @@ export function saveListOrder(
 }
 
 /**
+ * The song the desktop app's workspace showed last (#216): JSON
+ * `{songId, at}`; at start the app asks 「前回のプロジェクトを開きますか？」.
+ */
+export const LAST_SONG_KEY = `${PREFIX}desktop-last-song`;
+
+export type LastSong = { songId: string; at: string };
+
+export function loadLastSong(storage: KeyValueStorage | null): LastSong | null {
+  const v = readJson(storage, LAST_SONG_KEY);
+  if (!isRecord(v) || typeof v.songId !== 'string' || !v.songId) return null;
+  if (typeof v.at !== 'string') return null;
+  return { songId: v.songId, at: v.at };
+}
+
+export function saveLastSong(
+  storage: KeyValueStorage | null,
+  last: LastSong,
+): boolean {
+  return write(storage, LAST_SONG_KEY, JSON.stringify(last));
+}
+
+/**
  * The input-latency "remainder" (ms) of each microphone, per device: JSON `{v:1, devices: {[deviceId]: ms}}`
  * (docs/mic-recording-plan.md §2.4). The key is the REAL `deviceId` of the opened track. The remainder may be
  * negative. Broken values read as "not measured yet".

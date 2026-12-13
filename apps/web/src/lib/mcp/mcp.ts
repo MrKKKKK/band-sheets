@@ -15,9 +15,11 @@ export interface McpAccess {
 
 export interface McpStatus {
   running: boolean;
-  /** Why it is not running (e.g. the port is taken). */
+  /** Why it is not running (no port could be bound). */
   error: string | null;
-  /** `http://127.0.0.1:47321/mcp`. */
+  /** Running on another port than 37321 (it was taken): the URL may change. */
+  note: string | null;
+  /** `http://127.0.0.1:37321/mcp`, or the free port taken instead. */
   url: string;
   /** The stdio command (this app's exe) and its arguments (`mcp`). */
   command: string;
