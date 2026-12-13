@@ -80,8 +80,21 @@ export interface EngineSong {
   /** Where the song ends, in ticks. */
   endTick: number;
   parts: EnginePart[];
+  /**
+   * The viewer's sections in order (D5-3: the session panel's section
+   * chips and their seek): label ('' = none), first bar (1-based), bars,
+   * and the tick they start at.
+   */
+  sections: EngineSection[];
   /** Sections a part could not be read in (silent there). */
   skipped: { part: string; section: string; reason: string }[];
+}
+
+export interface EngineSection {
+  label: string;
+  firstBar: number;
+  bars: number;
+  startTick: number;
 }
 
 export const CHORDS_PART_ID = 'chart:chords';
@@ -221,6 +234,7 @@ export function songToEngine(song: Song): EngineSong {
   });
   const chords: EngineNote[] = [];
   const chordBass: EngineNote[] = [];
+  const sectionList: EngineSection[] = [];
 
   let sectionTick = 0;
   let barCount = 0;
@@ -230,6 +244,12 @@ export function songToEngine(song: Song): EngineSong {
         ? section.bars
         : estimateChartBars(section.chart, songBar);
     const length = bars.reduce((sum, b) => sum + barTicksOf(b), 0);
+    sectionList.push({
+      label: section.label,
+      firstBar: barCount + 1,
+      bars: bars.length,
+      startTick: sectionTick,
+    });
     const barStarts: number[] = [];
     bars.reduce((at, b) => {
       barStarts.push(at);
@@ -416,6 +436,7 @@ export function songToEngine(song: Song): EngineSong {
     bars: barCount,
     endTick: sectionTick,
     parts,
+    sections: sectionList,
     skipped,
   };
 }

@@ -229,6 +229,55 @@
   white-space: nowrap;
 }
 
+/* Session mode (D5-3a): the section strip over the view, the parts and
+   scenes on the right; no activity bar or side view. */
+.frame.session {
+  --session-strip-h: 3.25rem;
+  grid-template-columns: minmax(0, 1fr) 17.5rem;
+  grid-template-rows:
+    var(--frame-top-h) var(--session-strip-h) minmax(0, 1fr)
+    var(--frame-status-h);
+  grid-template-areas:
+    'top top'
+    'strip panel'
+    'view panel'
+    'status status';
+}
+
+.frame.session .view {
+  --app-height: calc(
+    100dvh - var(--frame-top-h) - var(--session-strip-h) - var(--frame-status-h)
+  );
+}
+
+.strip {
+  grid-area: strip;
+  min-width: 0;
+}
+
+.sessionPanel {
+  grid-area: panel;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.sessionPanel > * {
+  flex: 1;
+}
+
+.sessionBadge {
+  padding: 2px var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--frame-raised);
+  color: var(--frame-text-muted);
+}
+
+.activity[hidden],
+.side[hidden] {
+  display: none;
+}
+
 /* A small window (the desktop app's minimum is 800px wide): a narrower side
    view, and the save place is left to the view's own save status. */
 @media (max-width: 1100px) {

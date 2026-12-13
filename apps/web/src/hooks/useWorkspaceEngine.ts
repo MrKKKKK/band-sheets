@@ -10,6 +10,11 @@
  * of the project {@link SONG_PROJECT} (`project.set` + `loadSong`) whenever
  * the engine runs: before the first ▶, after a start or restart, and after
  * each change.
+ *
+ * Session mode (D5-3a) adds the part mutes (sent with `part.mix` after
+ * every load and on each change; forgotten when `songKey` changes) and the
+ * practice speed (a percentage of the song's tempo, which the engine gets
+ * instead).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -26,6 +31,12 @@ import {
   type EngineSong,
 } from '../lib/engine/songParts';
 import type { SongTextSource } from '../lib/engine/songText';
+import {
+  clampSessionSpeed,
+  mixParams,
+  speedBpm,
+  type PartMutes,
+} from '../lib/engine/session';
 import { useT } from './useT';
 
 export const IDLE_EVERY_MS = 500;
@@ -38,6 +49,7 @@ export const SONG_PROJECT = 'workspace';
 export type WorkspaceEngine = {
   status: EngineStatus | null;
   playing: boolean;
+  /** The tempo the engine plays at (the song's, at the practice speed). */
   bpm: number;
   beats: number;
   /**
@@ -53,17 +65,27 @@ export type WorkspaceEngine = {
   setClick(on: boolean): void;
   /** Inclusive bars; `null` turns the loop off. */
   setLoop(range: { first: number; last: number } | null): void;
+  /** Moves the playhead (a section chip). */
+  seek(seconds: number): void;
+  /** The parts' mutes (session mode). */
+  mutes: PartMutes;
+  setMutes(next: PartMutes): void;
+  /** The practice speed in % (100 = the song's tempo). */
+  speed: number;
+  setSpeed(pct: number): void;
 };
 
 export function useWorkspaceEngine(
   engine: EngineCommands | null,
   song: { tempo?: number; timeSig?: string },
   songText: SongTextSource | null = null,
+  songKey: string | null = null,
 ): WorkspaceEngine {
   const t = useT();
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [message, setMessage] = useState('');
-  const bpm = song.tempo ?? DEFAULT_TEMPO;
+  const [speed, setSpeedState] = useState(100);
+  const bpm = speedBpm(song.tempo ?? DEFAULT_TEMPO, speed);
   const beats = beatsPerBar(song.timeSig);
   const running = status?.state === 'running';
   const playing = Boolean(running && status?.meters?.playing);
@@ -106,6 +128,18 @@ export function useWorkspaceEngine(
       pending.current = null;
     };
   }, [songText]);
+  // The mutes belong to one song: another song starts with every part on.
+  const [mutes, setMutesState] = useState<PartMutes>({});
+  const mutesRef = useRef<PartMutes>({});
+  const [mutesFor, setMutesFor] = useState(songKey);
+  if (mutesFor !== songKey) {
+    setMutesFor(songKey);
+    setMutesState({});
+  }
+  useEffect(() => {
+    mutesRef.current = mutes;
+  }, [mutes]);
+
   /** The latest song, read now if a change is still waiting. */
   const songNow = useCallback((): EngineSong | null => {
     const p = pending.current;
@@ -139,6 +173,12 @@ export function useWorkspaceEngine(
           loaded.current.ids,
         );
         loaded.current = { song: next, ids, fresh: false };
+        // The song's mutes again, every time: a frame's first load took
+        // them out, and a restarted engine gets back the mix it had then.
+        await engine.call('part.mix', {
+          project: SONG_PROJECT,
+          parts: mixParams(next.parts, mutesRef.current),
+        });
       });
       queue.current = run.catch(() => {});
       return run;
@@ -226,6 +266,28 @@ export function useWorkspaceEngine(
     [engine, status, bpm, beats, t, load, songNow],
   );
 
+  const setMutes = useCallback(
+    (next: PartMutes) => {
+      mutesRef.current = next;
+      setMutesState(next);
+      // A stopped engine gets them with the song when it runs.
+      if (!engine || !running) return;
+      const run = queue.current.then(async () => {
+        const loadedSong = loaded.current.song;
+        if (!loadedSong) return;
+        await engine.call('part.mix', {
+          project: SONG_PROJECT,
+          parts: mixParams(loadedSong.parts, next),
+        });
+      });
+      queue.current = run.catch(() => {});
+      run.catch((e: unknown) =>
+        setMessage(t('audio.callFailed', { error: String(e) })),
+      );
+    },
+    [engine, running, t],
+  );
+
   return {
     status,
     playing,
@@ -245,5 +307,11 @@ export function useWorkspaceEngine(
       const r = loopRange(range.first, range.last);
       if (r) void send('transport.loop', { on: true, ...r });
     },
+    seek: (seconds) =>
+      void send('transport.seek', { seconds: Math.max(0, seconds) }),
+    mutes,
+    setMutes,
+    speed,
+    setSpeed: (pct) => setSpeedState(clampSessionSpeed(pct)),
   };
 }

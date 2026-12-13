@@ -6,7 +6,9 @@ import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { SongEntry } from '../../lib/syncTypes';
 import type { WorkspaceView } from '../../lib/workspace';
 import { ProjectSideView } from './ProjectSideView';
-import { WorkspaceFrame } from './WorkspaceFrame';
+import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
+import { createSongTextStore } from '../../lib/engine/songText';
+import { createMemoryStorage } from '../../lib/storage';
 
 const at = '2026-12-13T09:00:00.000Z';
 const entry = (
@@ -30,16 +32,46 @@ const songs: SongEntry[] = [
   entry('k1', '無題のスケッチ', { sketch: true }),
 ];
 
+/** A song with a melody, drums and a chord chart (session mode). */
+const SESSION_SONG = `{title: スラーの確認}
+{tempo: 120}
+{start_of_verse: Intro}
+[C]--------|[G]--------|
+{end_of_verse}
+{start_of_verse: A}
+[F]--------|[G]--------|[Em]--------|[Am]--------|
+{end_of_verse}
+{start_of_chorus: サビ}
+[Dm]--------|[G]--------|[C]--------|[C]--------|
+{end_of_chorus}
+{start_of_part: ドラム}
+\\instrument percussion
+{end_of_part}
+{start_of_part: 歌}
+\\section "A"
+:2 E4 F4 | G4 A4 | G4 E4 | C4 r |
+{end_of_part}
+`;
+
 function Frame({
   onOpen,
   onOpenSettings,
   engine = null,
+  initialMode = 'production',
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
   engine?: EngineCommands | null;
+  initialMode?: WorkspaceMode;
 }) {
   const [view, setView] = useState<WorkspaceView>('score');
+  const [mode, setMode] = useState<WorkspaceMode>(initialMode);
+  const [songText] = useState(() => {
+    const store = createSongTextStore();
+    store.set(SESSION_SONG);
+    return store;
+  });
+  const [storage] = useState(() => createMemoryStorage());
   return (
     <WorkspaceFrame
       title="スラーの確認"
@@ -50,6 +82,11 @@ function Frame({
       inboxCount={2}
       onOpenSettings={onOpenSettings}
       engine={engine}
+      songText={songText}
+      songId="s1"
+      storage={storage}
+      mode={mode}
+      onMode={setMode}
       side={
         <ProjectSideView
           songs={songs}
@@ -160,5 +197,34 @@ export const Transport: Story = {
     await expect(c.getByTestId('workspace-status')).toHaveTextContent(
       'エンジン：動作中（別プロセス） · 48 kHz · WASAPI 共有',
     );
+  },
+};
+
+/**
+ * Session mode (D5-3a; canvas SessionStudio): the section strip, the parts
+ * and scenes on the right, the number keys.
+ */
+export const Session: Story = {
+  args: { engine: createFakeAudioEngine(), initialMode: 'session' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const panel = c.getByRole('region', { name: 'パートとシーン' });
+    await expect(panel).toHaveTextContent('歌');
+    await expect(panel).toHaveTextContent('コード（コード譜から）');
+    await expect(c.getByRole('button', { name: '「サビ」から' })).toBeVisible();
+    await userEvent.click(c.getByTestId('session-part-1'));
+    await expect(c.getByTestId('session-part-1')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await userEvent.click(c.getByRole('button', { name: '全部' }));
+    await expect(c.getByTestId('session-part-1')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    await userEvent.click(c.getByRole('button', { name: '制作' }));
+    await expect(
+      c.queryByRole('region', { name: 'パートとシーン' }),
+    ).toBeNull();
   },
 };

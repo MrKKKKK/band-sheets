@@ -9,12 +9,18 @@
  * - Left: the activity bar switching the views (アレンジ / MIX / ブラウザ are
  *   disabled until their stage), then the project list as a side view.
  * - Bottom: the engine's status line (its state, rate and method).
+ * - Session mode (D5-3a, #231; canvas SessionStudio): the activity bar and
+ *   the side view give way to the section strip above the view (the
+ *   viewer = the performance panel) and the parts-and-scenes panel on the
+ *   right; the number keys 1–9 mute / unmute the parts (the click last).
  *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
  */
 
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { SessionPanel } from '../Session/SessionPanel';
+import { SessionStrip } from '../Session/SessionStrip';
 import { useT } from '../../hooks/useT';
 import { useWorkspaceEngine } from '../../hooks/useWorkspaceEngine';
 import {
@@ -24,6 +30,19 @@ import {
 } from '../../lib/engine/audioSettings';
 import type { EngineCommands } from '../../lib/engine/engine';
 import type { SongTextSource } from '../../lib/engine/songText';
+import {
+  numberKeyIndex,
+  secondsAt,
+  sectionIndexAt,
+  songProgress,
+  tickAt,
+  togglePart,
+} from '../../lib/engine/session';
+import {
+  loadSessionPart,
+  saveSessionPart,
+  type KeyValueStorage,
+} from '../../lib/storage';
 import {
   ACTIVITIES,
   activityNote,
@@ -53,8 +72,17 @@ export type WorkspaceFrameProps = {
   engine?: EngineCommands | null;
   /** The open song's text, which the engine plays (D5-2). */
   songText?: SongTextSource | null;
+  /** The open song (its mutes and 自分のパート are its own). */
+  songId?: string | null;
+  /** 制作 / セッション (D5-3a). */
+  mode?: WorkspaceMode;
+  onMode?(mode: WorkspaceMode): void;
+  /** Where 自分のパート is kept (per song). */
+  storage?: KeyValueStorage | null;
   children: ReactNode;
 };
+
+export type WorkspaceMode = 'production' | 'session';
 
 export function WorkspaceFrame({
   title,
@@ -67,15 +95,61 @@ export function WorkspaceFrame({
   onOpenSettings,
   engine = null,
   songText = null,
+  songId = null,
+  mode = 'production',
+  onMode,
+  storage = null,
   children,
 }: WorkspaceFrameProps) {
   const t = useT();
-  const audio = useWorkspaceEngine(engine, transport, songText);
+  const audio = useWorkspaceEngine(engine, transport, songText, songId);
+  const session = mode === 'session';
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   const meters = audio.status?.meters ?? null;
   const loopOn = Boolean(meters?.loop);
   const clickOn = Boolean(meters?.click);
   const off = engine === null;
+  // Session mode: 自分のパート (per song), the panel's live text, the
+  // section the playhead is in.
+  const [mine, setMine] = useState(() =>
+    songId ? loadSessionPart(storage, songId) : null,
+  );
+  const [mineFor, setMineFor] = useState(songId);
+  if (mineFor !== songId) {
+    setMineFor(songId);
+    setMine(songId ? loadSessionPart(storage, songId) : null);
+  }
+  const [live, setLive] = useState('');
+  const say = (message: string) =>
+    setLive((cur) => (cur === message ? `${message}\u00a0` : message));
+  const engineSong = audio.song;
+  const tick = tickAt(meters?.seconds ?? 0, audio.bpm);
+  const sections = engineSong?.sections ?? [];
+  const currentSection = sectionIndexAt(sections, tick);
+  // The number keys, while the session mode is on (read through a ref so the
+  // listener stays put).
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    keys.current = (e: KeyboardEvent) => {
+      const i = numberKeyIndex(e);
+      if (i === null || off) return;
+      const parts = engineSong?.parts ?? [];
+      if (i < parts.length) {
+        const r = togglePart(parts[i], audio.mutes, t);
+        audio.setMutes(r.next);
+        say(r.message);
+      } else if (i === parts.length) {
+        audio.setClick(!clickOn);
+      } else return;
+      e.preventDefault();
+    };
+  });
+  useEffect(() => {
+    if (!session) return;
+    const onKey = (e: KeyboardEvent) => keys.current(e);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [session]);
   const changeLoopBars = (next: { first: number; last: number }) => {
     setLoopBars(next);
     if (loopOn) audio.setLoop(next);
@@ -99,7 +173,11 @@ export function WorkspaceFrame({
           .join(' · ')
       : t('workspace.engine.scoreOnly'));
   return (
-    <div className={styles.frame} data-testid="workspace">
+    <div
+      className={`${styles.frame} ${session ? styles.session : ''}`}
+      data-testid="workspace"
+      data-mode={mode}
+    >
       <header className={styles.top}>
         <span className={styles.brand}>{t('workspace.brand')}</span>
         <span className={styles.title} title={title}>
@@ -212,21 +290,66 @@ export function WorkspaceFrame({
           role="group"
           aria-label={t('workspace.modes')}
         >
-          <button type="button" aria-pressed="true" className={styles.mode}>
+          <button
+            type="button"
+            aria-pressed={!session}
+            className={styles.mode}
+            onClick={() => onMode?.('production')}
+            data-testid="mode-production"
+          >
             {t('workspace.mode.production')}
           </button>
           <button
             type="button"
-            disabled
+            aria-pressed={session}
+            disabled={off || !onMode}
             className={styles.mode}
-            title={t('workspace.mode.sessionLater')}
+            onClick={() => onMode?.('session')}
+            data-testid="mode-session"
           >
             {t('workspace.mode.session')}
           </button>
         </div>
-        <span className={styles.place}>{place}</span>
+        {session ? (
+          <span className={styles.sessionBadge}>{t('session.badge')}</span>
+        ) : (
+          <span className={styles.place}>{place}</span>
+        )}
       </header>
-      <div className={styles.activity}>
+      {session ? (
+        <>
+          <div className={styles.strip}>
+            <SessionStrip
+              sections={sections}
+              current={currentSection}
+              progress={songProgress(tick, engineSong?.endTick ?? 0)}
+              disabled={off}
+              onSeek={(s) => audio.seek(secondsAt(s.startTick, audio.bpm))}
+            />
+          </div>
+          <div className={styles.sessionPanel}>
+            <SessionPanel
+              parts={engineSong?.parts ?? null}
+              skipped={engineSong?.skipped.length ?? 0}
+              mutes={audio.mutes}
+              onMutes={audio.setMutes}
+              click={clickOn}
+              onClick={audio.setClick}
+              mine={mine}
+              onMine={(part) => {
+                setMine(part);
+                if (songId) saveSessionPart(storage, songId, part);
+              }}
+              speed={audio.speed}
+              onSpeed={audio.setSpeed}
+              disabled={off}
+              live={live}
+              onSay={say}
+            />
+          </div>
+        </>
+      ) : null}
+      <div className={styles.activity} hidden={session}>
         <nav className={styles.activityList} aria-label={t('workspace.views')}>
           {ACTIVITIES.map((a) => {
             const note = activityNote(a, t);
@@ -265,7 +388,11 @@ export function WorkspaceFrame({
           </button>
         ) : null}
       </div>
-      <aside className={styles.side} aria-label={t('workspace.songList')}>
+      <aside
+        className={styles.side}
+        aria-label={t('workspace.songList')}
+        hidden={session}
+      >
         {side}
       </aside>
       <div className={styles.view}>{children}</div>

@@ -107,6 +107,9 @@
   --frame-active-bg: #2b3550;
   --frame-focus: #a9c3fa;
   --frame-error: #ff9b9b; /* ~8:1 on --frame-surface */
+  --frame-muted-bg: #3a3220; /* a muted part (session mode) */
+  --frame-muted-text: #f0b450; /* ~7:1 on --frame-muted-bg */
+  --frame-progress: #3fb96b;
   --frame-top-h: 48px;
   --frame-status-h: 26px;
 }
