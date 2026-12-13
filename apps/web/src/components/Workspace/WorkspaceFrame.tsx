@@ -23,6 +23,7 @@ import {
   sampleRateLabel,
 } from '../../lib/engine/audioSettings';
 import type { EngineCommands } from '../../lib/engine/engine';
+import type { SongTextSource } from '../../lib/engine/songText';
 import {
   ACTIVITIES,
   activityNote,
@@ -50,6 +51,8 @@ export type WorkspaceFrameProps = {
   onOpenSettings?: () => void;
   /** The audio engine (desktop app); none = the transport stays off. */
   engine?: EngineCommands | null;
+  /** The open song's text, which the engine plays (D5-2). */
+  songText?: SongTextSource | null;
   children: ReactNode;
 };
 
@@ -63,10 +66,11 @@ export function WorkspaceFrame({
   side,
   onOpenSettings,
   engine = null,
+  songText = null,
   children,
 }: WorkspaceFrameProps) {
   const t = useT();
-  const audio = useWorkspaceEngine(engine, transport);
+  const audio = useWorkspaceEngine(engine, transport, songText);
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   const meters = audio.status?.meters ?? null;
   const loopOn = Boolean(meters?.loop);

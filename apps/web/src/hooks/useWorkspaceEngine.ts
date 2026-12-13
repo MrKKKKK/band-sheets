@@ -4,6 +4,12 @@
  * engine on the first ▶, keeps its tempo in step with the open song, and
  * sends play / stop / seek / loop / click. Leaving the workspace stops the
  * playback.
+ *
+ * The open song itself (D5-2) is read from `songText` again
+ * {@link LOAD_AFTER_MS} after its text stops changing and sent as the parts
+ * of the project {@link SONG_PROJECT} (`project.set` + `loadSong`) whenever
+ * the engine runs: before the first ▶, after a start or restart, and after
+ * each change.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -13,16 +19,32 @@ import type {
   EngineMethod,
   EngineStatus,
 } from '../lib/engine/engine';
+import { parseSong } from '../lib/parseSong';
+import {
+  loadSong,
+  songToEngine,
+  type EngineSong,
+} from '../lib/engine/songParts';
+import type { SongTextSource } from '../lib/engine/songText';
 import { useT } from './useT';
 
 export const IDLE_EVERY_MS = 500;
 export const PLAYING_EVERY_MS = 50;
+/** How long the song's text stays unchanged before the engine gets it. */
+export const LOAD_AFTER_MS = 1000;
+/** The engine project the open song plays in (one song at a time). */
+export const SONG_PROJECT = 'workspace';
 
 export type WorkspaceEngine = {
   status: EngineStatus | null;
   playing: boolean;
   bpm: number;
   beats: number;
+  /**
+   * The open song as the engine plays it (its parts, what was skipped), once
+   * read; null without a song.
+   */
+  song: EngineSong | null;
   /** The last failure, for the status line and the live region. */
   message: string;
   play(): void;
@@ -36,6 +58,7 @@ export type WorkspaceEngine = {
 export function useWorkspaceEngine(
   engine: EngineCommands | null,
   song: { tempo?: number; timeSig?: string },
+  songText: SongTextSource | null = null,
 ): WorkspaceEngine {
   const t = useT();
   const [status, setStatus] = useState<EngineStatus | null>(null);
@@ -48,6 +71,84 @@ export function useWorkspaceEngine(
   useEffect(() => {
     playingRef.current = playing;
   }, [playing]);
+
+  // The song as the engine plays it: read at once, then again after a pause
+  // in typing (reading it imports every part, too slow for each key).
+  const [engineSong, setEngineSong] = useState<EngineSong | null>(null);
+  const pending = useRef<{ timer: number; read: () => EngineSong | null }>(
+    null,
+  );
+  useEffect(() => {
+    if (!songText) return;
+    const read = () => {
+      pending.current = null;
+      const text = songText.get();
+      let next: EngineSong | null = null;
+      try {
+        next = text === null ? null : songToEngine(parseSong(text));
+      } catch {
+        next = null;
+      }
+      setEngineSong(next);
+      return next;
+    };
+    read();
+    const unsubscribe = songText.subscribe(() => {
+      if (pending.current) window.clearTimeout(pending.current.timer);
+      pending.current = {
+        timer: window.setTimeout(read, LOAD_AFTER_MS),
+        read,
+      };
+    });
+    return () => {
+      unsubscribe();
+      if (pending.current) window.clearTimeout(pending.current.timer);
+      pending.current = null;
+    };
+  }, [songText]);
+  /** The latest song, read now if a change is still waiting. */
+  const songNow = useCallback((): EngineSong | null => {
+    const p = pending.current;
+    if (!p) return engineSong;
+    window.clearTimeout(p.timer);
+    return p.read();
+  }, [engineSong]);
+
+  // What the engine was last given; loads run one after another.
+  const loaded = useRef<{ song: EngineSong | null; ids: string[] }>({
+    song: null,
+    ids: [],
+  });
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  const load = useCallback(
+    (next: EngineSong | null): Promise<void> => {
+      const run = queue.current.then(async () => {
+        if (!engine || !next || loaded.current.song === next) return;
+        await engine.call('project.set', { id: SONG_PROJECT });
+        const ids = await loadSong(
+          engine,
+          SONG_PROJECT,
+          next,
+          loaded.current.ids,
+        );
+        loaded.current = { song: next, ids };
+      });
+      queue.current = run.catch(() => {});
+      return run;
+    },
+    [engine],
+  );
+  useEffect(() => {
+    // A stopped engine gets the song again when it runs; the ids stay, so
+    // parts the song lost meanwhile are still removed.
+    if (!running) {
+      loaded.current = { ...loaded.current, song: null };
+      return;
+    }
+    load(engineSong).catch((e: unknown) =>
+      setMessage(t('audio.callFailed', { error: String(e) })),
+    );
+  }, [running, engineSong, load, t]);
 
   useEffect(() => {
     if (!engine) return;
@@ -98,6 +199,7 @@ export function useWorkspaceEngine(
           setStatus(s);
           if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
           await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
+          await load(songNow());
         }
         await engine.call(method, params);
         setStatus(await engine.status());
@@ -106,7 +208,7 @@ export function useWorkspaceEngine(
         setMessage(t('audio.callFailed', { error: String(e) }));
       }
     },
-    [engine, status, bpm, beats, t],
+    [engine, status, bpm, beats, t, load, songNow],
   );
 
   return {
@@ -114,6 +216,7 @@ export function useWorkspaceEngine(
     playing,
     bpm,
     beats,
+    song: engineSong,
     message,
     play: () => void send('transport.play'),
     stop: () => void send('transport.stop'),

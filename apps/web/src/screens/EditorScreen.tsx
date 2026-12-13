@@ -96,6 +96,11 @@ export type EditorScreenProps = {
   panel?: 'inbox';
   /** The open song's tempo / time / key, whenever they change (#216). */
   onSongInfo?: (info: TransportInfo) => void;
+  /**
+   * The open song's whole text, on every change (D5-2: the engine plays it).
+   * Called on each key: keep it cheap (no React state).
+   */
+  onSongText?: (text: string) => void;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
 };
@@ -133,6 +138,7 @@ export function EditorScreen({
   onDeclineSketch,
   panel,
   onSongInfo,
+  onSongText,
   onInboxCount,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
@@ -210,6 +216,7 @@ export function EditorScreen({
 
   const infoKey = useRef<string | null>(null);
   const reportInfo = (text: string) => {
+    onSongText?.(text);
     if (!onSongInfo) return;
     const info = transportInfo(text);
     const key = JSON.stringify(info);
