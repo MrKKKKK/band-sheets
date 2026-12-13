@@ -98,28 +98,25 @@ export const EscapeCloses: Story = {
   },
 };
 
-/** #162: the 「デスクトップ版」 section opens the link dialog. */
+/** #162: the 「デスクトップ版」 section shows the linked state (linking is in the settings, #102). */
 export const WithDesktopSection: Story = {
   args: {
     signedIn: true,
     accountName: 'けい',
     desktop: {
-      summary: 'つないでいるデスクトップはありません。',
-      label: 'デスクトップ版とつなぐ…',
-      onOpen: fn(),
+      summary: '自宅のデスクトップ とつながっています',
     },
   },
-  play: async ({ canvasElement, args }) => {
+  play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(c.getByRole('button', { name: /ログイン中/ }));
     const menu = await c.findByRole('dialog', { name: 'アカウント' });
     expect(within(menu).getByText('デスクトップ版')).toBeVisible();
-    await userEvent.click(
-      within(menu).getByRole('button', { name: 'デスクトップ版とつなぐ…' }),
-    );
-    expect(args.desktop?.onOpen).toHaveBeenCalledTimes(1);
-    await waitFor(() =>
-      expect(c.queryByRole('dialog')).not.toBeInTheDocument(),
-    );
+    expect(
+      within(menu).getByText('自宅のデスクトップ とつながっています'),
+    ).toBeVisible();
+    expect(
+      within(menu).queryByRole('button', { name: /つなぐ|つないだ/ }),
+    ).not.toBeInTheDocument();
   },
 };

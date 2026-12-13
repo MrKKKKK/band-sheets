@@ -57,6 +57,7 @@ import { isSetId, newSetId, newSetText } from './lib/setlist';
 import {
   deviceSyncEnabled,
   loadBase,
+  loadDeviceSettings,
   loadDraftRecord,
   loadListOrder,
   loadListTab,
@@ -94,6 +95,7 @@ import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
 import { MidiSettingsDialog } from './components/MidiSettings/MidiSettingsDialog';
 import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
+import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
 import { inboxCounts } from './lib/sync/inboxScan';
@@ -304,6 +306,10 @@ export function Root({
     onReceived: () => void library.refresh(),
   });
   const [linkOpen, setLinkOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  // Read once per mount; the dialog saves it, and it decides only the screen
+  // shown when the app opens.
+  const [startScreen] = useState(() => loadDeviceSettings(storage).startScreen);
   // The cross-song inbox (#198): Web with device sync, PC only.
   const inbox = useInboxScan(session, { loadCore });
   const inboxOn = inbox.available && !desktopApp.commands && !tablet;
@@ -856,7 +862,9 @@ export function Root({
     // The desktop app has no Drive sign-in: its list tells about the folder.
     !desktopApp.commands &&
     session.status !== 'signedIn' &&
-    session.status !== 'expired'
+    session.status !== 'expired' &&
+    // #102 「すぐ曲一覧」: start on the list with this device's songs only.
+    startScreen !== 'list'
   ) {
     screen = (
       <SignInScreen
@@ -889,6 +897,7 @@ export function Root({
         mode={tabletMode}
         onModeChange={changeTabletMode}
         onOpenSet={(setId) => navigate({ screen: 'set', setId })}
+        onOpenSettings={() => setSettingsOpen(true)}
         now={now}
         notice={receivedBand}
       />
@@ -948,20 +957,9 @@ export function Root({
           links.opened(id);
           navigate({ screen: 'view', songId: id });
         }}
-        accountDesktop={
-          links.available
-            ? {
-                summary: linkSummary,
-                label:
-                  links.links.length > 0
-                    ? 'つないだデスクトップ…'
-                    : 'デスクトップ版とつなぐ…',
-                onOpen: () => {
-                  links.clearError();
-                  setLinkOpen(true);
-                },
-              }
-            : undefined
+        accountDesktop={links.available ? { summary: linkSummary } : undefined}
+        onOpenSettings={
+          desktopApp.commands ? undefined : () => setSettingsOpen(true)
         }
         notice={
           <>
@@ -1108,6 +1106,36 @@ export function Root({
           }}
         />
       ) : null}
+      {listShown && settingsOpen && !desktopApp.commands ? (
+        <SettingsDialog
+          open
+          onClose={() => setSettingsOpen(false)}
+          storage={storage}
+          account={{
+            configured: session.configured,
+            signedIn: session.connected,
+            signingIn: session.signingIn,
+            onSignIn: signIn,
+            onSignOut: () => void session.signOut(),
+          }}
+          desktopLink={
+            links.available && !tablet
+              ? {
+                  summary: linkSummary,
+                  label:
+                    links.links.length > 0
+                      ? 'つないだデスクトップ…'
+                      : 'デスクトップ版とつなぐ…',
+                  onOpen: () => {
+                    links.clearError();
+                    setSettingsOpen(false);
+                    setLinkOpen(true);
+                  },
+                }
+              : undefined
+          }
+        />
+      ) : null}
       {listShown && linkOpen && links.available && !tablet ? (
         <DesktopLinkDialog
           links={links.links}
@@ -1173,7 +1201,9 @@ function TabletList({
   mode,
   onModeChange,
   onOpenSet,
+  onOpenSettings,
 }: {
+  onOpenSettings?: () => void;
   mode: TabletMode;
   onModeChange: (mode: TabletMode) => void;
   onOpenSet: (setId: string) => void;
@@ -1217,6 +1247,7 @@ function TabletList({
       <TabletSongList
         songs={library.songs.filter((s) => !s.sketch && !isSetId(s.songId))}
         sets={library.songs.filter((s) => isSetId(s.songId))}
+        onOpenSettings={onOpenSettings}
         mode={mode}
         onModeChange={onModeChange}
         onOpenSet={onOpenSet}

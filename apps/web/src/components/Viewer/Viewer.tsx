@@ -30,6 +30,7 @@ import {
 } from '../../lib/setPlay';
 import type { Song } from '../../lib/song';
 import {
+  loadDeviceSettings,
   loadViewerSettings,
   saveViewerSettings,
   type KeyValueStorage,
@@ -43,6 +44,11 @@ const MIDI_TO_VIEWER: Record<MidiAction, ViewerAction> = {
   'viewer.prev': 'prev',
   'viewer.togglePlay': 'togglePlay',
 };
+import {
+  openingNav,
+  openingZoom,
+  playModeZoom,
+} from '../../lib/deviceSettings';
 import {
   BASE_FONT_PX,
   clampSpeed,
@@ -166,16 +172,20 @@ export function Viewer({
   );
   const stored = useMemo(() => normalizeViewerSettings(raw, song), [raw, song]);
   /**
-   * Auto-scroll carried over from the previous song of a setlist runs in
-   * auto mode whatever this song's saved mode is, without saving it (until
-   * the mode is changed here).
+   * Navigation and zoom (#102) open with this device's settings (auto-scroll
+   * carried over from the previous song of a setlist opens in auto mode) and
+   * last until the song is closed: they are never saved with the song.
    */
-  const [carriedAuto, setCarriedAuto] = useState(
-    carry?.autoStart !== undefined,
-  );
+  const [session, setSession] = useState(() => {
+    const device = loadDeviceSettings(storage);
+    return {
+      nav: carry?.autoStart !== undefined ? 'auto' : openingNav(device),
+      zoom: openingZoom(device),
+    } satisfies Pick<ViewerSettings, 'nav' | 'zoom'>;
+  });
   const settings = useMemo<ViewerSettings>(
-    () => (carriedAuto ? { ...stored, nav: 'auto' } : stored),
-    [stored, carriedAuto],
+    () => ({ ...stored, ...session }),
+    [stored, session],
   );
   const partNames = useMemo(() => song.parts.map((p) => p.name), [song]);
   const title = song.meta.title || '無題の曲';
@@ -619,14 +629,15 @@ export function Viewer({
         p.countElapsed *= k;
       }
     }
-    // The carried auto mode is not this song's setting until chosen here.
-    const saved =
-      carriedAuto && patch.nav === undefined
-        ? { ...next, nav: stored.nav }
-        : next;
-    if (patch.nav !== undefined) setCarriedAuto(false);
-    setRaw(saved);
-    saveViewerSettings(storage, songId, saved);
+    if (next.nav !== settings.nav || next.zoom !== settings.zoom) {
+      setSession({ nav: next.nav, zoom: next.zoom });
+    }
+    // Navigation and zoom stay with this viewing (#102), not with the song.
+    const saved = { ...next, nav: stored.nav, zoom: stored.zoom };
+    if (JSON.stringify(saved) !== JSON.stringify(stored)) {
+      setRaw(saved);
+      saveViewerSettings(storage, songId, saved);
+    }
   };
 
   const changeTranspose = (n: number) => {
@@ -911,6 +922,8 @@ export function Viewer({
         ...(setTempo ? [`テンポ ${tempo}（${set.kindLabel}）`] : []),
       ]
     : [];
+  /** Play mode shows the sheet one step larger (#102). */
+  const shownZoom = playMode ? playModeZoom(settings.zoom) : settings.zoom;
   const fontPx = Math.round(BASE_FONT_PX * settings.zoom);
   const shownPage = nav === 'page' ? pageIdx : scrollPage;
   const highlight =
@@ -990,7 +1003,7 @@ export function Viewer({
               part={settings.part}
               scoreHidden={settings.scoreHidden}
               scoreChart={settings.scoreChart}
-              zoom={settings.zoom}
+              zoom={shownZoom}
               transpose={transpose}
               playingSection={highlight}
               onLayout={setLayout}
