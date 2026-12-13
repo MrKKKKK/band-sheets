@@ -255,9 +255,9 @@ impl Engine {
         if i.generation == generation {
             i.hello = Some(hello);
             i.state = EngineState::Running;
-        }
-        if let Some(at) = i.crashed_at.take() {
-            i.restart_ms = Some(at.elapsed().as_millis() as u64);
+            if let Some(at) = i.crashed_at.take() {
+                i.restart_ms = Some(at.elapsed().as_millis() as u64);
+            }
         }
         Ok(())
     }
@@ -330,6 +330,14 @@ impl Engine {
         };
         if restart {
             std::thread::sleep(RESTART_DELAY);
+            // 「再起動」 during the wait started one already (it sets
+            // `Starting` before it spawns): never start a second.
+            {
+                let i = self.lock();
+                if i.generation != generation || i.state != EngineState::Restarting {
+                    return;
+                }
+            }
             if let Err(e) = self.spawn() {
                 let mut i = self.lock();
                 i.state = EngineState::Down;
@@ -545,6 +553,24 @@ mod tests {
 
         engine.restart().unwrap();
         assert_eq!(engine.status().state, EngineState::Running);
+        engine.call("engine.ping", Value::Null).unwrap();
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+    }
+
+    #[test]
+    fn restarting_by_hand_during_the_wait_starts_one_engine() {
+        let engine = engine();
+        engine.start().unwrap();
+        let before = engine.lock().generation;
+        engine.call("debug.crash", Value::Null).unwrap();
+        wait_for(&engine, EngineState::Restarting);
+        engine.restart().unwrap();
+        // Past the automatic restart's wait: it must not start another.
+        std::thread::sleep(RESTART_DELAY * 3);
+        let status = engine.status();
+        assert_eq!(status.state, EngineState::Running);
+        assert_eq!(engine.lock().generation, before + 1, "one new engine");
         engine.call("engine.ping", Value::Null).unwrap();
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
