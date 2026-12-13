@@ -90,3 +90,22 @@
   --warning-border: #e0b15a;
   --disabled-bg: #e8eaee;
 }
+
+/*
+ * The desktop workspace's frame (#216: transport band, activity bar, side
+ * view, status bar) is dark, as decided for the desktop app (2026-12-05).
+ * The views inside it (sheet music, inbox) keep the light theme above.
+ */
+:root {
+  --frame-bg: #15171c;
+  --frame-surface: #1d2027;
+  --frame-raised: #262a33;
+  --frame-border: #2f3440;
+  --frame-text: #e6e8ec; /* ~14:1 on --frame-bg */
+  --frame-text-muted: #a3aab6; /* ~7.6:1 on --frame-bg */
+  --frame-accent: #7fa6f5; /* ~7.3:1 on --frame-bg */
+  --frame-active-bg: #2b3550;
+  --frame-focus: #a9c3fa;
+  --frame-top-h: 48px;
+  --frame-status-h: 26px;
+}

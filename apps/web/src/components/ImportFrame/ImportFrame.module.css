@@ -1,5 +1,5 @@
 .page {
-  min-height: 100vh;
+  min-height: var(--app-height, 100vh);
   background: var(--surface);
   color: var(--text);
   font-family: var(--font-ui);

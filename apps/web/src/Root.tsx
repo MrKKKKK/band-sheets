@@ -60,9 +60,11 @@ import {
   loadDeviceSettings,
   loadDraftRecord,
   loadListOrder,
+  loadLastSong,
   loadListTab,
   loadTabletMode,
   migrateLegacyLocal,
+  saveLastSong,
   saveListOrder,
   saveListTab,
   saveTabletMode,
@@ -100,6 +102,15 @@ import { InboxScreen, type InboxDecision } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSettings as DesktopSettingsScreen } from './screens/DesktopSettings';
 import { ViewerScreen } from './screens/ViewerScreen';
+import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
+import { formatWhen } from './components/Dialog/formatWhen';
+import { ProjectSideView } from './components/Workspace/ProjectSideView';
+import { WorkspaceFrame } from './components/Workspace/WorkspaceFrame';
+import {
+  lastSongOffer,
+  type TransportInfo,
+  type WorkspaceView,
+} from './lib/workspace';
 import { SetPlayScreen, SetViewScreen } from './screens/SetScreens';
 
 export type RootProps = {
@@ -307,6 +318,8 @@ export function Root({
   // The cross-song inbox (#198): Web with device sync, PC only.
   const inbox = useInboxScan(session, { loadCore });
   const inboxOn = inbox.available && !desktopApp.commands && !tablet;
+  // The desktop app's workspace (#216): a song opens inside the frame.
+  const workspace = desktopApp.commands !== null && !tablet;
   const inboxCount = inboxCounts(
     inbox.scan,
     (id) => library.songs.some((s) => s.songId === id),
@@ -337,11 +350,13 @@ export function Root({
   const [editorSong, setEditorSong] = useState<string | null>(() =>
     route.screen === 'edit' ? route.songId : null,
   );
+  // In the workspace the viewer is the editor's too, so the frame always
+  // has the song's sync (受信箱) and its tempo / key.
   const wantEditor =
     route.screen === 'edit'
       ? route.songId
-      : route.screen === 'view' && route.songId === editorSong
-        ? editorSong
+      : route.screen === 'view' && (route.songId === editorSong || workspace)
+        ? route.songId
         : null;
   if (wantEditor !== editorSong) setEditorSong(wantEditor);
 
@@ -383,6 +398,44 @@ export function Root({
     },
     [resolve],
   );
+
+  // The desktop workspace (#216): the open song's view, what the frame
+  // shows of it, and the song to offer at start.
+  const wsSong =
+    workspace && (route.screen === 'edit' || route.screen === 'view')
+      ? route.songId
+      : null;
+  const [wsView, setWsView] = useState<WorkspaceView>('score');
+  const [songInfo, setSongInfo] = useState<TransportInfo>({});
+  const [inboxWaiting, setInboxWaiting] = useState(0);
+  const [wsFor, setWsFor] = useState<string | null>(null);
+  if (wsSong !== wsFor) {
+    setWsFor(wsSong);
+    setWsView('score');
+    setSongInfo({});
+    setInboxWaiting(0);
+  }
+  useEffect(() => {
+    if (wsSong)
+      saveLastSong(storage, {
+        songId: wsSong,
+        at: (now?.() ?? new Date()).toISOString(),
+      });
+  }, [wsSong, storage, now]);
+  /** A song opens in the viewer; sketches and setlists in their editor. */
+  const openSong = (songId: string) => {
+    const sketch = library.songs.some((s) => s.songId === songId && s.sketch);
+    navigate({
+      screen: sketch || isSetId(songId) ? 'edit' : 'view',
+      songId,
+    });
+  };
+  // 「前回のプロジェクトを開きますか？」: only at start on the list, once.
+  const [lastSong] = useState(() => loadLastSong(storage));
+  const [offerDone, setOfferDone] = useState(() => route.screen !== 'list');
+  if (!offerDone && route.screen !== 'list') setOfferDone(true);
+  const offer =
+    workspace && !offerDone ? lastSongOffer(lastSong, library.songs) : null;
 
   // 「サンプル曲を追加」: a new song (new id, like `#/new`) that starts as a
   // device-only draft of the sample text, then opens in the viewer (#190).
@@ -737,9 +790,17 @@ export function Root({
         key={songId}
         session={session}
         songId={songId}
-        viewing={viewing}
+        // The 受信箱 view unmounts the viewer (its keys are on document).
+        viewing={viewing && !(workspace && wsView === 'inbox')}
         viewFirst={viewFirst}
         start={sketchStart?.songId === songId ? sketchStart.start : undefined}
+        {...(workspace
+          ? {
+              panel: wsView === 'inbox' ? ('inbox' as const) : undefined,
+              onSongInfo: setSongInfo,
+              onInboxCount: setInboxWaiting,
+            }
+          : {})}
         onEnterView={() => {
           if (!viewFirst) {
             pushedView.current = true;
@@ -1047,6 +1108,32 @@ export function Root({
     );
   }
 
+  if (wsSong) {
+    const title =
+      library.songs.find((s) => s.songId === wsSong)?.title ?? '無題の曲';
+    screen = (
+      <WorkspaceFrame
+        title={title}
+        transport={songInfo}
+        place={desktop ? '同期フォルダに保存' : 'このパソコンだけに保存'}
+        view={wsView}
+        onView={setWsView}
+        inboxCount={inboxWaiting}
+        side={
+          <ProjectSideView
+            songs={library.songs}
+            currentId={wsSong}
+            order={order}
+            onOpen={openSong}
+            onExpand={() => navigate({ screen: 'list' })}
+          />
+        }
+      >
+        {screen}
+      </WorkspaceFrame>
+    );
+  }
+
   const listShown = route.screen === 'list';
   return (
     <>
@@ -1143,6 +1230,20 @@ export function Root({
           onRemove={links.remove}
           onPoll={links.poll}
           onClose={() => setLinkOpen(false)}
+        />
+      ) : null}
+      {listShown && offer && lastSong ? (
+        <ConfirmDialog
+          open
+          title="前回のプロジェクトを開きますか？"
+          message={`「${offer.title}」・最後に開いたのは ${formatWhen(lastSong.at, now?.())}`}
+          confirmLabel="開く"
+          cancelLabel="一覧のまま"
+          onConfirm={() => {
+            setOfferDone(true);
+            openSong(offer.songId);
+          }}
+          onCancel={() => setOfferDone(true)}
         />
       ) : null}
       {listShown && (message || (signInError && library.songs.length > 0)) && (
