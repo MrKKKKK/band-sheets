@@ -38,12 +38,6 @@ import {
 import { viewerKeyToAction, type ViewerAction } from '../../lib/viewerKeys';
 import type { MidiAction } from '../../lib/midi/midi';
 import { useMidiActions } from '../../hooks/useMidiActions';
-
-const MIDI_TO_VIEWER: Record<MidiAction, ViewerAction> = {
-  'viewer.next': 'next',
-  'viewer.prev': 'prev',
-  'viewer.togglePlay': 'togglePlay',
-};
 import {
   openingNav,
   openingZoom,
@@ -75,6 +69,12 @@ import { ViewerSheet } from '../ViewerSheet/ViewerSheet';
 import { ViewerToolbar } from '../ViewerToolbar/ViewerToolbar';
 import { browserClock, type ViewerClock } from './viewerClock';
 import styles from './Viewer.module.css';
+
+const MIDI_TO_VIEWER: Record<MidiAction, ViewerAction> = {
+  'viewer.next': 'next',
+  'viewer.prev': 'prev',
+  'viewer.togglePlay': 'togglePlay',
+};
 
 export interface ViewerProps {
   song: Song;
