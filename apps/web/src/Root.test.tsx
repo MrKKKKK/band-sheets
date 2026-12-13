@@ -10,7 +10,7 @@ import {
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { directCore } from './core/testing/directCore';
-import { fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
+import { fakeCode, fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
 import type { DesktopCommands } from './lib/sync/desktopSync';
 import { DesktopSync } from './lib/sync/desktopSync';
 import { DeviceSync, ensureSyncFolder } from './lib/sync/deviceSync';
@@ -38,6 +38,7 @@ import {
   draftKey,
   HW_KEYBOARD_KEY,
   INDEX_KEY,
+  FIRST_RUN_KEY,
   LAST_SONG_KEY,
   loadDeviceSettings,
   loadDraftRecord,
@@ -104,6 +105,8 @@ function setup(
     midi?: MidiCommands;
     mcp?: McpCommands;
     engine?: EngineCommands;
+    /** Show the desktop's first-run setup (D1-3); done by default. */
+    firstRun?: boolean;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -112,6 +115,7 @@ function setup(
   o.before?.(drive);
   const storage = createMemoryStorage({
     ...(o.sync ? {} : { [DEVICE_SYNC_KEY]: '0' }),
+    ...(o.firstRun ? {} : { [FIRST_RUN_KEY]: '1' }),
     ...o.init,
   });
   let n = 0;
@@ -1262,6 +1266,112 @@ describe('Root in the desktop app (#156)', () => {
         screen.queryByText('この曲に提案が届いています（1 か所）。'),
       ).toBeNull(),
     );
+  });
+});
+
+describe('Root desktop first-run setup (#216 D1-3)', () => {
+  it('walks a new installation through language, folder, names and audio', async () => {
+    const folder = fakeFolder();
+    const other = fakeDesktop(core, folder, 'dother', 'p-other');
+    await other.open('s-folder');
+    await other.importText('s-folder', '{title: フォルダの曲}\n');
+    await other.adoptOwn('s-folder');
+    await other.save('s-folder');
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.setRoot(null);
+    const { user, storage } = setup({
+      status: 'unconfigured',
+      desktop,
+      firstRun: true,
+    });
+
+    const setupScreen = await screen.findByTestId('first-run');
+    expect(
+      within(setupScreen).getByRole('heading', {
+        name: '表示する言語を選んでください',
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('no-folder-note')).toBeNull();
+    await user.click(
+      screen.getByRole('button', { name: '次へ：同期フォルダ' }),
+    );
+
+    // The folder: 次へ waits for a folder (or 「あとで決める」).
+    const next = screen.getByRole('button', { name: '次へ：端末の名前' });
+    expect(next).toBeDisabled();
+    desktop.nextPick = 'G:\\マイドライブ\\ICE';
+    await user.click(screen.getByRole('button', { name: 'フォルダを選ぶ…' }));
+    expect(
+      await screen.findByText(/曲 1 が見つかりました/),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('first-run-folder')).toHaveTextContent(
+      'G:\\マイドライブ\\ICE',
+    );
+    await user.click(next);
+
+    // The names, with this device's code.
+    expect(await screen.findByTestId('first-run-code')).toHaveTextContent(
+      fakeCode('dme'),
+    );
+    const name = screen.getByLabelText('端末の名前');
+    await user.clear(name);
+    await user.type(name, '自宅のデスクトップ');
+    await user.type(screen.getByLabelText('持ち主の名前'), 'けい');
+    await user.click(screen.getByRole('button', { name: '次へ：オーディオ' }));
+    await waitFor(async () =>
+      expect(await desktop.settings()).toMatchObject({
+        name: '自宅のデスクトップ',
+        owner: 'けい',
+        root: 'G:\\マイドライブ\\ICE',
+      }),
+    );
+
+    // Audio comes with D5: 「はじめる」 ends the setup on the list.
+    expect(screen.getByTestId('first-run-audio')).toHaveTextContent('D5');
+    await user.click(screen.getByRole('button', { name: 'はじめる' }));
+    expect(await screen.findByTestId('song-row-s-folder')).toBeInTheDocument();
+    expect(screen.queryByTestId('first-run')).toBeNull();
+    expect(storage.getItem(FIRST_RUN_KEY)).toBe('1');
+  });
+
+  it('can leave the folder for later', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    await desktop.setRoot(null);
+    const { user } = setup({ status: 'unconfigured', desktop, firstRun: true });
+    await user.click(
+      await screen.findByRole('button', { name: '次へ：同期フォルダ' }),
+    );
+    desktop.nextPick = 'D:\\ICE';
+    await user.click(screen.getByRole('button', { name: 'フォルダを選ぶ…' }));
+    await screen.findByText(/曲 0 が見つかりました/);
+    // Changed their mind: no folder after all.
+    await user.click(
+      screen.getByRole('radio', {
+        name: /あとで決める（このパソコンだけで使う）/,
+      }),
+    );
+    await user.click(screen.getByRole('button', { name: '次へ：端末の名前' }));
+    await waitFor(async () =>
+      expect((await desktop.settings()).root).toBeNull(),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: '次へ：オーディオ' }),
+    );
+    await user.click(screen.getByRole('button', { name: 'はじめる' }));
+    expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
+  });
+
+  it('is not shown where a folder was set up before it existed', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    setup({ status: 'unconfigured', desktop, firstRun: true });
+    expect(await screen.findByRole('button', { name: '設定' })).toBeVisible();
+    expect(screen.queryByTestId('first-run')).toBeNull();
+  });
+
+  it('is never shown in the browser', async () => {
+    setup({ files: [SONG], firstRun: true });
+    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
+    expect(screen.queryByTestId('first-run')).toBeNull();
   });
 });
 

@@ -106,6 +106,7 @@
   --frame-accent: #7fa6f5; /* ~7.3:1 on --frame-bg */
   --frame-active-bg: #2b3550;
   --frame-focus: #a9c3fa;
+  --frame-error: #ff9b9b; /* ~8:1 on --frame-surface */
   --frame-top-h: 48px;
   --frame-status-h: 26px;
 }

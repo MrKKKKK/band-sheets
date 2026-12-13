@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from 'react';
 import { useT } from '../../hooks/useT';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
+import { LanguagePicker } from '../LanguagePicker/LanguagePicker';
 import { SheetSettings } from '../SettingsDialog/SheetSettings';
 import type { DeviceSettings } from '../../lib/deviceSettings';
 import {
@@ -72,6 +73,13 @@ export function DesktopSettingsDialog({
 
   const content = (() => {
     switch (info.id) {
+      case 'general':
+        return (
+          <>
+            <LanguagePicker />
+            <p className={styles.laterWhat}>{t('settings.general.later')}</p>
+          </>
+        );
       case 'sheet':
         return <SheetSettings settings={sheet} onChange={changeSheet} />;
       case 'sync':

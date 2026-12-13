@@ -24,14 +24,7 @@ export type DesktopSettingsPageInfo = {
 
 /** The pages in the canvas' order (「ICE デスクトップUI案」 › 設定). */
 export const DESKTOP_SETTINGS_PAGES: readonly DesktopSettingsPageInfo[] = [
-  {
-    id: 'general',
-    label: 'settings.page.general',
-    later: {
-      stage: 'settings.stage.general',
-      what: 'settings.what.general',
-    },
-  },
+  { id: 'general', label: 'settings.page.general' },
   { id: 'sheet', label: 'settings.page.sheet' },
   {
     id: 'audio',
