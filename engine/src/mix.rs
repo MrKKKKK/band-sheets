@@ -3,17 +3,28 @@
 //! lock-free ring buffer and the shared state goes out through atomics, so
 //! the audio callback never locks or allocates.
 //!
-//! Sources so far: the metronome click on the master (every beat, accented
-//! on the bar's first, only while the transport plays), a test tone per
-//! project (while playing) and one on the master (`TestTone`, also while
-//! stopped, for the audio settings). D5-2 adds the parts of the song.
+//! Sources: the metronome click on the master (every beat, accented on the
+//! bar's first, only while the transport plays), a test tone per project
+//! (while playing) and one on the master (`TestTone`, also while stopped,
+//! for the audio settings), and the parts of each project's song (D5-2):
+//! note events in ticks ([`TICKS_PER_QUARTER`]) played by [`crate::synth`],
+//! each part with its own mute and gain into its project's bus.
 //!
 //! The transport can loop a range of bars: past its end it jumps back to
 //! its start, inside the same buffer.
+//!
+//! A part's notes come in a `Box` built off the audio thread; the box it
+//! replaces goes back through the trash ring ([`Controls::empty_trash`]) so
+//! the audio thread never frees memory either.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+
+use crate::synth::{Instrument, MAX_PARTS, Synth};
+
+/// Ticks per quarter note of the parts' events.
+pub const TICKS_PER_QUARTER: u32 = 960;
 
 /// Projects mixed at once (parent projects and SYNCROOM, D8, sum several
 /// into one bus). Slots are fixed so the audio thread never allocates.
@@ -26,8 +37,40 @@ const TONE_LEVEL: f32 = 0.125; // −18 dBFS
 const CLICK_LEVEL: f32 = 0.5;
 const CLICK_SECONDS: f64 = 0.03;
 
-/// A change for the audio thread.
+/// One note of a part: start and length in ticks, MIDI key, velocity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Note {
+    pub tick: u64,
+    pub ticks: u32,
+    pub key: u8,
+    pub velocity: u8,
+}
+
+/// A part's sound and notes, sorted by `tick`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PartData {
+    pub instrument: Instrument,
+    pub notes: Vec<Note>,
+}
+
+/// A part's place in the mix.
 #[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PartMix {
+    pub mute: bool,
+    pub gain: f32,
+}
+
+impl Default for PartMix {
+    fn default() -> Self {
+        Self {
+            mute: false,
+            gain: 1.0,
+        }
+    }
+}
+
+/// A change for the audio thread.
+#[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     /// Loop bars `start..end` (1-based, end not included), or stop looping.
     Loop(Option<(u32, u32)>),
@@ -54,6 +97,63 @@ pub enum Command {
     /// Turn a slot off.
     Remove(usize),
     MasterGain(f32),
+    /// Put a part's notes in a slot (None = empty it).
+    Part {
+        project: usize,
+        part: usize,
+        data: Option<Box<PartData>>,
+    },
+    /// Mutes and gains of a project's parts at once (a scene); `None` keeps
+    /// that part as it is.
+    Mix {
+        project: usize,
+        parts: [Option<PartMix>; MAX_PARTS],
+    },
+}
+
+/// The ring to the audio thread was full.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Full;
+
+/// The main thread's end of the link to a renderer.
+pub struct Controls {
+    commands: rtrb::Producer<Command>,
+    trash: rtrb::Consumer<Box<PartData>>,
+}
+
+impl Controls {
+    /// Sends a command; [`Full`] when the audio thread has not taken the
+    /// earlier ones yet (the command is dropped here).
+    pub fn push(&mut self, command: Command) -> Result<(), Full> {
+        self.commands.push(command).map_err(|_| Full)
+    }
+
+    /// Frees the part data the audio thread is done with.
+    pub fn empty_trash(&mut self) {
+        while self.trash.pop().is_ok() {}
+    }
+}
+
+/// The audio thread's end.
+pub struct Feed {
+    commands: rtrb::Consumer<Command>,
+    trash: rtrb::Producer<Box<PartData>>,
+}
+
+/// A link between the main thread and a new renderer.
+pub fn channel(capacity: usize) -> (Controls, Feed) {
+    let (tx, rx) = rtrb::RingBuffer::new(capacity);
+    let (trash_tx, trash_rx) = rtrb::RingBuffer::new(capacity);
+    (
+        Controls {
+            commands: tx,
+            trash: trash_rx,
+        },
+        Feed {
+            commands: rx,
+            trash: trash_tx,
+        },
+    )
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -74,7 +174,7 @@ impl Default for BusSettings {
 }
 
 /// What the audio thread tells the rest: written there, read anywhere.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Shared {
     pub frame: AtomicU64,
     pub playing: AtomicBool,
@@ -88,23 +188,54 @@ pub struct Shared {
     /// Peaks since the last [`Shared::take_peaks`]: the master's L/R, then
     /// each slot's L/R. f32 bits.
     peaks: [AtomicU32; 2 * (MAX_PROJECTS + 1)],
+    /// Each project's parts' peaks (mono), f32 bits.
+    part_peaks: [[AtomicU32; MAX_PARTS]; MAX_PROJECTS],
+}
+
+impl Default for Shared {
+    fn default() -> Self {
+        Self {
+            frame: AtomicU64::new(0),
+            playing: AtomicBool::new(false),
+            callbacks: AtomicU64::new(0),
+            last_frames: AtomicU32::new(0),
+            underruns: AtomicU64::new(0),
+            lost: AtomicBool::new(false),
+            peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+            part_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+        }
+    }
+}
+
+fn hold_peak(cell: &AtomicU32, value: f32) {
+    let mut seen = cell.load(Ordering::Relaxed);
+    while value > f32::from_bits(seen) {
+        match cell.compare_exchange_weak(
+            seen,
+            value.to_bits(),
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(now) => seen = now,
+        }
+    }
 }
 
 impl Shared {
     fn hold(&self, index: usize, value: f32) {
-        let cell = &self.peaks[index];
-        let mut seen = cell.load(Ordering::Relaxed);
-        while value > f32::from_bits(seen) {
-            match cell.compare_exchange_weak(
-                seen,
-                value.to_bits(),
-                Ordering::Relaxed,
-                Ordering::Relaxed,
-            ) {
-                Ok(_) => break,
-                Err(now) => seen = now,
+        hold_peak(&self.peaks[index], value);
+    }
+
+    /// Each project's parts' peaks since the last call, and starts again.
+    pub fn take_part_peaks(&self) -> [[f32; MAX_PARTS]; MAX_PROJECTS] {
+        let mut out = [[0.0; MAX_PARTS]; MAX_PROJECTS];
+        for (p, row) in out.iter_mut().enumerate() {
+            for (i, v) in row.iter_mut().enumerate() {
+                *v = f32::from_bits(self.part_peaks[p][i].swap(0, Ordering::Relaxed));
             }
         }
+        out
     }
 
     /// The peaks since the last call (0 … 1), and starts again from 0:
@@ -126,6 +257,23 @@ struct Bus {
     settings: BusSettings,
 }
 
+/// A part slot: its notes, the next one to start, and its mix.
+#[derive(Debug, Default)]
+struct Part {
+    data: Option<Box<PartData>>,
+    next: usize,
+    mix: PartMix,
+}
+
+impl Part {
+    /// The first note at or after `tick`.
+    fn find(&mut self, tick: f64) {
+        self.next = self.data.as_ref().map_or(0, |d| {
+            d.notes.partition_point(|n| (n.tick as f64) < tick - 1e-6)
+        });
+    }
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
@@ -141,17 +289,14 @@ pub struct Renderer {
     test_tone: bool,
     /// Frames the test tone has sounded (it runs while stopped too).
     tone_frame: u64,
-    commands: rtrb::Consumer<Command>,
+    parts: [[Part; MAX_PARTS]; MAX_PROJECTS],
+    synth: Synth,
+    feed: Feed,
     shared: Arc<Shared>,
 }
 
 impl Renderer {
-    pub fn new(
-        sample_rate: u32,
-        channels: u16,
-        commands: rtrb::Consumer<Command>,
-        shared: Arc<Shared>,
-    ) -> Self {
+    pub fn new(sample_rate: u32, channels: u16, feed: Feed, shared: Arc<Shared>) -> Self {
         Self {
             sample_rate: f64::from(sample_rate),
             channels: usize::from(channels.max(1)),
@@ -165,19 +310,85 @@ impl Renderer {
             click: None,
             test_tone: false,
             tone_frame: 0,
-            commands,
+            parts: std::array::from_fn(|_| std::array::from_fn(|_| Part::default())),
+            synth: Synth::new(f64::from(sample_rate)),
+            feed,
             shared,
+        }
+    }
+
+    /// Frames per tick at the tempo (`bpm` counts quarter notes).
+    fn tick_frames(&self) -> f64 {
+        self.sample_rate * 60.0 / (self.bpm * f64::from(TICKS_PER_QUARTER))
+    }
+
+    /// Every part's next note from the transport's position, and the
+    /// pitched notes let go (after a jump or a tempo change).
+    fn resync(&mut self) {
+        let tick = self.frame as f64 / self.tick_frames();
+        for part in self.parts.iter_mut().flatten() {
+            part.find(tick);
+        }
+        self.synth.release_all();
+    }
+
+    /// Gives a box back to the main thread to free (leaked if the trash is
+    /// full, rather than freed here).
+    fn discard(&mut self, data: Box<PartData>) {
+        if let Err(rtrb::PushError::Full(data)) = self.feed.trash.push(data) {
+            std::mem::forget(data);
         }
     }
 
     fn apply(&mut self, command: Command) {
         match command {
-            Command::Play => self.playing = true,
-            Command::Stop => self.playing = false,
-            Command::Seek(frame) => self.frame = frame,
+            Command::Play => {
+                self.playing = true;
+                self.resync();
+            }
+            Command::Stop => {
+                self.playing = false;
+                self.synth.release_all();
+            }
+            Command::Seek(frame) => {
+                self.frame = frame;
+                self.resync();
+            }
             Command::Tempo { bpm, beats_per_bar } => {
                 self.bpm = bpm;
                 self.beats_per_bar = beats_per_bar.max(1);
+                self.resync();
+            }
+            Command::Part {
+                project,
+                part,
+                data,
+            } => {
+                if project < MAX_PROJECTS && part < MAX_PARTS {
+                    self.synth.cut(project, part);
+                    let tick = self.frame as f64 / self.tick_frames();
+                    let slot = &mut self.parts[project][part];
+                    let emptied = data.is_none();
+                    let old = std::mem::replace(&mut slot.data, data);
+                    slot.find(tick);
+                    if emptied {
+                        slot.mix = PartMix::default();
+                    }
+                    if let Some(old) = old {
+                        self.discard(old);
+                    }
+                } else if let Some(data) = data {
+                    self.discard(data);
+                }
+            }
+            Command::Mix { project, parts } => {
+                if let Some(row) = self.parts.get_mut(project) {
+                    for (slot, mix) in row.iter_mut().zip(parts) {
+                        if let Some(mix) = mix {
+                            slot.mix = mix;
+                        }
+                    }
+                }
             }
             Command::Project { slot, bus } => {
                 if let Some(b) = self.buses.get_mut(slot) {
@@ -190,6 +401,14 @@ impl Renderer {
             Command::Remove(slot) => {
                 if let Some(b) = self.buses.get_mut(slot) {
                     b.on = false;
+                    self.synth.cut_project(slot);
+                    for i in 0..MAX_PARTS {
+                        let part = &mut self.parts[slot][i];
+                        part.mix = PartMix::default();
+                        if let Some(old) = part.data.take() {
+                            self.discard(old);
+                        }
+                    }
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
@@ -226,6 +445,30 @@ impl Renderer {
         (CLICK_LEVEL as f64 * env * (TAU * freq * t).sin()) as f32
     }
 
+    /// Starts every note whose tick the transport has reached.
+    fn start_notes(&mut self, tick_frames: f64) {
+        let now = self.frame as f64 / tick_frames;
+        for (project, bus) in self.buses.iter().enumerate() {
+            if !bus.on {
+                continue;
+            }
+            for (i, part) in self.parts[project].iter_mut().enumerate() {
+                let Some(data) = part.data.as_ref() else {
+                    continue;
+                };
+                while let Some(n) = data.notes.get(part.next) {
+                    if n.tick as f64 > now {
+                        break;
+                    }
+                    let hold = (f64::from(n.ticks) * tick_frames) as u64;
+                    self.synth
+                        .note_on(project, i, data.instrument, n.key, n.velocity, hold);
+                    part.next += 1;
+                }
+            }
+        }
+    }
+
     fn tone(&self, slot: usize, frame: u64) -> f32 {
         let t = frame as f64 / self.sample_rate;
         TONE_LEVEL * (TAU * TONES[slot] * t).sin() as f32
@@ -233,13 +476,15 @@ impl Renderer {
 
     /// Fills `out` (interleaved, `channels` per frame).
     pub fn render(&mut self, out: &mut [f32]) {
-        while let Ok(command) = self.commands.pop() {
+        while let Ok(command) = self.feed.commands.pop() {
             self.apply(command);
         }
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
+        let mut part_peaks = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
         let looping = self.loop_frames();
         let tone_step = TAU * TONES[0] / self.sample_rate;
+        let tick_frames = self.tick_frames();
         for chunk in out.chunks_exact_mut(self.channels) {
             let mut mix = [0.0f32; 2];
             if self.test_tone {
@@ -249,19 +494,37 @@ impl Renderer {
                 self.tone_frame += 1;
             }
             if self.playing {
-                if let Some(gain) = self.click {
-                    let v = self.click(self.frame) * gain;
-                    mix[0] += v;
-                    mix[1] += v;
-                }
+                self.start_notes(tick_frames);
+            }
+            // Parts ring on after a stop (their release), so the synth runs
+            // whether the transport plays or not.
+            let mut voices = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
+            self.synth.render(&mut voices);
+            if self.playing
+                && let Some(gain) = self.click
+            {
+                let v = self.click(self.frame) * gain;
+                mix[0] += v;
+                mix[1] += v;
+            }
+            {
                 for (slot, bus) in self.buses.iter().enumerate() {
                     if !bus.on {
                         continue;
                     }
                     let s = &bus.settings;
                     let mut v = 0.0;
-                    if s.tone {
+                    if s.tone && self.playing {
                         v += self.tone(slot, self.frame);
+                    }
+                    for (i, part) in self.parts[slot].iter().enumerate() {
+                        let p = if part.mix.mute {
+                            0.0
+                        } else {
+                            voices[slot][i] * part.mix.gain
+                        };
+                        part_peaks[slot][i] = part_peaks[slot][i].max(p.abs());
+                        v += p;
                     }
                     let v = if s.mute { 0.0 } else { v * s.gain };
                     let p = &mut peaks[slot + 1];
@@ -270,11 +533,14 @@ impl Renderer {
                     mix[0] += v;
                     mix[1] += v;
                 }
+            }
+            if self.playing {
                 self.frame += 1;
                 if let Some((start, end)) = looping
                     && self.frame >= end
                 {
                     self.frame = start;
+                    self.resync();
                 }
             }
             for (c, m) in mix.iter_mut().enumerate() {
@@ -295,6 +561,11 @@ impl Renderer {
             self.shared.hold(2 * i, pair[0]);
             self.shared.hold(2 * i + 1, pair[1]);
         }
+        for (p, row) in part_peaks.iter().enumerate() {
+            for (i, v) in row.iter().enumerate() {
+                hold_peak(&self.shared.part_peaks[p][i], *v);
+            }
+        }
         let s = &self.shared;
         s.frame.store(self.frame, Ordering::Relaxed);
         s.playing.store(self.playing, Ordering::Relaxed);
@@ -307,8 +578,8 @@ impl Renderer {
 mod tests {
     use super::*;
 
-    fn renderer(channels: u16) -> (Renderer, rtrb::Producer<Command>, Arc<Shared>) {
-        let (tx, rx) = rtrb::RingBuffer::new(64);
+    fn renderer(channels: u16) -> (Renderer, Controls, Arc<Shared>) {
+        let (tx, rx) = channel(64);
         let shared = Arc::new(Shared::default());
         (
             Renderer::new(48_000, channels, rx, shared.clone()),
@@ -469,5 +740,137 @@ mod tests {
         tx.push(Command::Seek(0)).unwrap();
         r.render(&mut out);
         assert_eq!(shared.take_peaks()[0], [0.0, 0.0], "click off");
+    }
+
+    fn part(instrument: Instrument, notes: &[(u64, u32, u8)]) -> Option<Box<PartData>> {
+        Some(Box::new(PartData {
+            instrument,
+            notes: notes
+                .iter()
+                .map(|&(tick, ticks, key)| Note {
+                    tick,
+                    ticks,
+                    key,
+                    velocity: 100,
+                })
+                .collect(),
+        }))
+    }
+
+    /// The loudest sample of each part of project 0 over `frames`.
+    fn play(r: &mut Renderer, shared: &Shared, frames: usize) -> [f32; MAX_PARTS] {
+        let mut out = vec![0.0; frames * 2];
+        r.render(&mut out);
+        shared.take_part_peaks()[0]
+    }
+
+    #[test]
+    fn parts_play_their_notes_on_time() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        // 120 bpm at 48 kHz: a quarter (960 ticks) is 24 000 frames.
+        tx.push(Command::Part {
+            project: 0,
+            part: 0,
+            data: part(Instrument::Lead, &[(960, 480, 69)]),
+        })
+        .unwrap();
+        tx.push(Command::Part {
+            project: 0,
+            part: 1,
+            data: part(Instrument::Drums, &[(0, 240, 36)]),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let p = play(&mut r, &shared, 12_000);
+        assert_eq!(p[0], 0.0, "the melody waits for beat 2");
+        assert!(p[1] > 0.1, "the kick on beat 1");
+        play(&mut r, &shared, 12_000);
+        let p = play(&mut r, &shared, 6_000);
+        assert!(p[0] > 0.05, "the melody on beat 2");
+        // The eighth ends at 36 000 frames, then its 60 ms release.
+        play(&mut r, &shared, 10_000);
+        let p = play(&mut r, &shared, 10_000);
+        assert!(p[0] < 1e-6, "its eighth is over");
+    }
+
+    #[test]
+    fn a_scene_mutes_parts_at_once_and_a_seek_starts_from_there() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        let beats: Vec<(u64, u32, u8)> = (0..16).map(|b| (b * 960, 900, 40)).collect();
+        for part in 0..2 {
+            tx.push(Command::Part {
+                project: 0,
+                part,
+                data: part_of(&beats),
+            })
+            .unwrap();
+        }
+        let mut parts = [None; MAX_PARTS];
+        parts[0] = Some(PartMix {
+            mute: true,
+            gain: 1.0,
+        });
+        parts[1] = Some(PartMix {
+            mute: false,
+            gain: 0.5,
+        });
+        tx.push(Command::Mix { project: 0, parts }).unwrap();
+        tx.push(Command::Seek(24_000 * 4)).unwrap();
+        tx.push(Command::Play).unwrap();
+        let p = play(&mut r, &shared, 4_800);
+        assert_eq!(p[0], 0.0, "muted");
+        assert!(p[1] > 0.02, "bar 2 sounds at once after the seek");
+        assert_eq!(r.parts[0][1].next, 5, "beats before the seek are skipped");
+    }
+
+    fn part_of(notes: &[(u64, u32, u8)]) -> Option<Box<PartData>> {
+        part(Instrument::Bass, notes)
+    }
+
+    #[test]
+    fn a_loop_starts_its_notes_again_and_old_parts_go_to_the_trash() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Part {
+            project: 0,
+            part: 0,
+            data: part(Instrument::Drums, &[(0, 100, 38)]),
+        })
+        .unwrap();
+        tx.push(Command::Loop(Some((1, 2)))).unwrap();
+        tx.push(Command::Play).unwrap();
+        // One bar (96 000 frames) and a bit: the snare sounds again.
+        play(&mut r, &shared, 90_000);
+        let p = play(&mut r, &shared, 6_000 + 4_800);
+        assert!(p[0] > 0.1, "the loop's first beat again");
+
+        tx.push(Command::Part {
+            project: 0,
+            part: 0,
+            data: part(Instrument::Drums, &[]),
+        })
+        .unwrap();
+        tx.push(Command::Remove(0)).unwrap();
+        play(&mut r, &shared, 10);
+        let mut freed = 0;
+        while tx.trash.pop().is_ok() {
+            freed += 1;
+        }
+        assert_eq!(freed, 2, "the replaced part and the removed one");
+        assert!(r.parts[0][0].data.is_none());
     }
 }

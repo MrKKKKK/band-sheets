@@ -17,7 +17,7 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{Value, json};
 
-use crate::mix::{Command, Renderer, Shared};
+use crate::mix::{Feed, Renderer, Shared};
 use crate::server::{AudioSettings, DeviceInfo};
 
 /// Frames rendered at once; a longer callback is rendered in parts.
@@ -101,7 +101,7 @@ pub fn list() -> Value {
 /// why.
 pub fn open(
     settings: &AudioSettings,
-    commands: rtrb::Consumer<Command>,
+    commands: Feed,
     shared: Arc<Shared>,
 ) -> Result<(cpal::Stream, DeviceInfo), String> {
     let host = cpal::default_host();
