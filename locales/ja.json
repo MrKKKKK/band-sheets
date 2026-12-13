@@ -110,6 +110,7 @@
   "audio.output": "出力",
   "audio.input": "入力",
   "audio.deviceDefault": "既定の機器（{name}）",
+  "audio.deviceDetail": "{name}（{channels} ch・{rate}）",
   "audio.inUse": "いま鳴らしている機器：{device}（{rate}・{format}）",
   "audio.inputLater": "入力は録音（D6）で使います。いまは選んだものを覚えておくだけです。",
   "audio.channels": "入力 {inputs} · 出力 {outputs}",

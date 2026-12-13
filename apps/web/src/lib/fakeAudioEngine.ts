@@ -142,9 +142,18 @@ export function createFakeAudioEngine(
       return state;
     },
     status: async () => state,
-    devices: async () => devices,
+    // Like the desktop's: the device list and a change need a running engine.
+    devices: async () => {
+      if (state.state !== 'running') {
+        throw new Error('the engine is not running');
+      }
+      return devices;
+    },
     audioSettings: async () => settings,
     setAudio: async (next) => {
+      if (state.state !== 'running') {
+        throw new Error('the engine is not running');
+      }
       if (failSet) {
         const message = failSet;
         failSet = null;

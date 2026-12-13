@@ -110,6 +110,7 @@
   "audio.output": "Settings › オーディオ (D5-1b): label of the output device select.",
   "audio.input": "Settings › オーディオ (D5-1b): label of the input device select.",
   "audio.deviceDefault": "Settings › オーディオ (D5-1b): first option of a device select = follow the Windows default; {name} = that device.",
+  "audio.deviceDetail": "Settings › オーディオ: a device whose name another device shares (Windows may list two 「ライン」); {name} = its name, {channels} = channel count, {rate} = its default rate like 48 kHz.",
   "audio.inUse": "Settings › オーディオ (D5-1b): the device the engine has open; {rate} like \"48 kHz\", {format} a sample format like \"f32\" (keep as is).",
   "audio.inputLater": "Settings › オーディオ (D5-1b): note under the input select. D6 = a roadmap stage name, keep.",
   "audio.channels": "Settings › オーディオ (D5-1b): channel counts of the chosen devices.",

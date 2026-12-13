@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AudioSettingsPage } from './AudioSettingsPage';
-import { createFakeAudioEngine } from '../../lib/fakeAudioEngine';
+import { FAKE_DEVICES, createFakeAudioEngine } from '../../lib/fakeAudioEngine';
 
 const ready = async () => {
   await screen.findByText('動作中（別プロセス）');
@@ -137,5 +137,46 @@ describe('AudioSettingsPage (#231 D5-1b)', () => {
     expect(screen.getByTestId('audio-live')).toHaveTextContent(
       'エンジンを再起動しました',
     );
+  });
+  it('reads the devices only once the engine runs', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine({ status: { state: 'down' } });
+    render(<AudioSettingsPage engine={engine} />);
+    await screen.findByText('止まっています（再起動を待っています）');
+    expect(screen.queryByText(/エンジンを起動できませんでした/)).toBeNull();
+    expect(screen.getByLabelText('出力')).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'エンジンを再起動' }));
+    await ready();
+    expect(
+      (screen.getByLabelText('出力') as HTMLSelectElement).options,
+    ).toHaveLength(3);
+  });
+
+  it('tells devices of one name apart', async () => {
+    const twin = {
+      ...FAKE_DEVICES.outputs[1],
+      id: 'out-line-2',
+      name: 'ライン',
+      channels: 8,
+      defaultSampleRate: 96000,
+    };
+    const engine = createFakeAudioEngine({
+      devices: {
+        ...FAKE_DEVICES,
+        outputs: [
+          ...FAKE_DEVICES.outputs,
+          { ...twin, id: 'out-line-1', channels: 2, defaultSampleRate: 48000 },
+          twin,
+        ],
+      },
+    });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    const texts = Array.from(
+      (screen.getByLabelText('出力') as HTMLSelectElement).options,
+    ).map((o) => o.text);
+    expect(texts).toContain('ライン（2 ch・48 kHz）');
+    expect(texts).toContain('ライン（8 ch・96 kHz）');
+    expect(texts).toContain('Steinberg UR22C');
   });
 });

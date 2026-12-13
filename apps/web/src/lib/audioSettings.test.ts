@@ -45,6 +45,8 @@ describe('audio settings helpers (#231 D5-1b)', () => {
     expect(beatsPerBar('6/8')).toBe(6);
     expect(beatsPerBar(undefined)).toBe(4);
     expect(beatsPerBar('x')).toBe(4);
+    expect(beatsPerBar('16/16')).toBe(16);
+    expect(beatsPerBar('17/16')).toBe(4);
   });
 
   it('shows bar.beat.tick from seconds', () => {

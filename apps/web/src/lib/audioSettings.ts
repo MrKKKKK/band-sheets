@@ -14,7 +14,7 @@ import type {
   EngineStatus,
 } from './engine/engine';
 import type { DesktopInvoke } from './sync/desktopSync';
-import type { MessageKey } from './i18n/i18n';
+import type { MessageKey, Translate } from './i18n/i18n';
 
 export type AudioDevice = {
   id: string;
@@ -139,6 +139,25 @@ export function chosenDevice(
   );
 }
 
+/**
+ * A device's name in a select; Windows may list several with one name
+ * (「ライン」), so those get their channels and rate.
+ */
+export function deviceLabel(
+  device: AudioDevice,
+  all: readonly AudioDevice[],
+  t: Translate,
+): string {
+  const twins = all.filter((d) => d.name === device.name).length > 1;
+  return twins
+    ? t('audio.deviceDetail', {
+        name: device.name,
+        channels: device.channels,
+        rate: sampleRateLabel(device.defaultSampleRate),
+      })
+    : device.name;
+}
+
 /** The engine state's words (the chip on the page and the status line). */
 export const AUDIO_STATE_LABELS: Record<EngineStatus['state'], MessageKey> = {
   stopped: 'audio.state.stopped',
@@ -148,11 +167,14 @@ export const AUDIO_STATE_LABELS: Record<EngineStatus['state'], MessageKey> = {
   down: 'audio.state.down',
 };
 
-/** Beats per bar from a time signature like 「6/8」 (4 when unknown). */
+/**
+ * Beats per bar from a time signature like 「6/8」 (4 when unknown or
+ * outside the engine's `transport.tempo` range, 1–16).
+ */
 export function beatsPerBar(timeSig: string | undefined): number {
   const m = /^(\d{1,2})\/\d{1,2}$/.exec(timeSig?.trim() ?? '');
   const n = m ? Number(m[1]) : 4;
-  return n >= 1 && n <= 32 ? n : 4;
+  return n >= 1 && n <= 16 ? n : 4;
 }
 
 export const TICKS_PER_BEAT = 960;

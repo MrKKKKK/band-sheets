@@ -5,6 +5,7 @@ import {
   AUDIO_STATE_LABELS,
   BUFFER_CHOICES,
   chosenDevice,
+  deviceLabel,
   outputLatencyMs,
   rateChoices,
   sampleRateLabel,
@@ -47,15 +48,15 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const say = (text: string) =>
     setLive((prev) => (prev === text ? `${text} ` : text));
 
-  // Start the engine, read the devices and the saved choice.
+  // Start the engine and read the saved choice. The devices come from the
+  // running engine (`engine_devices` fails before it runs), below.
   useEffect(() => {
     let cancelled = false;
-    Promise.all([engine.start(), engine.devices(), engine.audioSettings()])
-      .then(([s, d, a]) => {
+    Promise.all([engine.start(), engine.audioSettings()])
+      .then(([s, a]) => {
         if (cancelled) return;
         lastState.current = s.state;
         setStatus(s);
-        setDevices(d);
         setSettings(a);
       })
       .catch((e: unknown) => {
@@ -67,6 +68,27 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
       cancelled = true;
     };
   }, [engine, t]);
+
+  // The devices, once the engine runs (again, if it was down at first).
+  const running = status?.state === 'running';
+  const needDevices = running && devices === null;
+  useEffect(() => {
+    if (!needDevices) return;
+    let cancelled = false;
+    engine
+      .devices()
+      .then((d) => {
+        if (!cancelled) setDevices(d);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setError(t('audio.startFailed', { error: String(e) }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, needDevices, t]);
 
   useEffect(() => {
     let cancelled = false;
@@ -156,7 +178,6 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     }
   };
 
-  const running = status?.state === 'running';
   const hello = status?.hello ?? null;
   const meters = status?.meters ?? null;
   const output = devices
@@ -241,7 +262,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               </option>
               {devices?.outputs.map((d) => (
                 <option key={d.id} value={d.id}>
-                  {d.name}
+                  {deviceLabel(d, devices.outputs, t)}
                 </option>
               ))}
             </select>
@@ -279,7 +300,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 </option>
                 {devices?.inputs.map((d) => (
                   <option key={d.id} value={d.id}>
-                    {d.name}
+                    {deviceLabel(d, devices.inputs, t)}
                   </option>
                 ))}
               </select>
