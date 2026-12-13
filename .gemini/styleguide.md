@@ -33,6 +33,11 @@
   - WebAssembly（`crates/core-wasm`）は専用の core Worker 内だけでコンパイル・実行し、その Worker から `fetch` や認証トークンにアクセスしない。
   - 外部オリジン・Worker 種類・`index.html`・CSP を触る変更では `docs/csp.md` と `e2e:csp` への影響を確認する。
 - **Google Drive スコープ**: `drive.file` から広げない（`drive` / `drive.readonly` 不可）。
+- **MCP サーバー（デスクトップ版、#218）**:
+  - `127.0.0.1` だけで待ち受ける（`0.0.0.0` や外部アドレスにしない）。
+  - `Host` が 127.0.0.1 / localhost 以外の要求、`Origin` 付きの要求（Web ページから）、JSON 以外の要求は断る。
+  - AI からの書き込みは `<端末>.ai-<n>` の下書きレイヤーだけ。本線と本人のレイヤーを AI が直接書き換える道を作らない。
+  - stdio（`band-sheets.exe mcp`）は動いているアプリへの橋渡しだけにし、曲を別プロセスで開かない（1 つの端末 ID を 2 つのプロセスで使わない）。
 - **音声解析は完全ローカル**: 音声データを外部サーバーへ送信しない。解析コードは初回バンドルに混ぜず Worker チャンクに分離する。
 - **ライセンス**: 解析コードに GPL / LGPL / AGPL を持ち込まない。`THIRD_PARTY.md` のバナー維持。
 

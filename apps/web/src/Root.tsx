@@ -95,6 +95,8 @@ import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
 import { MidiSettingsDialog } from './components/MidiSettings/MidiSettingsDialog';
 import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
+import { AiSettingsDialog } from './components/AiSettings/AiSettingsDialog';
+import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -134,6 +136,8 @@ export type RootProps = {
   desktop?: DesktopCommands | null;
   /** The desktop app's MIDI commands (#217). Default: Tauri's in the desktop app, else none. */
   midi?: MidiCommands | null;
+  /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
+  mcp?: McpCommands | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -287,6 +291,7 @@ export function Root({
   loadCore,
   desktop: desktopProp,
   midi: midiProp,
+  mcp: mcpProp,
 }: RootProps) {
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
@@ -562,6 +567,12 @@ export function Root({
     return invoke ? desktopMidi(invoke) : null;
   });
   const [midiOpen, setMidiOpen] = useState(false);
+  const [mcp] = useState(() => {
+    if (mcpProp !== undefined) return mcpProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopMcp(invoke) : null;
+  });
+  const [aiOpen, setAiOpen] = useState(false);
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
   >(false);
@@ -1043,6 +1054,7 @@ export function Root({
                 onOpenSettings: () =>
                   setDesktopSettingsOpen({ register: null }),
                 onOpenMidi: midi ? () => setMidiOpen(true) : undefined,
+                onOpenAi: mcp ? () => setAiOpen(true) : undefined,
                 rowOf: desktop
                   ? (id, st) =>
                       folderRow(
@@ -1178,6 +1190,9 @@ export function Root({
           onClose={() => setMidiOpen(false)}
           midi={midi}
         />
+      ) : null}
+      {listShown && aiOpen && mcp ? (
+        <AiSettingsDialog open onClose={() => setAiOpen(false)} mcp={mcp} />
       ) : null}
     </MidiProvider>
   );

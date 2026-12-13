@@ -100,6 +100,23 @@ pub fn main_writer(device: &str) -> String {
     format!("{device}.main")
 }
 
+/// The writer of the `n`-th AI draft made on `device` (#218): every draft
+/// is a personal layer of its own, so it reaches the inbox like any
+/// proposal and never touches the mainline or the device's own layer.
+pub fn ai_writer(device: &str, n: u32) -> String {
+    format!("{device}{AI_INFIX}{n}")
+}
+
+/// The device and number of an AI draft writer (`<device>.ai-<n>`, n ≥ 1).
+pub fn ai_draft_of(writer: &str) -> Option<(&str, u32)> {
+    let (device, n) = writer.rsplit_once(AI_INFIX)?;
+    validate_device(device).ok()?;
+    let parsed: u32 = n.parse().ok()?;
+    (parsed > 0 && parsed.to_string() == n).then_some((device, parsed))
+}
+
+const AI_INFIX: &str = ".ai-";
+
 /// Person names in the registry: 1–100 characters, no control characters.
 pub fn validate_person(person: &str) -> Result<(), Error> {
     let ok = !person.is_empty()
@@ -200,6 +217,30 @@ pub struct InboxEntry {
     pub changes: Vec<BlockChange>,
 }
 
+/// What an AI draft says about itself (#218): the `draft:info` note of its
+/// layer. `at` is milliseconds since the Unix epoch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftInfo {
+    /// One line from the AI: what the draft is (e.g. 「サビのベース 案1」).
+    pub title: String,
+    /// The AI client that wrote it (its MCP `clientInfo.name`).
+    pub client: String,
+    pub at: u64,
+}
+
+/// [`Project::write_draft`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraftWritten {
+    /// The draft's layer, `<device>.ai-<n>`.
+    pub writer: String,
+    /// The blocks it changes (each sent to the inbox).
+    pub blocks: Vec<BlockChange>,
+}
+
+const DRAFT_NOTE: &str = "draft:info";
+
 /// `sent:<block>` (in the proposer's layer).
 #[derive(Serialize, Deserialize)]
 struct SentNote {
@@ -243,9 +284,14 @@ fn value_hash(change: &BlockChange, key: &str) -> String {
         Some(text) => format!("{key}\0{text}"),
         None => "\0removed".to_string(),
     };
+    fnv_hex(value.as_bytes())
+}
+
+/// FNV-1a, 64 bits, as 16 hex digits.
+fn fnv_hex(bytes: &[u8]) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in value.bytes() {
-        h ^= u64::from(b);
+    for b in bytes {
+        h ^= u64::from(*b);
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     format!("{h:016x}")
@@ -507,7 +553,11 @@ impl<S: ProjectStore> Project<S> {
             .get_changes(&[])
             .iter()
             .map(writer_of)
-            .filter(|w| validate_device(w).is_ok() && !self.accepted.contains_key(w) && w != READER)
+            .filter(|w| {
+                (validate_device(w).is_ok() || ai_draft_of(w).is_some())
+                    && !self.accepted.contains_key(w)
+                    && w != READER
+            })
             .collect();
         writers.into_iter().collect()
     }
@@ -1167,6 +1217,99 @@ impl<S: ProjectStore> Project<S> {
     }
 
     /// Whether the pool has changes this device's file lacks.
+    /// A short name of the latest mainline (its heads), for an AI that read
+    /// the song to say which version its draft is based on.
+    pub fn mainline_revision(&mut self) -> String {
+        let mut heads: Vec<String> = self
+            .mainline
+            .doc
+            .get_heads()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        heads.sort();
+        fnv_hex(heads.join(",").as_bytes())
+    }
+
+    /// Writes an AI draft (#218) as a new layer `<device>.ai-<n>`: `text` is
+    /// the whole song as the AI wants it, made from the mainline at
+    /// `revision` ([`Self::mainline_revision`]; any other revision is
+    /// [`Error::StaleRevision`]: the AI reads the song again). Only the
+    /// blocks the AI changed are written, on the latest mainline, and each
+    /// is marked sent, so the draft reaches the inbox as a proposal. The
+    /// mainline and this device's own layer are not touched.
+    pub fn write_draft(
+        &mut self,
+        revision: &str,
+        text: &str,
+        info: &DraftInfo,
+    ) -> Result<DraftWritten, Error> {
+        if revision != self.mainline_revision() {
+            return Err(Error::StaleRevision);
+        }
+        let title = validate_message(&info.title)?.ok_or(Error::InvalidMessage(String::new()))?;
+        let n = self
+            .pool
+            .get_changes(&[])
+            .iter()
+            .map(writer_of)
+            .filter_map(|w| match ai_draft_of(&w) {
+                Some((d, n)) if d == self.device => Some(n),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
+            + 1;
+        let writer = ai_writer(&self.device, n);
+        validate_writer(&writer)?;
+        let mut draft =
+            SongDoc::from_changes(&writer, self.kind, self.mainline.doc.get_changes(&[]))?;
+        let before = draft.doc.get_heads();
+        let base = self.mainline.text();
+        draft.import_edit(&base, text)?;
+        self.update_history();
+        let changes = diff(&draft, &self.mainline, &self.history);
+        if changes.is_empty() {
+            return Err(Error::NothingChanged);
+        }
+        let mut notes: Vec<(String, String)> = changes
+            .iter()
+            .map(|(c, key)| {
+                let note = SentNote {
+                    h: value_hash(c, key),
+                    at: info.at,
+                };
+                let json = serde_json::to_string(&note).expect("note serializes");
+                (format!("{SENT}{}", c.id), json)
+            })
+            .collect();
+        let info = DraftInfo {
+            title,
+            client: info.client.clone(),
+            at: info.at,
+        };
+        notes.push((
+            DRAFT_NOTE.to_string(),
+            serde_json::to_string(&info).expect("note serializes"),
+        ));
+        draft.write_notes(&notes, &[])?;
+        let new = new_changes(&mut self.pool, &mut draft.doc, &writer, &before);
+        self.pool.apply_changes(new)?;
+        Ok(DraftWritten {
+            writer,
+            blocks: changes.into_iter().map(|(c, _)| c).collect(),
+        })
+    }
+
+    /// What an AI draft's layer says about itself (`None` for other
+    /// writers, or a draft without a readable note).
+    pub fn draft_info(&mut self, writer: &str) -> Option<DraftInfo> {
+        ai_draft_of(writer)?;
+        let layer = self.proposal(writer).ok()?;
+        let json = layer.notes(DRAFT_NOTE).remove(DRAFT_NOTE)?;
+        serde_json::from_str(&json).ok()
+    }
+
     pub fn needs_save(&mut self) -> bool {
         self.pool.get_heads().into_iter().collect::<BTreeSet<_>>() != self.written
             || self.store.waits_for_place(&self.device)

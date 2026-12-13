@@ -4,9 +4,12 @@ import {
   blockPlace,
   changeLabel,
   formatAt,
+  isAiWriter,
   myStatus,
+  proposalTitle,
   unseenResults,
   verdictKey,
+  writerLabel,
 } from './proposals';
 import type { SyncMyProposal, SyncResult } from './syncTypes';
 
@@ -63,6 +66,28 @@ describe('proposals helpers', () => {
     expect(formatAt(0)).toBe('');
     expect(formatAt(new Date(2026, 11, 8, 22, 4).getTime())).toBe(
       '12/08 22:04',
+    );
+  });
+});
+
+describe('AI drafts (#218)', () => {
+  it('names an AI draft by its title and client', () => {
+    expect(isAiWriter('dabc.ai-2')).toBe(true);
+    expect(isAiWriter('dabc')).toBe(false);
+    expect(isAiWriter('dabc.ai-0')).toBe(false);
+    expect(writerLabel('dabc.ai-2')).toBe('AI');
+    expect(
+      proposalTitle({
+        writer: 'dabc.ai-2',
+        blocks: [],
+        draft: { title: 'サビ 案1', client: 'claude-code', at: 1 },
+      }),
+    ).toBe('AI の下書き「サビ 案1」（claude-code）');
+    expect(proposalTitle({ writer: 'dabc.ai-1', blocks: [] })).toBe(
+      'AI の下書き',
+    );
+    expect(proposalTitle({ writer: 'wabc', blocks: [] })).toBe(
+      '端末（wabc）からの提案',
     );
   });
 });

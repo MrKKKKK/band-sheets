@@ -21,6 +21,8 @@ import type { AuthStatus } from './lib/auth/gis';
 import { createFakeAuth } from './lib/auth/fakeAuth';
 import { createFakeMidi } from './lib/midi/fakeMidi';
 import type { MidiCommands } from './lib/midi/midi';
+import { createFakeMcp } from './lib/mcp/fakeMcp';
+import type { McpCommands } from './lib/mcp/mcp';
 import {
   createFakeDriveClient,
   type FakeSeedFile,
@@ -97,6 +99,7 @@ function setup(
     hum?: Pick<RootProps, 'analysisClient' | 'humProbe' | 'micSession'>;
     /** The desktop's MIDI commands (#217). */
     midi?: MidiCommands;
+    mcp?: McpCommands;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -122,6 +125,7 @@ function setup(
       loadCore={loadCore}
       desktop={o.desktop ?? null}
       midi={o.midi ?? null}
+      mcp={o.mcp ?? null}
       {...o.hum}
     />,
   );
@@ -1064,10 +1068,24 @@ describe('Root in the desktop app (#156)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('has no 「MIDI・ペダル」 outside the desktop app', async () => {
+  it('has no 「MIDI・ペダル」 or 「AI 連携」 outside the desktop app', async () => {
     setup({ files: [SONG] });
     expect(await screen.findByText('きらきら星')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'MIDI・ペダル' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'AI 連携' })).toBeNull();
+  });
+
+  it('「AI 連携」 opens the MCP server settings in the desktop app (#218)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const mcp = createFakeMcp();
+    const { user } = setup({ status: 'unconfigured', desktop, mcp });
+    await user.click(await screen.findByRole('button', { name: 'AI 連携' }));
+    const dialog = screen.getByRole('dialog', { name: 'AI 連携（MCP）' });
+    expect(
+      await within(dialog).findByText('http://127.0.0.1:47321/mcp'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
   });
 
   it('tells about an unregistered device and registers it from the band', async () => {

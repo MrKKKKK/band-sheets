@@ -15,10 +15,13 @@
 //! - Issue #162: a desktop shares the web app's folder ([`Library::web`],
 //!   [`WebStore`], link files).
 //! - Issue #217: MIDI controls mapped to app actions ([`midi`]).
+//! - Issue #218: an MCP server's messages ([`mcp`]); AI drafts as layers
+//!   ([`Project::write_draft`]).
 
 mod blocks;
 mod devices;
 mod library;
+pub mod mcp;
 pub mod midi;
 mod project;
 pub mod report;
@@ -32,8 +35,9 @@ pub use blocks::{Block, BlockKind, DocKind, MetaField, join, set_song_id, split,
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
 pub use project::{
-    Base, BlockChange, ChangeKind, Decision, InboxEntry, MainlineWriter, MyProposal, Project,
-    Pulled, SendState, Verdict, main_writer, validate_message, validate_person,
+    Base, BlockChange, ChangeKind, Decision, DraftInfo, DraftWritten, InboxEntry, MainlineWriter,
+    MyProposal, Project, Pulled, SendState, Verdict, ai_draft_of, ai_writer, main_writer,
+    validate_message, validate_person,
 };
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use store::{DirStore, MemStore, ProjectStore, SongStore};
@@ -65,6 +69,10 @@ pub enum Error {
     FounderStays,
     /// My own changes were made on a newer mainline than the base asked for.
     BaseTooOld,
+    /// An AI draft was made from a mainline that has changed since (#218).
+    StaleRevision,
+    /// An AI draft that changes nothing (#218).
+    NothingChanged,
     Automerge(automerge::AutomergeError),
     Io(std::io::Error),
 }
@@ -83,6 +91,8 @@ impl std::fmt::Display for Error {
             Self::NotMainline => write!(f, "this device is not on the mainline"),
             Self::FounderStays => write!(f, "the founder cannot be taken off the mainline"),
             Self::BaseTooOld => write!(f, "own changes are newer than that mainline version"),
+            Self::StaleRevision => write!(f, "the mainline has changed since it was read"),
+            Self::NothingChanged => write!(f, "the draft changes nothing"),
             Self::Automerge(e) => write!(f, "automerge: {e}"),
             Self::Io(e) => write!(f, "io: {e}"),
         }

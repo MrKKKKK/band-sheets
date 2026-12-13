@@ -29,7 +29,7 @@ import {
   formatAt,
   unseenResults,
   verdictKey,
-  writerLabel,
+  proposalTitle,
 } from '../lib/sync/proposals';
 import type { SongEntry } from '../lib/syncTypes';
 import styles from './InboxScreen.module.css';
@@ -204,8 +204,8 @@ export function InboxScreen({
                   </strong>
                   {s.inbox.map((e) => (
                     <span key={e.writer} className={styles.songLine}>
-                      {writerLabel(e.writer)}からの提案（{e.blocks.length}{' '}
-                      か所） {places(e.blocks)}
+                      {proposalTitle(e)}（{e.blocks.length} か所）{' '}
+                      {places(e.blocks)}
                     </span>
                   ))}
                 </button>

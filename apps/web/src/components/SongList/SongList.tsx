@@ -136,6 +136,8 @@ export type SongListProps = {
     onOpenSettings: () => void;
     /** 「MIDI・ペダル」 (#217): the MIDI mappings, until D1's settings dialog (#216) holds them. */
     onOpenMidi?: () => void;
+    /** 「AI 連携」 (#218): the MCP server, until D1's settings dialog (#216) holds it. */
+    onOpenAi?: () => void;
     /**
      * The desktop columns of a song (この端末の立場 / 状態 / 本線の書き手);
      * without it the table keeps the web columns.
@@ -938,6 +940,11 @@ export function SongList({
             {desktopFolder.onOpenMidi ? (
               <Button variant="secondary" onClick={desktopFolder.onOpenMidi}>
                 MIDI・ペダル
+              </Button>
+            ) : null}
+            {desktopFolder.onOpenAi ? (
+              <Button variant="secondary" onClick={desktopFolder.onOpenAi}>
+                AI 連携
               </Button>
             ) : null}
             <Button onClick={desktopFolder.onOpenSettings}>同期・端末</Button>

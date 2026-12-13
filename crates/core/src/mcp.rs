@@ -1,0 +1,566 @@
+//! The MCP server's messages (issue #218, docs/ice-decisions.md §6): an AI
+//! client (Claude Code, Gemini CLI, …) reads songs and writes drafts.
+//!
+//! Platform-free like [`crate::midi`]: [`handle`] answers one JSON-RPC
+//! message through a [`Backend`] (the desktop app's open songs and sync
+//! folder); carrying the messages (HTTP on 127.0.0.1, stdio) is the app's.
+//!
+//! - **Tools**: [`LIST_SONGS`], [`READ_SONG`], [`WRITE_DRAFT`]. A draft is
+//!   a layer of its own ([`crate::Project::write_draft`]) and reaches the
+//!   inbox as a proposal; the AI never writes the mainline or the person's
+//!   own layer.
+//! - **Errors**: a tool that fails answers a result with `isError` (the AI
+//!   reads the reason and can try again); a malformed message answers a
+//!   JSON-RPC error.
+//! - **Notifications** (no `id`) and the client's own answers get no reply.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::project::DraftWritten;
+
+/// Protocol versions this server speaks, newest first.
+pub const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
+pub const SERVER_NAME: &str = "band-sheets";
+
+pub const LIST_SONGS: &str = "list_songs";
+pub const READ_SONG: &str = "read_song";
+pub const WRITE_DRAFT: &str = "write_draft";
+
+/// How a song is written, for the AI (the server's `instructions` and the
+/// tools' descriptions).
+pub const FORMAT_GUIDE: &str = "\
+A song is a `.bandsheet` text (ChordPro-like):
+- Song info: `{title: ...}`, `{key: C}` (or `Am`), `{tempo: 120}`, `{time: 4/4}`.
+- Chart sections: `{start_of_verse: A}` ... `{end_of_verse}` (also chorus, bridge, ...; \
+the value is the section's label). Lyric lines carry chords in brackets: `[C]Oh when the \
+[G7]saints`. A chord-only line counts eighths with `-` and sixteenths with `=`: \
+`[C]--------|[F]----[G]----|`.
+- Parts, one per instrument: `{start_of_part: Bass}` ... `{end_of_part}` hold alphaTex. \
+Each chart section's music starts with `\\section \"A\"` (the same label), then notes with \
+a duration first: `:4 C3 D3 E3 F3 | G3 A3 B3 C4` (`:1` whole ... `:16` sixteenth, `r` = rest, \
+`|` = barline). Always write `:N` right after `\\section`. Lyrics on notes: \
+`C4{lyrics \"word\"}`.
+- Drums: a part with `\\instrument percussion`; pieces BD (bass drum), SD (snare), HH \
+(hi-hat), HO (open hi-hat), T1, T2 (toms), FT (floor tom), CR (crash), RD (ride); \
+several at once in parentheses: `:8 (HH BD) HH (HH SD) HH`.
+- Keep every line you do not mean to change exactly as it was: only the blocks you change \
+become the draft (a block = the song info, one chart section, or one section of a part).";
+
+/// One song in [`LIST_SONGS`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongInfo {
+    pub id: String,
+    pub title: String,
+    /// A rough sketch, not a finished song yet.
+    pub sketch: bool,
+}
+
+/// [`READ_SONG`]'s answer: the mainline's text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongRead {
+    pub id: String,
+    pub title: String,
+    /// The mainline version read ([`crate::Project::mainline_revision`]).
+    pub revision: String,
+    pub text: String,
+}
+
+/// [`WRITE_DRAFT`]'s arguments.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DraftRequest {
+    pub song: String,
+    pub revision: String,
+    pub text: String,
+    pub title: String,
+}
+
+/// What the server reads and writes: the app's songs.
+pub trait Backend {
+    fn list_songs(&mut self) -> Result<Vec<SongInfo>, String>;
+    fn read_song(&mut self, song: &str) -> Result<SongRead, String>;
+    /// Writes `draft` as a new AI layer of `client`'s; also gives the
+    /// song's title (for the access log).
+    fn write_draft(
+        &mut self,
+        client: &str,
+        draft: &DraftRequest,
+    ) -> Result<(DraftWritten, String), String>;
+}
+
+/// A song text's title (`{title: …}`), empty without one.
+pub fn title_of(text: &str) -> String {
+    text.lines()
+        .filter_map(crate::syntax::parse_directive)
+        .find(|d| d.name == "title" || d.name == "t")
+        .and_then(|d| d.value)
+        .unwrap_or_default()
+}
+
+/// What a message did, for the app's access log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Activity {
+    /// `initialize`: the client's name and version.
+    Connected {
+        client: String,
+        version: String,
+    },
+    ListedSongs,
+    ReadSong {
+        song: String,
+        title: String,
+    },
+    WroteDraft {
+        song: String,
+        song_title: String,
+        /// The draft's own title.
+        title: String,
+        blocks: usize,
+    },
+    /// A tool that failed, with the reason.
+    Failed {
+        tool: String,
+        reason: String,
+    },
+}
+
+/// [`handle`]'s answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Answer {
+    /// The JSON-RPC response (`None` for a notification).
+    pub reply: Option<Value>,
+    pub activity: Option<Activity>,
+}
+
+const PARSE_ERROR: i64 = -32700;
+const INVALID_REQUEST: i64 = -32600;
+const METHOD_NOT_FOUND: i64 = -32601;
+const INVALID_PARAMS: i64 = -32602;
+
+fn error(id: Value, code: i64, message: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
+}
+
+fn result(id: Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+/// The answer to a body that is not JSON.
+pub fn parse_error() -> Value {
+    error(Value::Null, PARSE_ERROR, "parse error")
+}
+
+/// An error answer to `message` (when it has an id) for a server that
+/// cannot serve it now, e.g. the stdio bridge with the app not running.
+pub fn unavailable(message: &Value, reason: &str) -> Option<Value> {
+    let id = message.get("id")?.clone();
+    message.get("method")?;
+    Some(error(id, -32000, reason))
+}
+
+fn tools() -> Value {
+    json!([
+        {
+            "name": LIST_SONGS,
+            "title": "List songs",
+            "description": "Lists the songs in the band-sheets (ICE) sync folder: id, title, and \
+                whether it is a rough sketch.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false },
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": READ_SONG,
+            "title": "Read a song",
+            "description": format!(
+                "Reads a song's current text (its mainline) and the revision it is at. \
+                 Pass that revision to write_draft.\n\n{FORMAT_GUIDE}"
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": { "song": { "type": "string", "description": "The song id from list_songs." } },
+                "required": ["song"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": true },
+        },
+        {
+            "name": WRITE_DRAFT,
+            "title": "Write a draft",
+            "description": "Proposes a new version of a song: give the WHOLE song text as you \
+                want it, changed from the text read_song returned. The blocks you changed \
+                become a draft in the person's inbox, where they adopt or decline it; the \
+                song itself does not change. Each call is one draft, so call it once per \
+                alternative (e.g. three bass lines = three calls). If the song changed since \
+                you read it, the call fails: read it again.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "song": { "type": "string", "description": "The song id." },
+                    "revision": { "type": "string", "description": "The revision read_song returned." },
+                    "text": { "type": "string", "description": "The whole song text with your changes." },
+                    "title": {
+                        "type": "string",
+                        "description": "One line (at most 100 characters) saying what this draft is, \
+                            in the language of the song, e.g. 「サビのベース 案1」.",
+                    },
+                },
+                "required": ["song", "revision", "text", "title"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+        },
+    ])
+}
+
+fn tool_text(value: &impl Serialize) -> Value {
+    let structured = serde_json::to_value(value).expect("serializes");
+    let text = serde_json::to_string_pretty(&structured).expect("serializes");
+    json!({
+        "content": [{ "type": "text", "text": text }],
+        "structuredContent": structured,
+        "isError": false,
+    })
+}
+
+fn tool_error(reason: &str) -> Value {
+    json!({ "content": [{ "type": "text", "text": reason }], "isError": true })
+}
+
+fn str_arg<'a>(args: &'a Value, name: &str) -> Result<&'a str, String> {
+    args.get(name)
+        .and_then(Value::as_str)
+        .ok_or_else(|| format!("missing argument {name:?}"))
+}
+
+/// Runs one tool. `Err` = the tool failed (the AI is told why).
+fn call(
+    name: &str,
+    args: &Value,
+    client: &str,
+    backend: &mut impl Backend,
+) -> Result<(Value, Activity), String> {
+    match name {
+        LIST_SONGS => {
+            let songs = backend.list_songs()?;
+            Ok((tool_text(&json!({ "songs": songs })), Activity::ListedSongs))
+        }
+        READ_SONG => {
+            let song = str_arg(args, "song")?;
+            let read = backend.read_song(song)?;
+            let activity = Activity::ReadSong {
+                song: read.id.clone(),
+                title: read.title.clone(),
+            };
+            Ok((tool_text(&read), activity))
+        }
+        WRITE_DRAFT => {
+            let draft: DraftRequest =
+                serde_json::from_value(args.clone()).map_err(|e| format!("arguments: {e}"))?;
+            let (written, song_title) = backend.write_draft(client, &draft)?;
+            let activity = Activity::WroteDraft {
+                song: draft.song.clone(),
+                song_title,
+                title: draft.title.clone(),
+                blocks: written.blocks.len(),
+            };
+            Ok((tool_text(&written), activity))
+        }
+        _ => unreachable!("checked by the caller"),
+    }
+}
+
+/// Answers one JSON-RPC message from `client` (the name it gave at
+/// `initialize`, or empty).
+pub fn handle(message: &Value, client: &str, backend: &mut impl Backend) -> Answer {
+    let none = Answer {
+        reply: None,
+        activity: None,
+    };
+    let Some(object) = message.as_object() else {
+        return Answer {
+            reply: Some(error(
+                Value::Null,
+                INVALID_REQUEST,
+                "not a JSON-RPC message",
+            )),
+            activity: None,
+        };
+    };
+    let Some(method) = object.get("method").and_then(Value::as_str) else {
+        return none; // the client's answer to a request of ours (we send none)
+    };
+    let Some(id) = object.get("id").cloned() else {
+        return none; // a notification
+    };
+    let params = object.get("params").cloned().unwrap_or(json!({}));
+    let reply = |value: Value| Answer {
+        reply: Some(value),
+        activity: None,
+    };
+    match method {
+        "initialize" => {
+            let asked = params.get("protocolVersion").and_then(Value::as_str);
+            let version = asked
+                .filter(|v| PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(PROTOCOL_VERSIONS[0]);
+            let info = params.get("clientInfo");
+            let name = info
+                .and_then(|i| i.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let client_version = info
+                .and_then(|i| i.get("version"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            Answer {
+                reply: Some(result(
+                    id,
+                    json!({
+                        "protocolVersion": version,
+                        "capabilities": { "tools": { "listChanged": false } },
+                        "serverInfo": {
+                            "name": SERVER_NAME,
+                            "title": "band-sheets (ICE)",
+                            "version": env!("CARGO_PKG_VERSION"),
+                        },
+                        "instructions": format!(
+                            "band-sheets keeps a band's songs (chords, lyrics, melody, drums). \
+                             Use list_songs, then read_song; propose changes with write_draft. \
+                             Drafts go to the person's inbox; nothing is changed without them.\n\n\
+                             {FORMAT_GUIDE}"
+                        ),
+                    }),
+                )),
+                activity: Some(Activity::Connected {
+                    client: name.to_string(),
+                    version: client_version.to_string(),
+                }),
+            }
+        }
+        "ping" => reply(result(id, json!({}))),
+        "tools/list" => reply(result(id, json!({ "tools": tools() }))),
+        "tools/call" => {
+            let Some(name) = params.get("name").and_then(Value::as_str) else {
+                return reply(error(id, INVALID_PARAMS, "missing tool name"));
+            };
+            if ![LIST_SONGS, READ_SONG, WRITE_DRAFT].contains(&name) {
+                return reply(error(id, INVALID_PARAMS, &format!("unknown tool {name:?}")));
+            }
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match call(name, &args, client, backend) {
+                Ok((value, activity)) => Answer {
+                    reply: Some(result(id, value)),
+                    activity: Some(activity),
+                },
+                Err(reason) => Answer {
+                    reply: Some(result(id, tool_error(&reason))),
+                    activity: Some(Activity::Failed {
+                        tool: name.to_string(),
+                        reason,
+                    }),
+                },
+            }
+        }
+        _ => reply(error(
+            id,
+            METHOD_NOT_FOUND,
+            &format!("method {method:?} not found"),
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::{BlockChange, ChangeKind};
+
+    #[derive(Default)]
+    struct Fake {
+        drafts: Vec<(String, DraftRequest)>,
+    }
+
+    impl Backend for Fake {
+        fn list_songs(&mut self) -> Result<Vec<SongInfo>, String> {
+            Ok(vec![SongInfo {
+                id: "s1".into(),
+                title: "曲A".into(),
+                sketch: false,
+            }])
+        }
+        fn read_song(&mut self, song: &str) -> Result<SongRead, String> {
+            if song != "s1" {
+                return Err(format!("no song {song:?}"));
+            }
+            Ok(SongRead {
+                id: "s1".into(),
+                title: "曲A".into(),
+                revision: "r1".into(),
+                text: "{title: 曲A}\n".into(),
+            })
+        }
+        fn write_draft(
+            &mut self,
+            client: &str,
+            draft: &DraftRequest,
+        ) -> Result<(DraftWritten, String), String> {
+            self.drafts.push((client.into(), draft.clone()));
+            let written = DraftWritten {
+                writer: "d1.ai-1".into(),
+                blocks: vec![BlockChange {
+                    id: "b".into(),
+                    kind: ChangeKind::Changed,
+                    text: Some("x".into()),
+                }],
+            };
+            Ok((written, "曲A".into()))
+        }
+    }
+
+    fn request(method: &str, params: Value) -> Value {
+        json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params })
+    }
+
+    #[test]
+    fn initialize_agrees_on_a_version_and_names_the_client() {
+        let mut fake = Fake::default();
+        let msg = request(
+            "initialize",
+            json!({
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": { "name": "claude-code", "version": "2.1" },
+            }),
+        );
+        let answer = handle(&msg, "", &mut fake);
+        let reply = answer.reply.unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(reply["result"]["serverInfo"]["name"], SERVER_NAME);
+        assert_eq!(
+            answer.activity,
+            Some(Activity::Connected {
+                client: "claude-code".into(),
+                version: "2.1".into()
+            })
+        );
+        // A version we do not know: our newest.
+        let msg = request("initialize", json!({ "protocolVersion": "1999-01-01" }));
+        let reply = handle(&msg, "", &mut fake).reply.unwrap();
+        assert_eq!(reply["result"]["protocolVersion"], PROTOCOL_VERSIONS[0]);
+    }
+
+    #[test]
+    fn notifications_and_answers_get_no_reply() {
+        let mut fake = Fake::default();
+        let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(handle(&note, "", &mut fake).reply, None);
+        let answer = json!({ "jsonrpc": "2.0", "id": 1, "result": {} });
+        assert_eq!(handle(&answer, "", &mut fake).reply, None);
+        let reply = handle(&json!([1, 2]), "", &mut fake).reply.unwrap();
+        assert_eq!(reply["error"]["code"], INVALID_REQUEST);
+        let reply = handle(&request("resources/list", json!({})), "", &mut fake)
+            .reply
+            .unwrap();
+        assert_eq!(reply["error"]["code"], METHOD_NOT_FOUND);
+        let reply = handle(&request("ping", json!({})), "", &mut fake)
+            .reply
+            .unwrap();
+        assert_eq!(reply["result"], json!({}));
+    }
+
+    #[test]
+    fn tools_are_listed_and_called() {
+        let mut fake = Fake::default();
+        let reply = handle(&request("tools/list", json!({})), "", &mut fake)
+            .reply
+            .unwrap();
+        let names: Vec<&str> = reply["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, [LIST_SONGS, READ_SONG, WRITE_DRAFT]);
+
+        let call = |name: &str, args: Value| {
+            request("tools/call", json!({ "name": name, "arguments": args }))
+        };
+        let answer = handle(&call(LIST_SONGS, json!({})), "c", &mut fake);
+        let result = &answer.reply.unwrap()["result"];
+        assert_eq!(result["isError"], false);
+        assert_eq!(result["structuredContent"]["songs"][0]["id"], "s1");
+        assert_eq!(answer.activity, Some(Activity::ListedSongs));
+
+        let answer = handle(&call(READ_SONG, json!({ "song": "s1" })), "c", &mut fake);
+        let result = &answer.reply.unwrap()["result"];
+        assert_eq!(result["structuredContent"]["revision"], "r1");
+
+        let args = json!({ "song": "s1", "revision": "r1", "text": "t", "title": "案1" });
+        let answer = handle(&call(WRITE_DRAFT, args), "gemini-cli", &mut fake);
+        assert_eq!(
+            answer.reply.unwrap()["result"]["structuredContent"]["writer"],
+            "d1.ai-1"
+        );
+        assert_eq!(fake.drafts[0].0, "gemini-cli");
+        assert_eq!(fake.drafts[0].1.title, "案1");
+        assert_eq!(
+            answer.activity,
+            Some(Activity::WroteDraft {
+                song: "s1".into(),
+                song_title: "曲A".into(),
+                title: "案1".into(),
+                blocks: 1
+            })
+        );
+    }
+
+    #[test]
+    fn a_failing_tool_tells_the_ai_why() {
+        let mut fake = Fake::default();
+        let msg = request(
+            "tools/call",
+            json!({ "name": READ_SONG, "arguments": { "song": "nope" } }),
+        );
+        let answer = handle(&msg, "", &mut fake);
+        let result = &answer.reply.unwrap()["result"];
+        assert_eq!(result["isError"], true);
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("nope")
+        );
+        // Missing arguments are a tool failure too.
+        let msg = request(
+            "tools/call",
+            json!({ "name": WRITE_DRAFT, "arguments": { "song": "s1" } }),
+        );
+        assert_eq!(
+            handle(&msg, "", &mut fake).reply.unwrap()["result"]["isError"],
+            true
+        );
+        // An unknown tool is a protocol error.
+        let msg = request("tools/call", json!({ "name": "delete_everything" }));
+        let reply = handle(&msg, "", &mut fake).reply.unwrap();
+        assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+    }
+
+    #[test]
+    fn a_title_is_read_from_the_text() {
+        assert_eq!(title_of("{key: C}\n{title: 聖者の行進}\n"), "聖者の行進");
+        assert_eq!(title_of("{t:  短く }"), "短く");
+        assert_eq!(title_of("[C]no title"), "");
+    }
+
+    #[test]
+    fn the_bridge_answers_requests_only_when_the_app_is_away() {
+        let msg = request("tools/list", json!({}));
+        let reply = unavailable(&msg, "start the app").unwrap();
+        assert_eq!(reply["id"], 7);
+        assert_eq!(reply["error"]["message"], "start the app");
+        let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(unavailable(&note, "x"), None);
+    }
+}
