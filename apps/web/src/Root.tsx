@@ -60,7 +60,9 @@ import {
   loadDeviceSettings,
   loadDraftRecord,
   loadListOrder,
+  firstRunDone,
   loadLastSong,
+  markFirstRunDone,
   loadListTab,
   loadTabletMode,
   migrateLegacyLocal,
@@ -109,6 +111,7 @@ import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSyncPage } from './screens/DesktopSyncPage';
 import { ViewerScreen } from './screens/ViewerScreen';
 import { useT } from './hooks/useT';
+import { FirstRun } from './components/FirstRun/FirstRun';
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { formatWhen } from './components/Dialog/formatWhen';
 import { ProjectSideView } from './components/Workspace/ProjectSideView';
@@ -448,8 +451,34 @@ export function Root({
   const [lastSong] = useState(() => loadLastSong(storage));
   const [offerDone, setOfferDone] = useState(() => route.screen !== 'list');
   if (!offerDone && route.screen !== 'list') setOfferDone(true);
+  // First-run setup (D1-3): decided once, when the desktop settings are
+  // read: only on an installation that never finished it and has no
+  // folder yet (one set up before this screen existed skips it).
+  const [firstRun, setFirstRun] = useState<boolean | null>(null);
+  if (firstRun === null && workspace && desktopApp.settings) {
+    setFirstRun(!firstRunDone(storage) && !desktopApp.settings.root);
+  }
+  const firstRunShown = firstRun === true;
+  const [firstRunCode, setFirstRunCode] = useState<string | null>(null);
+  const firstRunCommands = firstRunShown ? desktopApp.commands : null;
+  useEffect(() => {
+    if (!firstRunCommands) return;
+    let cancelled = false;
+    void firstRunCommands
+      .devices()
+      .then((d) => {
+        if (!cancelled) setFirstRunCode(d.me.code);
+      })
+      .catch((e: unknown) => console.warn('[first-run]', e));
+    return () => {
+      cancelled = true;
+    };
+  }, [firstRunCommands]);
   const offer =
-    workspace && !offerDone ? lastSongOffer(lastSong, library.songs) : null;
+    // Only once the first run is decided (`sync_settings` came) and not shown.
+    workspace && !offerDone && firstRun === false
+      ? lastSongOffer(lastSong, library.songs)
+      : null;
 
   // 「サンプル曲を追加」: a new song (new id, like `#/new`) that starts as a
   // device-only draft of the sample text, then opens in the viewer (#190).
@@ -1132,7 +1161,35 @@ export function Root({
     );
   }
 
-  if (wsSong) {
+  if (firstRunShown && desktopApp.commands && desktopApp.settings) {
+    const commands = desktopApp.commands;
+    screen = (
+      <FirstRun
+        root={desktopApp.settings.root}
+        name={desktopApp.settings.name}
+        owner={desktopApp.settings.owner}
+        code={firstRunCode}
+        onPickFolder={async () => {
+          const path = await commands.pickFolder();
+          if (!path) return null;
+          changeDesktopSettings(await commands.setRoot(path));
+          const songs = await commands.list();
+          return { path, songs: songs.length };
+        }}
+        onClearFolder={async () => {
+          changeDesktopSettings(await commands.setRoot(null));
+        }}
+        onSaveProfile={async (name, owner) => {
+          changeDesktopSettings(await commands.setProfile(name, owner));
+        }}
+        onDone={() => {
+          markFirstRunDone(storage);
+          setFirstRun(false);
+          if (route.screen !== 'list') navigate({ screen: 'list' });
+        }}
+      />
+    );
+  } else if (wsSong) {
     const title =
       library.songs.find((s) => s.songId === wsSong)?.title ??
       t('workspace.untitledSong');

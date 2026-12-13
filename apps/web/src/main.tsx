@@ -26,8 +26,8 @@ const auth = createGisAuth({
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    {/* Japanese until the 一般・言語 settings choose (#212, D1). */}
-    <I18nProvider locale="ja">
+    {/* The language this device chose (設定 › 一般・言語, first-run setup). */}
+    <I18nProvider storage={storage}>
       {/* No `client`: Root uses the fetch Drive client (real Drive API). */}
       <Root auth={auth} storage={storage} />
     </I18nProvider>

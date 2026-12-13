@@ -1,0 +1,75 @@
+.picker {
+  --lp-text: var(--text);
+  --lp-muted: var(--text-muted);
+  --lp-border: var(--border);
+  --lp-surface: var(--surface);
+  --lp-chosen-bg: var(--accent-bg);
+  --lp-chosen: var(--accent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  border: 0;
+  color: var(--lp-text);
+}
+
+/* On the desktop's dark frame (first-run setup). */
+.dark {
+  --lp-text: var(--frame-text);
+  --lp-muted: var(--frame-text-muted);
+  --lp-border: var(--frame-border);
+  --lp-surface: var(--frame-raised);
+  --lp-chosen-bg: var(--frame-active-bg);
+  --lp-chosen: var(--frame-accent);
+}
+
+.legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-weight: 700;
+}
+
+.lead,
+.note {
+  margin: 0;
+  color: var(--lp-muted);
+}
+
+.note {
+  font-size: var(--font-size-sm);
+}
+
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.choice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 var(--space-4);
+  border: 1px solid var(--lp-border);
+  border-radius: var(--radius-md);
+  background: var(--lp-surface);
+  cursor: pointer;
+}
+
+.chosen {
+  border: 2px solid var(--lp-chosen);
+  background: var(--lp-chosen-bg);
+  color: var(--lp-chosen);
+  font-weight: 700;
+}
+
+.choice:has(input:focus-visible) {
+  outline: var(--focus-ring-width) solid var(--focus-ring);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.dark .choice:has(input:focus-visible) {
+  outline-color: var(--frame-focus);
+}
