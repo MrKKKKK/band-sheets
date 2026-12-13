@@ -1,0 +1,430 @@
+import { useEffect, useId, useRef, useState } from 'react';
+import { Button } from '../Button/Button';
+import { useT } from '../../hooks/useT';
+import {
+  AUDIO_STATE_LABELS,
+  BUFFER_CHOICES,
+  chosenDevice,
+  outputLatencyMs,
+  rateChoices,
+  sampleRateLabel,
+  type AudioDevices,
+  type AudioEngine,
+  type AudioSettings,
+  type AudioStatus,
+} from '../../lib/audioSettings';
+import styles from './AudioSettings.module.css';
+
+/** How often the page reads the engine's state while shown. */
+export const STATUS_EVERY_MS = 500;
+
+export type AudioSettingsPageProps = {
+  engine: AudioEngine;
+};
+
+/**
+ * 設定 › オーディオ (#231, D5-1b; canvas 「ICE デスクトップUI案」 › SetAudio):
+ * the engine's output and input, sample rate and buffer (with the latency
+ * they give), glitches of the last 10 minutes, the engine's state with
+ * 「エンジンを再起動」, and the test tone. Every choice is applied at once
+ * (`engine_set_audio` saves it and reopens the output). WASAPI shared only:
+ * exclusive mode and ASIO are shown but cannot be chosen yet. Replaces the
+ * D4 trial page in the desktop settings' `audio` slot.
+ */
+export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
+  const t = useT();
+  const id = useId();
+  const [status, setStatus] = useState<AudioStatus | null>(null);
+  const [devices, setDevices] = useState<AudioDevices | null>(null);
+  const [settings, setSettings] = useState<AudioSettings | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [live, setLive] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [tone, setTone] = useState(false);
+  const toneRef = useRef(false);
+  const lastState = useRef<AudioStatus['state'] | null>(null);
+
+  const say = (text: string) =>
+    setLive((prev) => (prev === text ? `${text} ` : text));
+
+  // Start the engine, read the devices and the saved choice.
+  useEffect(() => {
+    let cancelled = false;
+    Promise.all([engine.start(), engine.devices(), engine.audioSettings()])
+      .then(([s, d, a]) => {
+        if (cancelled) return;
+        lastState.current = s.state;
+        setStatus(s);
+        setDevices(d);
+        setSettings(a);
+      })
+      .catch((e: unknown) => {
+        if (!cancelled) {
+          setError(t('audio.startFailed', { error: String(e) }));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [engine, t]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void engine
+        .status()
+        .then((s) => {
+          if (cancelled) return;
+          const was = lastState.current;
+          lastState.current = s.state;
+          if (was && was !== s.state) {
+            if (s.state === 'restarting') say(t('audio.engineCrashed'));
+            if (s.state === 'down') say(t('audio.engineDown'));
+            if (s.state === 'running' && was !== 'starting') {
+              say(t('audio.engineBack'));
+            }
+            if (s.state !== 'running') {
+              toneRef.current = false;
+              setTone(false);
+            }
+          }
+          setStatus(s);
+        })
+        .catch(() => {});
+    }, STATUS_EVERY_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [engine, t]);
+
+  // Leaving the page silences the test tone.
+  useEffect(
+    () => () => {
+      if (toneRef.current) {
+        void engine.call('test.tone', { on: false }).catch(() => {});
+      }
+    },
+    [engine],
+  );
+
+  const change = async (over: Partial<AudioSettings>) => {
+    if (!settings) return;
+    const before = settings;
+    const next = { ...settings, ...over };
+    setSettings(next);
+    setBusy(true);
+    try {
+      const s = await engine.setAudio(next);
+      lastState.current = s.state;
+      setStatus(s);
+      say(t('audio.saved'));
+    } catch (e) {
+      setSettings(before);
+      say(t('audio.saveFailed', { error: String(e) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const restart = async () => {
+    setBusy(true);
+    try {
+      const s = await engine.restart();
+      lastState.current = s.state;
+      setStatus(s);
+      toneRef.current = false;
+      setTone(false);
+      setError(null);
+      say(t('audio.restarted'));
+    } catch (e) {
+      say(t('audio.restartFailed', { error: String(e) }));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const toggleTone = async () => {
+    const on = !tone;
+    try {
+      await engine.call('test.tone', { on });
+      toneRef.current = on;
+      setTone(on);
+      say(t(on ? 'audio.toneOn' : 'audio.toneOff'));
+    } catch (e) {
+      say(t('audio.callFailed', { error: String(e) }));
+    }
+  };
+
+  const running = status?.state === 'running';
+  const hello = status?.hello ?? null;
+  const meters = status?.meters ?? null;
+  const output = devices
+    ? chosenDevice(devices.outputs, settings?.output ?? null)
+    : undefined;
+  const input = devices
+    ? chosenDevice(devices.inputs, settings?.input ?? null)
+    : undefined;
+  const defaultOutput = devices?.outputs.find((d) => d.isDefault);
+  const defaultInput = devices?.inputs.find((d) => d.isDefault);
+  const latency = outputLatencyMs(meters?.bufferFrames, hello?.sampleRate);
+  const underruns = meters?.underruns10m ?? 0;
+  const ready = settings !== null && devices !== null;
+  const stateClass = running
+    ? styles.on
+    : status?.state === 'down' || status?.state === 'stopped'
+      ? styles.off
+      : styles.wait;
+
+  return (
+    <>
+      <p className={styles.live} aria-live="polite" data-testid="audio-live">
+        {live}
+      </p>
+      {error ? (
+        <p className={styles.error} role="alert">
+          {error}
+        </p>
+      ) : null}
+
+      <section className={styles.card} aria-labelledby={`${id}-io`}>
+        <h4 id={`${id}-io`} className={styles.heading}>
+          {t('audio.io.heading')}
+        </h4>
+        <div className={styles.grid}>
+          <span className={styles.label} id={`${id}-method`}>
+            {t('audio.method')}
+          </span>
+          <div>
+            <div
+              className={styles.radios}
+              role="radiogroup"
+              aria-labelledby={`${id}-method`}
+            >
+              <label className={`${styles.radio} ${styles.radioOn}`}>
+                <input type="radio" name={`${id}-method`} checked readOnly />
+                {t('audio.method.shared')}
+              </label>
+              <label className={styles.radio}>
+                <input type="radio" name={`${id}-method`} disabled />
+                {t('audio.method.exclusive')}
+              </label>
+              <label className={styles.radio}>
+                <input type="radio" name={`${id}-method`} disabled />
+                {t('audio.method.asio')}
+              </label>
+            </div>
+            <p className={styles.hint}>{t('audio.method.note')}</p>
+          </div>
+
+          <label className={styles.label} htmlFor={`${id}-output`}>
+            {t('audio.output')}
+          </label>
+          <div>
+            <select
+              id={`${id}-output`}
+              className={styles.select}
+              value={settings?.output ?? ''}
+              disabled={!ready || busy}
+              onChange={(e) =>
+                void change({
+                  output: e.target.value || null,
+                  // Another device may not have this rate.
+                  sampleRate: null,
+                })
+              }
+            >
+              <option value="">
+                {t('audio.deviceDefault', {
+                  name: defaultOutput?.name ?? '—',
+                })}
+              </option>
+              {devices?.outputs.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+            {hello && running && !hello.error ? (
+              <p className={styles.hint} data-testid="audio-in-use">
+                {t('audio.inUse', {
+                  device: hello.device,
+                  rate: sampleRateLabel(hello.sampleRate),
+                  format: hello.format ?? 'f32',
+                })}
+              </p>
+            ) : null}
+            {hello?.error ? <p className={styles.hint}>{hello.error}</p> : null}
+            {devices && devices.outputs.length === 0 ? (
+              <p className={styles.hint}>{t('audio.noDevices')}</p>
+            ) : null}
+          </div>
+
+          <label className={styles.label} htmlFor={`${id}-input`}>
+            {t('audio.input')}
+          </label>
+          <div>
+            <div className={styles.inline}>
+              <select
+                id={`${id}-input`}
+                className={styles.select}
+                value={settings?.input ?? ''}
+                disabled={!ready || busy}
+                onChange={(e) => void change({ input: e.target.value || null })}
+              >
+                <option value="">
+                  {t('audio.deviceDefault', {
+                    name: defaultInput?.name ?? '—',
+                  })}
+                </option>
+                {devices?.inputs.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}
+                  </option>
+                ))}
+              </select>
+              {input && output ? (
+                <span className={styles.muted}>
+                  {t('audio.channels', {
+                    inputs: input.channels,
+                    outputs: output.channels,
+                  })}
+                </span>
+              ) : null}
+            </div>
+            <p className={styles.hint}>{t('audio.inputLater')}</p>
+          </div>
+        </div>
+        {meters?.outputLost ? (
+          <p className={styles.warning} role="alert">
+            {t('audio.outputLost')}
+          </p>
+        ) : hello?.fallback ? (
+          <p className={styles.warning} data-testid="audio-fallback">
+            {t('audio.fallback')}
+          </p>
+        ) : null}
+      </section>
+
+      <section className={styles.card} aria-labelledby={`${id}-latency`}>
+        <h4 id={`${id}-latency`} className={styles.heading}>
+          {t('audio.latency.heading')}
+        </h4>
+        <div className={styles.grid}>
+          <label className={styles.label} htmlFor={`${id}-rate`}>
+            {t('audio.sampleRate')}
+          </label>
+          <div>
+            <select
+              id={`${id}-rate`}
+              className={styles.select}
+              value={settings?.sampleRate ?? ''}
+              disabled={!ready || busy}
+              onChange={(e) =>
+                void change({
+                  sampleRate: e.target.value ? Number(e.target.value) : null,
+                })
+              }
+            >
+              <option value="">
+                {t('audio.rateDefault', {
+                  rate: sampleRateLabel(output?.defaultSampleRate ?? 48000),
+                })}
+              </option>
+              {rateChoices(output).map((r) => (
+                <option key={r} value={r}>
+                  {sampleRateLabel(r)}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <label className={styles.label} htmlFor={`${id}-buffer`}>
+            {t('audio.buffer')}
+          </label>
+          <div>
+            <div className={styles.inline}>
+              <select
+                id={`${id}-buffer`}
+                className={styles.select}
+                value={settings?.bufferFrames ?? ''}
+                disabled={!ready || busy}
+                onChange={(e) =>
+                  void change({
+                    bufferFrames: e.target.value
+                      ? Number(e.target.value)
+                      : null,
+                  })
+                }
+              >
+                <option value="">{t('audio.bufferDefault')}</option>
+                {BUFFER_CHOICES.map((f) => (
+                  <option key={f} value={f}>
+                    {t('audio.bufferFrames', { frames: f })}
+                  </option>
+                ))}
+              </select>
+              <span className={styles.latency} data-testid="audio-latency">
+                {latency !== null && running
+                  ? t('audio.latencyMs', { ms: latency.toFixed(1) })
+                  : t('audio.latencyUnknown')}
+              </span>
+            </div>
+            <p className={styles.hint}>{t('audio.sharedPeriod')}</p>
+          </div>
+
+          <span className={styles.label}>{t('audio.underruns')}</span>
+          <div className={styles.inline}>
+            <span
+              className={underruns > 0 ? styles.wait : styles.on}
+              data-testid="audio-underruns"
+            >
+              {t('audio.underrunsCount', { count: underruns })}
+            </span>
+            <span className={styles.hint}>{t('audio.underrunsHint')}</span>
+          </div>
+
+          <span className={styles.label}>{t('audio.engine')}</span>
+          <div className={styles.inline}>
+            <span className={stateClass} data-testid="audio-state">
+              {status
+                ? t(AUDIO_STATE_LABELS[status.state])
+                : t('audio.loading')}
+            </span>
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => void restart()}
+            >
+              {t('audio.restart')}
+            </Button>
+            <span className={styles.hint}>{t('audio.engineNote')}</span>
+          </div>
+        </div>
+      </section>
+
+      <section className={styles.card} aria-labelledby={`${id}-test`}>
+        <h4 id={`${id}-test`} className={styles.heading}>
+          {t('audio.test.heading')}
+        </h4>
+        <div className={styles.inline}>
+          <Button
+            variant="secondary"
+            disabled={!running || Boolean(hello?.error)}
+            aria-pressed={tone}
+            onClick={() => void toggleTone()}
+          >
+            {t(tone ? 'audio.test.toneStop' : 'audio.test.tone')}
+          </Button>
+          <Button variant="secondary" disabled>
+            {t('audio.test.inputLevel')}
+          </Button>
+          <Button variant="secondary" disabled>
+            {t('audio.test.loopback')}
+          </Button>
+        </div>
+        <p className={styles.hint}>{t('audio.test.later')}</p>
+      </section>
+    </>
+  );
+}

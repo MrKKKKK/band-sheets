@@ -61,6 +61,41 @@
   cursor: not-allowed;
 }
 
+.transport button:hover:not(:disabled) {
+  color: var(--frame-text);
+}
+
+.transport .textButton {
+  width: auto;
+  padding: 0 var(--space-2);
+}
+
+/* A transport switch that is on (playing, loop, click). */
+.transport .on {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+}
+
+.loopBars {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  color: var(--frame-text-muted);
+}
+
+.loopBars input {
+  width: 3em;
+  height: 30px;
+  padding: 0 var(--space-1);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font-family: var(--font-chord);
+  font-size: inherit;
+}
+
 .readout {
   padding: 4px var(--space-2);
   border-radius: var(--radius-sm);
