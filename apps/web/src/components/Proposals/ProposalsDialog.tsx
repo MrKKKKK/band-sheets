@@ -11,7 +11,7 @@
  *   declined block. The 「自動で採用」 switch of this device.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import type { ProposalState } from '../../lib/sync/editorSync';
 import {
   MY_STATUS_LABEL,
@@ -41,7 +41,13 @@ export type ProposalsDialogProps = {
   initialTab?: ProposalsTab;
   /** The 「自分の提案」 tab is shown (its results count as seen). */
   onShowMine?(): void;
-  onClose(): void;
+  /** Dialog only (not `inline`). */
+  onClose?(): void;
+  /**
+   * The desktop workspace's 受信箱 view (#216): the same contents as a
+   * section of the page, without the dialog and its 閉じる.
+   */
+  inline?: boolean;
 };
 
 const FAILED = 'できませんでした。もう一度お試しください。';
@@ -55,6 +61,7 @@ export function ProposalsDialog({
   initialTab,
   onShowMine,
   onClose,
+  inline = false,
 }: ProposalsDialogProps) {
   const showInbox = state.isMainline;
   const [tab, setTab] = useState<ProposalsTab>(
@@ -63,6 +70,7 @@ export function ProposalsDialog({
   useEffect(() => {
     if (tab === 'mine') onShowMine?.();
   }, [tab, onShowMine]);
+  const headingId = useId();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [live, setLive] = useState('');
@@ -301,23 +309,38 @@ export function ProposalsDialog({
     },
   ];
 
-  return (
-    <Dialog
-      open
-      size="lg"
-      title="提案・受信箱"
-      onClose={busy ? () => undefined : onClose}
-      footer={
-        <Button disabled={busy} onClick={onClose}>
-          閉じる
-        </Button>
-      }
-    >
+  const body = (
+    <>
       <Tabs label="提案の種類" tabs={tabs} selected={tab} onSelect={setTab} />
       {error && <p className={styles.error}>{error}</p>}
       <p className={styles.srOnly} role="status">
         {live}
       </p>
+    </>
+  );
+  if (inline) {
+    return (
+      <section className={styles.inline} aria-labelledby={headingId}>
+        <h2 id={headingId} className={styles.inlineTitle}>
+          受信箱
+        </h2>
+        {body}
+      </section>
+    );
+  }
+  return (
+    <Dialog
+      open
+      size="lg"
+      title="提案・受信箱"
+      onClose={busy ? () => undefined : () => onClose?.()}
+      footer={
+        <Button disabled={busy} onClick={() => onClose?.()}>
+          閉じる
+        </Button>
+      }
+    >
+      {body}
     </Dialog>
   );
 }

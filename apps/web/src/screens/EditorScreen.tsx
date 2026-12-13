@@ -16,6 +16,10 @@
  * `VersionPickerDialog` (#149). 「提案・受信箱」 (#173) opens
  * `ProposalsDialog` from the header; `ProposalsNotice` tells when proposals
  * wait or verdicts arrived.
+ *
+ * In the desktop workspace (#216) the 受信箱 view is this screen with
+ * `panel="inbox"`: the same contents inline, the editor tree kept hidden;
+ * `onSongInfo` / `onInboxCount` feed the frame's transport band and badge.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -37,6 +41,7 @@ import { useDeviceSync } from '../hooks/useDeviceSync';
 import { useSongDocument } from '../hooks/useSongDocument';
 import { findEntry, textFields, upsertEntry } from '../hooks/useSongLibrary';
 import { isSetId } from '../lib/setlist';
+import { transportInfo, type TransportInfo } from '../lib/workspace';
 import {
   deviceSyncEnabled,
   loadDraftRecord,
@@ -87,6 +92,12 @@ export type EditorScreenProps = {
    * the song goes to the trash. No button when omitted.
    */
   onDeclineSketch?: () => void;
+  /** The desktop workspace's 受信箱 view (#216): proposals instead of the editor. */
+  panel?: 'inbox';
+  /** The open song's tempo / time / key, whenever they change (#216). */
+  onSongInfo?: (info: TransportInfo) => void;
+  /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
+  onInboxCount?: (count: number) => void;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -120,6 +131,9 @@ export function EditorScreen({
   desktop,
   desktopApp = false,
   onDeclineSketch,
+  panel,
+  onSongInfo,
+  onInboxCount,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
   const [incoming, setIncoming] = useState<{ text: string }>();
@@ -128,6 +142,7 @@ export function EditorScreen({
     now,
     desktop,
     onIncoming: (text) => {
+      reportInfo(text);
       doc.onTextChange(text);
       setIncoming({ text });
     },
@@ -162,6 +177,9 @@ export function EditorScreen({
   const waiting = proposals?.isMainline
     ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)
     : 0;
+  useEffect(() => {
+    onInboxCount?.(waiting);
+  }, [waiting, onInboxCount]);
   /** My layer's changes not sent yet (#194); a device adopting its own has none to show. */
   const pending =
     proposals && !(proposals.isMainline && sync.autoAdopt)
@@ -190,7 +208,25 @@ export function EditorScreen({
     if (syncOn && ask && !opening) void answerOpen('resumeDraft');
   }, [syncOn, ask, opening, answerOpen]);
 
+  const infoKey = useRef<string | null>(null);
+  const reportInfo = (text: string) => {
+    if (!onSongInfo) return;
+    const info = transportInfo(text);
+    const key = JSON.stringify(info);
+    if (key === infoKey.current) return;
+    infoKey.current = key;
+    onSongInfo(info);
+  };
+  const ready = doc.phase === 'ready';
+  const openedText = ready ? doc.initialText : null;
+  useEffect(() => {
+    if (openedText !== null) reportInfo(openedText);
+    // reportInfo only reads refs and the callback.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedText]);
+
   const onTextChange = (text: string) => {
+    reportInfo(text);
     doc.onTextChange(text);
     sync.noteEdit(text);
     // A new song is listed (as device-only) from its first edit. Write the
@@ -353,88 +389,120 @@ export function EditorScreen({
     saveUi
   );
 
-  return (
-    <>
-      {session.configured && doc.unconfirmed && !viewing && (
-        <StaleNotice
-          onReconnect={() => void doc.reconnect()}
-          busy={doc.reconnecting}
-          error={doc.reconnectError}
-        />
-      )}
-      {sync.active && !viewing && (
-        <SyncConflictNotice
-          conflicts={sync.conflicts}
-          onPick={() => setPicking(true)}
-        />
-      )}
-      {sync.active && !viewing && !isSet && sketchState !== null && (
-        <SketchNotice
-          state={sketchState}
-          onPromote={() => {
-            setPromoting(true);
-            setPromoteError(undefined);
-            void sync
-              .promoteSketch()
-              .then(() => setPromotedHere(true))
-              .catch((e) => {
-                console.warn('[band-sheets] promote sketch', e);
-                setPromoteError(
-                  '曲にできませんでした。通信を確かめて、もう一度お試しください。',
-                );
-              })
-              .finally(() => setPromoting(false));
-          }}
-          onDecline={onDeclineSketch}
-          error={promoteError}
-          onClose={() => setPromotedHere(false)}
-        />
-      )}
-      {proposals && !viewing && proposalsTab === null && (
-        <ProposalsNotice
-          waiting={waiting}
-          results={sync.unseenResults.length}
-          pending={pending}
-          mainline={proposals.isMainline}
-          onOpen={openProposals}
-        />
-      )}
-      {isSet ? (
-        <SetlistEditor
-          key={doc.editorKey}
-          initialText={doc.initialText}
-          incoming={incoming}
-          onTextChange={onTextChange}
-          songs={songs}
-          headerStart={back}
-          headerEnd={header}
-          now={now?.()}
-          storage={storage}
-          songId={songId}
-          baseVersion={doc.baseVersion}
+  const inboxView =
+    panel === 'inbox' ? (
+      proposals ? (
+        <ProposalsDialog
+          inline
+          state={proposals}
+          actions={sync.proposalActions}
+          autoAdopt={sync.autoAdopt}
+          onAutoAdopt={sync.setAutoAdopt}
+          unseen={sync.unseenResults}
+          onShowMine={sync.markResultsSeen}
         />
       ) : (
-        <App
-          key={doc.editorKey}
-          storage={storage}
-          songId={songId}
-          initialText={doc.initialText}
-          baseVersion={doc.baseVersion}
-          onTextChange={onTextChange}
-          incoming={incoming}
-          otherVersions={otherVersions}
-          viewing={viewing}
-          touchOnly={touchOnly}
-          analysisClient={analysisClient}
-          onEnterView={onEnterView}
-          onExitView={onExitView}
-          headerStart={viewFirst ? backToView : back}
-          headerEnd={header}
-          viewFirst={viewFirst}
-          onViewerBack={leave}
-          start={start}
-        />
-      )}
+        <section className={styles.inboxEmpty} aria-labelledby="inbox-empty">
+          <h2 id="inbox-empty" className={styles.inboxTitle}>
+            受信箱
+          </h2>
+          <p className={styles.message}>
+            {isSet
+              ? 'セットリストには受信箱がありません。'
+              : desktop
+                ? '同期を準備しています…'
+                : '受信箱は、同期フォルダを選ぶと使えます（設定の「同期・端末」）。'}
+          </p>
+        </section>
+      )
+    ) : null;
+  const editorHidden = panel === 'inbox';
+
+  return (
+    <>
+      {inboxView}
+      <div hidden={editorHidden} className={styles.editorBox}>
+        {session.configured && doc.unconfirmed && !viewing && (
+          <StaleNotice
+            onReconnect={() => void doc.reconnect()}
+            busy={doc.reconnecting}
+            error={doc.reconnectError}
+          />
+        )}
+        {sync.active && !viewing && (
+          <SyncConflictNotice
+            conflicts={sync.conflicts}
+            onPick={() => setPicking(true)}
+          />
+        )}
+        {sync.active && !viewing && !isSet && sketchState !== null && (
+          <SketchNotice
+            state={sketchState}
+            onPromote={() => {
+              setPromoting(true);
+              setPromoteError(undefined);
+              void sync
+                .promoteSketch()
+                .then(() => setPromotedHere(true))
+                .catch((e) => {
+                  console.warn('[band-sheets] promote sketch', e);
+                  setPromoteError(
+                    '曲にできませんでした。通信を確かめて、もう一度お試しください。',
+                  );
+                })
+                .finally(() => setPromoting(false));
+            }}
+            onDecline={onDeclineSketch}
+            error={promoteError}
+            onClose={() => setPromotedHere(false)}
+          />
+        )}
+        {proposals && !viewing && proposalsTab === null && (
+          <ProposalsNotice
+            waiting={waiting}
+            results={sync.unseenResults.length}
+            pending={pending}
+            mainline={proposals.isMainline}
+            onOpen={openProposals}
+          />
+        )}
+        {isSet ? (
+          <SetlistEditor
+            key={doc.editorKey}
+            initialText={doc.initialText}
+            incoming={incoming}
+            onTextChange={onTextChange}
+            songs={songs}
+            headerStart={back}
+            headerEnd={header}
+            now={now?.()}
+            storage={storage}
+            songId={songId}
+            baseVersion={doc.baseVersion}
+          />
+        ) : (
+          <App
+            key={doc.editorKey}
+            storage={storage}
+            songId={songId}
+            initialText={doc.initialText}
+            baseVersion={doc.baseVersion}
+            onTextChange={onTextChange}
+            incoming={incoming}
+            otherVersions={otherVersions}
+            viewing={viewing}
+            touchOnly={touchOnly}
+            analysisClient={analysisClient}
+            onEnterView={onEnterView}
+            onExitView={onExitView}
+            headerStart={viewFirst ? backToView : back}
+            headerEnd={header}
+            viewFirst={viewFirst}
+            onViewerBack={leave}
+            start={start}
+          />
+        )}
+      </div>
       {picking && sync.active && !viewing && (
         <VersionPickerDialog
           conflicts={sync.conflicts}

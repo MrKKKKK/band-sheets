@@ -1,0 +1,204 @@
+.frame {
+  display: grid;
+  grid-template-columns: auto 15rem minmax(0, 1fr);
+  grid-template-rows: var(--frame-top-h) minmax(0, 1fr) var(--frame-status-h);
+  grid-template-areas:
+    'top top top'
+    'activity side view'
+    'status status status';
+  height: 100dvh;
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font-family: var(--font-ui);
+}
+
+.frame :focus-visible {
+  outline: var(--focus-ring-width) solid var(--frame-focus);
+  outline-offset: 1px;
+}
+
+.top {
+  grid-area: top;
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  padding: 0 var(--space-3);
+  border-bottom: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+  font-size: var(--font-size-sm);
+  white-space: nowrap;
+}
+
+.brand {
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.title {
+  min-width: 0;
+  max-width: 20rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.transport {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-inline: auto;
+}
+
+.transport button {
+  width: 32px;
+  height: 30px;
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+  color: var(--frame-text-muted);
+}
+
+.transport button:disabled {
+  cursor: not-allowed;
+}
+
+.readout {
+  padding: 4px var(--space-2);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+  font-family: var(--font-chord);
+  font-variant-numeric: tabular-nums;
+}
+
+.modes {
+  display: flex;
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.mode {
+  padding: 4px var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--frame-text-muted);
+}
+
+.mode[aria-pressed='true'] {
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+}
+
+.mode:disabled {
+  cursor: not-allowed;
+}
+
+.place {
+  color: var(--frame-text-muted);
+}
+
+.activity {
+  grid-area: activity;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-1);
+  border-right: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+}
+
+.activityButton {
+  position: relative;
+  min-height: var(--control-h);
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--frame-text-muted);
+  font-size: var(--font-size-sm);
+  text-align: left;
+}
+
+.activityButton:hover:not(:disabled) {
+  color: var(--frame-text);
+}
+
+.activityButton[aria-pressed='true'] {
+  border-left-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+}
+
+.activityButton:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.badge {
+  margin-left: var(--space-1);
+  padding: 0 6px;
+  border-radius: var(--radius-pill);
+  background: var(--frame-accent);
+  color: var(--frame-bg);
+  font-size: 0.75rem;
+  font-weight: 700;
+}
+
+.side {
+  grid-area: side;
+  min-height: 0;
+  overflow: auto;
+  border-right: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+}
+
+/* The view keeps the light theme; screens size to --app-height. */
+.view {
+  grid-area: view;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bg);
+  color: var(--text);
+  --app-height: calc(100dvh - var(--frame-top-h) - var(--frame-status-h));
+}
+
+.status {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  padding: 0 var(--space-3);
+  border-top: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+  color: var(--frame-text-muted);
+  font-size: 0.75rem;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* A small window (the desktop app's minimum is 800px wide): a narrower side
+   view, and the save place is left to the view's own save status. */
+@media (max-width: 1100px) {
+  .frame {
+    grid-template-columns: auto 11rem minmax(0, 1fr);
+  }
+
+  .top {
+    gap: var(--space-3);
+  }
+
+  .title {
+    max-width: 8rem;
+  }
+
+  .place {
+    display: none;
+  }
+}
