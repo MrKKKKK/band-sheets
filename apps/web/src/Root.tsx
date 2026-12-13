@@ -102,7 +102,7 @@ import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
-import { AudioEnginePage } from './components/AudioEngine/AudioEnginePage';
+import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
@@ -156,7 +156,7 @@ export type RootProps = {
   midi?: MidiCommands | null;
   /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
   mcp?: McpCommands | null;
-  /** The desktop app's audio engine (#226, D4). Default: Tauri's in the desktop app, else none. */
+  /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
   engine?: EngineCommands | null;
 };
 
@@ -1214,6 +1214,7 @@ export function Root({
         onView={setWsView}
         inboxCount={inboxWaiting}
         onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
+        engine={engine}
         side={
           <ProjectSideView
             songs={library.songs}
@@ -1287,7 +1288,7 @@ export function Root({
           }
           midi={midi ? <MidiSettingsPage midi={midi} /> : null}
           ai={mcp ? <AiSettingsPage mcp={mcp} /> : null}
-          audio={engine ? <AudioEnginePage engine={engine} /> : null}
+          audio={engine ? <AudioSettingsPage engine={engine} /> : null}
         />
       ) : null}
       {listShown && settingsOpen && !desktopApp.commands ? (

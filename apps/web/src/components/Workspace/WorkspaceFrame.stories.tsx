@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
+import type { EngineCommands } from '../../lib/engine/engine';
+import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { SongEntry } from '../../lib/syncTypes';
 import type { WorkspaceView } from '../../lib/workspace';
 import { ProjectSideView } from './ProjectSideView';
@@ -31,9 +33,11 @@ const songs: SongEntry[] = [
 function Frame({
   onOpen,
   onOpenSettings,
+  engine = null,
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
+  engine?: EngineCommands | null;
 }) {
   const [view, setView] = useState<WorkspaceView>('score');
   return (
@@ -45,6 +49,7 @@ function Frame({
       onView={setView}
       inboxCount={2}
       onOpenSettings={onOpenSettings}
+      engine={engine}
       side={
         <ProjectSideView
           songs={songs}
@@ -133,5 +138,27 @@ export const NothingSet: Story = {
     const c = within(canvasElement);
     await expect(c.getByTestId('transport-tempo')).toHaveTextContent('♩—');
     await expect(c.getByTestId('transport-key')).toHaveTextContent('Key —');
+  },
+};
+
+/** The transport on the engine (D5-1b): play, a loop of bars, the click. */
+export const Transport: Story = {
+  args: { engine: createFakeAudioEngine() },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(c.getByTestId('workspace-status')).toHaveTextContent(
+      'エンジン：停止中（譜面のみ）',
+    );
+    await userEvent.click(c.getByRole('button', { name: '再生' }));
+    await expect(await c.findByRole('button', { name: '停止' })).toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: 'ループ' }));
+    await expect(await c.findByLabelText('ループの最後の小節')).toHaveValue(4);
+    await userEvent.click(c.getByRole('button', { name: 'クリック' }));
+    await expect(
+      await c.findByRole('button', { name: 'クリック', pressed: true }),
+    ).toBeVisible();
+    await expect(c.getByTestId('workspace-status')).toHaveTextContent(
+      'エンジン：動作中（別プロセス） · 48 kHz · WASAPI 共有',
+    );
   },
 };
