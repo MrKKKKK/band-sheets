@@ -192,8 +192,12 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
           [id]: {
             instrument: String(params?.instrument),
             notes: (params?.notes as unknown[]) ?? [],
-            mute: was?.mute ?? false,
-            gain: was?.gain ?? 1,
+            mute:
+              typeof params?.mute === 'boolean'
+                ? params.mute
+                : (was?.mute ?? false),
+            gain:
+              typeof params?.gain === 'number' ? params.gain : (was?.gain ?? 1),
           },
         };
       }

@@ -286,6 +286,9 @@ impl Server {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
         };
+        // Also here, not only in `meters`: with `meters.rate` 0 nothing else
+        // would take replaced parts back from the audio thread.
+        tx.empty_trash();
         tx.push(command)
             .map_err(|_| (-32002, "the engine is busy: try again".to_string()))
     }

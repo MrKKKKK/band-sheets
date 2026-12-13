@@ -27,6 +27,8 @@ describe('chordTones', () => {
     expect(iv('Cm7b5')).toEqual([0, 3, 6, 10]);
     expect(iv('Cdim7')).toEqual([0, 3, 6, 9]);
     expect(iv('CmM7')).toEqual([0, 3, 7, 11]);
+    expect(iv('Cm(maj7)')).toEqual([0, 3, 7, 11]);
+    expect(iv('CmM7(9)')).toEqual([0, 3, 7, 11, 14]);
     expect(iv('C6')).toEqual([0, 4, 7, 9]);
     expect(iv('Cm6')).toEqual([0, 3, 7, 9]);
     expect(iv('C9')).toEqual([0, 4, 7, 10, 14]);

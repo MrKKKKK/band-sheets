@@ -131,6 +131,37 @@ describe('songToEngine', () => {
     ]);
   });
 
+  it('sends whole ticks for chords taken from tuplet notes', () => {
+    const text = `{title: t}
+{time: 4/4}
+{start_of_verse: A}
+la
+{end_of_verse}
+{start_of_part: Lead}
+\\section "A"
+:4 C4{tu 7 ch "C"} C4{tu 7} C4{tu 7 ch "F"} C4{tu 7} C4{tu 7} C4{tu 7} C4{tu 7 ch "G"} |
+{end_of_part}
+`;
+    const s = songToEngine(parseSong(text));
+    expect(s.skipped).toEqual([]);
+    const notes = [
+      ...part(s.parts, CHORDS_PART_ID).notes,
+      ...part(s.parts, CHORD_BASS_PART_ID).notes,
+    ];
+    expect(notes.length).toBeGreaterThan(0);
+    for (const [tick, ticks] of notes) {
+      expect(Number.isInteger(tick), `${tick}`).toBe(true);
+      expect(Number.isInteger(ticks), `${ticks}`).toBe(true);
+      expect(ticks).toBeGreaterThan(0);
+    }
+    // F at 2 × 4/7 of a whole note, G at 6 × …: rounded, no gaps.
+    expect(lowest(part(s.parts, CHORDS_PART_ID))).toEqual([
+      [0, 1097, 48],
+      [1097, 2194, 53],
+      [3291, 549, 55],
+    ]);
+  });
+
   it('plays a chart alone, one chord a bar, and keeps unknown chords silent', () => {
     const text = `{title: t}
 {tempo: 90}

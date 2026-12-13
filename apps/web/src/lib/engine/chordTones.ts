@@ -81,7 +81,10 @@ export function chordTones(symbol: string): ChordTones | null {
 
   const tensions: number[] = [];
   const paren = /\(([^)]*)\)$/.exec(rest);
-  if (paren) {
+  // `Cm(maj7)` is a quality written in parentheses, not a tension.
+  if (paren && /^(maj7|M7|△7)$/.test(paren[1])) {
+    rest = rest.slice(0, paren.index) + paren[1];
+  } else if (paren) {
     for (const t of paren[1].split(/[,\s]+/).filter(Boolean)) {
       const v = TENSIONS[t];
       if (v === undefined) return null;
@@ -117,7 +120,7 @@ export function chordTones(symbol: string): ChordTones | null {
     fifth = 6;
   } else if (read(/^(aug|\+)(?![0-9])/)) {
     fifth = 8;
-  } else if (read(/^(mM7|m\(maj7\)|mmaj7|m△7)/)) {
+  } else if (read(/^(mM7|mmaj7|m△7)/)) {
     third = 3;
     seventh = 11;
   } else if (read(/^(m|min|-)(?!aj)/)) {

@@ -363,16 +363,22 @@ export function songToEngine(song: Song): EngineSong {
       ];
       strikes.forEach((s, n) => {
         const until = strikes[n + 1] ?? end;
-        const at = sectionTick + s;
+        // A chord taken from a tuplet note starts on a fractional tick: the
+        // engine reads whole ticks only, so both ends are rounded.
+        const at = Math.round(sectionTick + s);
+        const stop = Math.round(sectionTick + until);
         for (const key of chordKeys(tones)) {
-          chords.push([at, until - s, key, 80]);
+          chords.push([at, Math.max(1, stop - at), key, 80]);
         }
         // The bass: the chord's bass note on every beat.
         for (let b = s; b < until; b += TICKS_PER_QUARTER) {
-          const len = Math.min(TICKS_PER_QUARTER, until - b);
+          const from = Math.round(sectionTick + b);
+          const to = Math.round(
+            sectionTick + Math.min(b + TICKS_PER_QUARTER, until),
+          );
           chordBass.push([
-            sectionTick + b,
-            Math.max(1, len - 40),
+            from,
+            Math.max(1, to - from - 40),
             bassKey(tones),
             95,
           ]);

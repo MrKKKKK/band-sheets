@@ -322,7 +322,8 @@ impl Synth {
             decay: coef(decay, sr),
             rel_step: 1.0 / (release * sr),
             freq: key_hz(key),
-            noise: 0x9E37_79B9 ^ (self.count as u32).wrapping_mul(2_654_435_761),
+            // Never 0: xorshift would stay at 0 for good.
+            noise: (0x9E37_79B9 ^ (self.count as u32).wrapping_mul(2_654_435_761)) | 1,
             started: self.count,
             ..Voice::OFF
         };
