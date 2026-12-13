@@ -86,6 +86,10 @@ export function useWorkspaceEngine(
   const [message, setMessage] = useState('');
   const [speed, setSpeedState] = useState(100);
   const bpm = speedBpm(song.tempo ?? DEFAULT_TEMPO, speed);
+  const speedRef = useRef(speed);
+  useEffect(() => {
+    speedRef.current = speed;
+  }, [speed]);
   const beats = beatsPerBar(song.timeSig);
   const running = status?.state === 'running';
   const playing = Boolean(running && status?.meters?.playing);
@@ -166,10 +170,11 @@ export function useWorkspaceEngine(
           loaded.current = { ...loaded.current, fresh: false };
         }
         await engine.call('project.set', { id: SONG_PROJECT });
+        // `loadSong` sends the song's tempo: at the practice speed.
         const ids = await loadSong(
           engine,
           SONG_PROJECT,
-          next,
+          { ...next, tempo: speedBpm(next.tempo, speedRef.current) },
           loaded.current.ids,
         );
         loaded.current = { song: next, ids, fresh: false };

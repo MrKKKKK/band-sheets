@@ -109,9 +109,14 @@ export function clampSessionSpeed(pct: number): number {
   return Math.min(SPEED_MAX, Math.max(SPEED_MIN, stepped));
 }
 
-/** The tempo the engine plays at (two decimals). */
+/** The engine's `transport.tempo` range. */
+export const ENGINE_BPM_MIN = 20;
+export const ENGINE_BPM_MAX = 400;
+
+/** The tempo the engine plays at (two decimals, inside its range). */
 export function speedBpm(bpm: number, pct: number): number {
-  return Math.round(bpm * clampSessionSpeed(pct)) / 100;
+  const scaled = Math.round(bpm * clampSessionSpeed(pct)) / 100;
+  return Math.min(ENGINE_BPM_MAX, Math.max(ENGINE_BPM_MIN, scaled));
 }
 
 /** The engine's seconds as ticks (960 a quarter) at one tempo. */
@@ -146,8 +151,8 @@ export function songProgress(tick: number, endTick: number): number {
 
 /**
  * The part a number key toggles (Digit1–9 / Numpad1–9 → 0–8), or null for
- * any other key, a key with a modifier, a held key, IME input or a key typed
- * into a field.
+ * any other key, a key with a modifier, a held key, IME input, a key typed
+ * into a field or pressed inside a dialog (the settings over the session).
  */
 export function numberKeyIndex(e: {
   code: string;
@@ -166,7 +171,9 @@ export function numberKeyIndex(e: {
   if (
     el &&
     typeof el.closest === 'function' &&
-    el.closest('input, textarea, select, [contenteditable="true"]')
+    el.closest(
+      'input, textarea, select, [contenteditable="true"], [role="dialog"], dialog',
+    )
   )
     return null;
   const m = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);

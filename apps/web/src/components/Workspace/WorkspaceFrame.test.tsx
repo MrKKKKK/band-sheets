@@ -411,6 +411,9 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
     fireEvent.change(screen.getByLabelText('練習の速さ'), {
       target: { value: '90' },
     });
+    // Played at that speed: the song's load does not put 120 back.
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
     await waitFor(() =>
       expect(
         engine.calls.filter((c) => c.method === 'transport.tempo').at(-1),

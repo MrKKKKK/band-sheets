@@ -112,6 +112,8 @@ describe('session speed and position', () => {
     expect(clampSessionSpeed(Number.NaN)).toBe(100);
     expect(speedBpm(120, 90)).toBe(108);
     expect(speedBpm(97, 85)).toBe(82.45);
+    expect(speedBpm(30, 50)).toBe(20);
+    expect(speedBpm(380, 120)).toBe(400);
   });
 
   it('finds the section and the progress from the seconds', () => {
@@ -137,5 +139,10 @@ describe('session speed and position', () => {
     expect(numberKeyIndex(key('Digit2', { repeat: true }))).toBeNull();
     const input = document.createElement('input');
     expect(numberKeyIndex(key('Digit2', { target: input }))).toBeNull();
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    const button = document.createElement('button');
+    dialog.append(button);
+    expect(numberKeyIndex(key('Digit2', { target: button }))).toBeNull();
   });
 });
