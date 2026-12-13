@@ -82,7 +82,7 @@ export const Sync: Story = {
         .getAllByRole('button')
         .map((b) => b.textContent),
     ).toEqual([
-      '一般・言語準備中',
+      '一般・言語',
       '譜面の表示',
       'オーディオ準備中',
       'MIDI・操作の割り当て',

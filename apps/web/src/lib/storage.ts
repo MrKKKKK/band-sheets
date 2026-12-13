@@ -5,6 +5,7 @@
  * saved file (Drive saving is M7).
  */
 
+import type { LanguageChoice } from './i18n/i18n';
 import { NOTE_NAME_MODES, type NoteNameMode } from './noteNames';
 import type {
   BaseRecord,
@@ -559,6 +560,38 @@ export function saveLastSong(
   last: LastSong,
 ): boolean {
   return write(storage, LAST_SONG_KEY, JSON.stringify(last));
+}
+
+/**
+ * The display language this device chose (#212, D1-3: first-run setup and
+ * 設定 › 一般・言語): 'system' | 'ja' | 'en'; unset = 'system'.
+ */
+export const LANGUAGE_KEY = `${PREFIX}language`;
+
+export function loadLanguage(storage: KeyValueStorage | null): LanguageChoice {
+  const v = read(storage, LANGUAGE_KEY);
+  return v === 'ja' || v === 'en' || v === 'system' ? v : 'system';
+}
+
+export function saveLanguage(
+  storage: KeyValueStorage | null,
+  choice: LanguageChoice,
+): boolean {
+  return write(storage, LANGUAGE_KEY, choice);
+}
+
+/**
+ * The desktop app's first-run setup (#216 D1-3) is done on this
+ * installation: '1'. Never shown again once written.
+ */
+export const FIRST_RUN_KEY = `${PREFIX}desktop-first-run`;
+
+export function firstRunDone(storage: KeyValueStorage | null): boolean {
+  return read(storage, FIRST_RUN_KEY) === '1';
+}
+
+export function markFirstRunDone(storage: KeyValueStorage | null): boolean {
+  return write(storage, FIRST_RUN_KEY, '1');
 }
 
 /**

@@ -4,6 +4,7 @@ import {
   fallbackLocale,
   format,
   missingKeys,
+  resolveLocale,
   type Catalog,
   type Locale,
 } from './i18n';
@@ -53,5 +54,15 @@ describe('fallbackLocale', () => {
     ) as Catalog;
     expect(missingKeys(full)).toEqual([]);
     expect(fallbackLocale({ ja, en: full })).toBe('en');
+  });
+});
+
+describe('resolveLocale', () => {
+  it('takes the choice, or the first OS language we have', () => {
+    expect(resolveLocale('en', ['ja-JP'])).toBe('en');
+    expect(resolveLocale('system', ['ja-JP', 'en-US'])).toBe('ja');
+    expect(resolveLocale('system', ['fr-FR', 'en-GB'])).toBe('en');
+    expect(resolveLocale('system', ['fr-FR'])).toBe('en');
+    expect(resolveLocale('system', [])).toBe('en');
   });
 });

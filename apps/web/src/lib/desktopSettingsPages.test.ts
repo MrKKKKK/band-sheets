@@ -22,7 +22,6 @@ describe('DESKTOP_SETTINGS_PAGES', () => {
       ),
     );
     expect(later).toEqual({
-      general: 'settings.stage.general',
       audio: 'settings.stage.d5',
       ai: 'settings.stage.d3',
       plugins: 'settings.stage.d7',

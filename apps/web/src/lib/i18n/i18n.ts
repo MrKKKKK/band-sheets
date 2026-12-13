@@ -18,6 +18,24 @@ import ja from '../../../../../locales/ja.json';
 export type MessageKey = keyof typeof ja;
 export type Locale = 'ja' | 'en';
 export const LOCALES: readonly Locale[] = ['ja', 'en'];
+/** What the person chose (settings): the OS's language, or one of ours. */
+export type LanguageChoice = 'system' | Locale;
+
+/**
+ * The locale a choice shows. 'system' takes the first of the OS's
+ * languages we have (`navigator.languages`), else English.
+ */
+export function resolveLocale(
+  choice: LanguageChoice,
+  systemLanguages: readonly string[],
+): Locale {
+  if (choice !== 'system') return choice;
+  for (const tag of systemLanguages) {
+    const base = tag.toLowerCase().split('-')[0];
+    if ((LOCALES as readonly string[]).includes(base)) return base as Locale;
+  }
+  return 'en';
+}
 export type MessageParams = Record<string, string | number>;
 export type Translate = (key: MessageKey, params?: MessageParams) => string;
 export type Catalog = Partial<Record<MessageKey, string>>;
