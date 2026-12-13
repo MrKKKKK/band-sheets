@@ -23,7 +23,7 @@ import { createFakeMidi } from './lib/midi/fakeMidi';
 import type { MidiCommands } from './lib/midi/midi';
 import { createFakeMcp } from './lib/mcp/fakeMcp';
 import type { McpCommands } from './lib/mcp/mcp';
-import { createFakeEngine } from './lib/engine/fakeEngine';
+import { createFakeAudioEngine } from './lib/engine/fakeAudioEngine';
 import type { EngineCommands } from './lib/engine/engine';
 import {
   createFakeDriveClient,
@@ -1078,9 +1078,9 @@ describe('Root in the desktop app (#156)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('「設定」 holds the audio engine trial in the desktop app (#226, #216)', async () => {
+  it('「設定」 holds the audio settings in the desktop app (#231, #216)', async () => {
     const desktop = fakeDesktop(core, fakeFolder(), 'dme');
-    const engine = createFakeEngine();
+    const engine = createFakeAudioEngine();
     const { user } = setup({ status: 'unconfigured', desktop, engine });
     await user.click(await screen.findByRole('button', { name: '設定' }));
     const dialog = screen.getByRole('dialog', { name: '設定' });
@@ -1088,8 +1088,9 @@ describe('Root in the desktop app (#156)', () => {
       within(dialog).getByRole('button', { name: /オーディオ/ }),
     );
     expect(
-      await within(dialog).findByText(/スピーカー \(Realtek\(R\) Audio\)/),
+      await within(dialog).findByText('動作中（別プロセス）'),
     ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('出力')).toBeInTheDocument();
     expect(within(dialog).queryByTestId('settings-later')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByRole('dialog')).toBeNull();
