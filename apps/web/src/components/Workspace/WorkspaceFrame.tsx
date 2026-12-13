@@ -34,6 +34,11 @@ export type WorkspaceFrameProps = {
   inboxCount: number;
   /** The project list as a side view. */
   side: ReactNode;
+  /**
+   * 「アプリの設定」 at the foot of the activity bar (#216 D1-2; not 「設定」:
+   * the viewer's toolbar has its own).
+   */
+  onOpenSettings?: () => void;
   children: ReactNode;
 };
 
@@ -45,6 +50,7 @@ export function WorkspaceFrame({
   onView,
   inboxCount,
   side,
+  onOpenSettings,
   children,
 }: WorkspaceFrameProps) {
   return (
@@ -99,33 +105,44 @@ export function WorkspaceFrame({
         </div>
         <span className={styles.place}>{place}</span>
       </header>
-      <nav className={styles.activity} aria-label="ビュー">
-        {ACTIVITIES.map((a) => {
-          const note = activityNote(a);
-          const current = a.view === view;
-          return (
-            <button
-              key={a.view}
-              type="button"
-              className={styles.activityButton}
-              aria-pressed={current}
-              disabled={note !== undefined}
-              title={note}
-              onClick={() => onView(a.view)}
-              data-testid={`activity-${a.view}`}
-            >
-              {a.label}
-              {a.view === 'inbox' && inboxCount > 0 ? (
-                <span className={styles.badge}>
-                  <span className={styles.srOnly}>（</span>
-                  {inboxCount}
-                  <span className={styles.srOnly}> 件）</span>
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
-      </nav>
+      <div className={styles.activity}>
+        <nav className={styles.activityList} aria-label="ビュー">
+          {ACTIVITIES.map((a) => {
+            const note = activityNote(a);
+            const current = a.view === view;
+            return (
+              <button
+                key={a.view}
+                type="button"
+                className={styles.activityButton}
+                aria-pressed={current}
+                disabled={note !== undefined}
+                title={note}
+                onClick={() => onView(a.view)}
+                data-testid={`activity-${a.view}`}
+              >
+                {a.label}
+                {a.view === 'inbox' && inboxCount > 0 ? (
+                  <span className={styles.badge}>
+                    <span className={styles.srOnly}>（</span>
+                    {inboxCount}
+                    <span className={styles.srOnly}> 件）</span>
+                  </span>
+                ) : null}
+              </button>
+            );
+          })}
+        </nav>
+        {onOpenSettings ? (
+          <button
+            type="button"
+            className={`${styles.activityButton} ${styles.settings}`}
+            onClick={onOpenSettings}
+          >
+            アプリの設定
+          </button>
+        ) : null}
+      </div>
       <aside className={styles.side} aria-label="曲一覧">
         {side}
       </aside>

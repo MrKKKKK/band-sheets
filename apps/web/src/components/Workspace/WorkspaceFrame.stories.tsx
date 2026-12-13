@@ -28,7 +28,13 @@ const songs: SongEntry[] = [
   entry('k1', '無題のスケッチ', { sketch: true }),
 ];
 
-function Frame({ onOpen }: { onOpen: (id: string) => void }) {
+function Frame({
+  onOpen,
+  onOpenSettings,
+}: {
+  onOpen: (id: string) => void;
+  onOpenSettings: () => void;
+}) {
   const [view, setView] = useState<WorkspaceView>('score');
   return (
     <WorkspaceFrame
@@ -38,6 +44,7 @@ function Frame({ onOpen }: { onOpen: (id: string) => void }) {
       view={view}
       onView={setView}
       inboxCount={2}
+      onOpenSettings={onOpenSettings}
       side={
         <ProjectSideView
           songs={songs}
@@ -62,7 +69,7 @@ const meta = {
   title: 'Desktop/WorkspaceFrame',
   component: Frame,
   parameters: { layout: 'fullscreen' },
-  args: { onOpen: fn() },
+  args: { onOpen: fn(), onOpenSettings: fn() },
 } satisfies Meta<typeof Frame>;
 
 export default meta;
@@ -88,6 +95,13 @@ export const Default: Story = {
     await expect(
       within(side).queryByRole('button', { name: '帰り道' }),
     ).toBeNull();
+    // アプリの設定 sits apart from the views.
+    const views = c.getByRole('navigation', { name: 'ビュー' });
+    await expect(
+      within(views).queryByRole('button', { name: 'アプリの設定' }),
+    ).toBeNull();
+    await userEvent.click(c.getByRole('button', { name: 'アプリの設定' }));
+    await expect(args.onOpenSettings).toHaveBeenCalled();
   },
 };
 

@@ -11,7 +11,7 @@ import {
 } from '../core/testing/fakeDesktop';
 import type { DesktopSettings as Settings } from '../lib/sync/desktopSync';
 import type { SyncCore } from '../lib/sync/syncTypes';
-import { DesktopSettings } from './DesktopSettings';
+import { DesktopSyncPage } from './DesktopSyncPage';
 
 let core: SyncCore;
 beforeAll(async () => {
@@ -28,11 +28,10 @@ async function found(d: FakeDesktop, song: string) {
 function Host({ commands, start }: { commands: FakeDesktop; start: Settings }) {
   const [settings, setSettings] = useState(start);
   return (
-    <DesktopSettings
+    <DesktopSyncPage
       commands={commands}
       settings={settings}
       onSettings={setSettings}
-      onClose={() => {}}
     />
   );
 }
@@ -41,7 +40,7 @@ async function show(commands: FakeDesktop) {
   return render(<Host commands={commands} start={await commands.settings()} />);
 }
 
-describe('DesktopSettings', () => {
+describe('DesktopSyncPage', () => {
   it('registers a new device of mine after the codes are compared', async () => {
     const folder = fakeFolder();
     const a = fakeDesktop(core, folder, 'da');

@@ -1017,7 +1017,9 @@ describe('Root in the desktop app (#156)', () => {
     await user.click(
       within(note).getByRole('button', { name: '同期フォルダを選ぶ' }),
     );
-    const dialog = screen.getByRole('dialog', { name: '同期・端末' });
+    // The settings open on 同期・端末.
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    expect(within(dialog).getByTestId('settings-sync')).toBeInTheDocument();
     await user.click(
       within(dialog).getByRole('button', { name: 'フォルダを選ぶ…' }),
     );
@@ -1048,16 +1050,15 @@ describe('Root in the desktop app (#156)', () => {
     expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
   });
 
-  it('「MIDI・ペダル」 opens the MIDI mappings in the desktop app (#217)', async () => {
+  it('「設定」 holds the MIDI mappings in the desktop app (#217, #216)', async () => {
     const desktop = fakeDesktop(core, fakeFolder(), 'dme');
     const midi = createFakeMidi({ inputs: ['FS-6 Footswitch'] });
     const { user } = setup({ status: 'unconfigured', desktop, midi });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
     await user.click(
-      await screen.findByRole('button', { name: 'MIDI・ペダル' }),
+      within(dialog).getByRole('button', { name: 'MIDI・操作の割り当て' }),
     );
-    const dialog = screen.getByRole('dialog', {
-      name: 'MIDI・操作の割り当て',
-    });
     expect(
       await within(dialog).findByText('FS-6 Footswitch'),
     ).toBeInTheDocument();
@@ -1065,10 +1066,62 @@ describe('Root in the desktop app (#156)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
   });
 
-  it('has no 「MIDI・ペダル」 outside the desktop app', async () => {
-    setup({ files: [SONG] });
-    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'MIDI・ペダル' })).toBeNull();
+  it('shows the pages of later stages with the stage that builds them (#216)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const { user, storage } = setup({ status: 'unconfigured', desktop });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /オーディオ/ }),
+    );
+    expect(within(dialog).getByTestId('settings-later')).toHaveTextContent(
+      'この項目は D5 で作ります。',
+    );
+    // 譜面の表示 is this device's, shared with the web app's settings.
+    await user.click(
+      within(dialog).getByRole('button', { name: '譜面の表示' }),
+    );
+    await user.click(
+      within(dialog).getByRole('button', { name: '縦にスクロール' }),
+    );
+    expect(loadDeviceSettings(storage).pageTurn).toBe('scroll');
+  });
+
+  it("opens the band's register dialog over the settings only once (#216)", async () => {
+    const folder = fakeFolder();
+    const desktop = fakeDesktop(core, folder, 'dme');
+    await desktop.open('s-mine');
+    await desktop.importText('s-mine', '{title: 自分の曲}\n');
+    await desktop.adoptOwn('s-mine');
+    await desktop.save('s-mine');
+    const other = fakeDesktop(core, folder, 'dwork');
+    await other.setProfile('仕事部屋のPC', 'MrK');
+    const { user } = setup({ status: 'unconfigured', desktop });
+
+    const band = await screen.findByTestId('device-band-unregistered');
+    await user.click(
+      within(band).getByRole('button', { name: '確かめて登録する' }),
+    );
+    const register = screen.getByRole('dialog', {
+      name: '未登録の端末を登録する',
+    });
+    expect(screen.getByRole('dialog', { name: '設定' })).toBeInTheDocument();
+    await user.click(
+      within(register).getByRole('button', { name: '登録しない' }),
+    );
+    const settings = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(settings).getByRole('button', { name: '譜面の表示' }),
+    );
+    await user.click(
+      within(settings).getByRole('button', { name: '同期・端末' }),
+    );
+    expect(
+      await within(settings).findByTestId('sync-unregistered-dwork'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('dialog', { name: '未登録の端末を登録する' }),
+    ).toBeNull();
   });
 
   it('tells about an unregistered device and registers it from the band', async () => {
@@ -1092,8 +1145,8 @@ describe('Root in the desktop app (#156)', () => {
     // 「あとで」 hides it; 「確かめて登録する」 opens the register dialog.
     await user.click(within(band).getByRole('button', { name: 'あとで' }));
     expect(screen.queryByTestId('device-band-unregistered')).toBeNull();
-    await user.click(screen.getByRole('button', { name: '同期・端末' }));
-    const settings = screen.getByRole('dialog', { name: '同期・端末' });
+    await user.click(screen.getByRole('button', { name: '設定' }));
+    const settings = screen.getByRole('dialog', { name: '設定' });
     await user.click(
       await within(settings).findByRole('button', { name: '確かめて登録する' }),
     );
@@ -1190,6 +1243,30 @@ describe('Root desktop workspace (#216)', () => {
     await desktop.close('s-two');
     return desktop;
   }
+
+  it('opens the settings from the frame, the folder kept while a song is open (D1-2)', async () => {
+    const desktop = await folderWithMine();
+    const { user } = setup({ status: 'unconfigured', desktop });
+    const row = await screen.findByTestId('song-row-s-mine');
+    await user.click(
+      within(row).getByRole('button', { name: '自分の曲を開く' }),
+    );
+    const frame = await screen.findByTestId('workspace');
+    await user.click(
+      within(frame).getByRole('button', { name: 'アプリの設定' }),
+    );
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    expect(within(dialog).getByTestId('sync-folder-locked')).toBeVisible();
+    expect(
+      within(dialog).getByRole('button', { name: 'フォルダを変える…' }),
+    ).toBeDisabled();
+    expect(
+      within(dialog).getByRole('button', { name: '同期をやめる' }),
+    ).toBeDisabled();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByTestId('workspace')).toBeInTheDocument();
+  });
 
   it('opens a song inside the frame and switches songs from the side view', async () => {
     const desktop = await folderWithMine();

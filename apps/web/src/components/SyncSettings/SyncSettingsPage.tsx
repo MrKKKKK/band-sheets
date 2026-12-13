@@ -14,8 +14,7 @@ import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 import styles from './SyncSettings.module.css';
 
-export type SyncSettingsDialogProps = {
-  open: boolean;
+export type SyncSettingsPageProps = {
   settings: DesktopSettings;
   /** null while loading (or without a folder). */
   devices: DesktopDevices | null;
@@ -40,12 +39,18 @@ export type SyncSettingsDialogProps = {
   onRegister: (device: DesktopDevice) => void;
   /** After the user confirmed. */
   onUnregister: (device: DesktopDevice) => void;
-  onClose: () => void;
+  /**
+   * Why the folder cannot be changed now (a song is open in the
+   * workspace: its sync runs on this folder). Unset = it can.
+   */
+  folderLocked?: string;
 };
 
-/** 設定 › 同期・端末 (the desktop app only; issue #156 C2). */
-export function SyncSettingsDialog({
-  open,
+/**
+ * 設定 › 同期・端末 (the desktop app only; issue #156 C2), a page of the
+ * desktop settings (#216). Its confirms open over the settings dialog.
+ */
+export function SyncSettingsPage({
   settings,
   devices,
   folder,
@@ -58,8 +63,8 @@ export function SyncSettingsDialog({
   onIncludeOwnChange,
   onRegister,
   onUnregister,
-  onClose,
-}: SyncSettingsDialogProps) {
+  folderLocked,
+}: SyncSettingsPageProps) {
   const [name, setName] = useState(settings.name);
   const [owner, setOwner] = useState(settings.owner);
   const [confirm, setConfirm] = useState<
@@ -90,40 +95,8 @@ export function SyncSettingsDialog({
           }
         : null;
 
-  if (confirming)
-    return (
-      <Dialog
-        open={open}
-        onClose={() => setConfirm(null)}
-        title={confirming.title}
-        description={confirming.text}
-        size="sm"
-        footer={
-          <>
-            <Button onClick={() => setConfirm(null)}>キャンセル</Button>
-            <Button
-              variant="danger"
-              disabled={busy}
-              onClick={() => {
-                confirming.run();
-                setConfirm(null);
-              }}
-            >
-              {confirming.action}
-            </Button>
-          </>
-        }
-      />
-    );
-
   return (
-    <Dialog
-      open={open}
-      onClose={onClose}
-      title="同期・端末"
-      size="md"
-      footer={<Button onClick={onClose}>閉じる</Button>}
-    >
+    <>
       <p className={styles.live} role="status" data-testid="sync-settings-live">
         {message ?? ''}
       </p>
@@ -134,9 +107,9 @@ export function SyncSettingsDialog({
       ) : null}
 
       <section className={styles.section} aria-labelledby={`${nameId}-folder`}>
-        <h3 id={`${nameId}-folder`} className={styles.heading}>
+        <h4 id={`${nameId}-folder`} className={styles.heading}>
           同期フォルダ
-        </h3>
+        </h4>
         <p className={styles.muted}>
           パソコン版の Google ドライブ・Dropbox・OneDrive
           が同期しているフォルダを選びます。同じフォルダを同期しているほかのパソコンと、曲を共有できます。
@@ -145,18 +118,27 @@ export function SyncSettingsDialog({
           <span className={styles.path} data-testid="sync-folder-path">
             {root ?? '選ばれていません'}
           </span>
-          <Button variant="primary" onClick={onPickFolder} disabled={busy}>
+          <Button
+            variant="primary"
+            onClick={onPickFolder}
+            disabled={busy || !!folderLocked}
+          >
             {root ? 'フォルダを変える…' : 'フォルダを選ぶ…'}
           </Button>
           {root ? (
             <Button
               onClick={() => setConfirm({ kind: 'stop' })}
-              disabled={busy}
+              disabled={busy || !!folderLocked}
             >
               同期をやめる
             </Button>
           ) : null}
         </div>
+        {folderLocked ? (
+          <p className={styles.muted} data-testid="sync-folder-locked">
+            {folderLocked}
+          </p>
+        ) : null}
         {root ? (
           <>
             <ul className={styles.chips} aria-label="フォルダの情報">
@@ -184,9 +166,9 @@ export function SyncSettingsDialog({
       </section>
 
       <section className={styles.section} aria-labelledby={`${nameId}-me`}>
-        <h3 id={`${nameId}-me`} className={styles.heading}>
+        <h4 id={`${nameId}-me`} className={styles.heading}>
           この端末
-        </h3>
+        </h4>
         {root && folder?.waiting ? (
           <p className={styles.info} data-testid="sync-waiting">
             この端末はまだ本線に登録されていません。曲は開けますが、編集は「提案」として届きます。自分の別の端末の「同期・端末」で、下の端末コードを照らし合わせて登録してもらうと、本線を直接書けるようになります。
@@ -248,9 +230,9 @@ export function SyncSettingsDialog({
 
       {root ? (
         <section className={styles.section} aria-labelledby={`${nameId}-own`}>
-          <h3 id={`${nameId}-own`} className={styles.heading}>
+          <h4 id={`${nameId}-own`} className={styles.heading}>
             自分の端末（本線の書き手）
-          </h3>
+          </h4>
           <ul className={styles.devices}>
             <li className={styles.device}>
               <strong>{settings.name}</strong>
@@ -313,6 +295,30 @@ export function SyncSettingsDialog({
           </label>
         </section>
       ) : null}
-    </Dialog>
+      {confirming ? (
+        <Dialog
+          open
+          onClose={() => setConfirm(null)}
+          title={confirming.title}
+          description={confirming.text}
+          size="sm"
+          footer={
+            <>
+              <Button onClick={() => setConfirm(null)}>キャンセル</Button>
+              <Button
+                variant="danger"
+                disabled={busy}
+                onClick={() => {
+                  confirming.run();
+                  setConfirm(null);
+                }}
+              >
+                {confirming.action}
+              </Button>
+            </>
+          }
+        />
+      ) : null}
+    </>
   );
 }
