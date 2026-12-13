@@ -58,6 +58,18 @@ export const Playing: Story = {
         params: { id: 'spike-b', tone: true },
       }),
     );
+    // The click is the transport's (one metronome for every project),
+    // turned on when the page starts the engine.
+    const click = page.getByRole('checkbox', { name: 'クリック' });
+    await waitFor(() => expect(click).toBeChecked());
+    await userEvent.click(click);
+    await waitFor(() =>
+      expect(fake.calls.at(-1)).toEqual({
+        method: 'transport.click',
+        params: { on: false },
+      }),
+    );
+    await waitFor(() => expect(click).not.toBeChecked());
   },
 };
 

@@ -22,7 +22,6 @@ export type AudioEnginePageProps = {
 };
 
 type ProjectBus = {
-  click: boolean;
   tone: boolean;
   mute: boolean;
   /** 0 … 100 (%). */
@@ -30,8 +29,8 @@ type ProjectBus = {
 };
 
 const INITIAL_BUSES: Record<string, ProjectBus> = {
-  [SPIKE_PROJECTS[0].id]: { click: true, tone: false, mute: false, gain: 100 },
-  [SPIKE_PROJECTS[1].id]: { click: false, tone: false, mute: false, gain: 100 },
+  [SPIKE_PROJECTS[0].id]: { tone: false, mute: false, gain: 100 },
+  [SPIKE_PROJECTS[1].id]: { tone: false, mute: false, gain: 100 },
 };
 
 function Meter({ label, peaks }: { label: string; peaks: [number, number] }) {
@@ -110,11 +109,11 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
         setStatus(s);
         if (s.state !== 'running') return;
         await engine.call('transport.tempo', { bpm: 120, beatsPerBar: 4 });
+        await engine.call('transport.click', { on: true });
         for (const p of SPIKE_PROJECTS) {
           const b = INITIAL_BUSES[p.id];
           await engine.call('project.set', {
             id: p.id,
-            click: b.click,
             tone: b.tone,
             mute: b.mute,
             gain: b.gain / 100,
@@ -360,6 +359,17 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
               ))}
             </select>
           </label>
+          <label className={styles.check}>
+            <input
+              type="checkbox"
+              checked={meters?.click ?? false}
+              disabled={!output}
+              onChange={(e) =>
+                void call('transport.click', { on: e.target.checked })
+              }
+            />
+            クリック
+          </label>
         </div>
         <p className={styles.position} data-testid="engine-position">
           {positionLabel(meters?.seconds ?? 0, bpm, beats)}
@@ -381,17 +391,6 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
             >
               <div className={styles.inline}>
                 <strong>{p.label}</strong>
-                <label className={styles.check}>
-                  <input
-                    type="checkbox"
-                    checked={b.click}
-                    disabled={!output}
-                    onChange={(e) =>
-                      changeBus(p.id, { click: e.target.checked })
-                    }
-                  />
-                  クリック
-                </label>
                 <label className={styles.check}>
                   <input
                     type="checkbox"

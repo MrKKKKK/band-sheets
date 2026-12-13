@@ -1,8 +1,8 @@
 /**
- * The audio engine (D4 spike, #226) as the desktop app's audio page sees
- * it: `engine_*` commands (apps/desktop/src/engine.rs) over the separate
- * `ice-engine` process. Only commands and meter values travel; the sound
- * stays in the engine.
+ * The audio engine (D4 spike #226, D5 #231) as the desktop app's audio page
+ * sees it: `engine_*` commands (apps/desktop/src/engine.rs) over the
+ * separate `ice-engine` process. Only commands and meter values travel; the
+ * sound stays in the engine.
  */
 import type { DesktopInvoke } from '../sync/desktopSync';
 
@@ -19,10 +19,56 @@ export interface EngineHello {
   sampleRate: number;
   channels: number;
   bufferFrames: number | null;
+  /** The output's id (`AudioDevice.id`); null without an output. */
+  outputId: string | null;
+  /** The output's sample format (`f32`, `i16`, …). */
+  format: string | null;
+  /** The buffer asked for (`AudioSettings.bufferFrames`), if any. */
+  requestedBufferFrames: number | null;
+  /** The chosen output was not found: the default output is open instead. */
+  fallback: boolean;
   /** Why it has no output (it still runs and answers). */
   error: string | null;
   maxProjects: number;
 }
+
+/** One output or input of `engine.devices`. Names can repeat: use `id`. */
+export interface AudioDevice {
+  id: string;
+  name: string;
+  isDefault: boolean;
+  /**
+   * Rates it can open. With WASAPI shared mode this is only the Windows
+   * mixer's rate for that device.
+   */
+  sampleRates: number[];
+  defaultSampleRate: number | null;
+  channels: number | null;
+  formats: string[];
+}
+
+export interface EngineDevices {
+  outputs: AudioDevice[];
+  inputs: AudioDevice[];
+}
+
+/**
+ * This installation's audio choices (`audio.json`), null = the default.
+ * WASAPI shared mode calls back about every 10 ms whatever buffer is asked.
+ */
+export interface AudioSettings {
+  output: string | null;
+  input: string | null;
+  sampleRate: number | null;
+  bufferFrames: number | null;
+}
+
+export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
+  output: null,
+  input: null,
+  sampleRate: null,
+  bufferFrames: null,
+};
 
 /** `engine.meters`: peaks (0 … 1) since the last one, and the transport. */
 export interface EngineMeters {
@@ -32,7 +78,13 @@ export interface EngineMeters {
   /** Frames of the last audio callback (the real buffer size). */
   bufferFrames: number;
   underruns: number;
+  /** Glitches (late callbacks and underruns) in the last 10 minutes. */
+  underruns10m: number;
   outputLost: boolean;
+  /** The metronome click (`transport.click`). */
+  click: boolean;
+  /** The loop (`transport.loop`), 1-based bars, end exclusive. */
+  loop: { startBar: number; endBar: number } | null;
   master: [number, number];
   projects: Record<string, [number, number]>;
 }
@@ -54,6 +106,9 @@ export type EngineMethod =
   | 'transport.stop'
   | 'transport.seek'
   | 'transport.tempo'
+  | 'transport.loop'
+  | 'transport.click'
+  | 'test.tone'
   | 'project.set'
   | 'project.remove'
   | 'master.gain'
@@ -63,6 +118,11 @@ export interface EngineCommands {
   start(): Promise<EngineStatus>;
   restart(): Promise<EngineStatus>;
   status(): Promise<EngineStatus>;
+  /** The outputs and inputs (fails while the engine is not running). */
+  devices(): Promise<EngineDevices>;
+  audioSettings(): Promise<AudioSettings>;
+  /** Saves the choices and reopens the output of a running engine. */
+  setAudio(settings: AudioSettings): Promise<EngineStatus>;
   call(
     method: EngineMethod,
     params?: Record<string, unknown>,
@@ -74,6 +134,11 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     start: () => invoke('engine_start') as Promise<EngineStatus>,
     restart: () => invoke('engine_restart') as Promise<EngineStatus>,
     status: () => invoke('engine_status') as Promise<EngineStatus>,
+    devices: () => invoke('engine_devices') as Promise<EngineDevices>,
+    audioSettings: () =>
+      invoke('engine_audio_settings') as Promise<AudioSettings>,
+    setAudio: (settings) =>
+      invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
   };
 }

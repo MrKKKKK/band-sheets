@@ -2,16 +2,26 @@
 // also starts it with CREATE_NO_WINDOW).
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-//! `ice-engine`: started by the desktop app (Tauri sidecar). JSON-RPC on
-//! stdin / stdout, one message per line; logs on stderr. It exits when
-//! stdin closes, so it never outlives the app.
+//! `ice-engine`: started by the desktop app (Tauri sidecar), optionally with
+//! `--audio <json>` (the saved audio settings, as `audio.open` takes them).
+//! JSON-RPC on stdin / stdout, one message per line; logs on stderr. It
+//! exits when stdin closes, so it never outlives the app.
+//!
+//! The main thread owns the output (a `cpal` stream may not move between
+//! threads): it handles each line, and between lines reopens an output
+//! that went away (the chosen one, else the default) every
+//! [`REOPEN_EVERY`], telling the app with `engine.device`.
 
 use std::io::{BufRead, Write};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use ice_engine::mix::Shared;
-use ice_engine::server::{Reply, Server};
+use ice_engine::mix::{Command, Shared};
+use ice_engine::server::{AudioSettings, DeviceInfo, Reply, Server, failure, result};
+
+const RING: usize = 1024;
+const REOPEN_EVERY: Duration = Duration::from_secs(1);
 
 fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -21,32 +31,83 @@ fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     }
 }
 
-fn main() {
-    let (tx, rx) = rtrb::RingBuffer::<ice_engine::mix::Command>::new(1024);
-    let shared = Arc::new(Shared::default());
+/// The settings given on the command line (`--audio <json>`); anything
+/// unreadable is the default.
+fn settings_from_args() -> AudioSettings {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|a| a == "--audio")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+        .and_then(|v| v.as_object().and_then(|o| AudioSettings::from_json(o).ok()))
+        .unwrap_or_default()
+}
 
+/// The sound card side, kept on the main thread.
+struct Output {
     #[cfg(feature = "device")]
-    let (_stream, server) = match ice_engine::device::open(rx, shared.clone()) {
-        Ok((stream, info)) => (Some(stream), Server::new(Some(tx), shared, info)),
-        Err(e) => {
-            let info = ice_engine::server::DeviceInfo {
-                error: Some(e),
-                ..Default::default()
-            };
-            (None, Server::new(None, shared, info))
-        }
-    };
-    #[cfg(not(feature = "device"))]
-    let server = {
-        drop((tx, rx));
-        let info = ice_engine::server::DeviceInfo {
-            error: Some("built without the device feature".into()),
-            ..Default::default()
-        };
-        Server::new(None, shared, info)
-    };
+    stream: Option<cpal::Stream>,
+    shared: Arc<Shared>,
+}
 
-    let server = Arc::new(Mutex::new(server));
+impl Output {
+    /// Closes the output in use and opens one for `settings`: the ring's
+    /// sending end and what was opened (or why nothing was).
+    fn open(&mut self, settings: &AudioSettings) -> (Option<rtrb::Producer<Command>>, DeviceInfo) {
+        let (tx, rx) = rtrb::RingBuffer::<Command>::new(RING);
+        #[cfg(feature = "device")]
+        {
+            self.stream = None;
+            match ice_engine::device::open(settings, rx, self.shared.clone()) {
+                Ok((stream, info)) => {
+                    self.stream = Some(stream);
+                    (Some(tx), info)
+                }
+                Err(e) => (
+                    None,
+                    DeviceInfo {
+                        error: Some(e),
+                        ..Default::default()
+                    },
+                ),
+            }
+        }
+        #[cfg(not(feature = "device"))]
+        {
+            let _ = (settings, rx, &self.shared);
+            drop(tx);
+            (
+                None,
+                DeviceInfo {
+                    error: Some("built without the device feature".into()),
+                    ..Default::default()
+                },
+            )
+        }
+    }
+
+    fn devices() -> serde_json::Value {
+        #[cfg(feature = "device")]
+        {
+            ice_engine::device::list()
+        }
+        #[cfg(not(feature = "device"))]
+        {
+            serde_json::json!({ "outputs": [], "inputs": [] })
+        }
+    }
+}
+
+fn main() {
+    let mut settings = settings_from_args();
+    let shared = Arc::new(Shared::default());
+    let mut output = Output {
+        #[cfg(feature = "device")]
+        stream: None,
+        shared: shared.clone(),
+    };
+    let (tx, info) = output.open(&settings);
+    let server = Arc::new(Mutex::new(Server::new(tx, shared.clone(), info)));
     let out = Arc::new(Mutex::new(std::io::stdout()));
 
     {
@@ -59,35 +120,89 @@ fn main() {
                     continue;
                 }
                 std::thread::sleep(Duration::from_secs_f64(1.0 / f64::from(hz)));
-                let meters = server.lock().unwrap_or_else(|e| e.into_inner()).meters();
+                let meters = server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .meters(Instant::now());
                 write_line(&out, &meters);
             }
         });
     }
 
-    for line in std::io::stdin().lock().lines() {
-        let Ok(line) = line else { break };
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = server
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .handle(line.trim());
-        match reply {
-            Reply::Answer(v) => write_line(&out, &v),
-            Reply::Nothing => {}
-            Reply::Shutdown(v) => {
-                write_line(&out, &v);
-                std::process::exit(0);
+    // Lines from the app; the channel closes with stdin.
+    let (lines_tx, lines) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if lines_tx.send(line).is_err() {
+                break;
             }
-            Reply::Crash => std::process::abort(),
-            Reply::Hang => {
-                // Holding the server keeps the meters thread from sending.
-                let _held = server.lock().unwrap_or_else(|e| e.into_inner());
-                loop {
-                    std::thread::sleep(Duration::from_secs(3600));
+        }
+    });
+
+    let mut last_try = Instant::now();
+    loop {
+        let line = match lines.recv_timeout(Duration::from_millis(250)) {
+            Ok(line) => Some(line),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if let Some(line) = line {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let reply = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .handle(line);
+            match reply {
+                Reply::Answer(v) => write_line(&out, &v),
+                Reply::Nothing => {}
+                Reply::Shutdown(v) => {
+                    write_line(&out, &v);
+                    std::process::exit(0);
                 }
+                Reply::Crash => std::process::abort(),
+                Reply::Hang => {
+                    // Holding the server keeps the meters thread from sending.
+                    let _held = server.lock().unwrap_or_else(|e| e.into_inner());
+                    loop {
+                        std::thread::sleep(Duration::from_secs(3600));
+                    }
+                }
+                Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
+                Reply::Open(id, wanted) => {
+                    settings = wanted;
+                    let (tx, info) = output.open(&settings);
+                    let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
+                    s.attach(tx, info);
+                    let answer = match &s.info().error {
+                        None => result(&id, s.hello()),
+                        Some(why) => failure(&id, why.clone()),
+                    };
+                    drop(s);
+                    write_line(&out, &answer);
+                }
+            }
+        }
+        // An output that went away (or never opened) is tried again.
+        let lost = shared.lost.load(std::sync::atomic::Ordering::Relaxed)
+            || server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .info()
+                .error
+                .is_some();
+        if cfg!(feature = "device") && lost && last_try.elapsed() >= REOPEN_EVERY {
+            last_try = Instant::now();
+            let (tx, info) = output.open(&settings);
+            if info.error.is_none() {
+                let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
+                s.attach(tx, info);
+                let notice = s.device_notice();
+                drop(s);
+                write_line(&out, &notice);
             }
         }
     }

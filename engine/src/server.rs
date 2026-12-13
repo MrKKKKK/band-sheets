@@ -1,43 +1,113 @@
 //! The engine's side of the protocol: JSON-RPC 2.0, one message per line on
 //! the engine's stdin (requests from the app) and stdout (answers, and the
-//! `engine.meters` notification). Only commands and meter values travel;
-//! audio stays in the engine.
+//! `engine.meters` / `engine.device` notifications). Only commands and meter
+//! values travel; audio stays in the engine.
 //!
 //! Methods (params in camelCase):
 //! - `engine.hello` → the engine and its output (`host`, `device`,
-//!   `sampleRate`, `channels`, `bufferFrames`, `error` when no output could
-//!   be opened), `protocol`, `maxProjects`.
+//!   `outputId`, `sampleRate`, `channels`, `format`, `bufferFrames` /
+//!   `requestedBufferFrames`, `fallback` when the chosen output was missing,
+//!   `error` when no output could be opened), `protocol`, `maxProjects`.
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
+//! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
+//!   owns the sound card: [`Reply::Devices`]).
+//! - `audio.open {output?, input?, sampleRate?, bufferFrames?}` (null or
+//!   missing = the default) → the new `engine.hello`: the main loop reopens
+//!   the output ([`Reply::Open`]), then [`Server::attach`] gives the new
+//!   output everything sent so far. The transport stops there, at the same
+//!   time.
 //! - `transport.play` / `transport.stop` / `transport.seek {seconds}` /
-//!   `transport.tempo {bpm, beatsPerBar}`.
-//! - `project.set {id, gain?, mute?, click?, tone?}` (adds the project's bus
-//!   the first time) / `project.remove {id}` / `master.gain {gain}`.
+//!   `transport.tempo {bpm, beatsPerBar}` / `transport.loop {on, startBar?,
+//!   endBar?}` (1-based bars, end not included) / `transport.click {on,
+//!   gain?}` (the metronome on the master).
+//! - `project.set {id, gain?, mute?, tone?}` (adds the project's bus the
+//!   first time) / `project.remove {id}` / `master.gain {gain}`.
+//! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
 //!   process at once: how a crashed plugin looks to the app) and
 //!   `debug.hang` (stops answering and sending meters, a hung plugin).
+//!
+//! Notifications: `engine.meters` (see [`Server::meters`]) and
+//! `engine.device` (the new `engine.hello` after the engine reopened a lost
+//! output by itself).
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::mix::{BusSettings, Command, MAX_PROJECTS, Shared};
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 pub const DEFAULT_METERS_HZ: u32 = 30;
+/// Glitches are counted over this window (`underruns10m`).
+pub const UNDERRUN_WINDOW: Duration = Duration::from_secs(600);
 
 /// The output the engine opened (or why it has none).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeviceInfo {
     pub host: String,
     pub device: String,
+    /// The host's id of the device (stable across runs; what the settings
+    /// save).
+    pub output_id: Option<String>,
     pub sample_rate: u32,
     pub channels: u16,
-    /// The buffer asked for, when the host tells it; the real one is in the
-    /// status (`bufferFrames` of the last callback).
+    /// The sample format written (`f32`, `i16`, …).
+    pub format: String,
+    /// The buffer the host says it uses, when it says one; the real one is
+    /// in the meters (`bufferFrames` of the last callback).
     pub buffer_frames: Option<u32>,
+    /// The buffer asked for (the settings), when one was.
+    pub requested_buffer_frames: Option<u32>,
+    /// The chosen output was not found: the default one is used.
+    pub fallback: bool,
     pub error: Option<String>,
+}
+
+/// What `audio.open` asks for (and the engine starts with: `--audio`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct AudioSettings {
+    pub output: Option<String>,
+    pub input: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub buffer_frames: Option<u32>,
+}
+
+impl AudioSettings {
+    /// Reads `{output, input, sampleRate, bufferFrames}`; null or missing
+    /// is the default.
+    pub fn from_json(p: &Map<String, Value>) -> Result<Self, String> {
+        let text = |key: &str| -> Result<Option<String>, String> {
+            match p.get(key) {
+                None | Some(Value::Null) => Ok(None),
+                Some(Value::String(s)) if !s.is_empty() => Ok(Some(s.clone())),
+                _ => Err(format!("{key} must be a device id or null")),
+            }
+        };
+        let number =
+            |key: &str, range: std::ops::RangeInclusive<u64>| -> Result<Option<u32>, String> {
+                match p.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_u64()
+                        .filter(|n| range.contains(n))
+                        .map(|n| Some(n as u32))
+                        .ok_or_else(|| {
+                            format!("{key} must be {}-{} or null", range.start(), range.end())
+                        }),
+                }
+            };
+        Ok(Self {
+            output: text("output")?,
+            input: text("input")?,
+            sample_rate: number("sampleRate", 8_000..=384_000)?,
+            buffer_frames: number("bufferFrames", 16..=8_192)?,
+        })
+    }
 }
 
 /// What the main loop does after a line.
@@ -53,6 +123,11 @@ pub enum Reply {
     Crash,
     /// Stop answering and sending meters, without exiting.
     Hang,
+    /// List the sound cards and answer (the main loop owns them).
+    Devices(Value),
+    /// Reopen the output with these settings, `attach` it and answer with
+    /// the new `engine.hello`.
+    Open(Value, AudioSettings),
 }
 
 pub struct Server {
@@ -62,14 +137,29 @@ pub struct Server {
     slots: [Option<String>; MAX_PROJECTS],
     buses: [BusSettings; MAX_PROJECTS],
     meters_hz: u32,
+    // What was sent, so a new output gets it back (`attach`).
+    tempo: (f64, u32),
+    master_gain: f32,
+    loop_bars: Option<(u32, u32)>,
+    click: (bool, f32),
+    test_tone: bool,
+    // Glitches seen by the meters: (when, how many) within the window.
+    underrun_log: VecDeque<(Instant, u64)>,
+    underruns_seen: u64,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message.into() } })
 }
 
-fn result(id: &Value, value: Value) -> Value {
+/// An answer.
+pub fn result(id: &Value, value: Value) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "result": value })
+}
+
+/// A failed answer (for the main loop's own replies).
+pub fn failure(id: &Value, message: impl Into<String>) -> Value {
+    error(id, -32000, message)
 }
 
 fn round(v: f32) -> f64 {
@@ -91,11 +181,63 @@ impl Server {
             slots: Default::default(),
             buses: [BusSettings::default(); MAX_PROJECTS],
             meters_hz: DEFAULT_METERS_HZ,
+            tempo: (120.0, 4),
+            master_gain: 1.0,
+            loop_bars: None,
+            click: (false, 1.0),
+            test_tone: false,
+            underrun_log: VecDeque::new(),
+            underruns_seen: 0,
         }
     }
 
     pub fn meters_hz(&self) -> u32 {
         self.meters_hz
+    }
+
+    /// A new output (or none, with `info.error`): it gets everything sent so
+    /// far, stopped at the same time. Call with the old output gone.
+    pub fn attach(&mut self, commands: Option<rtrb::Producer<Command>>, info: DeviceInfo) {
+        let seconds = self.seconds();
+        self.commands = commands;
+        self.info = info;
+        self.shared.lost.store(false, Ordering::Relaxed);
+        self.shared.playing.store(false, Ordering::Relaxed);
+        let frame = (seconds * f64::from(self.info.sample_rate)).round() as u64;
+        self.shared.frame.store(frame, Ordering::Relaxed);
+        let mut replay = vec![
+            Command::Tempo {
+                bpm: self.tempo.0,
+                beats_per_bar: self.tempo.1,
+            },
+            Command::MasterGain(self.master_gain),
+            Command::Loop(self.loop_bars),
+            Command::Click {
+                on: self.click.0,
+                gain: self.click.1,
+            },
+            Command::TestTone(self.test_tone),
+            Command::Seek(frame),
+        ];
+        for (slot, id) in self.slots.iter().enumerate() {
+            if id.is_some() {
+                replay.push(Command::Project {
+                    slot,
+                    bus: self.buses[slot],
+                });
+            }
+        }
+        if let Some(tx) = self.commands.as_mut() {
+            for command in replay {
+                // A fresh ring holds far more than this.
+                let _ = tx.push(command);
+            }
+        }
+    }
+
+    /// The output in use.
+    pub fn info(&self) -> &DeviceInfo {
+        &self.info
     }
 
     fn send(&mut self, command: Command) -> Result<(), (i64, String)> {
@@ -110,6 +252,27 @@ impl Server {
     fn seconds(&self) -> f64 {
         let rate = f64::from(self.info.sample_rate.max(1));
         self.shared.frame.load(Ordering::Relaxed) as f64 / rate
+    }
+
+    /// `engine.hello`'s result (also `audio.open`'s and `engine.device`'s).
+    pub fn hello(&self) -> Value {
+        let i = &self.info;
+        json!({
+            "name": "ice-engine",
+            "version": env!("CARGO_PKG_VERSION"),
+            "protocol": PROTOCOL,
+            "host": i.host,
+            "device": i.device,
+            "outputId": i.output_id,
+            "sampleRate": i.sample_rate,
+            "channels": i.channels,
+            "format": i.format,
+            "bufferFrames": i.buffer_frames,
+            "requestedBufferFrames": i.requested_buffer_frames,
+            "fallback": i.fallback,
+            "error": i.error,
+            "maxProjects": MAX_PROJECTS,
+        })
     }
 
     /// Answers one line.
@@ -132,6 +295,11 @@ impl Server {
             "engine.shutdown" => Reply::Shutdown(result(&id, json!({}))),
             "debug.crash" => Reply::Crash,
             "debug.hang" => Reply::Hang,
+            "engine.devices" => Reply::Devices(id),
+            "audio.open" => match AudioSettings::from_json(params) {
+                Ok(settings) => Reply::Open(id, settings),
+                Err(why) => Reply::Answer(error(&id, -32602, why)),
+            },
             _ => Reply::Answer(match self.call(method, params) {
                 Ok(value) => result(&id, value),
                 Err((code, why)) => error(&id, code, why),
@@ -142,22 +310,13 @@ impl Server {
     fn call(&mut self, method: &str, p: &Map<String, Value>) -> Result<Value, (i64, String)> {
         let invalid = |why: &str| (-32602, why.to_string());
         let number = |key: &str| p.get(key).and_then(Value::as_f64);
+        let flag = |key: &str| {
+            p.get(key)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| invalid(&format!("{key} is true or false")))
+        };
         match method {
-            "engine.hello" => {
-                let i = &self.info;
-                Ok(json!({
-                    "name": "ice-engine",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "protocol": PROTOCOL,
-                    "host": i.host,
-                    "device": i.device,
-                    "sampleRate": i.sample_rate,
-                    "channels": i.channels,
-                    "bufferFrames": i.buffer_frames,
-                    "error": i.error,
-                    "maxProjects": MAX_PROJECTS,
-                }))
-            }
+            "engine.hello" => Ok(self.hello()),
             "engine.ping" => Ok(json!({})),
             "engine.status" => Ok(json!({
                 "playing": self.shared.playing.load(Ordering::Relaxed),
@@ -184,12 +343,55 @@ impl Server {
                     .get("beatsPerBar")
                     .map(|v| v.as_u64().filter(|b| (1..=16).contains(b)))
                     .unwrap_or(Some(4))
-                    .ok_or_else(|| invalid("beatsPerBar must be 1-16"))?;
+                    .ok_or_else(|| invalid("beatsPerBar must be 1-16"))?
+                    as u32;
                 self.send(Command::Tempo {
                     bpm,
-                    beats_per_bar: beats as u32,
-                })
-                .map(|()| json!({}))
+                    beats_per_bar: beats,
+                })?;
+                self.tempo = (bpm, beats);
+                Ok(json!({}))
+            }
+            "transport.loop" => {
+                let bars = if flag("on")? {
+                    let bar = |key: &str| {
+                        p.get(key)
+                            .and_then(Value::as_u64)
+                            .filter(|b| (1..=10_000).contains(b))
+                            .map(|b| b as u32)
+                            .ok_or_else(|| invalid(&format!("{key} must be 1-10000")))
+                    };
+                    let (start, end) = (bar("startBar")?, bar("endBar")?);
+                    if end <= start {
+                        return Err(invalid("endBar must be after startBar"));
+                    }
+                    Some((start, end))
+                } else {
+                    None
+                };
+                self.send(Command::Loop(bars))?;
+                self.loop_bars = bars;
+                Ok(json!({}))
+            }
+            "transport.click" => {
+                let on = flag("on")?;
+                let gain = match p.get("gain") {
+                    None => self.click.1,
+                    Some(g) => g
+                        .as_f64()
+                        .filter(|g| (0.0..=2.0).contains(g))
+                        .ok_or_else(|| invalid("gain must be 0-2"))?
+                        as f32,
+                };
+                self.send(Command::Click { on, gain })?;
+                self.click = (on, gain);
+                Ok(json!({}))
+            }
+            "test.tone" => {
+                let on = flag("on")?;
+                self.send(Command::TestTone(on))?;
+                self.test_tone = on;
+                Ok(json!({}))
             }
             "project.set" => {
                 let id = p
@@ -218,15 +420,11 @@ impl Server {
                         .ok_or_else(|| invalid("gain must be 0-2"))?
                         as f32;
                 }
-                for (key, flag) in [
-                    ("mute", &mut bus.mute),
-                    ("click", &mut bus.click),
-                    ("tone", &mut bus.tone),
-                ] {
+                for (key, value) in [("mute", &mut bus.mute), ("tone", &mut bus.tone)] {
                     if let Some(v) = p.get(key) {
-                        *flag = v
+                        *value = v
                             .as_bool()
-                            .ok_or_else(|| invalid("mute, click and tone are true or false"))?;
+                            .ok_or_else(|| invalid("mute and tone are true or false"))?;
                     }
                 }
                 self.send(Command::Project { slot, bus })?;
@@ -247,8 +445,9 @@ impl Server {
                 let gain = number("gain")
                     .filter(|g| (0.0..=2.0).contains(g))
                     .ok_or_else(|| invalid("gain must be 0-2"))?;
-                self.send(Command::MasterGain(gain as f32))
-                    .map(|()| json!({}))
+                self.send(Command::MasterGain(gain as f32))?;
+                self.master_gain = gain as f32;
+                Ok(json!({}))
             }
             "meters.rate" => {
                 let hz = p
@@ -263,9 +462,28 @@ impl Server {
         }
     }
 
+    /// Glitches within [`UNDERRUN_WINDOW`] before `now`, counting the ones
+    /// the audio side has seen since the last call.
+    fn underruns_in_window(&mut self, now: Instant) -> u64 {
+        let total = self.shared.underruns.load(Ordering::Relaxed);
+        if total > self.underruns_seen {
+            self.underrun_log
+                .push_back((now, total - self.underruns_seen));
+        }
+        self.underruns_seen = total;
+        while self
+            .underrun_log
+            .front()
+            .is_some_and(|(t, _)| now.duration_since(*t) > UNDERRUN_WINDOW)
+        {
+            self.underrun_log.pop_front();
+        }
+        self.underrun_log.iter().map(|(_, n)| n).sum()
+    }
+
     /// The `engine.meters` notification: peaks since the last one (0 … 1)
-    /// of the master and each project, and the transport.
-    pub fn meters(&self) -> Value {
+    /// of the master and each project, the transport, and glitches.
+    pub fn meters(&mut self, now: Instant) -> Value {
         let peaks = self.shared.take_peaks();
         let pair = |p: [f32; 2]| json!([round(p[0]), round(p[1])]);
         let mut projects = Map::new();
@@ -274,6 +492,7 @@ impl Server {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
             }
         }
+        let underruns10m = self.underruns_in_window(now);
         json!({
             "jsonrpc": "2.0",
             "method": "engine.meters",
@@ -283,11 +502,19 @@ impl Server {
                 "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
                 "bufferFrames": self.shared.last_frames.load(Ordering::Relaxed),
                 "underruns": self.shared.underruns.load(Ordering::Relaxed),
+                "underruns10m": underruns10m,
                 "outputLost": self.shared.lost.load(Ordering::Relaxed),
+                "click": self.click.0,
+                "loop": self.loop_bars.map(|(a, b)| json!({ "startBar": a, "endBar": b })),
                 "master": pair(peaks[0]),
                 "projects": projects,
             }
         })
+    }
+
+    /// The `engine.device` notification: the output changed by itself.
+    pub fn device_notice(&self) -> Value {
+        json!({ "jsonrpc": "2.0", "method": "engine.device", "params": self.hello() })
     }
 }
 
@@ -302,8 +529,8 @@ mod tests {
             device: "Speakers".into(),
             sample_rate: 48_000,
             channels: 2,
-            buffer_frames: None,
-            error: None,
+            format: "f32".into(),
+            ..DeviceInfo::default()
         }
     }
 
@@ -355,7 +582,7 @@ mod tests {
             call(
                 &mut s,
                 "project.set",
-                json!({ "id": "song-b", "click": false, "tone": true })
+                json!({ "id": "song-b", "tone": true })
             )["result"]["slot"],
             1
         );
@@ -376,7 +603,7 @@ mod tests {
         call(&mut s, "transport.play", json!({}));
         let mut out = vec![0.0; 9600];
         r.render(&mut out);
-        let m = s.meters();
+        let m = s.meters(Instant::now());
         assert_eq!(m["method"], "engine.meters");
         let p = &m["params"];
         assert_eq!(p["playing"], true);
@@ -459,5 +686,159 @@ mod tests {
                 .unwrap()
                 .contains("no output device")
         );
+    }
+
+    fn call(s: &mut Server, m: &str, p: Value) -> Value {
+        answer(
+            s,
+            &json!({ "jsonrpc": "2.0", "id": 9, "method": m, "params": p }).to_string(),
+        )
+    }
+
+    #[test]
+    fn a_new_output_gets_everything_back_stopped_at_the_same_time() {
+        let (mut s, mut r) = engine();
+        call(
+            &mut s,
+            "transport.tempo",
+            json!({ "bpm": 90, "beatsPerBar": 3 }),
+        );
+        call(
+            &mut s,
+            "transport.click",
+            json!({ "on": true, "gain": 0.5 }),
+        );
+        call(
+            &mut s,
+            "transport.loop",
+            json!({ "on": true, "startBar": 2, "endBar": 4 }),
+        );
+        call(
+            &mut s,
+            "project.set",
+            json!({ "id": "song-a", "tone": true }),
+        );
+        call(&mut s, "master.gain", json!({ "gain": 0.8 }));
+        call(&mut s, "transport.seek", json!({ "seconds": 1.5 }));
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 960];
+        r.render(&mut out);
+
+        // The output is reopened at 44.1 kHz.
+        let (tx, rx) = rtrb::RingBuffer::new(64);
+        let shared = s.shared.clone();
+        let mut r = Renderer::new(44_100, 2, rx, shared.clone());
+        s.attach(
+            Some(tx),
+            DeviceInfo {
+                sample_rate: 44_100,
+                ..info()
+            },
+        );
+        r.render(&mut out);
+        let m = s.meters(Instant::now());
+        let p = &m["params"];
+        assert_eq!(p["playing"], false, "stopped");
+        let seconds = p["seconds"].as_f64().unwrap();
+        assert!((seconds - 1.51).abs() < 0.001, "{seconds}");
+        assert_eq!(p["click"], true);
+        assert_eq!(p["loop"], json!({ "startBar": 2, "endBar": 4 }));
+        assert!(p["projects"]["song-a"].is_array(), "the project is back");
+        assert_eq!(s.hello()["sampleRate"], 44_100);
+
+        // Playing again sounds the project and the click on the new output.
+        call(&mut s, "transport.play", json!({}));
+        r.render(&mut out);
+        let m = s.meters(Instant::now());
+        assert!(m["params"]["projects"]["song-a"][0].as_f64().unwrap() > 0.05);
+    }
+
+    #[test]
+    fn audio_open_reads_its_settings() {
+        let (mut s, _) = engine();
+        let open = |s: &mut Server, p: Value| {
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 3, "method": "audio.open", "params": p })
+                    .to_string(),
+            )
+        };
+        assert_eq!(
+            open(
+                &mut s,
+                json!({ "output": "wasapi:{x}", "sampleRate": 48000, "bufferFrames": 256 })
+            ),
+            Reply::Open(
+                json!(3),
+                AudioSettings {
+                    output: Some("wasapi:{x}".into()),
+                    input: None,
+                    sample_rate: Some(48_000),
+                    buffer_frames: Some(256),
+                }
+            )
+        );
+        assert_eq!(
+            open(&mut s, json!({ "output": null })),
+            Reply::Open(json!(3), AudioSettings::default())
+        );
+        let Reply::Answer(bad) = open(&mut s, json!({ "bufferFrames": 4 })) else {
+            panic!()
+        };
+        assert_eq!(bad["error"]["code"], -32602);
+        assert_eq!(
+            s.handle(r#"{"jsonrpc":"2.0","id":4,"method":"engine.devices"}"#),
+            Reply::Devices(json!(4))
+        );
+    }
+
+    #[test]
+    fn loop_click_and_tone_check_their_params() {
+        let (mut s, _) = engine();
+        for (m, p) in [
+            (
+                "transport.loop",
+                json!({ "on": true, "startBar": 3, "endBar": 3 }),
+            ),
+            (
+                "transport.loop",
+                json!({ "on": true, "startBar": 0, "endBar": 2 }),
+            ),
+            ("transport.loop", json!({})),
+            ("transport.click", json!({ "on": true, "gain": 3 })),
+            ("test.tone", json!({ "on": "yes" })),
+        ] {
+            assert_eq!(
+                call(&mut s, m, p.clone())["error"]["code"],
+                -32602,
+                "{m} {p}"
+            );
+        }
+        assert!(
+            call(&mut s, "transport.loop", json!({ "on": false }))
+                .get("result")
+                .is_some()
+        );
+        assert!(
+            call(&mut s, "test.tone", json!({ "on": true }))
+                .get("result")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn glitches_are_counted_over_ten_minutes() {
+        let (mut s, _) = engine();
+        let t0 = Instant::now();
+        assert_eq!(s.meters(t0)["params"]["underruns10m"], 0);
+        s.shared.underruns.fetch_add(2, Ordering::Relaxed);
+        assert_eq!(s.meters(t0)["params"]["underruns10m"], 2);
+        s.shared.underruns.fetch_add(1, Ordering::Relaxed);
+        let later = t0 + Duration::from_secs(300);
+        assert_eq!(s.meters(later)["params"]["underruns10m"], 3);
+        let much_later = t0 + Duration::from_secs(601);
+        assert_eq!(s.meters(much_later)["params"]["underruns10m"], 1);
+        let gone = t0 + Duration::from_secs(1000);
+        assert_eq!(s.meters(gone)["params"]["underruns10m"], 0);
+        assert_eq!(s.meters(gone)["params"]["underruns"], 3, "the total stays");
     }
 }
