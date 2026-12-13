@@ -41,6 +41,8 @@ export type TabletSongListProps = {
   mode?: TabletMode;
   onModeChange?: (mode: TabletMode) => void;
   onOpenSet?: (setId: string) => void;
+  /** 「設定」 (#102): the settings dialog. */
+  onOpenSettings?: () => void;
 };
 
 export type TabletMode = 'sets' | 'songs';
@@ -77,6 +79,7 @@ export function TabletSongList({
   mode = 'songs',
   onModeChange,
   onOpenSet,
+  onOpenSettings,
 }: TabletSongListProps) {
   const searchId = useId();
   const [setQuery, setSetQuery] = useState('');
@@ -142,6 +145,15 @@ export function TabletSongList({
           </svg>
           {refreshing ? '更新中…' : '更新'}
         </button>
+        {onOpenSettings ? (
+          <button
+            type="button"
+            className={styles.refresh}
+            onClick={onOpenSettings}
+          >
+            設定
+          </button>
+        ) : null}
       </header>
 
       {offline && (

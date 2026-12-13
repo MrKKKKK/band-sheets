@@ -173,7 +173,8 @@ test('viewer: typed song, page flip by tap and keys, layouts, zoom, persistence,
   // Not thrown back to the very start.
   await expect(pageCount(page)).not.toHaveText(/^1 \/ /);
 
-  // Settings persist across a reload (draft too).
+  // The song's settings persist across a reload (draft too); the font size
+  // lasts only until the song is closed (#102: it opens at this device's).
   const stored = await page.evaluate(
     (k) => localStorage.getItem(k),
     viewerKey(songId),
@@ -188,7 +189,7 @@ test('viewer: typed song, page flip by tap and keys, layouts, zoom, persistence,
     page.getByRole('button', { name: 'スコア', exact: true }),
   ).toHaveAttribute('aria-pressed', 'true');
   const dlg2 = await openDrawer(page);
-  await expect(dlg2.getByTestId('size-px')).toHaveText(after);
+  await expect(dlg2.getByTestId('size-px')).toHaveText(before);
   await dlg2.getByRole('button', { name: '閉じる' }).tap();
 
   // Opened by URL (not from the editor): the back button leads to the list.
@@ -295,13 +296,18 @@ test('viewer: play mode auto scroll goes system by system and clears the bar (#6
 }) => {
   await page.clock.install();
   await seed(page);
-  // Score layout (Vocal / Bass / Drums: the last staff is the drums), auto
-  // mode, no count-in — set before the viewer opens.
+  // Score layout (Vocal / Bass / Drums: the last staff is the drums), no
+  // count-in, and this device opening songs in auto mode (#102) — set before
+  // the viewer opens.
   await page.evaluate(
-    ([k, v]) => localStorage.setItem(k, v),
+    ([k, v, d]) => {
+      localStorage.setItem(k, v);
+      localStorage.setItem('band-sheets:settings', d);
+    },
     [
       viewerKey(SONG_ID),
-      JSON.stringify({ layout: 'score', nav: 'auto', countIn: false }),
+      JSON.stringify({ layout: 'score', countIn: false }),
+      JSON.stringify({ autoStart: 'auto' }),
     ],
   );
   await openViewer(page);

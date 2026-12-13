@@ -52,6 +52,8 @@ export type SongListProps = {
   connection?: ConnectionBannerProps;
   /** The account menu's 「デスクトップ版」 section (#162). */
   accountDesktop?: AccountMenuDesktop;
+  /** 「設定」 (#102): the settings dialog (not in the desktop app). */
+  onOpenSettings?: () => void;
   /** A notice under the top bar (「…から 2 曲を受け取りました」, #162). */
   notice?: ReactNode;
   /** Songs received from a desktop, not opened here yet: 「デスクトップから」. */
@@ -296,6 +298,7 @@ export function SongList({
   now,
   desktopFolder,
   accountDesktop,
+  onOpenSettings,
   inbox,
   notice,
   fromDesktop,
@@ -921,6 +924,11 @@ export function SongList({
             }
           >
             {inbox.count > 0 ? `受信箱（${inbox.count}）` : '受信箱'}
+          </Button>
+        ) : null}
+        {onOpenSettings && !desktopFolder ? (
+          <Button variant="secondary" onClick={onOpenSettings}>
+            設定
           </Button>
         ) : null}
         {desktopFolder ? (

@@ -13,16 +13,13 @@ export type AccountMenuProps = {
   busy?: boolean;
   /** false: no Drive client id; shows a muted note instead of a button. */
   configured?: boolean;
-  /** 「デスクトップ版」 section (#162, PC list only). */
+  /** 「デスクトップ版」 section (#162, PC list only): the linked state; linking is in the settings (#102). */
   desktop?: AccountMenuDesktop;
 };
 
 export type AccountMenuDesktop = {
   /** 「つないでいるデスクトップはありません。」 / 「自宅のデスクトップ とつながっています」… */
   summary: string;
-  /** 「デスクトップ版とつなぐ…」 / 「つないだデスクトップ…」 */
-  label: string;
-  onOpen: () => void;
 };
 
 /** Top-bar account control: 「ログイン」 or the avatar + 「ログアウト」 menu. */
@@ -89,14 +86,6 @@ export function AccountMenu({
                 <p className={styles.hint} data-testid="desktop-link-summary">
                   {desktop.summary}
                 </p>
-                <Button
-                  onClick={() => {
-                    setOpen(false);
-                    desktop.onOpen();
-                  }}
-                >
-                  {desktop.label}
-                </Button>
               </div>
             ) : null}
             <Button
