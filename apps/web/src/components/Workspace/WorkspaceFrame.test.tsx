@@ -6,15 +6,23 @@ import {
   waitFor,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFrame } from './WorkspaceFrame';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { EngineCommands } from '../../lib/engine/engine';
+import {
+  createSongTextStore,
+  type SongTextSource,
+} from '../../lib/engine/songText';
+import { LOAD_AFTER_MS, SONG_PROJECT } from '../../hooks/useWorkspaceEngine';
 
 const lastLoop = (engine: { calls: { method: string; params?: unknown }[] }) =>
   engine.calls.filter((c) => c.method === 'transport.loop').at(-1);
 
-function frame(engine: EngineCommands | null) {
+function frame(
+  engine: EngineCommands | null,
+  songText: SongTextSource | null = null,
+) {
   return (
     <WorkspaceFrame
       title="帰り道"
@@ -25,6 +33,7 @@ function frame(engine: EngineCommands | null) {
       inboxCount={0}
       side={null}
       engine={engine}
+      songText={songText}
     >
       <p>view</p>
     </WorkspaceFrame>
@@ -130,5 +139,120 @@ describe('WorkspaceFrame transport (#231 D5-1b)', () => {
     expect(
       await screen.findByText(/エンジンに伝えられませんでした/),
     ).toBeInTheDocument();
+  });
+});
+
+const SONG = `{title: 帰り道}
+{tempo: 120}
+{start_of_verse: A}
+[C] [G]
+{end_of_verse}
+{start_of_part: Lead}
+\\section "A"
+:1 C4 | D4 |
+{end_of_part}
+`;
+
+describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
+  it('sends the song before the first ▶, and again after a change', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    const before = engine.calls.map((c) => c.method);
+    expect(before.slice(0, before.indexOf('transport.play'))).toEqual([
+      'transport.tempo',
+      'project.remove',
+      'project.set',
+      'transport.tempo',
+      'part.set',
+      'part.set',
+      'part.set',
+    ]);
+    expect(engine.calls[2].params).toEqual({ id: SONG_PROJECT });
+    expect(
+      engine.calls
+        .filter((c) => c.method === 'part.set')
+        .map((c) => (c.params as { id: string }).id),
+    ).toEqual(['Lead', 'chart:chords', 'chart:bass']);
+
+    // The Lead part goes; it is removed once the typing pauses.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      engine.calls.length = 0;
+      act(() => text.set(SONG.replace(/\{start_of_part[^]*$/, '')));
+      await act(async () => {
+        vi.advanceTimersByTime(LOAD_AFTER_MS - 100);
+      });
+      expect(engine.calls.map((c) => c.method)).not.toContain('part.remove');
+      await act(async () => {
+        vi.advanceTimersByTime(200);
+      });
+      await waitFor(() =>
+        expect(engine.calls).toContainEqual({
+          method: 'part.remove',
+          params: { project: SONG_PROJECT, id: 'Lead' },
+        }),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('plays the song just changed, without waiting for the pause', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    const stop = await screen.findByRole('button', { name: '停止' });
+    fireEvent.click(stop);
+    await screen.findByRole('button', { name: '再生' });
+    engine.calls.length = 0;
+    act(() => text.set(SONG.replace(/\{start_of_part[^]*$/, '')));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    const methods = engine.calls.map((c) => c.method);
+    expect(methods.indexOf('part.remove')).toBeGreaterThan(-1);
+    expect(methods.indexOf('part.remove')).toBeLessThan(
+      methods.indexOf('transport.play'),
+    );
+  });
+
+  it('takes the song out when the frame goes, and clears it on the next', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    const { unmount } = render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    engine.calls.length = 0;
+    unmount();
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toEqual([
+        'transport.stop',
+        'project.remove',
+      ]),
+    );
+    // Another song in a new frame: whatever was left is cleared first.
+    engine.calls.length = 0;
+    const next = createSongTextStore();
+    next.set(SONG.replace('Lead', 'Bass'));
+    render(frame(engine, next));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('part.set'),
+    );
+    expect(
+      engine.calls
+        .map((c) => c.method)
+        .filter((m) => m !== 'transport.tempo')
+        .slice(0, 2),
+    ).toEqual(['project.remove', 'project.set']);
   });
 });

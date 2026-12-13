@@ -87,6 +87,15 @@ export interface EngineMeters {
   loop: { startBar: number; endBar: number } | null;
   master: [number, number];
   projects: Record<string, [number, number]>;
+  /** Each project's parts' peaks (0 … 1) by part id (D5-2). */
+  parts: Record<string, Record<string, number>>;
+}
+
+/** A part's place in the mix (`part.mix`; a scene is several at once). */
+export interface PartMix {
+  mute?: boolean;
+  /** 0 … 2. */
+  gain?: number;
 }
 
 export interface EngineStatus {
@@ -112,6 +121,9 @@ export type EngineMethod =
   | 'project.set'
   | 'project.remove'
   | 'master.gain'
+  | 'part.set'
+  | 'part.remove'
+  | 'part.mix'
   | 'debug.crash';
 
 export interface EngineCommands {

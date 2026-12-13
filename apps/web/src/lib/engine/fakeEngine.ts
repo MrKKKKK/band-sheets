@@ -71,7 +71,17 @@ export const FAKE_DEVICES: EngineDevices = {
   ],
 };
 
+/** A part as the fake engine holds it (`part.set` / `part.mix`). */
+export interface FakePart {
+  instrument: string;
+  notes: unknown[];
+  mute: boolean;
+  gain: number;
+}
+
 export interface FakeEngine extends EngineCommands {
+  /** Each project's parts by id. */
+  parts: Record<string, Record<string, FakePart>>;
   /** Every call, in order. */
   calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Sets what `status()` answers next (merged). */
@@ -91,6 +101,7 @@ export function fakeMeters(over: Partial<EngineMeters> = {}): EngineMeters {
     loop: null,
     master: [0, 0],
     projects: {},
+    parts: {},
     ...over,
   };
 }
@@ -112,6 +123,15 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     meters: state.meters ?? fakeMeters(),
   });
   const calls: FakeEngine['calls'] = [];
+  const parts: FakeEngine['parts'] = {};
+  /** The meters' parts: every part at 0 (the fake makes no sound). */
+  const partMeters = () =>
+    Object.fromEntries(
+      Object.entries(parts).map(([project, list]) => [
+        project,
+        Object.fromEntries(Object.keys(list).map((id) => [id, 0])),
+      ]),
+    );
   let audio: AudioSettings = { ...DEFAULT_AUDIO_SETTINGS };
   /** The hello of the output `audio` asks for (missing → the default). */
   const helloFor = (a: AudioSettings): EngineHello => {
@@ -133,6 +153,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     };
   };
   return {
+    parts,
     calls,
     set: (o) => {
       state = { ...state, ...o };
@@ -162,6 +183,42 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       calls.push({ method, params });
       if (state.state !== 'running')
         throw new Error('the engine is not running');
+      const project = String(params?.project ?? '');
+      if (method === 'part.set') {
+        const id = String(params?.id);
+        const was = parts[project]?.[id];
+        parts[project] = {
+          ...parts[project],
+          [id]: {
+            instrument: String(params?.instrument),
+            notes: (params?.notes as unknown[]) ?? [],
+            mute:
+              typeof params?.mute === 'boolean'
+                ? params.mute
+                : (was?.mute ?? false),
+            gain:
+              typeof params?.gain === 'number' ? params.gain : (was?.gain ?? 1),
+          },
+        };
+      }
+      if (method === 'part.remove') delete parts[project]?.[String(params?.id)];
+      if (method === 'part.mix') {
+        const missing: string[] = [];
+        for (const [id, mix] of Object.entries(
+          (params?.parts ?? {}) as Record<
+            string,
+            { mute?: boolean; gain?: number }
+          >,
+        )) {
+          const part = parts[project]?.[id];
+          if (!part) missing.push(id);
+          else Object.assign(part, mix);
+        }
+        return { missing };
+      }
+      if (method.startsWith('part.') && state.meters) {
+        state = { ...state, meters: { ...state.meters, parts: partMeters() } };
+      }
       if (method === 'debug.crash') {
         state = {
           ...state,

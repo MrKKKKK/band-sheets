@@ -4,7 +4,8 @@
 //! the app down; the app sees the pipe close and starts it again.
 //!
 //! - [`mix`]: the audio thread (transport, one bus per project summed into
-//!   the master, meters), lock-free.
+//!   the master, the parts' notes, meters), lock-free.
+//! - [`synth`]: the built-in sound source the parts play (D5-2).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
@@ -13,3 +14,4 @@
 pub mod device;
 pub mod mix;
 pub mod server;
+pub mod synth;

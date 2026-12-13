@@ -50,7 +50,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 13] = [
+const METHODS: [&str; 16] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -63,6 +63,9 @@ const METHODS: [&str; 13] = [
     "project.remove",
     "master.gain",
     "test.tone",
+    "part.set",
+    "part.remove",
+    "part.mix",
     "debug.crash",
 ];
 
@@ -134,6 +137,9 @@ struct Wanted {
     click: Option<Map<String, Value>>,
     loop_bars: Option<Map<String, Value>>,
     projects: BTreeMap<String, Map<String, Value>>,
+    /// `part.set` params by (project, part id), with the mix of later
+    /// `part.mix` calls folded in.
+    parts: BTreeMap<(String, String), Map<String, Value>>,
     master: Option<Map<String, Value>>,
 }
 
@@ -318,6 +324,7 @@ impl Engine {
             .chain(wanted.click.map(|p| ("transport.click", p)))
             .chain(wanted.loop_bars.map(|p| ("transport.loop", p)))
             .chain(wanted.projects.into_values().map(|p| ("project.set", p)))
+            .chain(wanted.parts.into_values().map(|p| ("part.set", p)))
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
             self.request(method, Value::Object(params), CALL_TIMEOUT)?;
@@ -518,7 +525,7 @@ impl Engine {
         let answer = self.request(method, Value::Object(params.clone()), CALL_TIMEOUT)?;
         let mut i = self.lock();
         let id = params.get("id").and_then(Value::as_str).map(str::to_string);
-        match (method, id) {
+        match (method, id.clone()) {
             ("transport.tempo", _) => i.wanted.tempo = Some(params),
             ("transport.click", _) => i.wanted.click = Some(params),
             ("transport.loop", _) => i.wanted.loop_bars = Some(params),
@@ -529,6 +536,34 @@ impl Engine {
             }
             ("project.remove", Some(id)) => {
                 i.wanted.projects.remove(&id);
+                i.wanted.parts.retain(|(project, _), _| *project != id);
+            }
+            ("part.set" | "part.remove" | "part.mix", _) => {
+                let project = params
+                    .get("project")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let key = |id: &str| (project.clone(), id.to_string());
+                match (method, id) {
+                    ("part.set", Some(id)) => {
+                        i.wanted.parts.entry(key(&id)).or_default().extend(params);
+                    }
+                    ("part.remove", Some(id)) => {
+                        i.wanted.parts.remove(&key(&id));
+                    }
+                    ("part.mix", _) => {
+                        let changes = params.get("parts").and_then(Value::as_object);
+                        for (id, change) in changes.into_iter().flatten() {
+                            if let (Some(part), Some(change)) =
+                                (i.wanted.parts.get_mut(&key(id)), change.as_object())
+                            {
+                                part.extend(change.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
             }
             _ => {}
         }
@@ -690,6 +725,19 @@ mod tests {
         engine
             .call("transport.click", json!({ "on": true }))
             .unwrap();
+        engine
+            .call(
+                "part.set",
+                json!({ "project": "song-a", "id": "ドラム", "instrument": "drums",
+                        "notes": [[0, 480, 36, 100]] }),
+            )
+            .unwrap();
+        engine
+            .call(
+                "part.mix",
+                json!({ "project": "song-a", "parts": { "ドラム": { "mute": true } } }),
+            )
+            .unwrap();
         assert!(
             engine.call("engine.shutdown", Value::Null).is_err(),
             "not for the page"
@@ -718,6 +766,19 @@ mod tests {
         let wanted = engine.lock().wanted.projects["song-a"].clone();
         assert_eq!(wanted["gain"], 0.5);
         assert_eq!(wanted["tone"], true);
+        let part =
+            engine.lock().wanted.parts[&("song-a".to_string(), "ドラム".to_string())].clone();
+        assert_eq!(part["mute"], true, "the scene's mute is kept");
+        assert_eq!(part["instrument"], "drums");
+        let until = Instant::now() + Duration::from_secs(5);
+        while !engine
+            .status()
+            .meters
+            .is_some_and(|m| m["parts"]["song-a"].get("ドラム").is_some())
+        {
+            assert!(Instant::now() < until, "the part is back after the crash");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let until = Instant::now() + Duration::from_secs(5);
         loop {
             let meters = engine.status().meters;

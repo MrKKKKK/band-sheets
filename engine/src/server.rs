@@ -7,7 +7,8 @@
 //! - `engine.hello` → the engine and its output (`host`, `device`,
 //!   `outputId`, `sampleRate`, `channels`, `format`, `bufferFrames` /
 //!   `requestedBufferFrames`, `fallback` when the chosen output was missing,
-//!   `error` when no output could be opened), `protocol`, `maxProjects`.
+//!   `error` when no output could be opened), `protocol`, `maxProjects`,
+//!   `maxParts`, `ticksPerQuarter`, `instruments`.
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
 //! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
 //!   owns the sound card: [`Reply::Devices`]).
@@ -21,7 +22,16 @@
 //!   endBar?}` (1-based bars, end not included) / `transport.click {on,
 //!   gain?}` (the metronome on the master).
 //! - `project.set {id, gain?, mute?, tone?}` (adds the project's bus the
-//!   first time) / `project.remove {id}` / `master.gain {gain}`.
+//!   first time) / `project.remove {id}` (and its parts) / `master.gain
+//!   {gain}`.
+//! - `part.set {project, id, instrument, notes, mute?, gain?}`: a part of a
+//!   project's song, played by the built-in synth (`instrument` = `drums`,
+//!   `bass`, `chords` or `lead`; `notes` = `[[tick, ticks, key, velocity],
+//!   …]`, ticks at `ticksPerQuarter` from bar 1, keys GM drum keys for
+//!   drums). Setting an id again replaces its notes and keeps its mix.
+//!   `part.remove {project, id}`; `part.mix {project, parts: {<id>: {mute?,
+//!   gain?}}}` changes several parts at once (a scene) and answers the ids it
+//!   does not know (`missing`).
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -39,9 +49,15 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::mix::{BusSettings, Command, MAX_PROJECTS, Shared};
+use crate::mix::{
+    BusSettings, Command, Controls, MAX_PROJECTS, Note, PartData, PartMix, Shared,
+    TICKS_PER_QUARTER,
+};
+use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
+/// Notes in one part at most.
+pub const MAX_NOTES: usize = 200_000;
 pub const DEFAULT_METERS_HZ: u32 = 30;
 /// Glitches are counted over this window (`underruns10m`).
 pub const UNDERRUN_WINDOW: Duration = Duration::from_secs(600);
@@ -130,8 +146,16 @@ pub enum Reply {
     Open(Value, AudioSettings),
 }
 
+/// A part as sent, so a new output gets it back.
+#[derive(Debug, Clone)]
+struct StoredPart {
+    id: String,
+    data: PartData,
+    mix: PartMix,
+}
+
 pub struct Server {
-    commands: Option<rtrb::Producer<Command>>,
+    commands: Option<Controls>,
     shared: Arc<Shared>,
     info: DeviceInfo,
     slots: [Option<String>; MAX_PROJECTS],
@@ -148,6 +172,7 @@ pub struct Server {
     underruns_seen: u64,
     /// The position while there is no output (no rate to count frames in).
     held_seconds: f64,
+    parts: [[Option<StoredPart>; MAX_PARTS]; MAX_PROJECTS],
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -171,11 +196,7 @@ fn round(v: f32) -> f64 {
 impl Server {
     /// `commands` is `None` when no output could be opened: the engine still
     /// answers, so the app can say why.
-    pub fn new(
-        commands: Option<rtrb::Producer<Command>>,
-        shared: Arc<Shared>,
-        info: DeviceInfo,
-    ) -> Self {
+    pub fn new(commands: Option<Controls>, shared: Arc<Shared>, info: DeviceInfo) -> Self {
         Self {
             commands,
             shared,
@@ -191,6 +212,7 @@ impl Server {
             underrun_log: VecDeque::new(),
             underruns_seen: 0,
             held_seconds: 0.0,
+            parts: std::array::from_fn(|_| std::array::from_fn(|_| None)),
         }
     }
 
@@ -200,7 +222,7 @@ impl Server {
 
     /// A new output (or none, with `info.error`): it gets everything sent so
     /// far, stopped at the same time. Call with the old output gone.
-    pub fn attach(&mut self, commands: Option<rtrb::Producer<Command>>, info: DeviceInfo) {
+    pub fn attach(&mut self, commands: Option<Controls>, info: DeviceInfo) {
         let seconds = self.seconds();
         self.held_seconds = seconds;
         self.commands = commands;
@@ -229,6 +251,21 @@ impl Server {
                     slot,
                     bus: self.buses[slot],
                 });
+                let mut mix = [None; MAX_PARTS];
+                for (i, part) in self.parts[slot].iter().enumerate() {
+                    if let Some(part) = part {
+                        replay.push(Command::Part {
+                            project: slot,
+                            part: i,
+                            data: Some(Box::new(part.data.clone())),
+                        });
+                        mix[i] = Some(part.mix);
+                    }
+                }
+                replay.push(Command::Mix {
+                    project: slot,
+                    parts: mix,
+                });
             }
         }
         if let Some(tx) = self.commands.as_mut() {
@@ -249,8 +286,34 @@ impl Server {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
         };
+        // Also here, not only in `meters`: with `meters.rate` 0 nothing else
+        // would take replaced parts back from the audio thread.
+        tx.empty_trash();
         tx.push(command)
             .map_err(|_| (-32002, "the engine is busy: try again".to_string()))
+    }
+
+    /// The slot of project `id`.
+    fn project(&self, p: &Map<String, Value>) -> Result<usize, (i64, String)> {
+        let id = p
+            .get("project")
+            .and_then(Value::as_str)
+            .ok_or_else(|| (-32602, "project is required".to_string()))?;
+        self.slots
+            .iter()
+            .position(|s| s.as_deref() == Some(id))
+            .ok_or_else(|| {
+                (
+                    -32602,
+                    format!("unknown project: {id} (project.set it first)"),
+                )
+            })
+    }
+
+    fn part_slot(&self, project: usize, id: &str) -> Option<usize> {
+        self.parts[project]
+            .iter()
+            .position(|p| p.as_ref().is_some_and(|p| p.id == id))
     }
 
     fn seconds(&self) -> f64 {
@@ -279,6 +342,9 @@ impl Server {
             "fallback": i.fallback,
             "error": i.error,
             "maxProjects": MAX_PROJECTS,
+            "maxParts": MAX_PARTS,
+            "ticksPerQuarter": TICKS_PER_QUARTER,
+            "instruments": ["drums", "bass", "chords", "lead"],
         })
     }
 
@@ -446,7 +512,93 @@ impl Server {
                 };
                 self.send(Command::Remove(slot))?;
                 self.slots[slot] = None;
+                self.parts[slot].fill(None);
                 Ok(json!({ "removed": true }))
+            }
+            "part.set" => {
+                let project = self.project(p)?;
+                let id = p
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty() && s.len() <= 100)
+                    .ok_or_else(|| invalid("id is required (at most 100 bytes)"))?;
+                let instrument = p
+                    .get("instrument")
+                    .and_then(Value::as_str)
+                    .and_then(Instrument::parse)
+                    .ok_or_else(|| invalid("instrument is drums, bass, chords or lead"))?;
+                let notes = read_notes(p.get("notes")).map_err(|why| invalid(&why))?;
+                let slot = match self.part_slot(project, id) {
+                    Some(slot) => slot,
+                    None => self.parts[project]
+                        .iter()
+                        .position(Option::is_none)
+                        .ok_or_else(|| invalid("too many parts"))?,
+                };
+                let mut mix = self.parts[project][slot]
+                    .as_ref()
+                    .map_or_else(PartMix::default, |p| p.mix);
+                read_mix(p, &mut mix).map_err(|why| invalid(&why))?;
+                let data = PartData { instrument, notes };
+                self.send(Command::Part {
+                    project,
+                    part: slot,
+                    data: Some(Box::new(data.clone())),
+                })?;
+                let mut parts = [None; MAX_PARTS];
+                parts[slot] = Some(mix);
+                self.send(Command::Mix { project, parts })?;
+                self.parts[project][slot] = Some(StoredPart {
+                    id: id.to_string(),
+                    data,
+                    mix,
+                });
+                Ok(json!({ "slot": slot }))
+            }
+            "part.remove" => {
+                let project = self.project(p)?;
+                let id = p.get("id").and_then(Value::as_str).unwrap_or_default();
+                let Some(slot) = self.part_slot(project, id) else {
+                    return Ok(json!({ "removed": false }));
+                };
+                self.send(Command::Part {
+                    project,
+                    part: slot,
+                    data: None,
+                })?;
+                self.parts[project][slot] = None;
+                Ok(json!({ "removed": true }))
+            }
+            "part.mix" => {
+                let project = self.project(p)?;
+                let wanted = p
+                    .get("parts")
+                    .and_then(Value::as_object)
+                    .ok_or_else(|| invalid("parts is {<id>: {mute?, gain?}}"))?;
+                let mut parts = [None; MAX_PARTS];
+                let mut missing = Vec::new();
+                for (id, change) in wanted {
+                    let Some(slot) = self.part_slot(project, id) else {
+                        missing.push(id.clone());
+                        continue;
+                    };
+                    let change = change
+                        .as_object()
+                        .ok_or_else(|| invalid("each part is {mute?, gain?}"))?;
+                    let mut mix = self.parts[project][slot]
+                        .as_ref()
+                        .map(|p| p.mix)
+                        .unwrap_or_default();
+                    read_mix(change, &mut mix).map_err(|why| invalid(&why))?;
+                    parts[slot] = Some(mix);
+                }
+                self.send(Command::Mix { project, parts })?;
+                for (slot, mix) in parts.iter().enumerate() {
+                    if let (Some(mix), Some(part)) = (mix, self.parts[project][slot].as_mut()) {
+                        part.mix = *mix;
+                    }
+                }
+                Ok(json!({ "missing": missing }))
             }
             "master.gain" => {
                 let gain = number("gain")
@@ -491,12 +643,26 @@ impl Server {
     /// The `engine.meters` notification: peaks since the last one (0 … 1)
     /// of the master and each project, the transport, and glitches.
     pub fn meters(&mut self, now: Instant) -> Value {
+        if let Some(c) = self.commands.as_mut() {
+            c.empty_trash();
+        }
         let peaks = self.shared.take_peaks();
+        let part_peaks = self.shared.take_part_peaks();
         let pair = |p: [f32; 2]| json!([round(p[0]), round(p[1])]);
         let mut projects = Map::new();
+        let mut parts = Map::new();
         for (slot, id) in self.slots.iter().enumerate() {
             if let Some(id) = id {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
+                let mut mine = Map::new();
+                for (i, part) in self.parts[slot].iter().enumerate() {
+                    if let Some(part) = part {
+                        mine.insert(part.id.clone(), json!(round(part_peaks[slot][i])));
+                    }
+                }
+                if !mine.is_empty() {
+                    parts.insert(id.clone(), Value::Object(mine));
+                }
             }
         }
         let underruns10m = self.underruns_in_window(now);
@@ -515,6 +681,7 @@ impl Server {
                 "loop": self.loop_bars.map(|(a, b)| json!({ "startBar": a, "endBar": b })),
                 "master": pair(peaks[0]),
                 "projects": projects,
+                "parts": parts,
             }
         })
     }
@@ -523,6 +690,52 @@ impl Server {
     pub fn device_notice(&self) -> Value {
         json!({ "jsonrpc": "2.0", "method": "engine.device", "params": self.hello() })
     }
+}
+
+/// `[[tick, ticks, key, velocity], …]` → notes sorted by tick.
+fn read_notes(v: Option<&Value>) -> Result<Vec<Note>, String> {
+    let list = v
+        .and_then(Value::as_array)
+        .ok_or("notes is [[tick, ticks, key, velocity], …]")?;
+    if list.len() > MAX_NOTES {
+        return Err(format!("at most {MAX_NOTES} notes"));
+    }
+    let mut notes = Vec::with_capacity(list.len());
+    for (i, n) in list.iter().enumerate() {
+        let bad = || format!("note {i} is [tick, ticks 1+, key 0-127, velocity 1-127]");
+        let f = n.as_array().filter(|a| a.len() == 4).ok_or_else(bad)?;
+        let int = |j: usize| f[j].as_u64().ok_or_else(bad);
+        let (tick, ticks, key, velocity) = (int(0)?, int(1)?, int(2)?, int(3)?);
+        if tick > (1 << 40)
+            || !(1..=u64::from(u32::MAX)).contains(&ticks)
+            || key > 127
+            || !(1..=127).contains(&velocity)
+        {
+            return Err(bad());
+        }
+        notes.push(Note {
+            tick,
+            ticks: ticks as u32,
+            key: key as u8,
+            velocity: velocity as u8,
+        });
+    }
+    notes.sort_by_key(|n| n.tick);
+    Ok(notes)
+}
+
+/// `mute?` and `gain?` (0-2) into `mix`.
+fn read_mix(p: &Map<String, Value>, mix: &mut PartMix) -> Result<(), String> {
+    if let Some(m) = p.get("mute") {
+        mix.mute = m.as_bool().ok_or("mute is true or false")?;
+    }
+    if let Some(g) = p.get("gain") {
+        mix.gain = g
+            .as_f64()
+            .filter(|g| (0.0..=2.0).contains(g))
+            .ok_or("gain must be 0-2")? as f32;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -542,7 +755,7 @@ mod tests {
     }
 
     fn engine() -> (Server, Renderer) {
-        let (tx, rx) = rtrb::RingBuffer::new(64);
+        let (tx, rx) = crate::mix::channel(256);
         let shared = Arc::new(Shared::default());
         let renderer = Renderer::new(48_000, 2, rx, shared.clone());
         (Server::new(Some(tx), shared, info()), renderer)
@@ -746,7 +959,7 @@ mod tests {
         assert!((seconds - 1.51).abs() < 0.001, "{seconds}");
 
         // The output is reopened at 44.1 kHz.
-        let (tx, rx) = rtrb::RingBuffer::new(64);
+        let (tx, rx) = crate::mix::channel(256);
         let shared = s.shared.clone();
         let mut r = Renderer::new(44_100, 2, rx, shared.clone());
         s.attach(
@@ -861,5 +1074,105 @@ mod tests {
         let gone = t0 + Duration::from_secs(1000);
         assert_eq!(s.meters(gone)["params"]["underruns10m"], 0);
         assert_eq!(s.meters(gone)["params"]["underruns"], 3, "the total stays");
+    }
+
+    #[test]
+    fn parts_are_set_mixed_and_given_back_to_a_new_output() {
+        let (mut s, mut r) = engine();
+        let err = call(
+            &mut s,
+            "part.set",
+            json!({ "project": "song-a", "id": "ドラム", "instrument": "drums", "notes": [] }),
+        );
+        assert_eq!(err["error"]["code"], -32602, "the project comes first");
+        call(&mut s, "project.set", json!({ "id": "song-a" }));
+        let set = call(
+            &mut s,
+            "part.set",
+            json!({
+                "project": "song-a", "id": "ドラム", "instrument": "drums",
+                "notes": [[960, 240, 38, 100], [0, 240, 36, 110]],
+            }),
+        );
+        assert_eq!(set["result"]["slot"], 0);
+        call(
+            &mut s,
+            "part.set",
+            json!({
+                "project": "song-a", "id": "ベース", "instrument": "bass",
+                "notes": [[0, 960, 40, 100]], "gain": 0.5,
+            }),
+        );
+        let stored = s.parts[0][0].as_ref().unwrap();
+        assert_eq!(stored.data.notes[0].key, 36, "sorted by tick");
+        assert_eq!(s.parts[0][1].as_ref().unwrap().mix.gain, 0.5);
+
+        // A scene: mute the drums, the bass back to full; an unknown id is said.
+        let mix = call(
+            &mut s,
+            "part.mix",
+            json!({ "project": "song-a", "parts": {
+                "ドラム": { "mute": true }, "ベース": { "gain": 1.0 }, "ギター": { "mute": true },
+            }}),
+        );
+        assert_eq!(mix["result"]["missing"], json!(["ギター"]));
+        assert!(s.parts[0][0].as_ref().unwrap().mix.mute);
+
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 9600];
+        r.render(&mut out);
+        let parts = &s.meters(Instant::now())["params"]["parts"]["song-a"];
+        assert_eq!(parts["ドラム"], 0.0, "muted");
+        assert!(parts["ベース"].as_f64().unwrap() > 0.01);
+
+        // A new output gets both parts and their mix back.
+        let (tx, rx) = crate::mix::channel(256);
+        let mut r = Renderer::new(48_000, 2, rx, s.shared.clone());
+        s.attach(Some(tx), info());
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        call(&mut s, "transport.play", json!({}));
+        r.render(&mut out);
+        let parts = &s.meters(Instant::now())["params"]["parts"]["song-a"];
+        assert_eq!(parts["ドラム"], 0.0, "still muted");
+        assert!(parts["ベース"].as_f64().unwrap() > 0.01, "the bass is back");
+
+        // Removing the project takes its parts.
+        assert_eq!(
+            call(
+                &mut s,
+                "part.remove",
+                json!({ "project": "song-a", "id": "ドラム" })
+            )["result"]["removed"],
+            true
+        );
+        call(&mut s, "project.remove", json!({ "id": "song-a" }));
+        assert!(s.parts[0].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn part_set_checks_its_notes() {
+        let (mut s, _) = engine();
+        call(&mut s, "project.set", json!({ "id": "p" }));
+        for notes in [
+            json!([[0, 0, 60, 100]]),
+            json!([[0, 10, 128, 100]]),
+            json!([[0, 10, 60, 0]]),
+            json!([[0, 10, 60]]),
+            json!("C4"),
+        ] {
+            let r = call(
+                &mut s,
+                "part.set",
+                json!({ "project": "p", "id": "x", "instrument": "lead", "notes": notes }),
+            );
+            assert_eq!(r["error"]["code"], -32602, "{notes}");
+        }
+        let r = call(
+            &mut s,
+            "part.set",
+            json!({ "project": "p", "id": "x", "instrument": "piano", "notes": [] }),
+        );
+        assert_eq!(r["error"]["code"], -32602);
+        assert_eq!(s.hello()["ticksPerQuarter"], 960);
     }
 }

@@ -17,7 +17,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ice_engine::mix::{Command, Shared};
+use ice_engine::mix::{Controls, Shared};
 use ice_engine::server::{AudioSettings, DeviceInfo, Reply, Server, failure, result};
 
 const RING: usize = 1024;
@@ -53,8 +53,8 @@ struct Output {
 impl Output {
     /// Closes the output in use and opens one for `settings`: the ring's
     /// sending end and what was opened (or why nothing was).
-    fn open(&mut self, settings: &AudioSettings) -> (Option<rtrb::Producer<Command>>, DeviceInfo) {
-        let (tx, rx) = rtrb::RingBuffer::<Command>::new(RING);
+    fn open(&mut self, settings: &AudioSettings) -> (Option<Controls>, DeviceInfo) {
+        let (tx, rx) = ice_engine::mix::channel(RING);
         #[cfg(feature = "device")]
         {
             self.stream = None;

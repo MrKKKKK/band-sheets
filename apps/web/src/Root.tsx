@@ -104,6 +104,7 @@ import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
+import { createSongTextStore } from './lib/engine/songText';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -429,6 +430,8 @@ export function Root({
       : null;
   const [wsView, setWsView] = useState<WorkspaceView>('score');
   const [songInfo, setSongInfo] = useState<TransportInfo>({});
+  // The open song's text for the engine (D5-2), outside React state.
+  const [songText] = useState(createSongTextStore);
   const [inboxWaiting, setInboxWaiting] = useState(0);
   const [wsFor, setWsFor] = useState<string | null>(null);
   if (wsSong !== wsFor) {
@@ -436,6 +439,8 @@ export function Root({
     setWsView('score');
     setSongInfo({});
     setInboxWaiting(0);
+    // Only schedules the hook's next read: no state set here.
+    songText.set(null);
   }
   useEffect(() => {
     if (wsSong)
@@ -861,6 +866,7 @@ export function Root({
           ? {
               panel: wsView === 'inbox' ? ('inbox' as const) : undefined,
               onSongInfo: setSongInfo,
+              onSongText: songText.set,
               onInboxCount: setInboxWaiting,
             }
           : {})}
@@ -1207,6 +1213,7 @@ export function Root({
       <WorkspaceFrame
         title={title}
         transport={songInfo}
+        songText={songText}
         place={
           desktop ? t('workspace.place.folder') : t('workspace.place.thisPc')
         }
