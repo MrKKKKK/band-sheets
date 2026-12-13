@@ -146,6 +146,8 @@ pub struct Server {
     // Glitches seen by the meters: (when, how many) within the window.
     underrun_log: VecDeque<(Instant, u64)>,
     underruns_seen: u64,
+    /// The position while there is no output (no rate to count frames in).
+    held_seconds: f64,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -188,6 +190,7 @@ impl Server {
             test_tone: false,
             underrun_log: VecDeque::new(),
             underruns_seen: 0,
+            held_seconds: 0.0,
         }
     }
 
@@ -199,6 +202,7 @@ impl Server {
     /// far, stopped at the same time. Call with the old output gone.
     pub fn attach(&mut self, commands: Option<rtrb::Producer<Command>>, info: DeviceInfo) {
         let seconds = self.seconds();
+        self.held_seconds = seconds;
         self.commands = commands;
         self.info = info;
         self.shared.lost.store(false, Ordering::Relaxed);
@@ -250,7 +254,10 @@ impl Server {
     }
 
     fn seconds(&self) -> f64 {
-        let rate = f64::from(self.info.sample_rate.max(1));
+        if self.info.sample_rate == 0 {
+            return self.held_seconds;
+        }
+        let rate = f64::from(self.info.sample_rate);
         self.shared.frame.load(Ordering::Relaxed) as f64 / rate
     }
 
@@ -723,6 +730,20 @@ mod tests {
         call(&mut s, "transport.play", json!({}));
         let mut out = vec![0.0; 960];
         r.render(&mut out);
+
+        // An open that fails keeps the position for the next output.
+        s.attach(
+            None,
+            DeviceInfo {
+                sample_rate: 0,
+                error: Some("no output device".into()),
+                ..info()
+            },
+        );
+        let seconds = s.meters(Instant::now())["params"]["seconds"]
+            .as_f64()
+            .unwrap();
+        assert!((seconds - 1.51).abs() < 0.001, "{seconds}");
 
         // The output is reopened at 44.1 kHz.
         let (tx, rx) = rtrb::RingBuffer::new(64);
