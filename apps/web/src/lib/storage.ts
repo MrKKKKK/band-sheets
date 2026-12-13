@@ -176,6 +176,7 @@ export function removeSongData(
   remove(storage, draftKey(songId));
   remove(storage, baseKey(songId));
   remove(storage, viewerSettingsKey(songId));
+  remove(storage, sessionPartKey(songId));
 }
 
 export const INDEX_KEY = `${PREFIX}index`;
@@ -679,4 +680,28 @@ export function createMemoryStorage(
       data.delete(key);
     },
   };
+}
+
+/**
+ * The part this device's player plays in a song (D5-3a, #231, session
+ * mode's 「自分のパート」; the engine part id), per song.
+ */
+export function sessionPartKey(songId: string): string {
+  return `${PREFIX}session-part:${songId}`;
+}
+
+export function loadSessionPart(
+  storage: KeyValueStorage | null,
+  songId: string,
+): string | null {
+  return read(storage, sessionPartKey(songId)) || null;
+}
+
+export function saveSessionPart(
+  storage: KeyValueStorage | null,
+  songId: string,
+  part: string | null,
+): void {
+  if (part) write(storage, sessionPartKey(songId), part);
+  else remove(storage, sessionPartKey(songId));
 }

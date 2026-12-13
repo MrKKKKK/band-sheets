@@ -1,0 +1,157 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-3);
+  border-left: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+  color: var(--frame-text);
+  font-size: var(--font-size-sm);
+}
+
+.heading {
+  margin: var(--space-2) 0 0;
+  color: var(--frame-text-muted);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.heading:first-child {
+  margin-top: 0;
+}
+
+.parts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.part {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 40px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  text-align: left;
+}
+
+.part:hover:not(:disabled) {
+  border-color: var(--frame-accent);
+}
+
+.part[aria-pressed='true'] {
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+}
+
+/* The click button is on when pressed, not muted. */
+.part.click[aria-pressed='true'] {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+}
+
+.part:disabled,
+.scene:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
+.number {
+  width: 1.2em;
+  color: var(--frame-text-muted);
+  font-family: var(--font-chord);
+}
+
+.name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.state {
+  font-size: 0.75rem;
+}
+
+.note {
+  margin: 0;
+  color: var(--frame-text-muted);
+  font-size: 0.75rem;
+}
+
+.field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+  color: var(--frame-text-muted);
+}
+
+.field select {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.scenes {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: var(--space-1);
+}
+
+.scene {
+  min-height: 40px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+  color: var(--frame-text);
+}
+
+.scene[aria-pressed='true'] {
+  border-color: var(--frame-accent);
+  color: var(--frame-focus);
+}
+
+.speed {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  color: var(--frame-text-muted);
+}
+
+.speed input {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--frame-accent);
+}
+
+.value {
+  min-width: 3.2em;
+  color: var(--frame-text);
+  font-family: var(--font-chord);
+  text-align: right;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

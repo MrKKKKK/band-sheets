@@ -7,7 +7,8 @@ import {
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
-import { WorkspaceFrame } from './WorkspaceFrame';
+import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
+import { createMemoryStorage } from '../../lib/storage';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { EngineCommands } from '../../lib/engine/engine';
 import {
@@ -172,6 +173,7 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
       'part.set',
       'part.set',
       'part.set',
+      'part.mix',
     ]);
     expect(engine.calls[2].params).toEqual({ id: SONG_PROJECT });
     expect(
@@ -254,5 +256,171 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
         .filter((m) => m !== 'transport.tempo')
         .slice(0, 2),
     ).toEqual(['project.remove', 'project.set']);
+  });
+});
+
+describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
+  const mixes = (engine: { calls: { method: string; params?: unknown }[] }) =>
+    engine.calls
+      .filter((c) => c.method === 'part.mix')
+      .map((c) => (c.params as { parts: unknown }).parts);
+
+  function session(
+    engine: EngineCommands,
+    text: SongTextSource,
+    onMode: (m: WorkspaceMode) => void = () => {},
+    storage = createMemoryStorage(),
+  ) {
+    return (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
+        place="同期フォルダに保存"
+        view="score"
+        onView={() => {}}
+        inboxCount={0}
+        side={<p>songs</p>}
+        engine={engine}
+        songText={text}
+        songId="s1"
+        storage={storage}
+        mode="session"
+        onMode={onMode}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+  }
+
+  it('switches modes from the band', async () => {
+    const onMode = vi.fn();
+    const text = createSongTextStore();
+    text.set(SONG);
+    const { rerender } = render(frame(createFakeAudioEngine(), text));
+    expect(screen.queryByRole('region', { name: 'パートとシーン' })).toBeNull();
+    rerender(session(createFakeAudioEngine(), text, onMode));
+    expect(screen.getByText('songs').closest('aside')).not.toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: '制作' }));
+    expect(onMode).toHaveBeenCalledWith('production');
+  });
+
+  it('mutes parts by button and number key, and picks scenes', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    render(session(engine, text));
+    const panel = screen.getByRole('region', { name: 'パートとシーン' });
+    expect(panel).toHaveTextContent('Lead');
+    expect(panel).toHaveTextContent('コード（コード譜から）');
+    expect(panel).toHaveTextContent('ベース（コードから）');
+    // Muted while stopped: sent with the song when the engine runs.
+    fireEvent.click(screen.getByTestId('session-part-2'));
+    expect(screen.getByTestId('session-part-2')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    expect(screen.getByTestId('session-live')).toHaveTextContent(
+      '「コード（コード譜から）」をミュートしました',
+    );
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(mixes(engine).at(-1)).toEqual({
+        Lead: { mute: false },
+        'chart:chords': { mute: true },
+        'chart:bass': { mute: false },
+      }),
+    );
+    // The number keys, while playing.
+    fireEvent.keyDown(document.body, { code: 'Digit1', key: '1' });
+    await waitFor(() =>
+      expect(mixes(engine).at(-1)).toMatchObject({ Lead: { mute: true } }),
+    );
+    fireEvent.keyDown(document.body, { code: 'Digit4', key: '4' });
+    await waitFor(() =>
+      expect(engine.calls.at(-1)?.method).not.toBe('part.mix'),
+    );
+    expect(
+      engine.calls.filter((c) => c.method === 'transport.click').at(-1),
+    ).toEqual({ method: 'transport.click', params: { on: true } });
+    // リズム隊だけ: only the bass from the chords is left.
+    fireEvent.click(screen.getByRole('button', { name: 'リズム隊だけ' }));
+    await waitFor(() =>
+      expect(mixes(engine).at(-1)).toEqual({
+        Lead: { mute: true },
+        'chart:chords': { mute: true },
+        'chart:bass': { mute: false },
+      }),
+    );
+    expect(
+      screen.getByRole('button', { name: 'リズム隊だけ' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '全部' }));
+    await waitFor(() =>
+      expect(Object.values(mixes(engine).at(-1) as object)).toEqual([
+        { mute: false },
+        { mute: false },
+        { mute: false },
+      ]),
+    );
+  });
+
+  it('keeps 自分のパート per song and takes it out as a scene', async () => {
+    const user = userEvent.setup();
+    const storage = createMemoryStorage();
+    const text = createSongTextStore();
+    text.set(SONG);
+    const { unmount } = render(
+      session(createFakeAudioEngine(), text, () => {}, storage),
+    );
+    const without = screen.getByRole('button', { name: '自分のパートを抜く' });
+    expect(without).toBeDisabled();
+    await user.selectOptions(screen.getByLabelText('自分のパート'), 'Lead');
+    expect(without).toBeEnabled();
+    await user.click(without);
+    expect(screen.getByTestId('session-part-1')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    unmount();
+    render(session(createFakeAudioEngine(), text, () => {}, storage));
+    expect(screen.getByLabelText('自分のパート')).toHaveValue('Lead');
+  });
+
+  it('moves to a section and plays at the practice speed', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`{title: 帰り道}
+{tempo: 120}
+{start_of_verse: A}
+[C]--------|[G]--------|
+{end_of_verse}
+{start_of_chorus: サビ}
+[F]--------|
+{end_of_chorus}
+`);
+    render(session(engine, text));
+    const chorus = screen.getByRole('button', { name: '「サビ」から' });
+    fireEvent.click(chorus);
+    // Two bars of 4/4 at 120: 4 s.
+    await waitFor(() =>
+      expect(
+        engine.calls.filter((c) => c.method === 'transport.seek').at(-1),
+      ).toEqual({ method: 'transport.seek', params: { seconds: 4 } }),
+    );
+    await waitFor(() => expect(chorus).toHaveAttribute('aria-current', 'true'));
+    fireEvent.change(screen.getByLabelText('練習の速さ'), {
+      target: { value: '90' },
+    });
+    // Played at that speed: the song's load does not put 120 back.
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    await waitFor(() =>
+      expect(
+        engine.calls.filter((c) => c.method === 'transport.tempo').at(-1),
+      ).toEqual({
+        method: 'transport.tempo',
+        params: { bpm: 108, beatsPerBar: 4 },
+      }),
+    );
   });
 });

@@ -1421,6 +1421,33 @@ describe('Root desktop workspace (#216)', () => {
     expect(screen.getByTestId('workspace')).toBeInTheDocument();
   });
 
+  it('switches to the session mode, which shows the viewer (D5-3a, #231)', async () => {
+    const desktop = await folderWithMine();
+    const engine = createFakeAudioEngine();
+    const { user } = setup({ status: 'unconfigured', desktop, engine });
+    const row = await screen.findByTestId('song-row-s-mine');
+    await user.click(
+      within(row).getByRole('button', { name: '自分の曲を開く' }),
+    );
+    const frame = await screen.findByTestId('workspace');
+    await waitFor(() => expect(window.location.hash).toBe('#/view/s-mine'));
+    // From the editor: the session shows the song in the viewer.
+    window.history.pushState(null, '', '#/edit/s-mine');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await user.click(
+      await within(frame).findByRole('button', { name: 'セッション' }),
+    );
+    await waitFor(() => expect(window.location.hash).toBe('#/view/s-mine'));
+    expect(frame).toHaveAttribute('data-mode', 'session');
+    expect(
+      within(frame).getByRole('region', { name: 'パートとシーン' }),
+    ).toBeInTheDocument();
+    expect(within(frame).getByLabelText('曲一覧')).not.toBeVisible();
+    await user.click(within(frame).getByRole('button', { name: '制作' }));
+    expect(frame).toHaveAttribute('data-mode', 'production');
+    expect(within(frame).getByLabelText('曲一覧')).toBeVisible();
+  });
+
   it('opens a song inside the frame and switches songs from the side view', async () => {
     const desktop = await folderWithMine();
     const { user, storage } = setup({ status: 'unconfigured', desktop });

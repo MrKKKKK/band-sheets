@@ -118,7 +118,10 @@ import { FirstRun } from './components/FirstRun/FirstRun';
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { formatWhen } from './components/Dialog/formatWhen';
 import { ProjectSideView } from './components/Workspace/ProjectSideView';
-import { WorkspaceFrame } from './components/Workspace/WorkspaceFrame';
+import {
+  WorkspaceFrame,
+  type WorkspaceMode,
+} from './components/Workspace/WorkspaceFrame';
 import {
   lastSongOffer,
   type TransportInfo,
@@ -429,6 +432,12 @@ export function Root({
       ? route.songId
       : null;
   const [wsView, setWsView] = useState<WorkspaceView>('score');
+  // 制作 / セッション (D5-3a): the session shows the song in the viewer, so
+  // editing it (the viewer's 「✎ 編集」) goes back to 制作.
+  const [wsMode, setWsMode] = useState<WorkspaceMode>('production');
+  if (wsMode === 'session' && route.screen === 'edit') {
+    setWsMode('production');
+  }
   const [songInfo, setSongInfo] = useState<TransportInfo>({});
   // The open song's text for the engine (D5-2), outside React state.
   const [songText] = useState(createSongTextStore);
@@ -1219,6 +1228,18 @@ export function Root({
         }
         view={wsView}
         onView={setWsView}
+        songId={wsSong}
+        storage={storage}
+        mode={wsMode}
+        onMode={(next) => {
+          if (next === 'session') {
+            setWsView('score');
+            if (route.screen === 'edit') {
+              navigate({ screen: 'view', songId: wsSong });
+            }
+          }
+          setWsMode(next);
+        }}
         inboxCount={inboxWaiting}
         onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
         engine={engine}
