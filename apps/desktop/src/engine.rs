@@ -1,0 +1,562 @@
+//! The audio engine as the app sees it (D4 spike, #226): `ice-engine.exe`
+//! (the `engine/` crate, a Tauri sidecar next to this exe) run as a child
+//! process and driven over its stdin / stdout with JSON-RPC, one message
+//! per line.
+//!
+//! - It starts when first needed (`engine_start`, the settings' audio page)
+//!   and ends with the app: the app's end closes the pipe, and the engine
+//!   exits on that.
+//! - A crash (the pipe closes without `engine.shutdown`) leaves the app as
+//!   it was: pending calls fail, the state says what happened, and the
+//!   engine starts again by itself up to [`RESTARTS_PER_MINUTE`] times a
+//!   minute, then waits for 「再起動」. A restarted engine gets the tempo,
+//!   the projects and the master gain back; the transport stays stopped, so
+//!   nothing starts sounding by itself.
+//! - `engine.meters` notifications (30 a second) are kept as the latest
+//!   value; the page reads them with `engine_status`.
+
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::{BufRead, BufReader, Write};
+use std::path::PathBuf;
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use tauri::State;
+
+/// Automatic restarts allowed within a minute before waiting for the user.
+pub const RESTARTS_PER_MINUTE: usize = 3;
+const RESTART_DELAY: Duration = Duration::from_millis(300);
+const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// What the page may ask of the engine (`engine_call`).
+const METHODS: [&str; 10] = [
+    "engine.ping",
+    "engine.status",
+    "transport.play",
+    "transport.stop",
+    "transport.seek",
+    "transport.tempo",
+    "project.set",
+    "project.remove",
+    "master.gain",
+    "debug.crash",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum EngineState {
+    /// Not started yet.
+    Stopped,
+    Starting,
+    Running,
+    /// Died; starting again by itself.
+    Restarting,
+    /// Died too often (or could not start): waits for 「再起動」.
+    Down,
+}
+
+/// `engine_status`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineStatus {
+    pub state: EngineState,
+    /// The engine's `engine.hello` answer (its output device).
+    pub hello: Option<Value>,
+    /// The latest `engine.meters` params.
+    pub meters: Option<Value>,
+    /// Why it last went down (exit code, missing file, …).
+    pub last_exit: Option<String>,
+    /// Times it went down since the app started.
+    pub crashes: u32,
+    /// How long the last automatic restart took: from the crash seen
+    /// (including the 300 ms wait) to `engine.hello` answered and the
+    /// settings sent again.
+    pub restart_ms: Option<u64>,
+}
+
+/// What a restarted engine gets back.
+#[derive(Debug, Default, Clone)]
+struct Wanted {
+    tempo: Option<Map<String, Value>>,
+    projects: BTreeMap<String, Map<String, Value>>,
+    master: Option<Map<String, Value>>,
+}
+
+type Pending = mpsc::Sender<Result<Value, String>>;
+
+struct Inner {
+    state: EngineState,
+    generation: u64,
+    child: Option<Child>,
+    stdin: Option<ChildStdin>,
+    next_id: u64,
+    pending: HashMap<u64, Pending>,
+    hello: Option<Value>,
+    meters: Option<Value>,
+    last_exit: Option<String>,
+    crashes: u32,
+    recent: VecDeque<Instant>,
+    restart_ms: Option<u64>,
+    /// When the last crash was seen, until the engine runs again.
+    crashed_at: Option<Instant>,
+    /// Set by a shutdown the app asked for: its exit is no crash.
+    stopping: bool,
+    wanted: Wanted,
+}
+
+/// The engine process, shared by the commands and its reader threads.
+#[derive(Clone)]
+pub struct Engine {
+    program: PathBuf,
+    inner: Arc<Mutex<Inner>>,
+}
+
+fn exit_text(status: Option<std::process::ExitStatus>) -> String {
+    match status.and_then(|s| s.code()) {
+        Some(0) => "終了しました（コード 0）".into(),
+        Some(code) => format!("終了しました（コード 0x{:08X}）", code as u32),
+        None => "終了しました".into(),
+    }
+}
+
+impl Engine {
+    pub fn new(program: PathBuf) -> Self {
+        Self {
+            program,
+            inner: Arc::new(Mutex::new(Inner {
+                state: EngineState::Stopped,
+                generation: 0,
+                child: None,
+                stdin: None,
+                next_id: 1,
+                pending: HashMap::new(),
+                hello: None,
+                meters: None,
+                last_exit: None,
+                crashes: 0,
+                recent: VecDeque::new(),
+                restart_ms: None,
+                crashed_at: None,
+                stopping: false,
+                wanted: Wanted::default(),
+            })),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn status(&self) -> EngineStatus {
+        let i = self.lock();
+        EngineStatus {
+            state: i.state,
+            hello: i.hello.clone(),
+            meters: i.meters.clone(),
+            last_exit: i.last_exit.clone(),
+            crashes: i.crashes,
+            restart_ms: i.restart_ms,
+        }
+    }
+
+    /// Starts the engine unless it runs (or is starting). Waits for its
+    /// `engine.hello`.
+    pub fn start(&self) -> Result<(), String> {
+        {
+            let mut i = self.lock();
+            match i.state {
+                EngineState::Running | EngineState::Starting | EngineState::Restarting => {
+                    return Ok(());
+                }
+                _ => i.state = EngineState::Starting,
+            }
+        }
+        self.spawn().inspect_err(|e| {
+            let mut i = self.lock();
+            i.state = EngineState::Down;
+            i.last_exit = Some(e.clone());
+        })
+    }
+
+    /// 「再起動」: ends a running engine and starts a new one; the crash
+    /// count of the last minute starts again.
+    pub fn restart(&self) -> Result<(), String> {
+        {
+            let mut i = self.lock();
+            i.recent.clear();
+            i.crashed_at = None;
+            i.stopping = true;
+            if let Some(child) = i.child.as_mut() {
+                let _ = child.kill();
+            }
+            i.state = EngineState::Starting;
+        }
+        // The old reader sees the pipe close; `stopping` keeps that from
+        // counting as a crash, and its generation is no longer current.
+        self.spawn()
+    }
+
+    fn spawn(&self) -> Result<(), String> {
+        let mut command = Command::new(&self.program);
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().map_err(|e| {
+            format!(
+                "エンジン（{}）を起動できません: {e}",
+                self.program.display()
+            )
+        })?;
+        let stdout = child.stdout.take().expect("piped");
+        let stderr = child.stderr.take().expect("piped");
+        let stdin = child.stdin.take().expect("piped");
+        let generation = {
+            let mut i = self.lock();
+            i.generation += 1;
+            i.child = Some(child);
+            i.stdin = Some(stdin);
+            i.stopping = false;
+            i.hello = None;
+            i.meters = None;
+            i.generation
+        };
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                log::warn!("ice-engine: {line}");
+            }
+        });
+        let engine = self.clone();
+        std::thread::spawn(move || engine.read(generation, stdout));
+
+        let hello = self.request("engine.hello", Value::Object(Map::new()), HELLO_TIMEOUT)?;
+        let wanted = self.lock().wanted.clone();
+        for (method, params) in wanted
+            .tempo
+            .map(|p| ("transport.tempo", p))
+            .into_iter()
+            .chain(wanted.projects.into_values().map(|p| ("project.set", p)))
+            .chain(wanted.master.map(|p| ("master.gain", p)))
+        {
+            self.request(method, Value::Object(params), CALL_TIMEOUT)?;
+        }
+        let mut i = self.lock();
+        if i.generation == generation {
+            i.hello = Some(hello);
+            i.state = EngineState::Running;
+        }
+        if let Some(at) = i.crashed_at.take() {
+            i.restart_ms = Some(at.elapsed().as_millis() as u64);
+        }
+        Ok(())
+    }
+
+    /// The engine's stdout, until it closes.
+    fn read(&self, generation: u64, stdout: std::process::ChildStdout) {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            let Ok(message) = serde_json::from_str::<Value>(&line) else {
+                continue;
+            };
+            let mut i = self.lock();
+            if i.generation != generation {
+                return;
+            }
+            if let Some(id) = message.get("id").and_then(Value::as_u64) {
+                if let Some(tx) = i.pending.remove(&id) {
+                    let answer = match message.get("error") {
+                        Some(e) => Err(e
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("error")
+                            .to_string()),
+                        None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
+                    };
+                    let _ = tx.send(answer);
+                }
+            } else if message.get("method").and_then(Value::as_str) == Some("engine.meters") {
+                i.meters = message.get("params").cloned();
+            }
+        }
+        self.closed(generation);
+    }
+
+    /// The pipe closed: a crash unless the app asked for it.
+    fn closed(&self, generation: u64) {
+        let restart = {
+            let mut i = self.lock();
+            if i.generation != generation {
+                return;
+            }
+            let status = i.child.take().and_then(|mut c| c.wait().ok());
+            i.stdin = None;
+            for (_, tx) in i.pending.drain() {
+                let _ = tx.send(Err("the engine stopped".into()));
+            }
+            i.meters = None;
+            if i.stopping {
+                i.state = EngineState::Stopped;
+                return;
+            }
+            i.crashes += 1;
+            i.crashed_at = Some(Instant::now());
+            i.last_exit = Some(exit_text(status));
+            let now = Instant::now();
+            i.recent.push_back(now);
+            while i
+                .recent
+                .front()
+                .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
+            {
+                i.recent.pop_front();
+            }
+            let again = i.recent.len() <= RESTARTS_PER_MINUTE;
+            i.state = if again {
+                EngineState::Restarting
+            } else {
+                EngineState::Down
+            };
+            again
+        };
+        if restart {
+            std::thread::sleep(RESTART_DELAY);
+            if let Err(e) = self.spawn() {
+                let mut i = self.lock();
+                i.state = EngineState::Down;
+                i.last_exit = Some(e);
+            }
+        }
+    }
+
+    fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
+        let rx = {
+            let mut i = self.lock();
+            let id = i.next_id;
+            i.next_id += 1;
+            let line = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
+            let Some(stdin) = i.stdin.as_mut() else {
+                return Err("the engine is not running".into());
+            };
+            if writeln!(stdin, "{line}")
+                .and_then(|()| stdin.flush())
+                .is_err()
+            {
+                return Err("the engine is not running".into());
+            }
+            if method == "debug.crash" {
+                return Ok(Value::Null);
+            }
+            let (tx, rx) = mpsc::channel();
+            i.pending.insert(id, tx);
+            rx
+        };
+        rx.recv_timeout(timeout)
+            .map_err(|_| format!("the engine did not answer {method}"))?
+    }
+
+    /// One of [`METHODS`], remembering what a restarted engine gets back.
+    pub fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        if !METHODS.contains(&method) {
+            return Err(format!("not allowed: {method}"));
+        }
+        let params = match params {
+            Value::Null => Map::new(),
+            Value::Object(m) => m,
+            _ => return Err("params must be an object".into()),
+        };
+        let answer = self.request(method, Value::Object(params.clone()), CALL_TIMEOUT)?;
+        let mut i = self.lock();
+        let id = params.get("id").and_then(Value::as_str).map(str::to_string);
+        match (method, id) {
+            ("transport.tempo", _) => i.wanted.tempo = Some(params),
+            ("master.gain", _) => i.wanted.master = Some(params),
+            ("project.set", Some(id)) => {
+                let entry = i.wanted.projects.entry(id).or_default();
+                entry.extend(params);
+            }
+            ("project.remove", Some(id)) => {
+                i.wanted.projects.remove(&id);
+            }
+            _ => {}
+        }
+        Ok(answer)
+    }
+
+    /// Ends the engine (tests; the app's end closes the pipe instead).
+    #[cfg(test)]
+    fn shutdown(&self) {
+        self.lock().stopping = true;
+        let _ = self.request("engine.shutdown", Value::Object(Map::new()), CALL_TIMEOUT);
+    }
+}
+
+/// The sidecar next to this exe (Tauri copies `binaries/ice-engine-<triple>`
+/// there, and the installer puts it beside the app).
+pub fn state() -> Engine {
+    let name = if cfg!(windows) {
+        "ice-engine.exe"
+    } else {
+        "ice-engine"
+    };
+    let program = std::env::current_exe()
+        .map(|p| p.with_file_name(name))
+        .unwrap_or_else(|_| PathBuf::from(name));
+    Engine::new(program)
+}
+
+#[tauri::command(async)]
+pub fn engine_start(engine: State<'_, Engine>) -> Result<EngineStatus, String> {
+    engine.start()?;
+    Ok(engine.status())
+}
+
+#[tauri::command(async)]
+pub fn engine_restart(engine: State<'_, Engine>) -> Result<EngineStatus, String> {
+    engine.restart()?;
+    Ok(engine.status())
+}
+
+#[tauri::command(async)]
+pub fn engine_status(engine: State<'_, Engine>) -> EngineStatus {
+    engine.status()
+}
+
+#[tauri::command(async)]
+pub fn engine_call(
+    engine: State<'_, Engine>,
+    method: String,
+    params: Option<Value>,
+) -> Result<Value, String> {
+    engine.call(&method, params.unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The engine `npm run build:engine -w apps/desktop` put in `binaries/`
+    /// (tauri-build needs it there anyway).
+    fn engine() -> Engine {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
+        let file = std::fs::read_dir(&dir)
+            .expect("run `npm run build:engine -w apps/desktop` first")
+            .filter_map(Result::ok)
+            .map(|e| e.path())
+            .find(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("ice-engine-"))
+            })
+            .expect("binaries/ice-engine-<triple>");
+        Engine::new(file)
+    }
+
+    fn wait_until(engine: &Engine, done: impl Fn(&EngineStatus) -> bool) -> EngineStatus {
+        let until = Instant::now() + Duration::from_secs(15);
+        loop {
+            let status = engine.status();
+            if done(&status) {
+                return status;
+            }
+            assert!(Instant::now() < until, "still {status:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for(engine: &Engine, state: EngineState) -> EngineStatus {
+        wait_until(engine, |s| s.state == state)
+    }
+
+    #[test]
+    fn a_crash_leaves_the_app_and_the_engine_comes_back_with_its_settings() {
+        let engine = engine();
+        assert_eq!(engine.status().state, EngineState::Stopped);
+        engine.start().unwrap();
+        let status = engine.status();
+        assert_eq!(status.state, EngineState::Running);
+        assert_eq!(status.hello.unwrap()["name"], "ice-engine");
+
+        engine
+            .call("transport.tempo", json!({ "bpm": 90, "beatsPerBar": 3 }))
+            .unwrap();
+        engine
+            .call("project.set", json!({ "id": "song-a", "tone": true }))
+            .unwrap();
+        engine
+            .call("project.set", json!({ "id": "song-a", "gain": 0.5 }))
+            .unwrap();
+        assert!(
+            engine.call("engine.shutdown", Value::Null).is_err(),
+            "not for the page"
+        );
+        wait_for(&engine, EngineState::Running);
+        let until = Instant::now() + Duration::from_secs(5);
+        while engine.status().meters.is_none() {
+            assert!(Instant::now() < until, "no meters");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        engine.call("debug.crash", Value::Null).unwrap();
+        let status = wait_until(&engine, |s| {
+            s.crashes == 1 && s.state == EngineState::Running
+        });
+        assert!(
+            status.last_exit.unwrap().contains("0x"),
+            "abort's exit code"
+        );
+        let restart_ms = status.restart_ms.expect("timed");
+        eprintln!("restart after a crash: {restart_ms} ms");
+        // The settings came back: song-a still has its slot and its gain.
+        let wanted = engine.lock().wanted.projects["song-a"].clone();
+        assert_eq!(wanted["gain"], 0.5);
+        assert_eq!(wanted["tone"], true);
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let meters = engine.status().meters;
+            if meters.is_some_and(|m| m["projects"].get("song-a").is_some()) {
+                break;
+            }
+            assert!(Instant::now() < until, "song-a is not in the meters");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        // Crashing again and again: it gives up and waits for 再起動.
+        for n in 1..=RESTARTS_PER_MINUTE as u32 {
+            engine.call("debug.crash", Value::Null).unwrap();
+            if n < RESTARTS_PER_MINUTE as u32 {
+                wait_until(&engine, |s| {
+                    s.crashes == 1 + n && s.state == EngineState::Running
+                });
+            }
+        }
+        let status = wait_for(&engine, EngineState::Down);
+        assert_eq!(status.crashes, 1 + RESTARTS_PER_MINUTE as u32);
+        assert!(engine.call("engine.ping", Value::Null).is_err());
+
+        engine.restart().unwrap();
+        assert_eq!(engine.status().state, EngineState::Running);
+        engine.call("engine.ping", Value::Null).unwrap();
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+    }
+
+    #[test]
+    fn a_missing_engine_is_said_and_the_app_goes_on() {
+        let engine = Engine::new(PathBuf::from("no-such-ice-engine.exe"));
+        assert!(engine.start().is_err());
+        let status = engine.status();
+        assert_eq!(status.state, EngineState::Down);
+        assert!(status.last_exit.unwrap().contains("no-such-ice-engine"));
+        assert!(engine.call("engine.ping", Value::Null).is_err());
+    }
+}

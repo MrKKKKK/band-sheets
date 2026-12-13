@@ -1,0 +1,15 @@
+//! ICE's audio engine (D4 spike, #226): a separate process the desktop app
+//! starts as a Tauri sidecar and drives over JSON-RPC on stdin / stdout
+//! ([`server`]). A crash here (later: in a third-party plugin) never takes
+//! the app down; the app sees the pipe close and starts it again.
+//!
+//! - [`mix`]: the audio thread (transport, one bus per project summed into
+//!   the master, meters), lock-free.
+//! - [`server`]: the protocol, platform-free like the core's `mcp`.
+//! - `device` (feature `device`): the output through `cpal` (WASAPI shared
+//!   on Windows).
+
+#[cfg(feature = "device")]
+pub mod device;
+pub mod mix;
+pub mod server;

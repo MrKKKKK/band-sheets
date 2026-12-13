@@ -48,11 +48,16 @@ jobs:
         run: npm run check-locales -w apps/web
       # Rust core (crates/core). The toolchain comes from rust-toolchain.toml.
       # Only the core crate is built: apps/desktop (Tauri) needs WebKitGTK.
+      # The engine (engine/) is built without its `device` feature: cpal needs
+      # ALSA headers on Linux, everything else is platform-free.
       - name: Rust format
         run: cargo fmt --all --check
       - name: Rust lint
         run: |
           cargo clippy -p band-sheets-core -p band-sheets-core-wasm --all-targets -- -D warnings
           cargo clippy -p band-sheets-core-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo clippy -p ice-engine --no-default-features --all-targets -- -D warnings
       - name: Rust tests (incl. fixtures shared with the web reader and the WASM build)
-        run: cargo test -p band-sheets-core -p band-sheets-core-wasm
+        run: |
+          cargo test -p band-sheets-core -p band-sheets-core-wasm
+          cargo test -p ice-engine --no-default-features

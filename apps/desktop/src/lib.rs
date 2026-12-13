@@ -1,3 +1,4 @@
+mod engine;
 mod mcp;
 mod midi;
 mod sync;
@@ -25,6 +26,7 @@ pub fn run() {
             app.manage(sync::state(app.handle())?);
             app.manage(midi::state(app.handle())?);
             app.manage(mcp::state(app.handle()));
+            app.manage(engine::state());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -67,6 +69,10 @@ pub fn run() {
             midi::midi_clear,
             midi::midi_next_action,
             mcp::mcp_status,
+            engine::engine_start,
+            engine::engine_restart,
+            engine::engine_status,
+            engine::engine_call,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

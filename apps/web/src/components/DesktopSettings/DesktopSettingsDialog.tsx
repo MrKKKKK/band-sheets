@@ -27,6 +27,8 @@ export type DesktopSettingsDialogProps = {
   midi: ReactNode | null;
   /** The AI 連携 page once D3 has one; unset = the note of its stage. */
   ai?: ReactNode;
+  /** The オーディオ page (D4's engine trial, #226); unset = the note of its stage. */
+  audio?: ReactNode;
   /** The page shown first. */
   initialPage?: DesktopSettingsPage;
 };
@@ -44,6 +46,7 @@ export function DesktopSettingsDialog({
   sync,
   midi,
   ai,
+  audio,
   initialPage = 'sync',
 }: DesktopSettingsDialogProps) {
   const t = useT();
@@ -63,7 +66,9 @@ export function DesktopSettingsDialog({
   const info =
     DESKTOP_SETTINGS_PAGES.find((p) => p.id === page) ??
     DESKTOP_SETTINGS_PAGES[0];
-  const later = info.id === 'ai' && ai ? undefined : info.later;
+  const filled = (p: DesktopSettingsPage) =>
+    (p === 'ai' && ai) || (p === 'audio' && audio) ? true : false;
+  const later = filled(info.id) ? undefined : info.later;
 
   const content = (() => {
     switch (info.id) {
@@ -79,6 +84,8 @@ export function DesktopSettingsDialog({
         );
       case 'ai':
         return ai ?? null;
+      case 'audio':
+        return audio ?? null;
       default:
         return null;
     }
@@ -108,7 +115,7 @@ export function DesktopSettingsDialog({
                   onClick={() => setPage(p.id)}
                 >
                   <span>{t(p.label)}</span>
-                  {p.later && !(p.id === 'ai' && ai) ? (
+                  {p.later && !filled(p.id) ? (
                     <span className={styles.stage}>
                       {t('settings.later.badge')}
                     </span>
