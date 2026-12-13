@@ -22,11 +22,11 @@ describe('DESKTOP_SETTINGS_PAGES', () => {
       ),
     );
     expect(later).toEqual({
-      general: '言語ファイル（L1）のあと',
-      audio: 'D5',
-      ai: 'D3',
-      plugins: 'D7',
-      shortcuts: 'あとの段',
+      general: 'settings.stage.general',
+      audio: 'settings.stage.d5',
+      ai: 'settings.stage.d3',
+      plugins: 'settings.stage.d7',
+      shortcuts: 'settings.stage.later',
     });
   });
 });

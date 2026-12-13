@@ -7,6 +7,7 @@
  */
 
 import { useId, useState } from 'react';
+import { useT } from '../../hooks/useT';
 import { isSetId } from '../../lib/setlist';
 import { filterSongs, sortSongs } from '../../lib/songIndex';
 import type { SongEntry, SortOrder } from '../../lib/syncTypes';
@@ -28,38 +29,45 @@ export function ProjectSideView({
   onOpen,
   onExpand,
 }: ProjectSideViewProps) {
+  const t = useT();
   const [query, setQuery] = useState('');
   const searchId = useId();
   const shown = sortSongs(filterSongs(songs, query), order);
   const groups: { label: string; songs: SongEntry[] }[] = [
-    { label: 'セットリスト', songs: shown.filter((s) => isSetId(s.songId)) },
     {
-      label: '曲',
+      label: t('sideView.group.sets'),
+      songs: shown.filter((s) => isSetId(s.songId)),
+    },
+    {
+      label: t('sideView.group.songs'),
       songs: shown.filter((s) => !isSetId(s.songId) && !s.sketch),
     },
-    { label: 'スケッチ', songs: shown.filter((s) => s.sketch) },
+    {
+      label: t('sideView.group.sketches'),
+      songs: shown.filter((s) => s.sketch),
+    },
   ];
   return (
     <div className={styles.side}>
       <div className={styles.head}>
-        <h2 className={styles.heading}>プロジェクト</h2>
+        <h2 className={styles.heading}>{t('sideView.heading')}</h2>
         <button
           type="button"
           className={styles.expand}
           onClick={onExpand}
           data-testid="side-expand"
         >
-          一覧を広げる
+          {t('sideView.expand')}
         </button>
       </div>
       <label className={styles.srOnly} htmlFor={searchId}>
-        曲名で探す
+        {t('sideView.search')}
       </label>
       <input
         id={searchId}
         type="search"
         className={styles.search}
-        placeholder="曲名で探す"
+        placeholder={t('sideView.search')}
         value={query}
         onChange={(e) => setQuery(e.target.value)}
       />
@@ -88,7 +96,7 @@ export function ProjectSideView({
       )}
       {shown.length === 0 ? (
         <p className={styles.empty}>
-          {query ? '見つかりません' : '曲がありません'}
+          {query ? t('sideView.notFound') : t('sideView.empty')}
         </p>
       ) : null}
     </div>

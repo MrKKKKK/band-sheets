@@ -1,4 +1,5 @@
 import { useId, useState, type ReactNode } from 'react';
+import { useT } from '../../hooks/useT';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
 import { SheetSettings } from '../SettingsDialog/SheetSettings';
@@ -45,6 +46,7 @@ export function DesktopSettingsDialog({
   ai,
   initialPage = 'sync',
 }: DesktopSettingsDialogProps) {
+  const t = useT();
   const [page, setPage] = useState<DesktopSettingsPage>(initialPage);
   const [sheet, setSheet] = useState<DeviceSettings>(() =>
     loadDeviceSettings(storage),
@@ -72,9 +74,7 @@ export function DesktopSettingsDialog({
       case 'midi':
         return (
           midi ?? (
-            <p className={styles.laterWhat}>
-              MIDI 機器は、この環境では使えません。
-            </p>
+            <p className={styles.laterWhat}>{t('settings.midiUnavailable')}</p>
           )
         );
       case 'ai':
@@ -88,16 +88,16 @@ export function DesktopSettingsDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      title="設定"
+      title={t('settings.title')}
       size="lg"
       footer={
         <Button variant="secondary" onClick={onClose}>
-          閉じる
+          {t('settings.close')}
         </Button>
       }
     >
       <div className={layout.layout}>
-        <nav className={layout.nav} aria-label="設定の項目">
+        <nav className={layout.nav} aria-label={t('settings.pages')}>
           <ul className={layout.navList}>
             {DESKTOP_SETTINGS_PAGES.map((p) => (
               <li key={p.id}>
@@ -107,17 +107,17 @@ export function DesktopSettingsDialog({
                   aria-current={p.id === info.id ? 'true' : undefined}
                   onClick={() => setPage(p.id)}
                 >
-                  <span>{p.label}</span>
+                  <span>{t(p.label)}</span>
                   {p.later && !(p.id === 'ai' && ai) ? (
-                    <span className={styles.stage}>準備中</span>
+                    <span className={styles.stage}>
+                      {t('settings.later.badge')}
+                    </span>
                   ) : null}
                 </button>
               </li>
             ))}
           </ul>
-          <p className={layout.navNote}>
-            設定はこのパソコンに保存します（端末ごとに違ってよい）。
-          </p>
+          <p className={layout.navNote}>{t('settings.savedHere')}</p>
         </nav>
         <section
           className={layout.body}
@@ -125,14 +125,16 @@ export function DesktopSettingsDialog({
           data-testid={`settings-${info.id}`}
         >
           <h3 id={`${id}-heading`} className={layout.heading}>
-            {info.label}
+            {t(info.label)}
           </h3>
           {later ? (
             <div className={styles.later} data-testid="settings-later">
               <p className={styles.laterStage}>
-                この項目は {later.stage} で作ります。
+                {t('settings.later.stage', { stage: t(later.stage) })}
               </p>
-              <p className={styles.laterWhat}>ここに入るもの：{later.what}</p>
+              <p className={styles.laterWhat}>
+                {t('settings.later.what', { what: t(later.what) })}
+              </p>
             </div>
           ) : (
             content

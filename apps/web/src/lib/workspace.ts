@@ -3,6 +3,7 @@
  * 画面一覧と遷移, docs/ice-decisions.md §6): pure helpers for the frame.
  */
 
+import type { MessageKey, Translate } from './i18n/i18n';
 import { parseSong } from './parseSong';
 import type { LastSong } from './storage';
 import type { SongEntry } from './syncTypes';
@@ -12,23 +13,33 @@ export type WorkspaceView = 'arrange' | 'score' | 'mix' | 'inbox' | 'browser';
 
 export type Activity = {
   view: WorkspaceView;
-  label: string;
+  label: MessageKey;
   /** The roadmap stage that builds it; absent = usable now. */
-  stage?: string;
+  stage?: MessageKey;
 };
 
 /** Top to bottom, as in the canvas (改訂A). */
 export const ACTIVITIES: readonly Activity[] = [
-  { view: 'arrange', label: 'アレンジ', stage: 'D6' },
-  { view: 'score', label: '譜面' },
-  { view: 'mix', label: 'MIX', stage: 'D7' },
-  { view: 'inbox', label: '受信箱' },
-  { view: 'browser', label: 'ブラウザ', stage: 'D6 以降' },
+  {
+    view: 'arrange',
+    label: 'workspace.view.arrange',
+    stage: 'workspace.stage.d6',
+  },
+  { view: 'score', label: 'workspace.view.score' },
+  { view: 'mix', label: 'workspace.view.mix', stage: 'workspace.stage.d7' },
+  { view: 'inbox', label: 'workspace.view.inbox' },
+  {
+    view: 'browser',
+    label: 'workspace.view.browser',
+    stage: 'workspace.stage.d6OrLater',
+  },
 ];
 
 /** Why a view cannot be opened yet (its title / description). */
-export function activityNote(a: Activity): string | undefined {
-  return a.stage ? `${a.label}は ${a.stage} で作ります` : undefined;
+export function activityNote(a: Activity, t: Translate): string | undefined {
+  return a.stage
+    ? t('workspace.view.later', { view: t(a.label), stage: t(a.stage) })
+    : undefined;
 }
 
 /** What the transport band shows of the open song (display only in D1). */

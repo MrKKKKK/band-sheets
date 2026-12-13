@@ -106,6 +106,7 @@ import { InboxScreen, type InboxDecision } from './screens/InboxScreen';
 import { applyDesktopList } from './lib/sync/desktopLibrary';
 import { DesktopSyncPage } from './screens/DesktopSyncPage';
 import { ViewerScreen } from './screens/ViewerScreen';
+import { useT } from './hooks/useT';
 import { ConfirmDialog } from './components/ConfirmDialog/ConfirmDialog';
 import { formatWhen } from './components/Dialog/formatWhen';
 import { ProjectSideView } from './components/Workspace/ProjectSideView';
@@ -300,6 +301,7 @@ export function Root({
   desktop: desktopProp,
   midi: midiProp,
 }: RootProps) {
+  const t = useT();
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
   useState(() => migrateLegacyLocal(storage, newId, now?.() ?? new Date()));
@@ -1122,12 +1124,15 @@ export function Root({
 
   if (wsSong) {
     const title =
-      library.songs.find((s) => s.songId === wsSong)?.title ?? '無題の曲';
+      library.songs.find((s) => s.songId === wsSong)?.title ??
+      t('workspace.untitledSong');
     screen = (
       <WorkspaceFrame
         title={title}
         transport={songInfo}
-        place={desktop ? '同期フォルダに保存' : 'このパソコンだけに保存'}
+        place={
+          desktop ? t('workspace.place.folder') : t('workspace.place.thisPc')
+        }
         view={wsView}
         onView={setWsView}
         inboxCount={inboxWaiting}
@@ -1261,10 +1266,13 @@ export function Root({
       {listShown && offer && lastSong ? (
         <ConfirmDialog
           open
-          title="前回のプロジェクトを開きますか？"
-          message={`「${offer.title}」・最後に開いたのは ${formatWhen(lastSong.at, now?.())}`}
-          confirmLabel="開く"
-          cancelLabel="一覧のまま"
+          title={t('startOffer.title')}
+          message={t('startOffer.message', {
+            title: offer.title,
+            when: formatWhen(lastSong.at, now?.()),
+          })}
+          confirmLabel={t('startOffer.open')}
+          cancelLabel={t('startOffer.stay')}
           onConfirm={() => {
             setOfferDone(true);
             openSong(offer.songId);
