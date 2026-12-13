@@ -165,6 +165,7 @@ name = "band-sheets"
 version = "0.1.0"
 dependencies = [
  "band-sheets-core",
+ "dirs",
  "getrandom 0.3.4",
  "log",
  "midir",

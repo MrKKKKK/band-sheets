@@ -21,6 +21,8 @@ import type { AuthStatus } from './lib/auth/gis';
 import { createFakeAuth } from './lib/auth/fakeAuth';
 import { createFakeMidi } from './lib/midi/fakeMidi';
 import type { MidiCommands } from './lib/midi/midi';
+import { createFakeMcp } from './lib/mcp/fakeMcp';
+import type { McpCommands } from './lib/mcp/mcp';
 import {
   createFakeDriveClient,
   type FakeSeedFile,
@@ -98,6 +100,7 @@ function setup(
     hum?: Pick<RootProps, 'analysisClient' | 'humProbe' | 'micSession'>;
     /** The desktop's MIDI commands (#217). */
     midi?: MidiCommands;
+    mcp?: McpCommands;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -123,6 +126,7 @@ function setup(
       loadCore={loadCore}
       desktop={o.desktop ?? null}
       midi={o.midi ?? null}
+      mcp={o.mcp ?? null}
       {...o.hum}
     />,
   );
@@ -1062,6 +1066,23 @@ describe('Root in the desktop app (#156)', () => {
     expect(
       await within(dialog).findByText('FS-6 Footswitch'),
     ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('「設定」 holds the MCP server page in the desktop app (#218, #216)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const mcp = createFakeMcp();
+    const { user } = setup({ status: 'unconfigured', desktop, mcp });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /AI 連携（MCP）/ }),
+    );
+    expect(
+      await within(dialog).findByText('http://127.0.0.1:37321/mcp'),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('settings-later')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });

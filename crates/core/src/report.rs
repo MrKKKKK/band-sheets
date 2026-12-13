@@ -6,7 +6,7 @@
 use serde::Serialize;
 
 use crate::blocks::BlockKind;
-use crate::project::{ChangeKind, MainlineWriter, Project, SendState, Verdict};
+use crate::project::{ChangeKind, DraftInfo, MainlineWriter, Project, SendState, Verdict};
 use crate::song_doc::{Conflict, SongDoc};
 use crate::store::ProjectStore;
 use crate::{DocKind, Error};
@@ -159,6 +159,9 @@ pub struct ProposalBlock {
 pub struct InboxView {
     pub writer: String,
     pub blocks: Vec<ProposalBlock>,
+    /// An AI draft's title and client (#218: writer `<device>.ai-<n>`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftInfo>,
 }
 
 /// `SyncMyProposal`: one block of my layer, sent or not, with the verdict.
@@ -208,6 +211,7 @@ pub fn inbox<S: ProjectStore>(project: &mut Project<S>) -> Result<Vec<InboxView>
                 .into_iter()
                 .map(|c| block_of(project, &c.id, c.kind, c.text))
                 .collect(),
+            draft: project.draft_info(&entry.writer),
             writer: entry.writer,
         })
         .collect())

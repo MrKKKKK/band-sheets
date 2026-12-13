@@ -68,6 +68,16 @@ export interface SyncProposalBlock {
 export interface SyncInboxEntry {
   writer: string;
   blocks: SyncProposalBlock[];
+  /** An AI draft (#218: writer `<device>.ai-<n>`): what it says it is. */
+  draft?: SyncDraftInfo;
+}
+
+/** An AI draft's own note (#218). `at` is ms since the epoch. */
+export interface SyncDraftInfo {
+  title: string;
+  /** The AI client that wrote it (its MCP name, e.g. `claude-code`). */
+  client: string;
+  at: number;
 }
 
 /** Whether a block of my layer was sent 「本線に提案」. */

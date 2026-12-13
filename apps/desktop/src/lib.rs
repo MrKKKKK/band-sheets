@@ -1,7 +1,14 @@
+mod mcp;
 mod midi;
 mod sync;
 
 use tauri::Manager;
+
+/// `band-sheets.exe mcp` (#218): the MCP stdio transport, passed to the
+/// running app. Never starts the app's window.
+pub fn mcp_bridge() {
+    mcp::bridge();
+}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -17,6 +24,7 @@ pub fn run() {
             }
             app.manage(sync::state(app.handle())?);
             app.manage(midi::state(app.handle())?);
+            app.manage(mcp::state(app.handle()));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -58,6 +66,7 @@ pub fn run() {
             midi::midi_learn_cancel,
             midi::midi_clear,
             midi::midi_next_action,
+            mcp::mcp_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

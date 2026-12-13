@@ -6,6 +6,7 @@
 import { conflictPlace } from './conflictPlace';
 import type {
   SyncConflict,
+  SyncInboxEntry,
   SyncMyProposal,
   SyncProposalBlock,
   SyncResult,
@@ -82,6 +83,25 @@ export function formatAt(at: number): string {
   return `${two(d.getMonth() + 1)}/${two(d.getDate())} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
+/** Whether a writer is an AI draft's layer (`<device>.ai-<n>`, #218). */
+export const isAiWriter = (writer: string) => /\.ai-[1-9]\d*$/.test(writer);
+
 /** Who a layer is, until devices have names here. */
 export const writerLabel = (writer: string) =>
-  writer.startsWith('d') ? `デスクトップ（${writer}）` : `端末（${writer}）`;
+  isAiWriter(writer)
+    ? 'AI'
+    : writer.startsWith('d')
+      ? `デスクトップ（${writer}）`
+      : `端末（${writer}）`;
+
+/**
+ * The heading of one layer's proposal: 「端末（w…）からの提案」, or for an AI
+ * draft 「AI の下書き「サビ 案1」（claude-code）」.
+ */
+export function proposalTitle(entry: SyncInboxEntry): string {
+  if (!isAiWriter(entry.writer))
+    return `${writerLabel(entry.writer)}からの提案`;
+  const title = entry.draft?.title ? `「${entry.draft.title}」` : '';
+  const client = entry.draft?.client ? `（${entry.draft.client}）` : '';
+  return `AI の下書き${title}${client}`;
+}

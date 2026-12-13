@@ -7,7 +7,7 @@
  */
 
 import { useId, useState } from 'react';
-import { writerLabel } from '../../lib/sync/proposals';
+import { proposalTitle } from '../../lib/sync/proposals';
 import type { SyncInboxEntry } from '../../lib/sync/syncTypes';
 import { Button } from '../Button/Button';
 import { BlockHead, Compare } from './ProposalCards';
@@ -44,12 +44,12 @@ export function ProposalGroup({
       return next;
     });
   const Heading = headingLevel === 2 ? 'h2' : 'h3';
-  const who = writerLabel(entry.writer);
+  const who = proposalTitle(entry);
 
   return (
-    <section className={styles.group} aria-label={`${who}からの提案`}>
+    <section className={styles.group} aria-label={who}>
       <Heading className={styles.groupTitle}>
-        {who}からの提案（{entry.blocks.length} か所）
+        {who}（{entry.blocks.length} か所）
       </Heading>
       {entry.blocks.map((b) => (
         <div key={b.id} className={styles.block}>

@@ -98,6 +98,8 @@ import { MidiSettingsPage } from './components/MidiSettings/MidiSettingsPage';
 import { DesktopSettingsDialog } from './components/DesktopSettings/DesktopSettingsDialog';
 import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
+import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
+import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -146,6 +148,8 @@ export type RootProps = {
   desktop?: DesktopCommands | null;
   /** The desktop app's MIDI commands (#217). Default: Tauri's in the desktop app, else none. */
   midi?: MidiCommands | null;
+  /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
+  mcp?: McpCommands | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -299,6 +303,7 @@ export function Root({
   loadCore,
   desktop: desktopProp,
   midi: midiProp,
+  mcp: mcpProp,
 }: RootProps) {
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
@@ -614,6 +619,11 @@ export function Root({
     if (midiProp !== undefined) return midiProp;
     const invoke = tauriInvoke();
     return invoke ? desktopMidi(invoke) : null;
+  });
+  const [mcp] = useState(() => {
+    if (mcpProp !== undefined) return mcpProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopMcp(invoke) : null;
   });
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
@@ -1204,6 +1214,7 @@ export function Root({
             />
           }
           midi={midi ? <MidiSettingsPage midi={midi} /> : null}
+          ai={mcp ? <AiSettingsPage mcp={mcp} /> : null}
         />
       ) : null}
       {listShown && settingsOpen && !desktopApp.commands ? (

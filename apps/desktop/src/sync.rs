@@ -35,12 +35,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+use band_sheets_core::mcp::{self, DraftRequest, SongInfo, SongRead};
 use band_sheets_core::report::{
     self, InboxView, MyProposalView, ResultView, SongSummary, Status, ViewConflict,
 };
 use band_sheets_core::{
-    Decision, DeviceCard, Library, LinkDevice, MainlineWriter, Project, ProjectStore, Pulled,
-    SongStore, device_code, main_writer,
+    Decision, DeviceCard, DraftInfo, DraftWritten, Library, LinkDevice, MainlineWriter, Project,
+    ProjectStore, Pulled, SongStore, device_code, main_writer,
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, State};
@@ -685,6 +686,115 @@ impl Sync {
         Ok(())
     }
 
+    /// The songs an AI may read (#218, MCP): each one's mainline title.
+    /// Parent projects (setlists) are not offered. Like [`Self::list`], the
+    /// lock is held only to read the open songs.
+    pub fn mcp_songs(&self) -> Result<Vec<SongInfo>, String> {
+        let (lib, device, mut open) = {
+            let mut inner = self.lock()?;
+            let lib = self.library(&inner)?;
+            let open: HashMap<String, (String, bool)> = inner
+                .songs
+                .iter_mut()
+                .map(|(song, p)| (song.clone(), (p.mainline().text(), p.is_sketch())))
+                .collect();
+            (lib, inner.settings.device.clone(), open)
+        };
+        let mut out = Vec::new();
+        for song in lib.songs().map_err(err)? {
+            let read = match open.remove(&song) {
+                Some(read) => Some(read),
+                None => lib
+                    .store(&song, &device)
+                    .and_then(|store| Project::open(store, &device))
+                    .map(|p| (p.mainline().text(), p.is_sketch()))
+                    .ok(),
+            };
+            if let Some((text, sketch)) = read {
+                out.push(SongInfo {
+                    id: song,
+                    title: mcp::title_of(&text),
+                    sketch,
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Runs `f` on `song` for the AI: the open instance when it is open,
+    /// else one opened for the call (never founded). With `write`, saves
+    /// what `f` wrote; a read never writes a file.
+    fn with_song<T>(
+        &self,
+        song: &str,
+        write: bool,
+        f: impl FnOnce(&mut Project<SongStore>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut inner = self.lock()?;
+        let lib = self.library(&inner)?;
+        if !lib.songs().map_err(err)?.iter().any(|s| s == song) {
+            return Err(format!("no song {song:?} (see list_songs)"));
+        }
+        let device = inner.settings.device.clone();
+        let mut fresh;
+        let project = match inner.songs.get_mut(song) {
+            Some(p) => p,
+            None => {
+                fresh = lib
+                    .store(song, &device)
+                    .and_then(|st| Project::open(st, &device))
+                    .map_err(err)?;
+                &mut fresh
+            }
+        };
+        let out = f(project)?;
+        if write {
+            project.save().map_err(err)?;
+        }
+        Ok(out)
+    }
+
+    /// The song's mainline text for the AI.
+    pub fn mcp_read(&self, song: &str) -> Result<SongRead, String> {
+        self.with_song(song, false, |p| {
+            let text = p.mainline().text();
+            Ok(SongRead {
+                id: song.to_string(),
+                title: mcp::title_of(&text),
+                revision: p.mainline_revision(),
+                text,
+            })
+        })
+    }
+
+    /// Writes an AI draft of `client`'s as a new layer of this device's.
+    pub fn mcp_draft(
+        &self,
+        client: &str,
+        draft: &DraftRequest,
+        at: u64,
+    ) -> Result<(DraftWritten, String), String> {
+        let info = DraftInfo {
+            title: draft.title.clone(),
+            client: client.to_string(),
+            at,
+        };
+        self.with_song(&draft.song, true, |p| {
+            let written =
+                p.write_draft(&draft.revision, &draft.text, &info)
+                    .map_err(|e| match e {
+                        band_sheets_core::Error::StaleRevision => {
+                            format!("{e}: call read_song again and redo the draft on the new text")
+                        }
+                        band_sheets_core::Error::InvalidMessage(_) => {
+                            "the title must be one line of 1-100 characters".to_string()
+                        }
+                        e => err(e),
+                    })?;
+            Ok((written, mcp::title_of(&p.mainline().text())))
+        })
+    }
+
     /// Runs `f` on the open song.
     pub fn with<T>(
         &self,
@@ -959,6 +1069,73 @@ mod tests {
         band_sheets_core::validate_device(&first.device).unwrap();
         assert_eq!(first.root, None);
         assert_eq!(Settings::load_or_create(&path).unwrap(), first);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_ai_reads_songs_and_its_drafts_reach_the_inbox() {
+        let dir = scratch("mcp");
+        let root = dir.join("root");
+        fs::create_dir_all(&root).unwrap();
+        let sync = Sync::new(dir.join("config").join("sync.json")).unwrap();
+        sync.set_root(Some(root.clone())).unwrap();
+        let text = "{title: 曲A}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n";
+        sync.open("song-1", false).unwrap();
+        sync.with("song-1", |p| p.edit(|s| s.import_text(text)))
+            .unwrap();
+        sync.with("song-1", |p| p.adopt_own()).unwrap();
+        sync.save("song-1").unwrap();
+        sync.open("set-1", true).unwrap();
+        sync.save("set-1").unwrap();
+        sync.close("song-1").unwrap();
+
+        // Listed and read while it is not open (setlists are not offered).
+        let songs = sync.mcp_songs().unwrap();
+        assert_eq!(songs.len(), 1);
+        assert_eq!(
+            (songs[0].id.as_str(), songs[0].title.as_str()),
+            ("song-1", "曲A")
+        );
+        let read = sync.mcp_read("song-1").unwrap();
+        assert_eq!(read.text, text);
+        assert!(sync.mcp_read("nope").unwrap_err().contains("list_songs"));
+
+        let draft = DraftRequest {
+            song: "song-1".into(),
+            revision: read.revision.clone(),
+            text: text.replace("[C]a", "[C]a [G]by AI"),
+            title: "A の案".into(),
+        };
+        let (written, title) = sync.mcp_draft("claude-code", &draft, 5).unwrap();
+        assert_eq!(title, "曲A");
+        assert!(written.writer.ends_with(".ai-1"));
+
+        // Saved: the editor opening the song finds it in the inbox, and the
+        // song itself is unchanged.
+        sync.open("song-1", false).unwrap();
+        let inbox = sync.with("song-1", report::inbox).unwrap();
+        assert_eq!(inbox.len(), 1);
+        assert_eq!(inbox[0].writer, written.writer);
+        assert_eq!(inbox[0].draft.as_ref().unwrap().client, "claude-code");
+        assert_eq!(sync.with("song-1", |p| Ok(p.view().text())).unwrap(), text);
+
+        // While the song is open the draft goes to the open instance.
+        let again = sync.mcp_draft("gemini-cli", &draft, 6).unwrap().0;
+        assert!(again.writer.ends_with(".ai-2"));
+        assert_eq!(sync.with("song-1", report::inbox).unwrap().len(), 2);
+        assert!(
+            !sync.with("song-1", |p| Ok(p.needs_save())).unwrap(),
+            "saved"
+        );
+
+        // A draft made from an older mainline is refused with a reason.
+        sync.with("song-1", |p| {
+            p.edit(|s| s.import_text(&text.replace("[C]a", "[C]moved")))
+        })
+        .unwrap();
+        sync.with("song-1", |p| p.adopt_own()).unwrap();
+        let stale = sync.mcp_draft("claude-code", &draft, 7).unwrap_err();
+        assert!(stale.contains("read_song again"), "{stale}");
         let _ = fs::remove_dir_all(dir);
     }
 
