@@ -36,6 +36,8 @@ import {
   type KeyValueStorage,
 } from '../../lib/storage';
 import { viewerKeyToAction, type ViewerAction } from '../../lib/viewerKeys';
+import type { MidiAction } from '../../lib/midi/midi';
+import { useMidiActions } from '../../hooks/useMidiActions';
 import {
   openingNav,
   openingZoom,
@@ -67,6 +69,12 @@ import { ViewerSheet } from '../ViewerSheet/ViewerSheet';
 import { ViewerToolbar } from '../ViewerToolbar/ViewerToolbar';
 import { browserClock, type ViewerClock } from './viewerClock';
 import styles from './Viewer.module.css';
+
+const MIDI_TO_VIEWER: Record<MidiAction, ViewerAction> = {
+  'viewer.next': 'next',
+  'viewer.prev': 'prev',
+  'viewer.togglePlay': 'togglePlay',
+};
 
 export interface ViewerProps {
   song: Song;
@@ -845,6 +853,12 @@ export function Viewer({
   const keyState = useRef({ actions, nav, playMode, drawerOpen, cardOpen });
   useLayoutEffect(() => {
     keyState.current = { actions, nav, playMode, drawerOpen, cardOpen };
+  });
+  // MIDI controls (#217, desktop): the same actions as the pedal keys.
+  useMidiActions((action) => {
+    const k = keyState.current;
+    if (k.drawerOpen) return;
+    k.actions[MIDI_TO_VIEWER[action]]();
   });
   /** True from a pointer press until the next Tab key (keyboard navigation). */
   const pointerModality = useRef(false);

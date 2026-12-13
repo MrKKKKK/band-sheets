@@ -19,6 +19,8 @@ import { Root, type RootProps } from './Root';
 import { saintsSampleText } from './lib/saintsSample';
 import type { AuthStatus } from './lib/auth/gis';
 import { createFakeAuth } from './lib/auth/fakeAuth';
+import { createFakeMidi } from './lib/midi/fakeMidi';
+import type { MidiCommands } from './lib/midi/midi';
 import {
   createFakeDriveClient,
   type FakeSeedFile,
@@ -93,6 +95,8 @@ function setup(
     desktop?: DesktopCommands;
     /** 「鼻歌で残す」 (#205): analysis, length check and mic. */
     hum?: Pick<RootProps, 'analysisClient' | 'humProbe' | 'micSession'>;
+    /** The desktop's MIDI commands (#217). */
+    midi?: MidiCommands;
   } = {},
 ) {
   setHash(o.hash ?? '#/');
@@ -117,6 +121,7 @@ function setup(
       now={() => new Date('2026-10-06T12:00:00.000Z')}
       loadCore={loadCore}
       desktop={o.desktop ?? null}
+      midi={o.midi ?? null}
       {...o.hum}
     />,
   );
@@ -1040,6 +1045,29 @@ describe('Root in the desktop app (#156)', () => {
       expect(screen.queryByTestId('song-row-s-folder')).toBeNull(),
     );
     expect(await screen.findByTestId('no-folder-note')).toBeInTheDocument();
+  });
+
+  it('「MIDI・ペダル」 opens the MIDI mappings in the desktop app (#217)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const midi = createFakeMidi({ inputs: ['FS-6 Footswitch'] });
+    const { user } = setup({ status: 'unconfigured', desktop, midi });
+    await user.click(
+      await screen.findByRole('button', { name: 'MIDI・ペダル' }),
+    );
+    const dialog = screen.getByRole('dialog', {
+      name: 'MIDI・操作の割り当て',
+    });
+    expect(
+      await within(dialog).findByText('FS-6 Footswitch'),
+    ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('has no 「MIDI・ペダル」 outside the desktop app', async () => {
+    setup({ files: [SONG] });
+    expect(await screen.findByText('きらきら星')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'MIDI・ペダル' })).toBeNull();
   });
 
   it('tells about an unregistered device and registers it from the band', async () => {

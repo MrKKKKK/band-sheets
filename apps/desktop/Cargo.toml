@@ -24,3 +24,5 @@ tauri = { version = "2.13.0", features = [] }
 tauri-plugin-log = "2"
 # The sync folder picker (#156 C), opened from the Rust side only.
 tauri-plugin-dialog = "2"
+# MIDI input (#217): every input port, mapped to app actions by the core.
+midir = "0.10"

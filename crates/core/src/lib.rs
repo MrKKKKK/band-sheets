@@ -14,10 +14,12 @@
 //!   announce themselves there ([`DeviceCard`], [`device_code`]).
 //! - Issue #162: a desktop shares the web app's folder ([`Library::web`],
 //!   [`WebStore`], link files).
+//! - Issue #217: MIDI controls mapped to app actions ([`midi`]).
 
 mod blocks;
 mod devices;
 mod library;
+pub mod midi;
 mod project;
 pub mod report;
 mod song_doc;

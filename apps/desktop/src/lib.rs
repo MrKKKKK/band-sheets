@@ -1,3 +1,4 @@
+mod midi;
 mod sync;
 
 use tauri::Manager;
@@ -15,6 +16,7 @@ pub fn run() {
                 )?;
             }
             app.manage(sync::state(app.handle())?);
+            app.manage(midi::state(app.handle())?);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -50,6 +52,12 @@ pub fn run() {
             sync::sync_register_own,
             sync::sync_unregister_own,
             sync::sync_pick_folder,
+            midi::midi_devices,
+            midi::midi_mappings,
+            midi::midi_learn,
+            midi::midi_learn_cancel,
+            midi::midi_clear,
+            midi::midi_next_action,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
