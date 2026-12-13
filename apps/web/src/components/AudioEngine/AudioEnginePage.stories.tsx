@@ -87,6 +87,45 @@ export const CrashTest: Story = {
   },
 };
 
+const slowToDie = createFakeEngine({ state: 'running', hello: FAKE_HELLO });
+
+/**
+ * The crash is seen only later (in the app, Windows holds a crashed engine
+ * until the desktop notices its silence): 「落とす」 stays off meanwhile,
+ * so it is not pressed again, and comes back once the engine runs again.
+ */
+export const CrashSeenLate: Story = {
+  args: {
+    engine: {
+      ...slowToDie,
+      call: async (method, params) =>
+        method === 'debug.crash' ? {} : slowToDie.call(method, params),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    const crash = await page.findByRole('button', {
+      name: 'エンジンを落とす（試験）',
+    });
+    await waitFor(() => expect(crash).toBeEnabled());
+    await userEvent.click(crash);
+    await waitFor(() => expect(crash).toBeDisabled());
+    expect(page.getByTestId('engine-state')).toHaveTextContent('動作中');
+    slowToDie.set({
+      state: 'restarting',
+      crashes: 1,
+      lastExit: '応答がなくなりました',
+    });
+    await waitFor(() =>
+      expect(page.getByTestId('engine-state')).toHaveTextContent(
+        '再起動しています',
+      ),
+    );
+    slowToDie.set({ state: 'running' });
+    await waitFor(() => expect(crash).toBeEnabled());
+  },
+};
+
 /** Down after crashing too often: 再起動 brings it back. */
 export const Down: Story = {
   args: {

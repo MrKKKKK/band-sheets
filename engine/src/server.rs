@@ -13,8 +13,9 @@
 //! - `project.set {id, gain?, mute?, click?, tone?}` (adds the project's bus
 //!   the first time) / `project.remove {id}` / `master.gain {gain}`.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
-//! - `engine.shutdown` (answers, then exits) and `debug.crash` (aborts the
-//!   process at once: how a crashed plugin looks to the app).
+//! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
+//!   process at once: how a crashed plugin looks to the app) and
+//!   `debug.hang` (stops answering and sending meters, a hung plugin).
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -50,6 +51,8 @@ pub enum Reply {
     Shutdown(Value),
     /// Abort the process now.
     Crash,
+    /// Stop answering and sending meters, without exiting.
+    Hang,
 }
 
 pub struct Server {
@@ -128,6 +131,7 @@ impl Server {
         match method {
             "engine.shutdown" => Reply::Shutdown(result(&id, json!({}))),
             "debug.crash" => Reply::Crash,
+            "debug.hang" => Reply::Hang,
             _ => Reply::Answer(match self.call(method, params) {
                 Ok(value) => result(&id, value),
                 Err((code, why)) => error(&id, code, why),
@@ -414,6 +418,10 @@ mod tests {
         assert_eq!(
             s.handle(r#"{"jsonrpc":"2.0","id":4,"method":"debug.crash"}"#),
             Reply::Crash
+        );
+        assert_eq!(
+            s.handle(r#"{"jsonrpc":"2.0","id":6,"method":"debug.hang"}"#),
+            Reply::Hang
         );
         assert!(matches!(
             s.handle(r#"{"jsonrpc":"2.0","id":5,"method":"engine.shutdown"}"#),

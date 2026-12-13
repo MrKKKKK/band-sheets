@@ -78,6 +78,9 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
   const [buses, setBuses] = useState(INITIAL_BUSES);
   const [pingMs, setPingMs] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
+  // Sent 「落とす」 and the engine still looks running: it may take a
+  // second to be seen (the desktop notices silence after 1 s).
+  const [crashSent, setCrashSent] = useState(false);
   const lastState = useRef<EngineStatus['state'] | null>(null);
 
   const say = (text: string) =>
@@ -135,6 +138,7 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
           if (cancelled) return;
           const was = lastState.current;
           lastState.current = s.state;
+          if (s.state !== 'running') setCrashSent(false);
           if (was && was !== s.state) {
             if (s.state === 'restarting')
               say('エンジンが落ちました。再起動しています');
@@ -191,7 +195,10 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
   };
 
   // The state change says it (「エンジンが落ちました…」): one message.
-  const crash = () => void call('debug.crash');
+  const crash = async () => {
+    setCrashSent(true);
+    if (!(await call('debug.crash'))) setCrashSent(false);
+  };
 
   const restart = async () => {
     setBusy(true);
@@ -281,7 +288,11 @@ export function AudioEnginePage({ engine }: AudioEnginePageProps) {
           </p>
         ) : null}
         <div className={styles.inline}>
-          <Button variant="danger" disabled={!running} onClick={crash}>
+          <Button
+            variant="danger"
+            disabled={!running || crashSent}
+            onClick={() => void crash()}
+          >
             エンジンを落とす（試験）
           </Button>
           <Button

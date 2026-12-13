@@ -6,10 +6,16 @@
 //! - It starts when first needed (`engine_start`, the settings' audio page)
 //!   and ends with the app: the app's end closes the pipe, and the engine
 //!   exits on that.
-//! - A crash (the pipe closes without `engine.shutdown`) leaves the app as
-//!   it was: pending calls fail, the state says what happened, and the
-//!   engine starts again by itself up to [`RESTARTS_PER_MINUTE`] times a
-//!   minute, then waits for 「再起動」. A restarted engine gets the tempo,
+//! - A crash (the pipe closes without `engine.shutdown`) or silence (no
+//!   line for [`SILENCE_LIMIT`]: the engine sends meters 30 times a second,
+//!   so it hangs or is dying) leaves the app as it was: pending calls fail,
+//!   the state says what happened, and the engine starts again by itself up
+//!   to [`RESTARTS_PER_MINUTE`] times a minute, then waits for 「再起動」.
+//!   Silence matters even for a crash: inside the app, Windows Error
+//!   Reporting holds a crashed engine for ~2.5 s (the pipe closes only
+//!   then), while from a console it ends in ~0.1 s. The old process is
+//!   waited for on its own thread (its exit code is shown when it comes)
+//!   and killed after [`REAP_LIMIT`]. A restarted engine gets the tempo,
 //!   the projects and the master gain back; the transport stays stopped, so
 //!   nothing starts sounding by itself.
 //! - `engine.meters` notifications (30 a second) are kept as the latest
@@ -32,6 +38,11 @@ pub const RESTARTS_PER_MINUTE: usize = 3;
 const RESTART_DELAY: Duration = Duration::from_millis(300);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// No line from a running engine for this long = it hangs or is dying.
+pub const SILENCE_LIMIT: Duration = Duration::from_secs(1);
+const WATCH_EVERY: Duration = Duration::from_millis(100);
+/// How long a dead engine's process may take to end before it is killed.
+pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
 const METHODS: [&str; 10] = [
@@ -107,6 +118,10 @@ struct Inner {
     /// Set by a shutdown the app asked for: its exit is no crash.
     stopping: bool,
     wanted: Wanted,
+    /// When the running engine last sent a line.
+    last_seen: Instant,
+    /// The generation `last_exit` is about (its exit code may come later).
+    last_crash: u64,
 }
 
 /// The engine process, shared by the commands and its reader threads.
@@ -144,6 +159,8 @@ impl Engine {
                 crashed_at: None,
                 stopping: false,
                 wanted: Wanted::default(),
+                last_seen: Instant::now(),
+                last_crash: 0,
             })),
         }
     }
@@ -173,7 +190,10 @@ impl Engine {
                 EngineState::Running | EngineState::Starting | EngineState::Restarting => {
                     return Ok(());
                 }
-                _ => i.state = EngineState::Starting,
+                _ => {
+                    i.state = EngineState::Starting;
+                    i.crashed_at = None;
+                }
             }
         }
         self.spawn().inspect_err(|e| {
@@ -191,8 +211,9 @@ impl Engine {
             i.recent.clear();
             i.crashed_at = None;
             i.stopping = true;
-            if let Some(child) = i.child.as_mut() {
+            if let Some(mut child) = i.child.take() {
                 let _ = child.kill();
+                std::thread::spawn(move || child.wait());
             }
             i.state = EngineState::Starting;
         }
@@ -230,6 +251,7 @@ impl Engine {
             i.stopping = false;
             i.hello = None;
             i.meters = None;
+            i.last_seen = Instant::now();
             i.generation
         };
         std::thread::spawn(move || {
@@ -239,6 +261,8 @@ impl Engine {
         });
         let engine = self.clone();
         std::thread::spawn(move || engine.read(generation, stdout));
+        let engine = self.clone();
+        std::thread::spawn(move || engine.watch(generation));
 
         let hello = self.request("engine.hello", Value::Object(Map::new()), HELLO_TIMEOUT)?;
         let wanted = self.lock().wanted.clone();
@@ -272,6 +296,7 @@ impl Engine {
             if i.generation != generation {
                 return;
             }
+            i.last_seen = Instant::now();
             if let Some(id) = message.get("id").and_then(Value::as_u64) {
                 if let Some(tx) = i.pending.remove(&id) {
                     let answer = match message.get("error") {
@@ -288,17 +313,45 @@ impl Engine {
                 i.meters = message.get("params").cloned();
             }
         }
-        self.closed(generation);
+        self.died(generation);
     }
 
-    /// The pipe closed: a crash unless the app asked for it.
-    fn closed(&self, generation: u64) {
+    /// Ends a running engine that has said nothing for [`SILENCE_LIMIT`].
+    fn watch(&self, generation: u64) {
+        loop {
+            std::thread::sleep(WATCH_EVERY);
+            {
+                let i = self.lock();
+                if i.generation != generation || i.child.is_none() {
+                    return;
+                }
+                if i.state != EngineState::Running || i.last_seen.elapsed() < SILENCE_LIMIT {
+                    continue;
+                }
+            }
+            self.died(generation);
+            return;
+        }
+    }
+
+    /// The engine of `generation` is gone (its pipe closed) or silent: a
+    /// crash unless the app asked for it. Runs once per generation: the
+    /// first of the reader and the watchdog takes the child.
+    fn died(&self, generation: u64) {
         let restart = {
             let mut i = self.lock();
             if i.generation != generation {
                 return;
             }
-            let status = i.child.take().and_then(|mut c| c.wait().ok());
+            let Some(mut child) = i.child.take() else {
+                return;
+            };
+            // Usually it has ended already; never wait here (the lock).
+            let status = child.try_wait().ok().flatten();
+            if status.is_none() {
+                let engine = self.clone();
+                std::thread::spawn(move || engine.reap(generation, child));
+            }
             i.stdin = None;
             for (_, tx) in i.pending.drain() {
                 let _ = tx.send(Err("the engine stopped".into()));
@@ -310,7 +363,11 @@ impl Engine {
             }
             i.crashes += 1;
             i.crashed_at = Some(Instant::now());
-            i.last_exit = Some(exit_text(status));
+            i.last_crash = generation;
+            i.last_exit = Some(match status {
+                Some(status) => exit_text(Some(status)),
+                None => "応答がなくなりました".into(),
+            });
             let now = Instant::now();
             i.recent.push_back(now);
             while i
@@ -321,11 +378,12 @@ impl Engine {
                 i.recent.pop_front();
             }
             let again = i.recent.len() <= RESTARTS_PER_MINUTE;
-            i.state = if again {
-                EngineState::Restarting
+            if again {
+                i.state = EngineState::Restarting;
             } else {
-                EngineState::Down
-            };
+                i.state = EngineState::Down;
+                i.crashed_at = None;
+            }
             again
         };
         if restart {
@@ -341,8 +399,31 @@ impl Engine {
             if let Err(e) = self.spawn() {
                 let mut i = self.lock();
                 i.state = EngineState::Down;
+                i.crashed_at = None;
                 i.last_exit = Some(e);
             }
+        }
+    }
+
+    /// Waits for a dead engine's process to end (Windows Error Reporting
+    /// may hold a crashed one for seconds), killing it after [`REAP_LIMIT`],
+    /// and says how it ended if that is still the last crash.
+    fn reap(&self, generation: u64, mut child: Child) {
+        let until = Instant::now() + REAP_LIMIT;
+        let text = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break exit_text(Some(status)),
+                Ok(None) if Instant::now() < until => std::thread::sleep(WATCH_EVERY),
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    break "応答がないため止めました".into();
+                }
+            }
+        };
+        let mut i = self.lock();
+        if i.last_crash == generation {
+            i.last_exit = Some(text);
         }
     }
 
@@ -361,7 +442,8 @@ impl Engine {
             {
                 return Err("the engine is not running".into());
             }
-            if method == "debug.crash" {
+            // It will not answer these.
+            if method.starts_with("debug.") {
                 return Ok(Value::Null);
             }
             let (tx, rx) = mpsc::channel();
@@ -552,7 +634,12 @@ mod tests {
         assert!(engine.call("engine.ping", Value::Null).is_err());
 
         engine.restart().unwrap();
-        assert_eq!(engine.status().state, EngineState::Running);
+        let after = engine.status();
+        assert_eq!(after.state, EngineState::Running);
+        assert_eq!(
+            after.restart_ms, status.restart_ms,
+            "a restart by hand is not timed as an automatic one"
+        );
         engine.call("engine.ping", Value::Null).unwrap();
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
@@ -572,6 +659,37 @@ mod tests {
         assert_eq!(status.state, EngineState::Running);
         assert_eq!(engine.lock().generation, before + 1, "one new engine");
         engine.call("engine.ping", Value::Null).unwrap();
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+    }
+
+    #[test]
+    fn a_silent_engine_is_ended_and_started_again() {
+        let engine = engine();
+        engine.start().unwrap();
+        engine
+            .call("transport.tempo", json!({ "bpm": 100, "beatsPerBar": 4 }))
+            .unwrap();
+        let t = Instant::now();
+        engine
+            .request("debug.hang", Value::Object(Map::new()), CALL_TIMEOUT)
+            .unwrap();
+        let status = wait_until(&engine, |s| s.crashes == 1);
+        let seen = t.elapsed();
+        eprintln!("silence seen after {} ms", seen.as_millis());
+        assert!(
+            seen >= SILENCE_LIMIT && seen < SILENCE_LIMIT * 2,
+            "{seen:?}"
+        );
+        assert_eq!(status.last_exit.as_deref(), Some("応答がなくなりました"));
+        wait_for(&engine, EngineState::Running);
+        engine.call("engine.ping", Value::Null).unwrap();
+        // The hung process is killed and the text says so.
+        let status = wait_until(&engine, |s| {
+            s.last_exit.as_deref() == Some("応答がないため止めました")
+        });
+        assert_eq!(status.crashes, 1, "one crash, not one more for the kill");
+        assert_eq!(status.state, EngineState::Running);
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
     }

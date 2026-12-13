@@ -82,6 +82,13 @@ fn main() {
                 std::process::exit(0);
             }
             Reply::Crash => std::process::abort(),
+            Reply::Hang => {
+                // Holding the server keeps the meters thread from sending.
+                let _held = server.lock().unwrap_or_else(|e| e.into_inner());
+                loop {
+                    std::thread::sleep(Duration::from_secs(3600));
+                }
+            }
         }
     }
 }
