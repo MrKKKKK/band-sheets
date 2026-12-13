@@ -114,16 +114,23 @@ export function useWorkspaceEngine(
     return p.read();
   }, [engineSong]);
 
-  // What the engine was last given; loads run one after another.
-  const loaded = useRef<{ song: EngineSong | null; ids: string[] }>({
-    song: null,
-    ids: [],
-  });
+  // What the engine was last given; loads run one after another. `fresh`
+  // until this frame's first load, which first clears what an earlier frame
+  // (another song, before going back to the list) left in the project.
+  const loaded = useRef<{
+    song: EngineSong | null;
+    ids: string[];
+    fresh: boolean;
+  }>({ song: null, ids: [], fresh: true });
   const queue = useRef<Promise<void>>(Promise.resolve());
   const load = useCallback(
     (next: EngineSong | null): Promise<void> => {
       const run = queue.current.then(async () => {
         if (!engine || !next || loaded.current.song === next) return;
+        if (loaded.current.fresh) {
+          await engine.call('project.remove', { id: SONG_PROJECT });
+          loaded.current = { ...loaded.current, fresh: false };
+        }
         await engine.call('project.set', { id: SONG_PROJECT });
         const ids = await loadSong(
           engine,
@@ -131,7 +138,7 @@ export function useWorkspaceEngine(
           next,
           loaded.current.ids,
         );
-        loaded.current = { song: next, ids };
+        loaded.current = { song: next, ids, fresh: false };
       });
       queue.current = run.catch(() => {});
       return run;
@@ -179,11 +186,17 @@ export function useWorkspaceEngine(
       .catch(() => {});
   }, [engine, running, bpm, beats]);
 
-  // Leaving the workspace stops the sound.
+  // Leaving the workspace stops the sound and takes the song's parts out.
   useEffect(
     () => () => {
-      if (engine && playingRef.current) {
+      if (!engine) return;
+      if (playingRef.current) {
         void engine.call('transport.stop').catch(() => {});
+      }
+      if (loaded.current.ids.length > 0) {
+        void engine
+          .call('project.remove', { id: SONG_PROJECT })
+          .catch(() => {});
       }
     },
     [engine],
@@ -199,8 +212,10 @@ export function useWorkspaceEngine(
           setStatus(s);
           if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
           await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
-          await load(songNow());
         }
+        // The latest song first, even when a change is still waiting (a
+        // song just opened or edited): nothing when it is loaded already.
+        await load(songNow());
         await engine.call(method, params);
         setStatus(await engine.status());
         setMessage('');
