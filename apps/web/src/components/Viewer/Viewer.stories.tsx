@@ -13,6 +13,9 @@ import {
   type KeyValueStorage,
 } from '../../lib/storage';
 import type { ViewerSettings } from '../../lib/viewerSettings';
+import { MidiProvider } from '../MidiProvider/MidiProvider';
+import { createFakeMidi } from '../../lib/midi/fakeMidi';
+import type { MidiCommands } from '../../lib/midi/midi';
 import { Viewer } from './Viewer';
 import { createManualClock, type ViewerClock } from './viewerClock';
 
@@ -26,13 +29,15 @@ interface FrameProps {
   clock?: ViewerClock;
   set?: ViewerSet;
   carry?: SetCarry;
+  /** The desktop's MIDI commands (#217). */
+  midi?: MidiCommands;
 }
 
 /**
  * The viewer in a 1194×834 (tablet landscape) frame with its own memory
  * storage; the last saved settings JSON is mirrored into `data-saved`.
  */
-function Frame({ text, initial, clock, set, carry }: FrameProps) {
+function Frame({ text, initial, clock, set, carry, midi }: FrameProps) {
   const song = useMemo(() => parseSong(text), [text]);
   const [saved, setSaved] = useState('');
   const [storage] = useState<KeyValueStorage>(() => {
@@ -54,15 +59,17 @@ function Frame({ text, initial, clock, set, carry }: FrameProps) {
       data-saved={saved}
       style={{ width: 1194, height: 834, border: '1px solid var(--border)' }}
     >
-      <Viewer
-        song={song}
-        songId={SONG_ID}
-        storage={storage}
-        onExit={onExit}
-        clock={clock}
-        set={set}
-        carry={carry}
-      />
+      <MidiProvider commands={midi ?? null}>
+        <Viewer
+          song={song}
+          songId={SONG_ID}
+          storage={storage}
+          onExit={onExit}
+          clock={clock}
+          set={set}
+          carry={carry}
+        />
+      </MidiProvider>
     </div>
   );
 }
@@ -889,5 +896,30 @@ export const SetlistCarriedStart: Story = {
       expect(JSON.parse(frame.dataset.saved!).nav).toBe('page'),
     );
     expect(viewer).toHaveAttribute('data-nav', 'auto');
+  },
+};
+
+const footswitch = { kind: 'cc', number: 64, channel: 1 } as const;
+const midiPedal = createFakeMidi({
+  inputs: ['FS-6 Footswitch'],
+  mappings: [
+    { action: 'viewer.next', trigger: footswitch },
+    {
+      action: 'viewer.prev',
+      trigger: { kind: 'cc', number: 65, channel: 1 },
+    },
+  ],
+});
+
+/** #217 (desktop): a MIDI footswitch mapped to 次へ / 前へ turns pages. */
+export const MidiFootswitch: Story = {
+  args: { midi: midiPedal },
+  play: async ({ canvasElement }) => {
+    await waitReady(canvasElement);
+    expect(pageNo(canvasElement)).toBe(1);
+    midiPedal.press(footswitch, 'FS-6 Footswitch');
+    await waitFor(() => expect(pageNo(canvasElement)).toBe(2));
+    midiPedal.press({ kind: 'cc', number: 65, channel: 1 }, 'FS-6 Footswitch');
+    await waitFor(() => expect(pageNo(canvasElement)).toBe(1));
   },
 };

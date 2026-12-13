@@ -91,6 +91,9 @@ import {
 import { folderRow } from './lib/sync/desktopFolder';
 import { DeviceBand } from './components/SyncSettings/DeviceBand';
 import { DesktopLinkDialog } from './components/SyncSettings/DesktopLinkDialog';
+import { MidiSettingsDialog } from './components/MidiSettings/MidiSettingsDialog';
+import { MidiProvider } from './components/MidiProvider/MidiProvider';
+import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
 import { inboxCounts } from './lib/sync/inboxScan';
@@ -127,6 +130,8 @@ export type RootProps = {
    * the desktop app, else none. Used only once a sync folder is set.
    */
   desktop?: DesktopCommands | null;
+  /** The desktop app's MIDI commands (#217). Default: Tauri's in the desktop app, else none. */
+  midi?: MidiCommands | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -279,6 +284,7 @@ export function Root({
   humProbe,
   loadCore,
   desktop: desktopProp,
+  midi: midiProp,
 }: RootProps) {
   // Once, before the library first reads the index (a second call — e.g.
   // StrictMode — finds nothing left to move).
@@ -544,6 +550,12 @@ export function Root({
   }, [route.screen, reload]);
 
   const [message, setMessage] = useState<string | null>(null);
+  const [midi] = useState(() => {
+    if (midiProp !== undefined) return midiProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopMidi(invoke) : null;
+  });
+  const [midiOpen, setMidiOpen] = useState(false);
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
   >(false);
@@ -1032,6 +1044,7 @@ export function Root({
                 root: desktopApp.settings.root,
                 onOpenSettings: () =>
                   setDesktopSettingsOpen({ register: null }),
+                onOpenMidi: midi ? () => setMidiOpen(true) : undefined,
                 rowOf: desktop
                   ? (id, st) =>
                       folderRow(
@@ -1051,7 +1064,7 @@ export function Root({
 
   const listShown = route.screen === 'list';
   return (
-    <>
+    <MidiProvider commands={midi}>
       {humSketch && listShown ? (
         <Suspense
           fallback={
@@ -1131,7 +1144,14 @@ export function Root({
           )}
         </div>
       )}
-    </>
+      {listShown && midiOpen && midi ? (
+        <MidiSettingsDialog
+          open
+          onClose={() => setMidiOpen(false)}
+          midi={midi}
+        />
+      ) : null}
+    </MidiProvider>
   );
 }
 
