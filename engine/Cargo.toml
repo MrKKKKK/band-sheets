@@ -1,0 +1,19 @@
+[package]
+name = "ice-engine"
+version = "0.1.0"
+description = "ICE audio engine (D4 spike): a separate process the desktop app drives over JSON-RPC"
+license = "MIT"
+repository = "https://github.com/MrKKKKK/band-sheets"
+edition = "2024"
+rust-version = "1.92"
+
+[features]
+default = ["device"]
+# The sound card (cpal: WASAPI shared on Windows). Off in CI on Linux, which
+# has no ALSA headers: everything else is tested without it.
+device = ["dep:cpal"]
+
+[dependencies]
+cpal = { version = "0.17", optional = true }
+rtrb = "0.4"
+serde_json = "1.0"

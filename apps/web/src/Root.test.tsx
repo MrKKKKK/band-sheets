@@ -23,6 +23,8 @@ import { createFakeMidi } from './lib/midi/fakeMidi';
 import type { MidiCommands } from './lib/midi/midi';
 import { createFakeMcp } from './lib/mcp/fakeMcp';
 import type { McpCommands } from './lib/mcp/mcp';
+import { createFakeEngine } from './lib/engine/fakeEngine';
+import type { EngineCommands } from './lib/engine/engine';
 import {
   createFakeDriveClient,
   type FakeSeedFile,
@@ -102,6 +104,7 @@ function setup(
     /** The desktop's MIDI commands (#217). */
     midi?: MidiCommands;
     mcp?: McpCommands;
+    engine?: EngineCommands;
     /** Show the desktop's first-run setup (D1-3); done by default. */
     firstRun?: boolean;
   } = {},
@@ -131,6 +134,7 @@ function setup(
       desktop={o.desktop ?? null}
       midi={o.midi ?? null}
       mcp={o.mcp ?? null}
+      engine={o.engine ?? null}
       {...o.hum}
     />,
   );
@@ -1070,6 +1074,23 @@ describe('Root in the desktop app (#156)', () => {
     expect(
       await within(dialog).findByText('FS-6 Footswitch'),
     ).toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+  });
+
+  it('「設定」 holds the audio engine trial in the desktop app (#226, #216)', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    const engine = createFakeEngine();
+    const { user } = setup({ status: 'unconfigured', desktop, engine });
+    await user.click(await screen.findByRole('button', { name: '設定' }));
+    const dialog = screen.getByRole('dialog', { name: '設定' });
+    await user.click(
+      within(dialog).getByRole('button', { name: /オーディオ/ }),
+    );
+    expect(
+      await within(dialog).findByText(/スピーカー \(Realtek\(R\) Audio\)/),
+    ).toBeInTheDocument();
+    expect(within(dialog).queryByTestId('settings-later')).toBeNull();
     await user.click(within(dialog).getByRole('button', { name: '閉じる' }));
     expect(screen.queryByRole('dialog')).toBeNull();
   });

@@ -47,3 +47,6 @@ out/
 
 # The Rust core built for the browser (apps/web/scripts/build-core.mjs)
 /apps/web/src/core/pkg/
+
+# The audio engine sidecar (apps/desktop/scripts/build-engine.mjs, #226)
+apps/desktop/binaries/
