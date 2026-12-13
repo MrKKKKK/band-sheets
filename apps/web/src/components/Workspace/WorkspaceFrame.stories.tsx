@@ -1,8 +1,8 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
-import type { AudioEngine } from '../../lib/audioSettings';
-import { createFakeAudioEngine } from '../../lib/fakeAudioEngine';
+import type { EngineCommands } from '../../lib/engine/engine';
+import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { SongEntry } from '../../lib/syncTypes';
 import type { WorkspaceView } from '../../lib/workspace';
 import { ProjectSideView } from './ProjectSideView';
@@ -37,7 +37,7 @@ function Frame({
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
-  engine?: AudioEngine | null;
+  engine?: EngineCommands | null;
 }) {
   const [view, setView] = useState<WorkspaceView>('score');
   return (

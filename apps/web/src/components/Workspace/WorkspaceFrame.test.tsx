@@ -8,13 +8,13 @@ import {
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { WorkspaceFrame } from './WorkspaceFrame';
-import { createFakeAudioEngine } from '../../lib/fakeAudioEngine';
-import type { AudioEngine } from '../../lib/audioSettings';
+import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
+import type { EngineCommands } from '../../lib/engine/engine';
 
 const lastLoop = (engine: { calls: { method: string; params?: unknown }[] }) =>
   engine.calls.filter((c) => c.method === 'transport.loop').at(-1);
 
-function frame(engine: AudioEngine | null) {
+function frame(engine: EngineCommands | null) {
   return (
     <WorkspaceFrame
       title="帰り道"

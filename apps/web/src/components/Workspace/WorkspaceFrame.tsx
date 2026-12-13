@@ -21,8 +21,8 @@ import {
   AUDIO_STATE_LABELS,
   barBeatTick,
   sampleRateLabel,
-  type AudioEngine,
-} from '../../lib/audioSettings';
+} from '../../lib/engine/audioSettings';
+import type { EngineCommands } from '../../lib/engine/engine';
 import {
   ACTIVITIES,
   activityNote,
@@ -49,7 +49,7 @@ export type WorkspaceFrameProps = {
    */
   onOpenSettings?: () => void;
   /** The audio engine (desktop app); none = the transport stays off. */
-  engine?: AudioEngine | null;
+  engine?: EngineCommands | null;
   children: ReactNode;
 };
 

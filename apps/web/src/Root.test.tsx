@@ -23,8 +23,8 @@ import { createFakeMidi } from './lib/midi/fakeMidi';
 import type { MidiCommands } from './lib/midi/midi';
 import { createFakeMcp } from './lib/mcp/fakeMcp';
 import type { McpCommands } from './lib/mcp/mcp';
-import { createFakeAudioEngine } from './lib/fakeAudioEngine';
-import type { AudioEngine } from './lib/audioSettings';
+import { createFakeAudioEngine } from './lib/engine/fakeAudioEngine';
+import type { EngineCommands } from './lib/engine/engine';
 import {
   createFakeDriveClient,
   type FakeSeedFile,
@@ -104,7 +104,7 @@ function setup(
     /** The desktop's MIDI commands (#217). */
     midi?: MidiCommands;
     mcp?: McpCommands;
-    engine?: AudioEngine;
+    engine?: EngineCommands;
     /** Show the desktop's first-run setup (D1-3); done by default. */
     firstRun?: boolean;
   } = {},

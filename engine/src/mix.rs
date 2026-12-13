@@ -3,9 +3,13 @@
 //! lock-free ring buffer and the shared state goes out through atomics, so
 //! the audio callback never locks or allocates.
 //!
-//! Sources are only what the spike needs to be heard: a click on every beat
-//! (accented on the bar's first) and a test tone, both per project and only
-//! while the transport plays. D5 replaces them with the parts of the song.
+//! Sources so far: the metronome click on the master (every beat, accented
+//! on the bar's first, only while the transport plays), a test tone per
+//! project (while playing) and one on the master (`TestTone`, also while
+//! stopped, for the audio settings). D5-2 adds the parts of the song.
+//!
+//! The transport can loop a range of bars: past its end it jumps back to
+//! its start, inside the same buffer.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
@@ -25,6 +29,15 @@ const CLICK_SECONDS: f64 = 0.03;
 /// A change for the audio thread.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
+    /// Loop bars `start..end` (1-based, end not included), or stop looping.
+    Loop(Option<(u32, u32)>),
+    /// The metronome on the master.
+    Click {
+        on: bool,
+        gain: f32,
+    },
+    /// The master's test tone (A4, −18 dBFS), heard even while stopped.
+    TestTone(bool),
     Play,
     Stop,
     /// Move to this frame (sample position).
@@ -47,7 +60,6 @@ pub enum Command {
 pub struct BusSettings {
     pub gain: f32,
     pub mute: bool,
-    pub click: bool,
     pub tone: bool,
 }
 
@@ -56,7 +68,6 @@ impl Default for BusSettings {
         Self {
             gain: 1.0,
             mute: false,
-            click: true,
             tone: false,
         }
     }
@@ -125,6 +136,11 @@ pub struct Renderer {
     beats_per_bar: u32,
     master_gain: f32,
     buses: [Bus; MAX_PROJECTS],
+    loop_bars: Option<(u32, u32)>,
+    click: Option<f32>,
+    test_tone: bool,
+    /// Frames the test tone has sounded (it runs while stopped too).
+    tone_frame: u64,
     commands: rtrb::Consumer<Command>,
     shared: Arc<Shared>,
 }
@@ -145,6 +161,10 @@ impl Renderer {
             beats_per_bar: 4,
             master_gain: 1.0,
             buses: [Bus::default(); MAX_PROJECTS],
+            loop_bars: None,
+            click: None,
+            test_tone: false,
+            tone_frame: 0,
             commands,
             shared,
         }
@@ -173,7 +193,23 @@ impl Renderer {
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
+            Command::Loop(bars) => self.loop_bars = bars.filter(|(a, b)| *a >= 1 && b > a),
+            Command::Click { on, gain } => self.click = on.then_some(gain),
+            Command::TestTone(on) => self.test_tone = on,
         }
+    }
+
+    fn bar_frames(&self) -> f64 {
+        self.sample_rate * 60.0 / self.bpm * f64::from(self.beats_per_bar)
+    }
+
+    /// The loop's frames, `start..end`, when one is set.
+    fn loop_frames(&self) -> Option<(u64, u64)> {
+        let (a, b) = self.loop_bars?;
+        let bar = self.bar_frames();
+        let start = (f64::from(a - 1) * bar).round() as u64;
+        let end = (f64::from(b - 1) * bar).round() as u64;
+        (end > start).then_some((start, end))
     }
 
     /// The click at `frame`: a short decaying sine on every beat.
@@ -202,19 +238,28 @@ impl Renderer {
         }
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
+        let looping = self.loop_frames();
+        let tone_step = TAU * TONES[0] / self.sample_rate;
         for chunk in out.chunks_exact_mut(self.channels) {
             let mut mix = [0.0f32; 2];
+            if self.test_tone {
+                let v = TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
+                mix[0] += v;
+                mix[1] += v;
+                self.tone_frame += 1;
+            }
             if self.playing {
-                let click = self.click(self.frame);
+                if let Some(gain) = self.click {
+                    let v = self.click(self.frame) * gain;
+                    mix[0] += v;
+                    mix[1] += v;
+                }
                 for (slot, bus) in self.buses.iter().enumerate() {
                     if !bus.on {
                         continue;
                     }
                     let s = &bus.settings;
                     let mut v = 0.0;
-                    if s.click {
-                        v += click;
-                    }
                     if s.tone {
                         v += self.tone(slot, self.frame);
                     }
@@ -226,6 +271,11 @@ impl Renderer {
                     mix[1] += v;
                 }
                 self.frame += 1;
+                if let Some((start, end)) = looping
+                    && self.frame >= end
+                {
+                    self.frame = start;
+                }
             }
             for (c, m) in mix.iter_mut().enumerate() {
                 *m = (*m * self.master_gain).clamp(-1.0, 1.0);
@@ -270,9 +320,9 @@ mod tests {
     #[test]
     fn silent_and_still_until_played() {
         let (mut r, mut tx, shared) = renderer(2);
-        tx.push(Command::Project {
-            slot: 0,
-            bus: BusSettings::default(),
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
         })
         .unwrap();
         let mut out = vec![1.0; 960];
@@ -291,9 +341,9 @@ mod tests {
     #[test]
     fn clicks_fall_on_the_beats() {
         let (mut r, mut tx, _) = renderer(1);
-        tx.push(Command::Project {
-            slot: 0,
-            bus: BusSettings::default(),
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
         })
         .unwrap();
         tx.push(Command::Tempo {
@@ -317,7 +367,6 @@ mod tests {
     fn projects_sum_into_the_master_and_each_has_its_meter() {
         let (mut r, mut tx, shared) = renderer(2);
         let tone = BusSettings {
-            click: false,
             tone: true,
             ..BusSettings::default()
         };
@@ -363,5 +412,62 @@ mod tests {
         r.render(&mut out);
         assert_eq!(shared.frame.load(Ordering::Relaxed), 96_100);
         assert!(!shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_loop_goes_back_to_its_first_bar() {
+        let (mut r, mut tx, shared) = renderer(1);
+        // 4/4 at 120 bpm, 48 kHz: a bar is 2 s = 96 000 frames.
+        tx.push(Command::Loop(Some((2, 3)))).unwrap();
+        tx.push(Command::Seek(96_000 * 2 - 100)).unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut out = vec![0.0; 300];
+        r.render(&mut out);
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 96_000 + 200);
+
+        // A loop that is no range is no loop.
+        tx.push(Command::Loop(Some((3, 3)))).unwrap();
+        r.render(&mut out);
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 96_000 + 500);
+        tx.push(Command::Loop(None)).unwrap();
+        r.render(&mut out);
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 96_000 + 800);
+    }
+
+    #[test]
+    fn the_test_tone_sounds_while_stopped_and_the_click_only_while_playing() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        let mut out = vec![0.0; 9600];
+        r.render(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0), "stopped: no click");
+
+        tx.push(Command::TestTone(true)).unwrap();
+        r.render(&mut out);
+        assert!((shared.take_peaks()[0][0] - TONE_LEVEL).abs() < 0.01);
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 0, "still stopped");
+
+        tx.push(Command::TestTone(false)).unwrap();
+        tx.push(Command::Click {
+            on: true,
+            gain: 0.5,
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        r.render(&mut out);
+        let peak = shared.take_peaks()[0][0];
+        assert!(peak > 0.1 && peak <= CLICK_LEVEL * 0.5 + 1e-3, "{peak}");
+        tx.push(Command::Click {
+            on: false,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Seek(0)).unwrap();
+        r.render(&mut out);
+        assert_eq!(shared.take_peaks()[0], [0.0, 0.0], "click off");
     }
 }

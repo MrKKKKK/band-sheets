@@ -2,7 +2,10 @@ import { act, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AudioSettingsPage } from './AudioSettingsPage';
-import { FAKE_DEVICES, createFakeAudioEngine } from '../../lib/fakeAudioEngine';
+import {
+  FAKE_DEVICES,
+  createFakeAudioEngine,
+} from '../../lib/engine/fakeAudioEngine';
 
 const ready = async () => {
   await screen.findByText('動作中（別プロセス）');

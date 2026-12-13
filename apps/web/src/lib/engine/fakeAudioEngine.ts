@@ -1,18 +1,19 @@
 /**
- * The D5-1 engine commands in memory, for tests and stories (#231). Moves to
- * `lib/engine/fakeEngine.ts` once session B's D5-1a is on main.
+ * The D5 engine commands in memory for the audio page and the workspace
+ * transport (#231): `fakeEngine.ts` plus saved settings, a moving transport
+ * and a failing `setAudio`.
  */
-import { FAKE_HELLO, fakeMeters } from './engine/fakeEngine';
-import type {
-  AudioDevices,
-  AudioEngine,
-  AudioMethod,
-  AudioSettings,
-  AudioStatus,
-} from './audioSettings';
-import { DEFAULT_AUDIO_SETTINGS } from './audioSettings';
+import { FAKE_HELLO, fakeMeters } from './fakeEngine';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  type AudioSettings,
+  type EngineCommands,
+  type EngineDevices,
+  type EngineMethod,
+  type EngineStatus,
+} from './engine';
 
-export const FAKE_DEVICES: AudioDevices = {
+export const FAKE_DEVICES: EngineDevices = {
   outputs: [
     {
       id: 'out-realtek',
@@ -55,12 +56,12 @@ export const FAKE_DEVICES: AudioDevices = {
   ],
 };
 
-export interface FakeAudioEngine extends AudioEngine {
-  calls: { method: AudioMethod; params?: Record<string, unknown> }[];
+export interface FakeAudioEngine extends EngineCommands {
+  calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Every `setAudio`, in order. */
   saved: AudioSettings[];
   /** Merges into what `status()` answers next. */
-  set(over: Partial<AudioStatus>): void;
+  set(over: Partial<EngineStatus>): void;
   /** Moves the playing transport on. */
   advance(seconds: number): void;
   /** Makes the next `setAudio` fail with this message. */
@@ -69,15 +70,15 @@ export interface FakeAudioEngine extends AudioEngine {
 
 export function createFakeAudioEngine(
   options: {
-    status?: Partial<AudioStatus>;
+    status?: Partial<EngineStatus>;
     settings?: AudioSettings;
-    devices?: AudioDevices;
+    devices?: EngineDevices;
   } = {},
 ): FakeAudioEngine {
   const devices = options.devices ?? FAKE_DEVICES;
   let settings = options.settings ?? DEFAULT_AUDIO_SETTINGS;
   let failSet: string | null = null;
-  let state: AudioStatus = {
+  let state: EngineStatus = {
     state: 'stopped',
     hello: null,
     meters: null,
@@ -108,8 +109,8 @@ export function createFakeAudioEngine(
       underruns10m: 0,
       click: false,
       loop: null,
-    } as NonNullable<AudioStatus['meters']>);
-  const running = (): AudioStatus => ({
+    } as NonNullable<EngineStatus['meters']>);
+  const running = (): EngineStatus => ({
     ...state,
     state: 'running',
     hello: state.hello ?? hello(),
@@ -117,7 +118,7 @@ export function createFakeAudioEngine(
   });
   const calls: FakeAudioEngine['calls'] = [];
   const saved: AudioSettings[] = [];
-  const setMeters = (over: Partial<NonNullable<AudioStatus['meters']>>) => {
+  const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = { ...state, meters: { ...meters(), ...over } };
   };
   return {

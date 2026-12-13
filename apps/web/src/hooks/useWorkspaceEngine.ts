@@ -7,20 +7,19 @@
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
-import {
-  beatsPerBar,
-  loopRange,
-  type AudioEngine,
-  type AudioMethod,
-  type AudioStatus,
-} from '../lib/audioSettings';
+import { beatsPerBar, loopRange } from '../lib/engine/audioSettings';
+import type {
+  EngineCommands,
+  EngineMethod,
+  EngineStatus,
+} from '../lib/engine/engine';
 import { useT } from './useT';
 
 export const IDLE_EVERY_MS = 500;
 export const PLAYING_EVERY_MS = 50;
 
 export type WorkspaceEngine = {
-  status: AudioStatus | null;
+  status: EngineStatus | null;
   playing: boolean;
   bpm: number;
   beats: number;
@@ -35,11 +34,11 @@ export type WorkspaceEngine = {
 };
 
 export function useWorkspaceEngine(
-  engine: AudioEngine | null,
+  engine: EngineCommands | null,
   song: { tempo?: number; timeSig?: string },
 ): WorkspaceEngine {
   const t = useT();
-  const [status, setStatus] = useState<AudioStatus | null>(null);
+  const [status, setStatus] = useState<EngineStatus | null>(null);
   const [message, setMessage] = useState('');
   const bpm = song.tempo ?? DEFAULT_TEMPO;
   const beats = beatsPerBar(song.timeSig);
@@ -90,7 +89,7 @@ export function useWorkspaceEngine(
   );
 
   const send = useCallback(
-    async (method: AudioMethod, params?: Record<string, unknown>) => {
+    async (method: EngineMethod, params?: Record<string, unknown>) => {
       if (!engine) return;
       try {
         let s = status;

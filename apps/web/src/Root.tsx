@@ -103,7 +103,7 @@ import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
-import { desktopAudio, type AudioEngine } from './lib/audioSettings';
+import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -157,7 +157,7 @@ export type RootProps = {
   /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
   mcp?: McpCommands | null;
   /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
-  engine?: AudioEngine | null;
+  engine?: EngineCommands | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -664,7 +664,7 @@ export function Root({
   const [engine] = useState(() => {
     if (engineProp !== undefined) return engineProp;
     const invoke = tauriInvoke();
-    return invoke ? desktopAudio(invoke) : null;
+    return invoke ? desktopEngine(invoke) : null;
   });
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }

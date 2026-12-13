@@ -1,102 +1,12 @@
 /**
- * The D5-1 audio settings and transport (#231) as the web app sees them.
- *
- * The contract (commands and fields) is the one on issue #231: session B
- * adds them to the desktop and to `lib/engine/` in D5-1a. Until that lands
- * the new types live here, as `EngineHello` / `EngineMeters` / `EngineCommands`
- * with the D5 fields added, and move into `lib/engine/engine.ts` afterwards.
+ * The audio settings and the transport (D5-1b, #231) as the web app shows
+ * them: pure helpers over the D5 engine contract in `./engine`.
  */
-import type {
-  EngineCommands,
-  EngineHello,
-  EngineMeters,
-  EngineMethod,
-  EngineStatus,
-} from './engine/engine';
-import type { DesktopInvoke } from './sync/desktopSync';
-import type { MessageKey, Translate } from './i18n/i18n';
+import type { AudioDevice, EngineStatus } from './engine';
+import type { MessageKey, Translate } from '../i18n/i18n';
 
-export type AudioDevice = {
-  id: string;
-  name: string;
-  isDefault: boolean;
-  sampleRates: number[];
-  defaultSampleRate: number;
-  channels: number;
-  /** 'f32' | 'i16' | 'i32' | 'u16' | … */
-  formats: string[];
-};
-
-export type AudioDevices = { outputs: AudioDevice[]; inputs: AudioDevice[] };
-
-/** Saved per installation (`audio.json`); `null` = the default. */
-export type AudioSettings = {
-  output: string | null;
-  input: string | null;
-  sampleRate: number | null;
-  bufferFrames: number | null;
-};
-
-export type AudioHello = EngineHello & {
-  outputId?: string | null;
-  /** The sample format in use. */
-  format?: string;
-  /** The chosen output was not found: the default is used. */
-  fallback?: boolean;
-  requestedBufferFrames?: number | null;
-};
-
-/** Bars are 1-based, `endBar` exclusive. */
+/** Bars are 1-based, `endBar` exclusive (`EngineMeters.loop`). */
 export type LoopRange = { startBar: number; endBar: number };
-
-export type AudioMeters = EngineMeters & {
-  underruns10m?: number;
-  click?: boolean;
-  loop?: LoopRange | null;
-};
-
-export type AudioStatus = Omit<EngineStatus, 'hello' | 'meters'> & {
-  hello: AudioHello | null;
-  meters: AudioMeters | null;
-};
-
-export type AudioMethod =
-  EngineMethod | 'transport.loop' | 'transport.click' | 'test.tone';
-
-/** The engine commands D5-1 adds (`engine_devices`, …) on top of D4's. */
-export interface AudioEngine extends Omit<
-  EngineCommands,
-  'start' | 'restart' | 'status' | 'call'
-> {
-  start(): Promise<AudioStatus>;
-  restart(): Promise<AudioStatus>;
-  status(): Promise<AudioStatus>;
-  call(method: AudioMethod, params?: Record<string, unknown>): Promise<unknown>;
-  devices(): Promise<AudioDevices>;
-  audioSettings(): Promise<AudioSettings>;
-  setAudio(settings: AudioSettings): Promise<AudioStatus>;
-}
-
-export function desktopAudio(invoke: DesktopInvoke): AudioEngine {
-  return {
-    start: () => invoke('engine_start') as Promise<AudioStatus>,
-    restart: () => invoke('engine_restart') as Promise<AudioStatus>,
-    status: () => invoke('engine_status') as Promise<AudioStatus>,
-    call: (method, params) => invoke('engine_call', { method, params }),
-    devices: () => invoke('engine_devices') as Promise<AudioDevices>,
-    audioSettings: () =>
-      invoke('engine_audio_settings') as Promise<AudioSettings>,
-    setAudio: (settings) =>
-      invoke('engine_set_audio', { settings }) as Promise<AudioStatus>,
-  };
-}
-
-export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
-  output: null,
-  input: null,
-  sampleRate: null,
-  bufferFrames: null,
-};
 
 /** The buffer sizes offered (frames); `null` = the device's. */
 export const BUFFER_CHOICES = [64, 128, 256, 512, 1024] as const;
@@ -152,8 +62,10 @@ export function deviceLabel(
   return twins
     ? t('audio.deviceDetail', {
         name: device.name,
-        channels: device.channels,
-        rate: sampleRateLabel(device.defaultSampleRate),
+        channels: device.channels ?? '—',
+        rate: device.defaultSampleRate
+          ? sampleRateLabel(device.defaultSampleRate)
+          : '—',
       })
     : device.name;
 }

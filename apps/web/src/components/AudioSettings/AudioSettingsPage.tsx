@@ -9,18 +9,20 @@ import {
   outputLatencyMs,
   rateChoices,
   sampleRateLabel,
-  type AudioDevices,
-  type AudioEngine,
-  type AudioSettings,
-  type AudioStatus,
-} from '../../lib/audioSettings';
+} from '../../lib/engine/audioSettings';
+import type {
+  AudioSettings,
+  EngineCommands,
+  EngineDevices,
+  EngineStatus,
+} from '../../lib/engine/engine';
 import styles from './AudioSettings.module.css';
 
 /** How often the page reads the engine's state while shown. */
 export const STATUS_EVERY_MS = 500;
 
 export type AudioSettingsPageProps = {
-  engine: AudioEngine;
+  engine: EngineCommands;
 };
 
 /**
@@ -35,15 +37,15 @@ export type AudioSettingsPageProps = {
 export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const t = useT();
   const id = useId();
-  const [status, setStatus] = useState<AudioStatus | null>(null);
-  const [devices, setDevices] = useState<AudioDevices | null>(null);
+  const [status, setStatus] = useState<EngineStatus | null>(null);
+  const [devices, setDevices] = useState<EngineDevices | null>(null);
   const [settings, setSettings] = useState<AudioSettings | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [live, setLive] = useState('');
   const [busy, setBusy] = useState(false);
   const [tone, setTone] = useState(false);
   const toneRef = useRef(false);
-  const lastState = useRef<AudioStatus['state'] | null>(null);
+  const lastState = useRef<EngineStatus['state'] | null>(null);
 
   const say = (text: string) =>
     setLive((prev) => (prev === text ? `${text} ` : text));
@@ -307,8 +309,8 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               {input && output ? (
                 <span className={styles.muted}>
                   {t('audio.channels', {
-                    inputs: input.channels,
-                    outputs: output.channels,
+                    inputs: input.channels ?? '—',
+                    outputs: output.channels ?? '—',
                   })}
                 </span>
               ) : null}

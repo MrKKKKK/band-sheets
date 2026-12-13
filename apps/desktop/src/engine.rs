@@ -19,11 +19,16 @@
 //!   the projects and the master gain back; the transport stays stopped, so
 //!   nothing starts sounding by itself.
 //! - `engine.meters` notifications (30 a second) are kept as the latest
-//!   value; the page reads them with `engine_status`.
+//!   value; the page reads them with `engine_status`. `engine.device` (the
+//!   engine reopened a lost output by itself) replaces `hello`.
+//! - Audio settings (D5-1, #231): output / input / sample rate / buffer,
+//!   this installation's, in `audio.json` in the app config folder (written
+//!   through a temp name). The engine starts with them (`--audio`), and
+//!   `engine_set_audio` saves them and reopens the output (`audio.open`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -45,18 +50,50 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 10] = [
+const METHODS: [&str; 13] = [
     "engine.ping",
     "engine.status",
     "transport.play",
     "transport.stop",
     "transport.seek",
     "transport.tempo",
+    "transport.loop",
+    "transport.click",
     "project.set",
     "project.remove",
     "master.gain",
+    "test.tone",
     "debug.crash",
 ];
+
+/// This installation's audio settings (`audio.json`); `None` = the default.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioSettings {
+    pub output: Option<String>,
+    pub input: Option<String>,
+    pub sample_rate: Option<u32>,
+    pub buffer_frames: Option<u32>,
+}
+
+impl AudioSettings {
+    fn load(file: &Path) -> Self {
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or_default()
+    }
+
+    fn save(&self, file: &Path) -> Result<(), String> {
+        if let Some(dir) = file.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let tmp = file.with_extension("json.tmp");
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, file).map_err(|e| e.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +131,8 @@ pub struct EngineStatus {
 #[derive(Debug, Default, Clone)]
 struct Wanted {
     tempo: Option<Map<String, Value>>,
+    click: Option<Map<String, Value>>,
+    loop_bars: Option<Map<String, Value>>,
     projects: BTreeMap<String, Map<String, Value>>,
     master: Option<Map<String, Value>>,
 }
@@ -128,6 +167,8 @@ struct Inner {
 #[derive(Clone)]
 pub struct Engine {
     program: PathBuf,
+    /// `audio.json`; none in tests that do not keep settings.
+    settings_file: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -140,9 +181,10 @@ fn exit_text(status: Option<std::process::ExitStatus>) -> String {
 }
 
 impl Engine {
-    pub fn new(program: PathBuf) -> Self {
+    pub fn new(program: PathBuf, settings_file: Option<PathBuf>) -> Self {
         Self {
             program,
+            settings_file,
             inner: Arc::new(Mutex::new(Inner {
                 state: EngineState::Stopped,
                 generation: 0,
@@ -224,7 +266,10 @@ impl Engine {
 
     fn spawn(&self) -> Result<(), String> {
         let mut command = Command::new(&self.program);
+        let audio = serde_json::to_string(&self.audio_settings()).unwrap_or_default();
         command
+            .arg("--audio")
+            .arg(audio)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -270,6 +315,8 @@ impl Engine {
             .tempo
             .map(|p| ("transport.tempo", p))
             .into_iter()
+            .chain(wanted.click.map(|p| ("transport.click", p)))
+            .chain(wanted.loop_bars.map(|p| ("transport.loop", p)))
             .chain(wanted.projects.into_values().map(|p| ("project.set", p)))
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
@@ -309,8 +356,12 @@ impl Engine {
                     };
                     let _ = tx.send(answer);
                 }
-            } else if message.get("method").and_then(Value::as_str) == Some("engine.meters") {
-                i.meters = message.get("params").cloned();
+            } else {
+                match message.get("method").and_then(Value::as_str) {
+                    Some("engine.meters") => i.meters = message.get("params").cloned(),
+                    Some("engine.device") => i.hello = message.get("params").cloned(),
+                    _ => {}
+                }
             }
         }
         self.died(generation);
@@ -469,6 +520,8 @@ impl Engine {
         let id = params.get("id").and_then(Value::as_str).map(str::to_string);
         match (method, id) {
             ("transport.tempo", _) => i.wanted.tempo = Some(params),
+            ("transport.click", _) => i.wanted.click = Some(params),
+            ("transport.loop", _) => i.wanted.loop_bars = Some(params),
             ("master.gain", _) => i.wanted.master = Some(params),
             ("project.set", Some(id)) => {
                 let entry = i.wanted.projects.entry(id).or_default();
@@ -482,6 +535,35 @@ impl Engine {
         Ok(answer)
     }
 
+    /// The saved audio settings (the default when none are saved).
+    pub fn audio_settings(&self) -> AudioSettings {
+        self.settings_file
+            .as_deref()
+            .map(AudioSettings::load)
+            .unwrap_or_default()
+    }
+
+    /// Saves `settings` and, when the engine runs, reopens its output with
+    /// them (the transport stops there). A failed open keeps the settings:
+    /// the engine tries again by itself, and so does the next start.
+    pub fn set_audio(&self, settings: AudioSettings) -> Result<(), String> {
+        if let Some(file) = &self.settings_file {
+            settings.save(file)?;
+        }
+        if self.lock().state != EngineState::Running {
+            return Ok(());
+        }
+        let params = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
+        let hello = self.request("audio.open", params, HELLO_TIMEOUT)?;
+        self.lock().hello = Some(hello);
+        Ok(())
+    }
+
+    /// The engine's outputs and inputs (`engine.devices`).
+    pub fn devices(&self) -> Result<Value, String> {
+        self.request("engine.devices", Value::Object(Map::new()), HELLO_TIMEOUT)
+    }
+
     /// Ends the engine (tests; the app's end closes the pipe instead).
     #[cfg(test)]
     fn shutdown(&self) {
@@ -491,8 +573,9 @@ impl Engine {
 }
 
 /// The sidecar next to this exe (Tauri copies `binaries/ice-engine-<triple>`
-/// there, and the installer puts it beside the app).
-pub fn state() -> Engine {
+/// there, and the installer puts it beside the app), with the settings in
+/// `config_dir/audio.json`.
+pub fn state(config_dir: Option<PathBuf>) -> Engine {
     let name = if cfg!(windows) {
         "ice-engine.exe"
     } else {
@@ -501,7 +584,7 @@ pub fn state() -> Engine {
     let program = std::env::current_exe()
         .map(|p| p.with_file_name(name))
         .unwrap_or_else(|_| PathBuf::from(name));
-    Engine::new(program)
+    Engine::new(program, config_dir.map(|d| d.join("audio.json")))
 }
 
 #[tauri::command(async)]
@@ -519,6 +602,25 @@ pub fn engine_restart(engine: State<'_, Engine>) -> Result<EngineStatus, String>
 #[tauri::command(async)]
 pub fn engine_status(engine: State<'_, Engine>) -> EngineStatus {
     engine.status()
+}
+
+#[tauri::command(async)]
+pub fn engine_devices(engine: State<'_, Engine>) -> Result<Value, String> {
+    engine.devices()
+}
+
+#[tauri::command(async)]
+pub fn engine_audio_settings(engine: State<'_, Engine>) -> AudioSettings {
+    engine.audio_settings()
+}
+
+#[tauri::command(async)]
+pub fn engine_set_audio(
+    engine: State<'_, Engine>,
+    settings: AudioSettings,
+) -> Result<EngineStatus, String> {
+    engine.set_audio(settings)?;
+    Ok(engine.status())
 }
 
 #[tauri::command(async)]
@@ -548,7 +650,7 @@ mod tests {
                     .is_some_and(|n| n.starts_with("ice-engine-"))
             })
             .expect("binaries/ice-engine-<triple>");
-        Engine::new(file)
+        Engine::new(file, None)
     }
 
     fn wait_until(engine: &Engine, done: impl Fn(&EngineStatus) -> bool) -> EngineStatus {
@@ -585,6 +687,9 @@ mod tests {
         engine
             .call("project.set", json!({ "id": "song-a", "gain": 0.5 }))
             .unwrap();
+        engine
+            .call("transport.click", json!({ "on": true }))
+            .unwrap();
         assert!(
             engine.call("engine.shutdown", Value::Null).is_err(),
             "not for the page"
@@ -606,7 +711,10 @@ mod tests {
         );
         let restart_ms = status.restart_ms.expect("timed");
         eprintln!("restart after a crash: {restart_ms} ms");
-        // The settings came back: song-a still has its slot and its gain.
+        // The settings came back: song-a still has its slot and its gain,
+        // and the click is on.
+        let meters = wait_until(&engine, |s| s.meters.is_some()).meters.unwrap();
+        assert_eq!(meters["click"], true);
         let wanted = engine.lock().wanted.projects["song-a"].clone();
         assert_eq!(wanted["gain"], 0.5);
         assert_eq!(wanted["tone"], true);
@@ -695,8 +803,55 @@ mod tests {
     }
 
     #[test]
+    fn audio_settings_are_kept_and_reopen_the_output() {
+        let dir = std::env::temp_dir().join(format!("ice-engine-test-{}", std::process::id()));
+        let file = dir.join("audio.json");
+        let _ = std::fs::remove_file(&file);
+        let mut engine = engine();
+        engine.settings_file = Some(file.clone());
+        assert_eq!(engine.audio_settings(), AudioSettings::default());
+
+        // Saved while stopped: the engine starts with them.
+        let missing = AudioSettings {
+            output: Some("wasapi:no-such-output".into()),
+            buffer_frames: Some(256),
+            ..AudioSettings::default()
+        };
+        engine.set_audio(missing.clone()).unwrap();
+        assert!(file.exists());
+        assert_eq!(engine.audio_settings(), missing);
+        engine.start().unwrap();
+        let hello = engine.status().hello.unwrap();
+        assert_eq!(hello["fallback"], true, "the default output instead");
+        assert_eq!(hello["requestedBufferFrames"], 256);
+
+        let devices = engine.devices().unwrap();
+        let outputs = devices["outputs"].as_array().unwrap();
+        assert!(!outputs.is_empty());
+        let default = outputs
+            .iter()
+            .find(|o| o["isDefault"] == true)
+            .unwrap_or(&outputs[0]);
+
+        // Changed while running: the output is reopened at once.
+        let chosen = AudioSettings {
+            output: default["id"].as_str().map(str::to_string),
+            ..AudioSettings::default()
+        };
+        engine.set_audio(chosen.clone()).unwrap();
+        let hello = engine.status().hello.unwrap();
+        assert_eq!(hello["fallback"], false);
+        assert_eq!(hello["outputId"], default["id"]);
+        assert_eq!(engine.audio_settings(), chosen);
+        engine.call("engine.ping", Value::Null).unwrap();
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_missing_engine_is_said_and_the_app_goes_on() {
-        let engine = Engine::new(PathBuf::from("no-such-ice-engine.exe"));
+        let engine = Engine::new(PathBuf::from("no-such-ice-engine.exe"), None);
         assert!(engine.start().is_err());
         let status = engine.status();
         assert_eq!(status.state, EngineState::Down);

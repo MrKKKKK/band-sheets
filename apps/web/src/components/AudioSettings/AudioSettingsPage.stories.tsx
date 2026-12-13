@@ -1,7 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { fakeMeters } from '../../lib/engine/fakeEngine';
-import { createFakeAudioEngine } from '../../lib/fakeAudioEngine';
+import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import { AudioSettingsPage } from './AudioSettingsPage';
 
 const meta = {
