@@ -3,14 +3,18 @@
 //! `band_sheets_core::mcp`, over the songs this app has open or finds in the
 //! sync folder (`sync::Sync`).
 //!
-//! - **HTTP** on `http://127.0.0.1:47321/mcp` only (MCP "Streamable HTTP",
+//! - **HTTP** on `http://127.0.0.1:37321/mcp` only (MCP "Streamable HTTP",
 //!   answers as plain JSON, no event streams). A request must name
 //!   127.0.0.1 / localhost in `Host` (DNS rebinding), carry no `Origin` (a
-//!   web page) and send JSON. It runs while the app runs.
+//!   web page) and send JSON. It runs while the app runs. When that port
+//!   cannot be bound (on one PC 47000–48000 could not be, with no owner
+//!   shown), the server takes any free port instead; the port in use is
+//!   written to `mcp.port` in the app config folder (next to `sync.json`).
 //! - **stdio**: `band-sheets.exe mcp` ([`bridge`]) passes each line between
-//!   the client and that endpoint, so the songs stay in the one app process
-//!   (a device id is never used by two processes). Without the app running
-//!   it answers every request with an error saying so.
+//!   the client and that endpoint (the port read from `mcp.port` for every
+//!   line), so the songs stay in the one app process (a device id is never
+//!   used by two processes). Without the app running it answers every
+//!   request with an error saying so.
 //! - Sessions: `initialize` gets an `Mcp-Session-Id`, which names the client
 //!   in the access log ([`Mcp::status`]); an unknown one is a 404 (the app
 //!   restarted), after which the bridge sets the session up again itself.
@@ -18,6 +22,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -29,7 +34,13 @@ use tauri::{AppHandle, Manager, State};
 
 use crate::sync::Sync;
 
-pub const PORT: u16 = 47321;
+/// The port tried first; any free one when it cannot be bound.
+pub const PORT: u16 = 37321;
+/// Tauri's `identifier` (tauri.conf.json): the app config folder's name, for
+/// the bridge, which runs without Tauri.
+const IDENTIFIER: &str = "io.github.mrkkkkk.band-sheets";
+/// The port in use, in the app config folder.
+const PORT_FILE: &str = "mcp.port";
 const PATH: &str = "/mcp";
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 8 * 1024 * 1024;
@@ -57,8 +68,11 @@ pub struct Access {
 #[serde(rename_all = "camelCase")]
 pub struct McpStatus {
     pub running: bool,
-    /// Why it is not running (e.g. the port is taken).
+    /// Why it is not running (no port could be bound).
     pub error: Option<String>,
+    /// Running on another port than [`PORT`] (it was taken), so the URL
+    /// changes from launch to launch.
+    pub note: Option<String>,
     pub url: String,
     /// The stdio command: this exe and `mcp`.
     pub command: String,
@@ -349,37 +363,55 @@ type Handler = dyn Fn(TcpStream, &Server, u16) + Send + std::marker::Sync;
 pub struct Mcp {
     server: Arc<Server>,
     error: Option<String>,
+    note: Option<String>,
     port: u16,
 }
 
 impl Mcp {
-    /// Starts listening on 127.0.0.1:`port` (0 = any free port, for tests);
-    /// each connection is served on its own thread by `handler`.
-    fn start(port: u16, handler: Arc<Handler>) -> Self {
+    /// Starts listening on 127.0.0.1 on the first of `ports` that can be
+    /// bound (0 = any free port); each connection is served on its own
+    /// thread by `handler`.
+    fn start(ports: &[u16], handler: Arc<Handler>) -> Self {
         let server = Arc::new(Server::default());
-        match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
-            Err(e) => Self {
-                server,
-                error: Some(format!(
-                    "ポート {port} を使えません（{e}）。ほかのアプリが使っていないか確かめてください。"
-                )),
-                port,
-            },
-            Ok(listener) => {
-                let port = listener.local_addr().map_or(port, |a| a.port());
-                let shared = server.clone();
-                std::thread::spawn(move || {
-                    for stream in listener.incoming().flatten() {
-                        let (server, handler) = (shared.clone(), handler.clone());
-                        std::thread::spawn(move || handler(stream, &server, port));
-                    }
-                });
-                Self {
-                    server,
-                    error: None,
-                    port,
+        let first = ports.first().copied().unwrap_or(0);
+        let mut failed = Vec::new();
+        for &port in ports {
+            let listener = match TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
+                Ok(listener) => listener,
+                Err(e) => {
+                    failed.push(format!("{port}: {e}"));
+                    continue;
                 }
-            }
+            };
+            let port = listener.local_addr().map_or(port, |a| a.port());
+            let shared = server.clone();
+            std::thread::spawn(move || {
+                for stream in listener.incoming().flatten() {
+                    let (server, handler) = (shared.clone(), handler.clone());
+                    std::thread::spawn(move || handler(stream, &server, port));
+                }
+            });
+            let note = (port != first && first != 0).then(|| {
+                format!(
+                    "ポート {first} を使えなかったため、ポート {port} で動いています。\
+                     URL は起動のたびに変わることがあります（stdio の設定はそのまま使えます）。"
+                )
+            });
+            return Self {
+                server,
+                error: None,
+                note,
+                port,
+            };
+        }
+        Self {
+            server,
+            error: Some(format!(
+                "ポートを使えません（{}）。ほかのアプリが使っていないか確かめてください。",
+                failed.join(" / ")
+            )),
+            note: None,
+            port: first,
         }
     }
 
@@ -394,6 +426,7 @@ impl Mcp {
         McpStatus {
             running: self.error.is_none(),
             error: self.error.clone(),
+            note: self.note.clone(),
             url: format!("http://127.0.0.1:{}{PATH}", self.port),
             command: exe,
             args: vec!["mcp".into()],
@@ -403,17 +436,54 @@ impl Mcp {
     }
 }
 
-/// Starts the server over the app's songs (the managed `Sync`).
+/// Records the port in use (`None`: not running) for the bridge.
+fn write_port(dir: &Path, port: Option<u16>) -> std::io::Result<()> {
+    let path = dir.join(PORT_FILE);
+    let Some(port) = port else {
+        return match std::fs::remove_file(&path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    };
+    std::fs::create_dir_all(dir)?;
+    let temp = dir.join(format!("{PORT_FILE}.tmp"));
+    std::fs::write(&temp, port.to_string())?;
+    std::fs::rename(&temp, &path)
+}
+
+/// The port the app wrote, if any.
+fn read_port(dir: &Path) -> Option<u16> {
+    let text = std::fs::read_to_string(dir.join(PORT_FILE)).ok()?;
+    text.trim().parse().ok().filter(|&p| p != 0)
+}
+
+/// The app config folder as the bridge finds it (Tauri's `app_config_dir`).
+fn config_dir() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join(IDENTIFIER))
+}
+
+/// Starts the server over the app's songs (the managed `Sync`): on [`PORT`],
+/// else any free port.
 pub fn state(app: &AppHandle) -> Mcp {
-    let app = app.clone();
-    Mcp::start(
-        PORT,
+    let handle = app.clone();
+    let mcp = Mcp::start(
+        &[PORT, 0],
         Arc::new(move |stream, server, port| {
-            if let Some(sync) = app.try_state::<Sync>() {
+            if let Some(sync) = handle.try_state::<Sync>() {
                 serve(stream, server, port, &mut AppBackend(sync.inner()));
             }
         }),
-    )
+    );
+    match app.path().app_config_dir() {
+        Ok(dir) => {
+            let port = mcp.error.is_none().then_some(mcp.port);
+            if let Err(e) = write_port(&dir, port) {
+                log::warn!("mcp: cannot write {PORT_FILE}: {e}");
+            }
+        }
+        Err(e) => log::warn!("mcp: no config folder: {e}"),
+    }
+    mcp
 }
 
 #[tauri::command(async)]
@@ -530,14 +600,15 @@ impl Bridge {
     }
 }
 
-fn bridge_on(port: u16, input: impl BufRead, mut output: impl Write) {
+/// `port` is asked for every line: the app may have restarted on another.
+fn bridge_on(port: impl Fn() -> u16, input: impl BufRead, mut output: impl Write) {
     let mut bridge = Bridge::default();
     for line in input.lines() {
         let Ok(line) = line else { break };
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(out) = bridge.line(port, line.trim())
+        if let Some(out) = bridge.line(port(), line.trim())
             && writeln!(output, "{out}")
                 .and_then(|()| output.flush())
                 .is_err()
@@ -550,7 +621,9 @@ fn bridge_on(port: u16, input: impl BufRead, mut output: impl Write) {
 /// `band-sheets.exe mcp`: the stdio transport, one JSON-RPC message per
 /// line, passed to the running app's endpoint.
 pub fn bridge() {
-    bridge_on(PORT, std::io::stdin().lock(), std::io::stdout().lock());
+    let dir = config_dir();
+    let port = || dir.as_deref().and_then(read_port).unwrap_or(PORT);
+    bridge_on(port, std::io::stdin().lock(), std::io::stdout().lock());
 }
 
 #[cfg(test)]
@@ -592,7 +665,7 @@ mod tests {
 
     fn fake_server() -> Mcp {
         Mcp::start(
-            0,
+            &[0],
             Arc::new(|stream, server, port| serve(stream, server, port, &mut Fake)),
         )
     }
@@ -699,18 +772,43 @@ mod tests {
                 .contains("not running")
         );
         let mut output = Vec::new();
-        bridge_on(port, "not json\n\n".as_bytes(), &mut output);
+        bridge_on(|| port, "not json\n\n".as_bytes(), &mut output);
         let reply: Value = serde_json::from_slice(&output).unwrap();
         assert_eq!(reply["error"]["code"], -32700);
     }
 
     #[test]
-    fn a_taken_port_is_reported() {
+    fn a_taken_port_gives_way_to_a_free_one() {
         let first = fake_server();
-        let second = Mcp::start(first.port, Arc::new(|_, _, _| {}));
+        let second = Mcp::start(&[first.port, 0], Arc::new(|_, _, _| {}));
         let status = second.status();
+        assert!(status.running);
+        assert_ne!(second.port, first.port);
+        assert!(status.note.unwrap().contains(&first.port.to_string()));
+        assert!(status.url.contains(&second.port.to_string()));
+
+        let only = Mcp::start(&[first.port], Arc::new(|_, _, _| {}));
+        let status = only.status();
         assert!(!status.running);
         assert!(status.error.unwrap().contains(&first.port.to_string()));
         assert!(status.config.contains("\"mcp\""));
+        assert!(first.status().note.is_none());
+    }
+
+    #[test]
+    fn the_bridge_finds_the_port_the_app_wrote() {
+        let dir = std::env::temp_dir().join(format!("bs-mcp-port-{}", now_ms()));
+        assert_eq!(read_port(&dir), None);
+        write_port(&dir, Some(52345)).unwrap();
+        assert_eq!(read_port(&dir), Some(52345));
+        write_port(&dir, None).unwrap();
+        assert_eq!(read_port(&dir), None);
+        write_port(&dir, None).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // The bridge's folder is Tauri's app config folder.
+        let conf: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(conf["identifier"], IDENTIFIER);
+        assert!(config_dir().unwrap().ends_with(IDENTIFIER));
     }
 }

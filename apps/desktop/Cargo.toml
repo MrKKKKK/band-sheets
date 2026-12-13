@@ -26,3 +26,6 @@ tauri-plugin-log = "2"
 tauri-plugin-dialog = "2"
 # MIDI input (#217): every input port, mapped to app actions by the core.
 midir = "0.10"
+# The config folder for `band-sheets.exe mcp`, which runs without Tauri (#218);
+# the same crate and version Tauri's `app_config_dir` uses.
+dirs = "7"
