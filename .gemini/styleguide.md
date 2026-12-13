@@ -70,4 +70,6 @@
   - 各エディタ（メロディ・ドラム）と閲覧画面の `aria-live` 領域は 1 箇所に集約する（重複読み上げ防止）。
   - 拒否メッセージに `role="alert"` を重複させない。
   - ダイアログの `busy` 中にキャンセル / Esc で中途半端に閉じられないか確認する。
+- **用語集が正**: 音楽用語とアプリの用語（本線・個人レイヤー・受信箱・提案など）の日英の対訳は `docs/glossary.md` を正とする。UI 文言の英訳（`locales/en.json`）やドキュメントの英語が用語集と違えば指摘する。
+- **Gemini が書く範囲**: Gemini が作る・直すのは `docs/glossary.md` と `locales/` だけ。Claude とは別のブランチで PR を出す（同じファイルを同時に触らない。`docs/ice-decisions.md` §8、`docs/roadmap.md` §0.5）。
 - **ドキュメント整合性**: 仕様や決定事項を変更する PR では、`docs/ice-decisions.md`・`CLAUDE.md`・`apps/web/CLAUDE.md`・`README.md` との食い違いや文の誤配置がないか確認する。
