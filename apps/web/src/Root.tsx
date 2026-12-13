@@ -475,7 +475,8 @@ export function Root({
     };
   }, [firstRunCommands]);
   const offer =
-    workspace && !offerDone && !firstRunShown
+    // Only once the first run is decided (`sync_settings` came) and not shown.
+    workspace && !offerDone && firstRun === false
       ? lastSongOffer(lastSong, library.songs)
       : null;
 
