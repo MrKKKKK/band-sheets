@@ -63,6 +63,8 @@
 - 提案の印・採否などの付帯情報は文書の根のキー（`sent:<ブロック>`・`verdict:<書き手>:<ブロック>`）に置く。新しい Map や genesis の変更で足さない（同時に作った Map の片方が隠れ、genesis を変えると古いアプリが以後の変更を読めない。#171）。
 - `crates/core-wasm/Cargo.toml` の `wasm-bindgen` 固定バージョンを変える場合は CI・devcontainer・README の一致を確認する。
 - 端末ファイル（`ProjectStore`）の読み込みは途中で切れたファイルを黙ってスキップせず、次回再読み込みできるようにする。
+- タイムラインのトラック・クリップ（`{x_track:}` / `{x_clip:}`、#242）は 1 行 1 ブロックで、id の判定（`^[A-Za-z0-9_-]{1,32}$`）を TS の `timeline.ts` と Rust の `syntax.rs` でそろえる。`format` は上げず、genesis も変えない。名前の変更の判定に入れない。
+- blob（`<根>/blobs/<SHA-256>.wav`）の名前は `validate_blob`（TS では `BLOB_NAME`）を通してからパスを作る。ハッシュ（`sha2`）は wasm32 のビルドに入れない。
 - 曲 ID はフォルダ名になるので `validate_song`（英数字・`_`・`-` の 1〜59 文字。Windows の予約名 `CON`・`COM1` などは不可）を通してからパスを作る。同期フォルダの外に書けるパスを作らない。
 - 端末 ID は 1 つのプロセスだけが使う（同じ端末 ID の 2 プロセスは互いの端末ファイルを上書きする）。
 - 編集画面へ渡す状態・食い違いの JSON は `crates/core/src/report.rs` の型 1 か所で決め、`core-wasm` とデスクトップのコマンドで同じ形にする。

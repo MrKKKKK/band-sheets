@@ -26,4 +26,13 @@ describe('conflictPlace', () => {
     );
     expect(conflictPlace(c({ place: 'line' }))).toBe('その他の行');
   });
+
+  it("names a timeline's places (#242)", () => {
+    expect(conflictPlace(c({ place: 'track', label: 't1' }))).toBe(
+      'トラック t1',
+    );
+    expect(conflictPlace(c({ place: 'clip', label: 'c1' }))).toBe(
+      '音声クリップ c1',
+    );
+  });
 });

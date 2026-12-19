@@ -25,6 +25,10 @@
 //!   to the next header or the end of the part.
 //! - **PartEnd** — the `{end_of_part}` line (absent when the part is
 //!   unclosed).
+//! - **Track** / **Clip** — a top-level `{x_track: <id> | …}` / `{x_clip:
+//!   <id> | …}` line whose id fits `^[A-Za-z0-9_-]{1,32}$` (#242, design in
+//!   docs/timeline-design.md). One line; like a meta line, it cuts an
+//!   implicit section it sits in. Another id is chart text.
 //! - **Trivia** — the BOM and blank top-level lines between blocks.
 //!
 //! Labels and names may repeat; blocks carry no identity of their own (the
@@ -44,7 +48,8 @@
 //! - **Trivia** — the BOM and blank lines.
 
 use crate::syntax::{
-    end_kind, is_tempo, js_trim, parse_directive, section_header_label, start_kind,
+    TimelineKind, end_kind, is_tempo, js_trim, parse_directive, section_header_label, start_kind,
+    timeline_line,
 };
 
 /// Song meta field a [`BlockKind::Meta`] line sets.
@@ -92,6 +97,14 @@ pub enum BlockKind {
     },
     PartEnd {
         part: String,
+    },
+    /// A track of the timeline (`{x_track: <id> | …}`).
+    Track {
+        id: String,
+    },
+    /// An audio clip on the timeline (`{x_clip: <id> | …}`).
+    Clip {
+        id: String,
     },
     /// `.bandset`: the first directive of its name (lowercased).
     SetMeta {
@@ -260,6 +273,14 @@ pub fn split(text: &str) -> Vec<Block> {
             }
             continue;
         }
+        if let Some((kind, id)) = d.as_ref().and_then(timeline_line) {
+            let kind = match kind {
+                TimelineKind::Track => BlockKind::Track { id },
+                TimelineKind::Clip => BlockKind::Clip { id },
+            };
+            b.start(kind, line);
+            continue;
+        }
         if let Some(field) = d.as_ref().and_then(|d| meta_field(d, &seen_meta)) {
             seen_meta.push(field);
             b.start(BlockKind::Meta { field }, line);
@@ -354,6 +375,8 @@ mod tests {
                 BlockKind::PartPreamble { part } => format!("pre:{part}"),
                 BlockKind::PartSection { part, label } => format!("sec:{part}:{label}"),
                 BlockKind::PartEnd { part } => format!("end:{part}"),
+                BlockKind::Track { id } => format!("track:{id}"),
+                BlockKind::Clip { id } => format!("clip:{id}"),
                 BlockKind::SetMeta { name } => format!("smeta:{name}"),
                 BlockKind::SetSong { song } => format!("song:{song}"),
                 BlockKind::SetLine => "line".into(),
@@ -501,6 +524,34 @@ mod tests {
     }
 
     #[test]
+    fn timeline_lines() {
+        let text = "{title: S}\na\n{x_clip: c1 | t1 | x.wav}\nb\n\n{x_track: t1 | 歌 | audio}\n\
+                    {x_clip: c1 | t1}\n{x_clip: | t1}\n{x_clip: c.1}\n\
+                    {start_of_verse}\n{x_clip: c2}\n{end_of_verse}\n\
+                    {start_of_part: P}\n{x_clip: c3}\n{end_of_part}\n{x_clip: c4}";
+        assert_eq!(
+            kinds(text),
+            [
+                "meta:Title",
+                "chart::",
+                "clip:c1",
+                "chart::",
+                "trivia",
+                "track:t1",
+                "clip:c1",
+                "chart::",
+                "chart:verse:",
+                "pre:P",
+                "end:P",
+                "clip:c4",
+            ]
+        );
+        let blocks = split(text);
+        assert_eq!(blocks[7].text, "{x_clip: | t1}\n{x_clip: c.1}\n");
+        assert_eq!(join(&blocks), text);
+    }
+
+    #[test]
     fn unclosed_and_stray() {
         assert_eq!(
             kinds("{soc: S}\nx\n{sov: V}\ny\n{end_of_chorus}\n{eov}\n"),
@@ -567,6 +618,9 @@ mod tests {
             "\u{FEFF}x",
             "\r",
             "é{",
+            "{x_track: t1 | 歌 | audio}",
+            "{x_clip: c1 | t1 | a.wav | bar: 1.1}",
+            "{x_clip: | t1}",
         ];
         const EOLS: &[&str] = &["\n", "\r\n", ""];
         let mut seed: u64 = 0x2545_F491_4F6C_DD1D;

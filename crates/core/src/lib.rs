@@ -18,6 +18,8 @@
 //! - Issue #218: an MCP server's messages ([`mcp`]); AI drafts as layers
 //!   ([`Project::write_draft`]).
 
+#[cfg(not(target_arch = "wasm32"))]
+mod blobs;
 mod blocks;
 mod devices;
 mod library;
@@ -31,6 +33,8 @@ mod syntax;
 mod web_folder;
 
 pub use automerge::ChangeHash;
+#[cfg(not(target_arch = "wasm32"))]
+pub use blobs::validate_blob;
 pub use blocks::{Block, BlockKind, DocKind, MetaField, join, set_song_id, split, split_parent};
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};
@@ -41,7 +45,10 @@ pub use project::{
 };
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use store::{DirStore, MemStore, ProjectStore, SongStore};
-pub use syntax::{Directive, end_kind, parse_directive, section_header_label, start_kind};
+pub use syntax::{
+    Directive, TimelineKind, end_kind, is_timeline_id, parse_directive, section_header_label,
+    start_kind, timeline_line,
+};
 pub use web_folder::{LinkAnswer, LinkDevice, LinkFile, LinkSong, WebStore};
 
 /// Errors of the sync layer.
@@ -59,6 +66,8 @@ pub enum Error {
     InvalidMessage(String),
     /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -`.
     InvalidSong(String),
+    /// A blob's name is its SHA-256 in lowercase hex + `.wav` (#242).
+    InvalidBlob(String),
     /// The store has no `project.json`.
     NoProject,
     /// `project.json` cannot be read as a project of this version.
@@ -86,6 +95,7 @@ impl std::fmt::Display for Error {
             Self::NotACandidate(id) => write!(f, "block {id:?} has no such candidate text"),
             Self::InvalidPerson(p) => write!(f, "invalid person name {p:?}"),
             Self::InvalidSong(s) => write!(f, "invalid song id {s:?}"),
+            Self::InvalidBlob(b) => write!(f, "invalid blob name {b:?}"),
             Self::NoProject => write!(f, "no project.json"),
             Self::InvalidProject(why) => write!(f, "invalid project.json: {why}"),
             Self::NotMainline => write!(f, "this device is not on the mainline"),

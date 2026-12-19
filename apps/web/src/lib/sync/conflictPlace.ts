@@ -15,6 +15,10 @@ export function conflictPlace(c: SyncConflict): string {
       return `パート ${c.part ?? ''}`;
     case 'song':
       return 'セットリストの曲の行';
+    case 'track':
+      return `トラック ${c.label ?? ''}`;
+    case 'clip':
+      return `音声クリップ ${c.label ?? ''}`;
     case 'trivia':
     case 'line':
       return 'その他の行';

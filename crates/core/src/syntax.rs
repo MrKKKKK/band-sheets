@@ -99,6 +99,34 @@ pub fn section_header_label(line: &str) -> Option<String> {
     Some(label.as_str().to_string())
 }
 
+/// A timeline line's kind (`{x_track:}` / `{x_clip:}`, #242).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimelineKind {
+    Track,
+    Clip,
+}
+
+/// TS `TIMELINE_ID` (apps/web/src/lib/timeline.ts): `^[A-Za-z0-9_-]{1,32}$`.
+pub fn is_timeline_id(id: &str) -> bool {
+    (1..=32).contains(&id.len())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+/// The kind and id of a track or clip line (`timelineLine` in
+/// apps/web/src/lib/timeline.ts): `{x_track: <id> | …}` / `{x_clip: <id> |
+/// …}` whose first `|` field, trimmed, is a valid id.
+pub fn timeline_line(d: &Directive) -> Option<(TimelineKind, String)> {
+    let kind = match d.name.as_str() {
+        "x_track" => TimelineKind::Track,
+        "x_clip" => TimelineKind::Clip,
+        _ => return None,
+    };
+    let id = js_trim(d.value.as_deref()?.split('|').next().unwrap_or(""));
+    is_timeline_id(id).then(|| (kind, id.to_string()))
+}
+
 /// TS `/^\d+(\.\d+)?$/` (ASCII digits).
 pub(crate) fn is_tempo(value: &str) -> bool {
     let (int, frac) = match value.split_once('.') {
@@ -164,6 +192,28 @@ mod tests {
         assert_eq!(l(r#"  // \section "A""#), None);
         assert_eq!(l(r"\section"), None);
         assert_eq!(l(r"\sectionA"), None);
+    }
+
+    #[test]
+    fn timeline_lines() {
+        let t = |s: &str| timeline_line(&parse_directive(s).unwrap());
+        assert_eq!(
+            t("{x_track: t1 | 歌 | audio}"),
+            Some((TimelineKind::Track, "t1".into()))
+        );
+        assert_eq!(
+            t("{X_CLIP:  c-1_A |t1|x.wav}"),
+            Some((TimelineKind::Clip, "c-1_A".into()))
+        );
+        assert_eq!(t("{x_clip: c1}"), Some((TimelineKind::Clip, "c1".into())));
+        assert_eq!(t("{x_clip:}"), None);
+        assert_eq!(t("{x_clip}"), None);
+        assert_eq!(t("{x_clip: | t1}"), None);
+        assert_eq!(t("{x_clip: c.1 | t1}"), None);
+        assert_eq!(t("{x_clip: く | t1}"), None);
+        assert!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(32))).is_some());
+        assert_eq!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(33))), None);
+        assert_eq!(t("{x_tracks: t1}"), None);
     }
 
     #[test]

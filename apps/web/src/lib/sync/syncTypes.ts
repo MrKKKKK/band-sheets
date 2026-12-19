@@ -36,10 +36,20 @@ export interface SyncConflict {
   /**
    * Where the block is: song info, a chart section, a part's section…; in a
    * setlist (#178) `meta` (label = the directive's name), `song` (label =
-   * the song id) or `line`.
+   * the song id) or `line`; a timeline's `track` / `clip` (label = its id,
+   * D6-1 #242).
    */
   place:
-    'meta' | 'chart' | 'section' | 'part' | 'end' | 'trivia' | 'song' | 'line';
+    | 'meta'
+    | 'chart'
+    | 'section'
+    | 'part'
+    | 'end'
+    | 'trivia'
+    | 'song'
+    | 'line'
+    | 'track'
+    | 'clip';
   part?: string;
   label?: string;
   /** Distinct texts; the first is the one the view shows. */

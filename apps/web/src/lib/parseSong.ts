@@ -6,6 +6,13 @@ import type {
   Song,
   SongMeta,
 } from './song';
+import {
+  markDuplicates,
+  readClip,
+  readTrack,
+  timelineLine,
+  type Timeline,
+} from './timeline';
 
 interface Directive {
   name: string;
@@ -98,6 +105,7 @@ export function parseSong(text: string): Song {
   const seenMeta = new Set<keyof SongMeta>();
   const chart: ChartSection[] = [];
   const parts: Part[] = [];
+  const timeline: Timeline = { tracks: [], clips: [] };
 
   let section: ChartSection | undefined; // explicit section being read
   let implicit: ChartSection | undefined; // current implicit section
@@ -172,12 +180,24 @@ export function parseSong(text: string): Song {
       implicit = undefined;
       continue;
     }
+    // A track / clip line, like a meta line, leaves the implicit section
+    // going (the Rust core cuts it out as its own block).
+    const tl = d && timelineLine(d.name, d.value);
+    if (tl && d.value !== undefined) {
+      if (tl.kind === 'track') timeline.tracks.push(readTrack(d.value, line)!);
+      else timeline.clips.push(readClip(d.value, line)!);
+      continue;
+    }
     if (d && applyMeta(d)) continue;
     addTopLevel(toChartLine(line, d));
   }
   closePart();
 
-  return { meta, chart, parts };
+  if (timeline.tracks.length === 0 && timeline.clips.length === 0) {
+    return { meta, chart, parts };
+  }
+  markDuplicates(timeline);
+  return { meta, chart, parts, timeline };
 }
 
 function toChartLine(line: string, d: Directive | undefined): ChartLine {

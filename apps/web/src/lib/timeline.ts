@@ -1,0 +1,261 @@
+/**
+ * Tracks and audio clips of a song's timeline (D6-1, #242; design in
+ * docs/timeline-design.md). Each is one top-level directive line of the
+ * `.bandsheet` text, so the text stays the only source of truth and the
+ * sync layer versions every clip as its own block:
+ *
+ * ```text
+ * {x_track: t1 | 歌（録音） | audio}
+ * {x_clip: c1 | t1 | <sha256>.wav | at: サビ#1 1.1 | bar: 33.1 | in: 0 | len: 384000}
+ * ```
+ *
+ * The Rust core cuts the same lines into blocks (`Track` / `Clip` in
+ * crates/core/src/blocks.rs, `timeline_line` in syntax.rs); the shared
+ * fixtures are checked from both sides (bandsheetFixtures.test.ts). Change
+ * both together.
+ *
+ * - A line is a track / clip only when its first `|` field, trimmed, is an
+ *   id (`TIMELINE_ID`); otherwise it stays an ordinary chart line.
+ * - A clip's next two fields are its track's id and its blob's file name;
+ *   the rest are `<key>: <value>` settings in any order. Unknown keys are
+ *   kept, values that do not read count as absent.
+ * - A repeated id is read too, marked `duplicate` (not played).
+ */
+
+/** A track's or clip's id. The Rust core checks the same pattern. */
+export const TIMELINE_ID = /^[A-Za-z0-9_-]{1,32}$/;
+/** A blob's file name: its SHA-256 in hex. Never open any other name. */
+export const BLOB_NAME = /^[0-9a-f]{64}\.wav$/;
+
+export type TimelineKind = 'track' | 'clip';
+
+/** A place in the song as "bar.beat" (both from 1). */
+export interface BarBeat {
+  bar: number;
+  beat: number;
+}
+
+/** A clip's place tied to a section: its label, which time it is, bar.beat inside it. */
+export interface ClipAt extends BarBeat {
+  /** '' = a section without a label. */
+  label: string;
+  /** 1 = the first section with this label. */
+  n: number;
+}
+
+export interface TimelineTrack {
+  id: string;
+  name: string;
+  /** `audio`, or a kind this version does not know (kept, not played). */
+  kind: string;
+  /** The line as written, without its line terminator. */
+  line: string;
+  /** Not the first track with this id. */
+  duplicate?: true;
+}
+
+export interface TimelineClip {
+  id: string;
+  /** The id of its track ('' when not written). */
+  track: string;
+  /** The blob's file name as written ('' when not written). */
+  blob: string;
+  /** `at`: where it was put, tied to a section. */
+  at?: ClipAt;
+  /** `bar`: where it was put, from the song's start. */
+  bar?: BarBeat;
+  /** Start inside the blob, in sample frames. */
+  in?: number;
+  /** Length in sample frames. */
+  len?: number;
+  /** The blob's sample rate (written when recording). */
+  rate?: number;
+  /** dB. */
+  gain?: number;
+  mute: boolean;
+  /** `[key, value]` after the third field, as written (keys lowercased). */
+  fields: [string, string][];
+  line: string;
+  duplicate?: true;
+}
+
+export interface Timeline {
+  tracks: TimelineTrack[];
+  clips: TimelineClip[];
+}
+
+/** The kind and id of a track / clip directive (`name` lowercased), else undefined. */
+export function timelineLine(
+  name: string,
+  value: string | undefined,
+): { kind: TimelineKind; id: string } | undefined {
+  const kind =
+    name === 'x_track' ? 'track' : name === 'x_clip' ? 'clip' : undefined;
+  if (!kind || value === undefined) return undefined;
+  const id = value.split('|')[0].trim();
+  return TIMELINE_ID.test(id) ? { kind, id } : undefined;
+}
+
+/** "33.1" → bar 33, beat 1. */
+export function parseBarBeat(text: string): BarBeat | undefined {
+  const m = /^(\d{1,5})\.(\d{1,3})$/.exec(text);
+  if (!m) return undefined;
+  const bar = Number(m[1]);
+  const beat = Number(m[2]);
+  return bar >= 1 && beat >= 1 ? { bar, beat } : undefined;
+}
+
+export function formatBarBeat({ bar, beat }: BarBeat): string {
+  return `${bar}.${beat}`;
+}
+
+/**
+ * "サビ#1 1.1" → label サビ, the 1st, bar 1 beat 1. The last space splits off
+ * the bar.beat, the last `#` before it the count, so a label may hold
+ * spaces and `#`.
+ */
+export function parseAt(text: string): ClipAt | undefined {
+  const space = text.lastIndexOf(' ');
+  if (space < 0) return undefined;
+  const place = parseBarBeat(text.slice(space + 1));
+  const head = text.slice(0, space).trimEnd();
+  const hash = head.lastIndexOf('#');
+  if (!place || hash < 0) return undefined;
+  const count = head.slice(hash + 1);
+  if (!/^\d{1,4}$/.test(count) || Number(count) < 1) return undefined;
+  return { label: head.slice(0, hash).trim(), n: Number(count), ...place };
+}
+
+export function formatAt(at: ClipAt): string {
+  return `${at.label}#${at.n} ${formatBarBeat(at)}`;
+}
+
+/** Characters a field may not hold (they would break the line). */
+function cleanField(text: string): string {
+  return text.replace(/[|{}\r\n]/g, '').trim();
+}
+
+function settings(fields: string[]): [string, string][] {
+  const out: [string, string][] = [];
+  for (const field of fields) {
+    const colon = field.indexOf(':');
+    if (colon < 0) continue;
+    out.push([
+      field.slice(0, colon).trim().toLowerCase(),
+      field.slice(colon + 1).trim(),
+    ]);
+  }
+  return out;
+}
+
+const INTEGER = /^\d{1,12}$/;
+const DECIBELS = /^[+-]?\d{1,3}(?:\.\d+)?$/;
+
+/** A track from its directive's value (`line` = the whole line). */
+export function readTrack(
+  value: string,
+  line: string,
+): TimelineTrack | undefined {
+  const fields = value.split('|').map((f) => f.trim());
+  if (!TIMELINE_ID.test(fields[0])) return undefined;
+  return {
+    id: fields[0],
+    name: fields[1] ?? '',
+    kind: (fields[2] ?? '').toLowerCase(),
+    line,
+  };
+}
+
+/** A clip from its directive's value (`line` = the whole line). */
+export function readClip(
+  value: string,
+  line: string,
+): TimelineClip | undefined {
+  const parts = value.split('|').map((f) => f.trim());
+  if (!TIMELINE_ID.test(parts[0])) return undefined;
+  const fields = settings(parts.slice(3));
+  const clip: TimelineClip = {
+    id: parts[0],
+    track: parts[1] ?? '',
+    blob: parts[2] ?? '',
+    mute: false,
+    fields,
+    line,
+  };
+  const seen = new Set<string>();
+  for (const [key, v] of fields) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === 'at') clip.at = parseAt(v);
+    else if (key === 'bar') clip.bar = parseBarBeat(v);
+    else if (key === 'in' && INTEGER.test(v)) clip.in = Number(v);
+    else if (key === 'len' && INTEGER.test(v)) clip.len = Number(v);
+    else if (key === 'rate' && INTEGER.test(v) && Number(v) > 0)
+      clip.rate = Number(v);
+    else if (key === 'gain' && DECIBELS.test(v)) clip.gain = Number(v);
+    else if (key === 'mute') clip.mute = v === '1';
+  }
+  return clip;
+}
+
+/** Marks every track / clip after the first of its id. */
+export function markDuplicates(timeline: Timeline): void {
+  for (const list of [timeline.tracks, timeline.clips]) {
+    const seen = new Set<string>();
+    for (const item of list) {
+      if (seen.has(item.id)) item.duplicate = true;
+      else seen.add(item.id);
+    }
+  }
+}
+
+/** Whether a clip's blob name is one the app may open. */
+export function blobNameOk(blob: string): boolean {
+  return BLOB_NAME.test(blob);
+}
+
+/** A new track line. */
+export function trackLine(track: {
+  id: string;
+  name: string;
+  kind: string;
+}): string {
+  return `{x_track: ${[track.id, cleanField(track.name), cleanField(track.kind)].join(' | ')}}`;
+}
+
+/** A new clip line. `fields` in order; empty values are left out. */
+export function clipLine(clip: {
+  id: string;
+  track: string;
+  blob: string;
+  fields: [string, string][];
+}): string {
+  const rest = clip.fields
+    .map(([k, v]) => [cleanField(k).replace(/:/g, ''), cleanField(v)])
+    .filter(([k, v]) => k !== '' && v !== '')
+    .map(([k, v]) => `${k}: ${v}`);
+  return `{x_clip: ${[clip.id, cleanField(clip.track), cleanField(clip.blob), ...rest].join(' | ')}}`;
+}
+
+/**
+ * The clip's line with setting `key` set to `value` (undefined removes
+ * it). The first field of that key changes in place, later repeats go;
+ * every other field stays as written.
+ */
+export function setClipField(
+  clip: TimelineClip,
+  key: string,
+  value: string | undefined,
+): string {
+  let done = false;
+  const fields: [string, string][] = [];
+  for (const [k, v] of clip.fields) {
+    if (k !== key) fields.push([k, v]);
+    else if (!done) {
+      done = true;
+      if (value !== undefined) fields.push([k, value]);
+    }
+  }
+  if (!done && value !== undefined) fields.push([key, value]);
+  return clipLine({ ...clip, fields });
+}
