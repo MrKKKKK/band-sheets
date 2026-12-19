@@ -2,14 +2,24 @@ import { render, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useMidiActions } from '../../hooks/useMidiActions';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
-import type { MidiAction } from '../../lib/midi/midi';
+import {
+  isSessionAction,
+  isViewerAction,
+  type MidiAction,
+} from '../../lib/midi/midi';
 import { MidiProvider } from './MidiProvider';
 
 const pedal = { kind: 'cc', number: 64, channel: 1 } as const;
 const back = { kind: 'cc', number: 65, channel: 1 } as const;
 
-function Listener({ onAction }: { onAction: (a: MidiAction) => void }) {
-  useMidiActions(onAction);
+function Listener({
+  onAction,
+  accepts,
+}: {
+  onAction: (a: MidiAction) => void;
+  accepts?: (a: MidiAction) => boolean;
+}) {
+  useMidiActions(onAction, accepts);
   return null;
 }
 
@@ -63,6 +73,21 @@ describe('MidiProvider', () => {
     midi.press(pedal, 'p');
     await waitFor(() => expect(third).toHaveBeenCalledTimes(1));
     expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips a newer listener that does not take the action (D5-3b)', async () => {
+    const midi = setup();
+    const viewer = vi.fn();
+    const session = vi.fn();
+    render(
+      <MidiProvider commands={midi}>
+        <Listener onAction={viewer} accepts={isViewerAction} />
+        <Listener onAction={session} accepts={isSessionAction} />
+      </MidiProvider>,
+    );
+    midi.press(pedal, 'p');
+    await waitFor(() => expect(viewer).toHaveBeenCalledWith('viewer.next'));
+    expect(session).not.toHaveBeenCalled();
   });
 
   it('does nothing without commands', () => {

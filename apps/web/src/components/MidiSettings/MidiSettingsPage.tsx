@@ -1,7 +1,10 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Button } from '../Button/Button';
+import { Tabs } from '../Tabs/Tabs';
+import { useT } from '../../hooks/useT';
 import {
   MIDI_ACTIONS,
+  type MidiActionGroup,
   triggerLabel,
   type MidiAction,
   type MidiCommands,
@@ -16,14 +19,17 @@ export type MidiSettingsPageProps = {
 
 /**
  * 設定 › MIDI・操作の割り当て (#217, D2; canvas 「足りなかった画面
- * （デスクトップ）」 SetMidi): the MIDI inputs found and the viewer's
- * actions with their controls. 「学習」 waits for a control to move; the
+ * （デスクトップ）」 SetMidi): the MIDI inputs found and the actions with
+ * their controls, in the canvas' tabs セッションモード (D5-3b) / すべての画面
+ * (the viewer's). 「学習」 waits for a control to move; the
  * mappings are this device's (the desktop saves them), never the song's.
  * A page of the desktop settings (#216); leaving it while a learn waits
  * cancels the learn.
  */
 export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
   const id = useId();
+  const t = useT();
+  const [group, setGroup] = useState<MidiActionGroup>('session');
   const [devices, setDevices] = useState<MidiDevices | null>(null);
   const [scanning, setScanning] = useState(false);
   const [mappings, setMappings] = useState<MidiMappings | null>(null);
@@ -67,8 +73,10 @@ export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
     [midi],
   );
 
-  const labelOf = (action: MidiAction) =>
-    MIDI_ACTIONS.find((a) => a.id === action)?.label ?? action;
+  const labelOf = (action: MidiAction) => {
+    const key = MIDI_ACTIONS.find((a) => a.id === action)?.label;
+    return key ? t(key) : action;
+  };
 
   const learn = async (action: MidiAction) => {
     setError(null);
@@ -112,6 +120,82 @@ export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
       setError(String(e));
     }
   };
+
+  const table = (g: MidiActionGroup) => (
+    <div className={styles.tableWrap}>
+      <table className={styles.table}>
+        <thead>
+          <tr>
+            <th scope="col">操作</th>
+            <th scope="col">機器</th>
+            <th scope="col">送られてくるもの</th>
+            <th scope="col">
+              <span className={styles.visuallyHidden}>学習</span>
+            </th>
+            <th scope="col">
+              <span className={styles.visuallyHidden}>外す</span>
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {MIDI_ACTIONS.filter((a) => a.group === g).map(({ id }) => {
+            const label = labelOf(id);
+            const mapping = mappings?.mappings.find((m) => m.action === id);
+            const isLearning = learning === id;
+            return (
+              <tr key={id} data-testid={`midi-row-${id}`}>
+                <th scope="row" className={styles.action}>
+                  {label}
+                </th>
+                <td>{isLearning ? '—' : (mapping?.device ?? '—')}</td>
+                <td>
+                  {isLearning ? (
+                    <span className={styles.learning}>
+                      ● 学習中：コントローラーを動かしてください…
+                    </span>
+                  ) : mapping ? (
+                    <span className={styles.trigger}>
+                      {triggerLabel(mapping.trigger)}
+                    </span>
+                  ) : (
+                    <span className={styles.muted}>未割り当て</span>
+                  )}
+                </td>
+                <td>
+                  {isLearning ? (
+                    <Button variant="secondary" onClick={stopLearning}>
+                      やめる
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void learn(id)}
+                      disabled={mappings === null}
+                      aria-label={`「${label}」を学習`}
+                    >
+                      学習
+                    </Button>
+                  )}
+                </td>
+                <td>
+                  {mapping && !isLearning ? (
+                    <button
+                      type="button"
+                      className={styles.remove}
+                      onClick={() => void clear(id)}
+                      aria-label={`「${label}」の割り当てを外す`}
+                    >
+                      ×
+                    </button>
+                  ) : null}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
 
   return (
     <>
@@ -162,86 +246,25 @@ export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
         <h4 id={`${id}-mappings`} className={styles.heading}>
           割り当て
         </h4>
-        <div className={styles.tableWrap}>
-          <table className={styles.table}>
-            <thead>
-              <tr>
-                <th scope="col">操作</th>
-                <th scope="col">機器</th>
-                <th scope="col">送られてくるもの</th>
-                <th scope="col">
-                  <span className={styles.visuallyHidden}>学習</span>
-                </th>
-                <th scope="col">
-                  <span className={styles.visuallyHidden}>外す</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {MIDI_ACTIONS.map(({ id, label }) => {
-                const mapping = mappings?.mappings.find((m) => m.action === id);
-                const isLearning = learning === id;
-                return (
-                  <tr key={id} data-testid={`midi-row-${id}`}>
-                    <th scope="row" className={styles.action}>
-                      {label}
-                    </th>
-                    <td>{isLearning ? '—' : (mapping?.device ?? '—')}</td>
-                    <td>
-                      {isLearning ? (
-                        <span className={styles.learning}>
-                          ● 学習中：コントローラーを動かしてください…
-                        </span>
-                      ) : mapping ? (
-                        <span className={styles.trigger}>
-                          {triggerLabel(mapping.trigger)}
-                        </span>
-                      ) : (
-                        <span className={styles.muted}>未割り当て</span>
-                      )}
-                    </td>
-                    <td>
-                      {isLearning ? (
-                        <Button variant="secondary" onClick={stopLearning}>
-                          やめる
-                        </Button>
-                      ) : (
-                        <Button
-                          variant="secondary"
-                          onClick={() => void learn(id)}
-                          disabled={mappings === null}
-                          aria-label={`「${label}」を学習`}
-                        >
-                          学習
-                        </Button>
-                      )}
-                    </td>
-                    <td>
-                      {mapping && !isLearning ? (
-                        <button
-                          type="button"
-                          className={styles.remove}
-                          onClick={() => void clear(id)}
-                          aria-label={`「${label}」の割り当てを外す`}
-                        >
-                          ×
-                        </button>
-                      ) : null}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <Tabs
+          label={t('midi.tabs')}
+          tabs={(['session', 'all'] as const).map((g) => ({
+            id: g,
+            label: t(g === 'session' ? 'midi.tab.session' : 'midi.tab.all'),
+            content: table(g),
+          }))}
+          selected={group}
+          onSelect={setGroup}
+        />
         {error ? (
           <p className={styles.error} role="alert">
             {error}
           </p>
         ) : null}
         <p className={styles.hint}>
-          ビューアーと演奏モードで使えます。割り当てはこの端末に保存し、曲には入れません。キーボードとして動くペダル（←
-          → や Space を送るもの）は、割り当てなしでそのまま使えます。
+          {group === 'session'
+            ? t('midi.hint.session')
+            : 'ビューアーと演奏モードで使えます。割り当てはこの端末に保存し、曲には入れません。キーボードとして動くペダル（← → や Space を送るもの）は、割り当てなしでそのまま使えます。'}
         </p>
       </section>
     </>

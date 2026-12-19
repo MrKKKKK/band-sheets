@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { desktopMidi, isMidiAction, MIDI_ACTIONS, triggerLabel } from './midi';
+import {
+  desktopMidi,
+  isMidiAction,
+  isSessionAction,
+  isViewerAction,
+  MIDI_ACTIONS,
+  triggerLabel,
+} from './midi';
 
 describe('triggerLabel', () => {
   it('names controllers, programs and notes (C3 = 60)', () => {
@@ -22,14 +29,32 @@ describe('triggerLabel', () => {
 });
 
 describe('actions', () => {
-  it('knows the viewer actions the core knows', () => {
+  it('knows the actions the core knows, grouped by where they work', () => {
     expect(MIDI_ACTIONS.map((a) => a.id)).toEqual([
+      'session.mute.drums',
+      'session.mute.bass',
+      'session.mute.chords',
+      'session.mute.lead',
+      'session.click',
+      'session.scene.withoutMine',
+      'session.scene.rhythm',
+      'session.scene.lead',
+      'session.scene.all',
+      'session.nextSection',
+      'session.prevSection',
       'viewer.next',
       'viewer.prev',
       'viewer.togglePlay',
     ]);
+    expect(
+      MIDI_ACTIONS.filter((a) => a.group === 'all').map((a) => a.id),
+    ).toEqual(['viewer.next', 'viewer.prev', 'viewer.togglePlay']);
     expect(isMidiAction('viewer.next')).toBe(true);
     expect(isMidiAction('mixer.mute')).toBe(false);
+    expect(isViewerAction('viewer.prev')).toBe(true);
+    expect(isViewerAction('session.click')).toBe(false);
+    expect(isSessionAction('session.click')).toBe(true);
+    expect(isSessionAction('session.unknown')).toBe(false);
   });
 });
 

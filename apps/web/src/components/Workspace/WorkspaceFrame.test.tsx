@@ -16,6 +16,8 @@ import {
   type SongTextSource,
 } from '../../lib/engine/songText';
 import { LOAD_AFTER_MS, SONG_PROJECT } from '../../hooks/useWorkspaceEngine';
+import { createFakeMidi } from '../../lib/midi/fakeMidi';
+import { MidiProvider } from '../MidiProvider/MidiProvider';
 
 const lastLoop = (engine: { calls: { method: string; params?: unknown }[] }) =>
   engine.calls.filter((c) => c.method === 'transport.loop').at(-1);
@@ -421,6 +423,68 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
         method: 'transport.tempo',
         params: { bpm: 108, beatsPerBar: 4 },
       }),
+    );
+  });
+
+  it('runs the session actions of MIDI controls only in the session mode (D5-3b)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    const lead = { kind: 'cc', number: 48, channel: 1 } as const;
+    const next = { kind: 'cc', number: 49, channel: 1 } as const;
+    const midi = createFakeMidi({
+      mappings: [
+        { action: 'session.mute.lead', trigger: lead },
+        { action: 'session.nextSection', trigger: next },
+      ],
+    });
+    const production = (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
+        place="同期フォルダに保存"
+        view="score"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+        mode="production"
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const { rerender } = render(
+      <MidiProvider commands={midi}>{production}</MidiProvider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() => expect(mixes(engine).length).toBeGreaterThan(0));
+    const before = mixes(engine).length;
+    // 制作: the press is nobody's.
+    midi.press(lead, 'nanoKONTROL2');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(mixes(engine)).toHaveLength(before);
+
+    rerender(
+      <MidiProvider commands={midi}>{session(engine, text)}</MidiProvider>,
+    );
+    midi.press(lead, 'nanoKONTROL2');
+    await waitFor(() =>
+      expect(mixes(engine).at(-1)).toMatchObject({ Lead: { mute: true } }),
+    );
+    expect(screen.getByTestId('session-live')).toHaveTextContent(
+      '「メロディ」をミュートしました',
+    );
+    expect(screen.getByTestId('session-part-1')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    midi.press(next, 'nanoKONTROL2');
+    await waitFor(() =>
+      expect(screen.getByTestId('session-live')).toHaveTextContent(
+        '最後のセクションです',
+      ),
     );
   });
 });
