@@ -10,7 +10,8 @@
       "label": "A",
       "lines": [
         "[C]la la [G]la",
-        "{x_clip: in-section | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav}"
+        "{x_clip: in-section | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav}",
+        "{x_track: in-section | 歌 | audio}"
       ]
     },
     {
@@ -36,7 +37,10 @@
         "{x_clip:}",
         "{x_clip}",
         "{x_clip: bad.id | t1}",
-        "{x_clip: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | t1}"
+        "{x_clip: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | t1}",
+        "{x_track: | 名前だけ | audio}",
+        "{x_track: t 2 | 空白入り}",
+        "{x_track: トラック | 日本語の id}"
       ]
     }
   ],
@@ -69,6 +73,10 @@
     {
       "id": "spaced_id",
       "line": "{X_TRACK:  spaced_id  |  name with spaces  |  AUDIO  }"
+    },
+    {
+      "id": "t1",
+      "line": "{x_track: t1 | 同じ id | audio}"
     }
   ],
   "clips": [

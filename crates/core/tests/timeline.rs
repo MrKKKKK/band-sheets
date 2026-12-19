@@ -167,6 +167,18 @@ fn a_new_clip_never_takes_a_removed_clips_id() {
 }
 
 #[test]
+fn a_new_track_never_takes_a_removed_tracks_id() {
+    let mut song = SongDoc::new("song-1").unwrap();
+    song.import_text(SONG).unwrap();
+    let t1 = song.block_ids().last().unwrap().clone();
+    assert!(t1.starts_with("track \"t1\""), "{t1}");
+    song.import_text(&SONG.replace("{x_track: t1 | 歌 | audio}", "{x_track: t2 | 歌 | audio}"))
+        .unwrap();
+    let t2 = song.block_ids().last().unwrap().clone();
+    assert!(t2.starts_with("track \"t2\""), "{t2}");
+}
+
+#[test]
 fn a_repeated_clip_id_gives_two_blocks() {
     let mut song = SongDoc::new("song-1").unwrap();
     let text = format!("{SONG}{}{}", clip("c1", "1.1"), clip("c1", "2.1"));

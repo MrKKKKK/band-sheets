@@ -79,6 +79,58 @@ describe('places', () => {
   });
 });
 
+describe('sections without a label and changing time signatures', () => {
+  it('counts sections without a label as #n of the label ""', () => {
+    const doc = parseSong(
+      [
+        '[C]a [G]b',
+        '',
+        '{start_of_verse: A}',
+        '[C]a',
+        '{end_of_verse}',
+        '',
+        '[F]x [C]y [G]z',
+        clip('loose', 'at: #2 3.1 | bar: 6.1'),
+        clip('short', 'at: #2 4.1 | bar: 7.1'),
+      ].join('\n'),
+    );
+    const engine = songToEngine(doc);
+    expect(engine.sections.map((x) => [x.label, x.firstBar, x.bars])).toEqual([
+      ['', 1, 2],
+      ['A', 3, 1],
+      ['', 4, 3],
+    ]);
+    const [loose, short] = resolveClips(doc, engine);
+    expect([loose.tick, loose.check, loose.canFollow]).toEqual([
+      5 * BAR,
+      false,
+      true,
+    ]);
+    // The section is shorter than `at` says: only 「この位置のままにする」.
+    expect([short.tick, short.check, short.canFollow]).toEqual([
+      6 * BAR,
+      true,
+      false,
+    ]);
+  });
+
+  it('adds up bars of different sizes', () => {
+    const engine = {
+      ...songToEngine(song([])),
+      barSizes: [
+        { num: 4, den: 4 },
+        { num: 3, den: 4 },
+        { num: 6, den: 8 },
+      ],
+    };
+    expect(tickOf(engine, { bar: 3, beat: 2 })).toBe(BAR + 3 * Q + Q / 2);
+    // Past the end: the last bar's size.
+    expect(tickOf(engine, { bar: 5, beat: 1 })).toBe(
+      BAR + 3 * Q + 2 * 6 * (Q / 2),
+    );
+  });
+});
+
 describe('resolveClips', () => {
   it('places clips and marks what needs a look', () => {
     const doc = song([

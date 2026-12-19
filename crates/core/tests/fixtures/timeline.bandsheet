@@ -5,6 +5,7 @@
 {start_of_verse: A}
 [C]la la [G]la
 {x_clip: in-section | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav}
+{x_track: in-section | 歌 | audio}
 {end_of_verse}
 
 {start_of_chorus: サビ}
@@ -35,3 +36,7 @@ another loose line
 {x_clip: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa | t1}
 {x_clip: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | t1}
 {x_clip: c3 | t1 | ../../etc.wav | bar: 1.1}
+{x_track: | 名前だけ | audio}
+{x_track: t1 | 同じ id | audio}
+{x_track: t 2 | 空白入り}
+{x_track: トラック | 日本語の id}

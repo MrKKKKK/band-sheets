@@ -17,7 +17,7 @@
   },
   {
     "kind": "chart \"verse\" \"A\"",
-    "text": "{start_of_verse: A}\n[C]la la [G]la\n{x_clip: in-section | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav}\n{end_of_verse}\n"
+    "text": "{start_of_verse: A}\n[C]la la [G]la\n{x_clip: in-section | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav}\n{x_track: in-section | 歌 | audio}\n{end_of_verse}\n"
   },
   {
     "kind": "trivia",
@@ -102,5 +102,17 @@
   {
     "kind": "clip \"c3\"",
     "text": "{x_clip: c3 | t1 | ../../etc.wav | bar: 1.1}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{x_track: | 名前だけ | audio}\n"
+  },
+  {
+    "kind": "track \"t1\"",
+    "text": "{x_track: t1 | 同じ id | audio}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{x_track: t 2 | 空白入り}\n{x_track: トラック | 日本語の id}\n"
   }
 ]

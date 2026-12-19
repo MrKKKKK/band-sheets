@@ -95,7 +95,10 @@ impl Library {
         fs::create_dir_all(&dir)?;
         let temp = dir.join(temp_name(&name));
         let written = (|| -> io::Result<()> {
-            let mut file = fs::File::create(&temp)?;
+            let mut file = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temp)?;
             file.write_all(bytes)?;
             file.sync_all()?;
             drop(file);
