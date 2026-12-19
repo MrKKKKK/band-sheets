@@ -3,6 +3,7 @@
  * Tauri shell (`apps/desktop/src/midi.rs`) and the words the settings page
  * shows. The JSON mirrors `band_sheets_core::midi`.
  */
+import type { MessageKey } from '../i18n/i18n';
 import type { DesktopInvoke } from '../sync/desktopSync';
 
 export type TriggerKind = 'note' | 'cc' | 'program';
@@ -32,17 +33,96 @@ export interface MidiDevices {
   error?: string;
 }
 
-/** The viewer's actions a control can be mapped to (`midi::ACTIONS`). */
-export type MidiAction = 'viewer.next' | 'viewer.prev' | 'viewer.togglePlay';
+/** The viewer's actions (they also work in the session mode's viewer). */
+export type ViewerMidiAction =
+  'viewer.next' | 'viewer.prev' | 'viewer.togglePlay';
 
-export const MIDI_ACTIONS: readonly { id: MidiAction; label: string }[] = [
-  { id: 'viewer.next', label: '次へ（譜めくり・スクロール）' },
-  { id: 'viewer.prev', label: '前へ' },
-  { id: 'viewer.togglePlay', label: '自動スクロールの再生・一時停止' },
+/**
+ * The session mode's actions (D5-3b, #231): a mute toggles every part of
+ * that instrument, so one control works in every song.
+ */
+export type SessionMidiAction =
+  | 'session.mute.drums'
+  | 'session.mute.bass'
+  | 'session.mute.chords'
+  | 'session.mute.lead'
+  | 'session.click'
+  | 'session.scene.withoutMine'
+  | 'session.scene.rhythm'
+  | 'session.scene.lead'
+  | 'session.scene.all'
+  | 'session.nextSection'
+  | 'session.prevSection';
+
+/** An action a control can be mapped to (the core's `midi::ACTIONS`). */
+export type MidiAction = ViewerMidiAction | SessionMidiAction;
+
+/** Where an action works: the settings page's tabs (canvas SetMidi). */
+export type MidiActionGroup = 'session' | 'all';
+
+export const MIDI_ACTIONS: readonly {
+  id: MidiAction;
+  label: MessageKey;
+  group: MidiActionGroup;
+}[] = [
+  {
+    id: 'session.mute.drums',
+    label: 'midi.action.muteDrums',
+    group: 'session',
+  },
+  { id: 'session.mute.bass', label: 'midi.action.muteBass', group: 'session' },
+  {
+    id: 'session.mute.chords',
+    label: 'midi.action.muteChords',
+    group: 'session',
+  },
+  { id: 'session.mute.lead', label: 'midi.action.muteLead', group: 'session' },
+  { id: 'session.click', label: 'midi.action.click', group: 'session' },
+  {
+    id: 'session.scene.withoutMine',
+    label: 'midi.action.sceneWithoutMine',
+    group: 'session',
+  },
+  {
+    id: 'session.scene.rhythm',
+    label: 'midi.action.sceneRhythm',
+    group: 'session',
+  },
+  {
+    id: 'session.scene.lead',
+    label: 'midi.action.sceneLead',
+    group: 'session',
+  },
+  { id: 'session.scene.all', label: 'midi.action.sceneAll', group: 'session' },
+  {
+    id: 'session.nextSection',
+    label: 'midi.action.nextSection',
+    group: 'session',
+  },
+  {
+    id: 'session.prevSection',
+    label: 'midi.action.prevSection',
+    group: 'session',
+  },
+  { id: 'viewer.next', label: 'midi.action.viewerNext', group: 'all' },
+  { id: 'viewer.prev', label: 'midi.action.viewerPrev', group: 'all' },
+  {
+    id: 'viewer.togglePlay',
+    label: 'midi.action.viewerTogglePlay',
+    group: 'all',
+  },
 ];
 
 export function isMidiAction(action: string): action is MidiAction {
   return MIDI_ACTIONS.some((a) => a.id === action);
+}
+
+export function isViewerAction(action: string): action is ViewerMidiAction {
+  return isMidiAction(action) && action.startsWith('viewer.');
+}
+
+export function isSessionAction(action: string): action is SessionMidiAction {
+  return isMidiAction(action) && action.startsWith('session.');
 }
 
 export interface MidiCommands {

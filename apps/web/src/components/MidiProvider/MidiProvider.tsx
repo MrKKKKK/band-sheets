@@ -2,13 +2,15 @@ import { useEffect, useMemo, useRef, type ReactNode } from 'react';
 import {
   MidiContext,
   type MidiHub,
+  type MidiAccepts,
   type MidiListener,
 } from '../../hooks/useMidiActions';
 import { isMidiAction, type MidiCommands } from '../../lib/midi/midi';
 
 /**
  * Runs the app's ONE MIDI long poll (#217, see `hooks/useMidiActions`) and
- * gives each mapped press to the newest listener (the screen on top).
+ * gives each mapped press to the newest listener that takes it (the screen
+ * on top; under the session mode's listener the viewer still takes its own).
  * `commands` null (not the desktop app) = nothing runs.
  */
 export function MidiProvider({
@@ -18,15 +20,18 @@ export function MidiProvider({
   commands: MidiCommands | null;
   children: ReactNode;
 }) {
-  const listeners = useRef<MidiListener[]>([]);
+  const listeners = useRef<{ listener: MidiListener; accepts: MidiAccepts }[]>(
+    [],
+  );
   const hub = useMemo<MidiHub | null>(
     () =>
       commands && {
         commands,
-        listen(listener) {
-          listeners.current = [...listeners.current, listener];
+        listen(listener, accepts) {
+          const entry = { listener, accepts };
+          listeners.current = [...listeners.current, entry];
           return () => {
-            listeners.current = listeners.current.filter((l) => l !== listener);
+            listeners.current = listeners.current.filter((l) => l !== entry);
           };
         },
       },
@@ -42,7 +47,9 @@ export function MidiProvider({
           const action = await commands.nextAction();
           failures = 0;
           if (stopped || !action || !isMidiAction(action)) continue;
-          listeners.current.at(-1)?.(action);
+          listeners.current
+            .findLast((l) => l.accepts(action))
+            ?.listener(action);
         } catch (e) {
           // No MIDI (or no shell): back off, give up after a few tries.
           console.warn('[midi]', e);

@@ -6,6 +6,7 @@ import {
   mixParams,
   numberKeyIndex,
   partLabel,
+  runSessionAction,
   sceneAvailable,
   sceneMutes,
   secondsAt,
@@ -13,6 +14,7 @@ import {
   songProgress,
   speedBpm,
   tickAt,
+  type SessionState,
 } from './session';
 import type { EnginePart, EngineSection } from './songParts';
 
@@ -144,5 +146,106 @@ describe('session speed and position', () => {
     const button = document.createElement('button');
     dialog.append(button);
     expect(numberKeyIndex(key('Digit2', { target: button }))).toBeNull();
+  });
+});
+
+describe('runSessionAction (D5-3b)', () => {
+  const t = createTranslate('ja');
+  const parts = [
+    part('Drums', 'drums'),
+    part('Bass', 'bass'),
+    part('Lead', 'lead'),
+    part('Lead 2', 'lead'),
+  ];
+  const sections = [
+    { label: 'A', firstBar: 1, bars: 2, startTick: 0 },
+    { label: '', firstBar: 3, bars: 2, startTick: 7680 },
+  ];
+  const state: SessionState = {
+    parts,
+    mutes: {},
+    mine: null,
+    click: false,
+    sections,
+    current: 0,
+  };
+
+  it('mutes every part of an instrument, then lets them play', () => {
+    const r = runSessionAction('session.mute.lead', state, t);
+    expect(r.mutes).toEqual({ Lead: true, 'Lead 2': true });
+    expect(r.message).toBe('「メロディ」をミュートしました');
+    // One of them muted already: all muted.
+    expect(
+      runSessionAction(
+        'session.mute.lead',
+        { ...state, mutes: { Lead: true } },
+        t,
+      ).mutes,
+    ).toEqual({ Lead: true, 'Lead 2': true });
+    const back = runSessionAction(
+      'session.mute.lead',
+      { ...state, mutes: { Lead: true, 'Lead 2': true, Drums: true } },
+      t,
+    );
+    expect(back.mutes).toEqual({ Lead: false, 'Lead 2': false, Drums: true });
+    expect(back.message).toBe('「メロディ」を鳴らします');
+  });
+
+  it('says when the song has no part of the instrument', () => {
+    const r = runSessionAction('session.mute.chords', state, t);
+    expect(r.mutes).toBeUndefined();
+    expect(r.message).toBe('この曲にはコードのパートがありません');
+  });
+
+  it('chooses scenes the song can have', () => {
+    const r = runSessionAction('session.scene.rhythm', state, t);
+    expect(r.mutes).toEqual({
+      Drums: false,
+      Bass: false,
+      Lead: true,
+      'Lead 2': true,
+    });
+    expect(r.message).toBe('シーン「リズム隊だけ」にしました');
+    const none = runSessionAction('session.scene.withoutMine', state, t);
+    expect(none.mutes).toBeUndefined();
+    expect(none.message).toBe(
+      'この曲ではシーン「自分のパートを抜く」を選べません',
+    );
+    expect(
+      runSessionAction(
+        'session.scene.withoutMine',
+        { ...state, mine: 'Bass' },
+        t,
+      ).mutes,
+    ).toMatchObject({ Bass: true, Drums: false });
+  });
+
+  it('turns the click on and off', () => {
+    expect(runSessionAction('session.click', state, t)).toEqual({
+      click: true,
+      message: 'クリックを鳴らします',
+    });
+    expect(
+      runSessionAction('session.click', { ...state, click: true }, t),
+    ).toEqual({ click: false, message: 'クリックを止めました' });
+  });
+
+  it('moves between sections', () => {
+    expect(runSessionAction('session.nextSection', state, t)).toEqual({
+      seekTick: 7680,
+      message: '「（名前なし）」へ移りました',
+    });
+    expect(
+      runSessionAction('session.nextSection', { ...state, current: 1 }, t),
+    ).toEqual({ message: '最後のセクションです' });
+    expect(
+      runSessionAction('session.prevSection', { ...state, current: 1 }, t)
+        .seekTick,
+    ).toBe(0);
+    // 前 from the first section: back to its start.
+    expect(runSessionAction('session.prevSection', state, t).seekTick).toBe(0);
+    expect(
+      runSessionAction('session.nextSection', { ...state, sections: [] }, t),
+    ).toEqual({ message: 'セクションがありません' });
   });
 });

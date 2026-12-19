@@ -5,8 +5,10 @@
  * the engine is given; the section chips follow the engine's position.
  */
 import type { MessageKey, Translate } from '../i18n/i18n';
+import type { SessionMidiAction } from '../midi/midi';
 import {
   TICKS_PER_QUARTER,
+  type EngineInstrument,
   type EnginePart,
   type EngineSection,
 } from './songParts';
@@ -192,6 +194,115 @@ export function togglePart(
     next: { ...mutes, [part.id]: muted },
     message: t(muted ? 'session.live.muted' : 'session.live.unmuted', {
       part: name,
+    }),
+  };
+}
+
+/** The instruments a MIDI control mutes as one (D5-3b), with their names. */
+export const SESSION_INSTRUMENTS: Readonly<
+  Record<EngineInstrument, MessageKey>
+> = {
+  drums: 'session.instrument.drums',
+  bass: 'session.instrument.bass',
+  chords: 'session.instrument.chords',
+  lead: 'session.instrument.lead',
+};
+
+/** What the session mode is now, as a MIDI action sees it. */
+export interface SessionState {
+  parts: readonly EnginePart[];
+  mutes: PartMutes;
+  /** 自分のパート, only when it is one of `parts`. */
+  mine: string | null;
+  click: boolean;
+  sections: readonly EngineSection[];
+  /** The section the playhead is in (-1 without sections). */
+  current: number;
+}
+
+/** What a MIDI action changes, and what the live region says. */
+export interface SessionActionResult {
+  mutes?: PartMutes;
+  click?: boolean;
+  /** Seek to this tick. */
+  seekTick?: number;
+  message: string;
+}
+
+const INSTRUMENT_OF: Partial<Record<SessionMidiAction, EngineInstrument>> = {
+  'session.mute.drums': 'drums',
+  'session.mute.bass': 'bass',
+  'session.mute.chords': 'chords',
+  'session.mute.lead': 'lead',
+};
+
+const SCENE_OF: Partial<Record<SessionMidiAction, SessionScene>> = {
+  'session.scene.withoutMine': 'withoutMine',
+  'session.scene.rhythm': 'rhythm',
+  'session.scene.lead': 'lead',
+  'session.scene.all': 'all',
+};
+
+/**
+ * A session MIDI action (D5-3b, #231; canvas SetMidi). A mute toggles every
+ * part of the instrument (all muted → all play, else all muted); a scene the
+ * song cannot have changes nothing; 次 / 前のセクション seek to a section's
+ * start (前 from the first section goes back to its start).
+ */
+export function runSessionAction(
+  action: SessionMidiAction,
+  state: SessionState,
+  t: Translate,
+): SessionActionResult {
+  const instrument = INSTRUMENT_OF[action];
+  if (instrument) {
+    const name = t(SESSION_INSTRUMENTS[instrument]);
+    const ids = state.parts
+      .filter((p) => p.instrument === instrument)
+      .map((p) => p.id);
+    if (ids.length === 0)
+      return { message: t('session.live.noInstrument', { instrument: name }) };
+    const muted = !ids.every((id) => state.mutes[id]);
+    const next: Record<string, boolean> = { ...state.mutes };
+    for (const id of ids) next[id] = muted;
+    return {
+      mutes: next,
+      message: t(muted ? 'session.live.muted' : 'session.live.unmuted', {
+        part: name,
+      }),
+    };
+  }
+  const scene = SCENE_OF[action];
+  if (scene) {
+    const label = t(
+      SESSION_SCENES.find((s) => s.scene === scene)?.label ??
+        'session.scene.all',
+    );
+    if (!sceneAvailable(scene, state.parts, state.mine))
+      return { message: t('session.live.sceneUnavailable', { scene: label }) };
+    return {
+      mutes: sceneMutes(scene, state.parts, state.mine),
+      message: t('session.live.scene', { scene: label }),
+    };
+  }
+  if (action === 'session.click') {
+    const click = !state.click;
+    return {
+      click,
+      message: t(click ? 'session.live.clickOn' : 'session.live.clickOff'),
+    };
+  }
+  // 次 / 前のセクション
+  const { sections, current } = state;
+  if (sections.length === 0) return { message: t('session.live.noSections') };
+  const to =
+    action === 'session.nextSection' ? current + 1 : Math.max(0, current - 1);
+  if (to >= sections.length) return { message: t('session.live.lastSection') };
+  const section = sections[to];
+  return {
+    seekTick: section.startTick,
+    message: t('session.live.section', {
+      label: section.label || t('session.section.unnamed'),
     }),
   };
 }

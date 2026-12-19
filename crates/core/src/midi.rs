@@ -107,7 +107,22 @@ impl Presses {
 
 /// The app actions a control can be mapped to. Kept as strings in the JSON
 /// so an older app keeps (and ignores) an action it does not know.
-pub const ACTIONS: &[&str] = &[VIEWER_NEXT, VIEWER_PREV, VIEWER_TOGGLE_PLAY];
+pub const ACTIONS: &[&str] = &[
+    VIEWER_NEXT,
+    VIEWER_PREV,
+    VIEWER_TOGGLE_PLAY,
+    SESSION_MUTE_DRUMS,
+    SESSION_MUTE_BASS,
+    SESSION_MUTE_CHORDS,
+    SESSION_MUTE_LEAD,
+    SESSION_CLICK,
+    SESSION_SCENE_WITHOUT_MINE,
+    SESSION_SCENE_RHYTHM,
+    SESSION_SCENE_LEAD,
+    SESSION_SCENE_ALL,
+    SESSION_NEXT_SECTION,
+    SESSION_PREV_SECTION,
+];
 
 /// The viewer's 次へ: the next page, or a scroll down (as the pedal keys).
 pub const VIEWER_NEXT: &str = "viewer.next";
@@ -115,6 +130,31 @@ pub const VIEWER_NEXT: &str = "viewer.next";
 pub const VIEWER_PREV: &str = "viewer.prev";
 /// The viewer's auto-scroll 再生 / 一時停止.
 pub const VIEWER_TOGGLE_PLAY: &str = "viewer.togglePlay";
+
+// Session mode (D5-3b, #231): only while the session mode is on. A mute
+// toggles every part of that instrument, so one control works in every song.
+/// Mutes / unmutes the drum parts.
+pub const SESSION_MUTE_DRUMS: &str = "session.mute.drums";
+/// Mutes / unmutes the bass parts.
+pub const SESSION_MUTE_BASS: &str = "session.mute.bass";
+/// Mutes / unmutes the chord parts.
+pub const SESSION_MUTE_CHORDS: &str = "session.mute.chords";
+/// Mutes / unmutes the melody (lead) parts.
+pub const SESSION_MUTE_LEAD: &str = "session.mute.lead";
+/// The metronome click on / off.
+pub const SESSION_CLICK: &str = "session.click";
+/// The scene 「自分のパートを抜く」.
+pub const SESSION_SCENE_WITHOUT_MINE: &str = "session.scene.withoutMine";
+/// The scene 「リズム隊だけ」.
+pub const SESSION_SCENE_RHYTHM: &str = "session.scene.rhythm";
+/// The scene 「メロディだけ」.
+pub const SESSION_SCENE_LEAD: &str = "session.scene.lead";
+/// The scene 「全部」.
+pub const SESSION_SCENE_ALL: &str = "session.scene.all";
+/// The start of the next section.
+pub const SESSION_NEXT_SECTION: &str = "session.nextSection";
+/// The start of the previous section.
+pub const SESSION_PREV_SECTION: &str = "session.prevSection";
 
 /// One action's control.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -305,5 +345,7 @@ mod tests {
         assert_eq!(Mappings::from_json(other).mappings.len(), 1);
         assert!(!is_action("mixer.mute"));
         assert!(is_action(VIEWER_NEXT));
+        assert!(is_action(SESSION_SCENE_RHYTHM));
+        assert!(is_action("session.mute.drums"));
     }
 }

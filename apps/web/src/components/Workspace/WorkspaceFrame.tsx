@@ -12,7 +12,8 @@
  * - Session mode (D5-3a, #231; canvas SessionStudio): the activity bar and
  *   the side view give way to the section strip above the view (the
  *   viewer = the performance panel) and the parts-and-scenes panel on the
- *   right; the number keys 1–9 mute / unmute the parts (the click last).
+ *   right; the number keys 1–9 mute / unmute the parts (the click last),
+ *   and mapped MIDI controls run the session actions (D5-3b).
  *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
@@ -36,8 +37,11 @@ import {
   sectionIndexAt,
   songProgress,
   tickAt,
+  runSessionAction,
   togglePart,
 } from '../../lib/engine/session';
+import { useMidiActions } from '../../hooks/useMidiActions';
+import { isSessionAction } from '../../lib/midi/midi';
 import {
   loadSessionPart,
   saveSessionPart,
@@ -144,6 +148,32 @@ export function WorkspaceFrame({
       e.preventDefault();
     };
   });
+  // MIDI controls and the pedal (D5-3b): the session actions, only while
+  // the session mode is on (the viewer under it keeps taking its own).
+  useMidiActions(
+    (action) => {
+      if (!isSessionAction(action)) return;
+      const parts = engineSong?.parts ?? [];
+      const r = runSessionAction(
+        action,
+        {
+          parts,
+          mutes: audio.mutes,
+          mine: mine && parts.some((p) => p.id === mine) ? mine : null,
+          click: clickOn,
+          sections,
+          current: currentSection,
+        },
+        t,
+      );
+      if (r.mutes) audio.setMutes(r.mutes);
+      if (r.click !== undefined) audio.setClick(r.click);
+      if (r.seekTick !== undefined)
+        audio.seek(secondsAt(r.seekTick, audio.bpm));
+      say(r.message);
+    },
+    (action) => session && !off && isSessionAction(action),
+  );
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => keys.current(e);
