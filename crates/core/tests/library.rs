@@ -212,3 +212,45 @@ fn a_song_summary_tells_the_standing_and_what_needs_a_look() {
     assert!(!s.is_mainline);
     assert_eq!(s.proposals, 0);
 }
+
+#[test]
+fn blobs_are_stored_once_by_their_hash() {
+    let root = Root::new("blobs");
+    let lib = root.library();
+    let wav = b"RIFF....WAVEfmt fake recording".to_vec();
+    let name = lib.put_blob(&wav).unwrap();
+    assert_eq!(name.len(), 68);
+    assert!(name.ends_with(".wav"));
+    assert!(lib.has_blob(&name).unwrap());
+    let path = lib.blob_path(&name).unwrap();
+    assert_eq!(path, root.0.join("blobs").join(&name));
+    assert_eq!(fs::read(&path).unwrap(), wav);
+
+    // The same bytes again write nothing: the file is the one already there.
+    let modified = fs::metadata(&path).unwrap().modified().unwrap();
+    assert_eq!(lib.put_blob(&wav).unwrap(), name);
+    assert_eq!(fs::metadata(&path).unwrap().modified().unwrap(), modified);
+    // No temporary file is left behind.
+    assert_eq!(fs::read_dir(lib.blob_dir()).unwrap().count(), 1);
+
+    // A blob folder is not a song.
+    assert_eq!(lib.songs().unwrap(), Vec::<String>::new());
+
+    let other = format!("{}.wav", "0".repeat(64));
+    assert!(!lib.has_blob(&other).unwrap());
+    for bad in ["../project.json", "x.wav", &name.to_uppercase()] {
+        assert!(matches!(lib.has_blob(bad), Err(Error::InvalidBlob(_))));
+        assert!(matches!(lib.blob_path(bad), Err(Error::InvalidBlob(_))));
+    }
+}
+
+#[test]
+fn the_web_apps_folder_keeps_blobs_at_its_root_too() {
+    let root = Root::new("web-blobs");
+    fs::create_dir_all(root.0.join("sync")).unwrap();
+    let lib = Library::detect(&root.0, root.0.join("pending"));
+    assert!(lib.is_web());
+    let name = lib.put_blob(b"take 1").unwrap();
+    assert!(root.0.join("blobs").join(&name).is_file());
+    assert!(!root.0.join("sync").join(&name).exists());
+}

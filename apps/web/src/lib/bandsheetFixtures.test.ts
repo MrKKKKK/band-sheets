@@ -28,6 +28,9 @@ interface Summary {
     preamble: string;
     sections: { label: string; header: string; body: string }[];
   }[];
+  /** Only when the song has a timeline (D6-1, #242). */
+  tracks?: { id: string; line: string }[];
+  clips?: { id: string; line: string }[];
 }
 
 function lineText(line: ChartLine): string {
@@ -58,6 +61,12 @@ function summarize(text: string): Summary {
         })),
       };
     }),
+    ...(song.timeline
+      ? {
+          tracks: song.timeline.tracks.map(({ id, line }) => ({ id, line })),
+          clips: song.timeline.clips.map(({ id, line }) => ({ id, line })),
+        }
+      : {}),
   };
 }
 

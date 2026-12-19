@@ -52,12 +52,25 @@ struct Part {
     sections: Vec<PartSection>,
 }
 
+/// A track or clip line (D6-1, #242).
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TimelineLine {
+    id: String,
+    line: String,
+}
+
 #[derive(Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Summary {
     meta: Meta,
     chart: Vec<ChartSection>,
     parts: Vec<Part>,
+    /// Absent in the summary of a song without a timeline.
+    #[serde(default)]
+    tracks: Vec<TimelineLine>,
+    #[serde(default)]
+    clips: Vec<TimelineLine>,
 }
 
 /// The block's lines without their terminators, as the TS reader splits
@@ -89,8 +102,11 @@ fn summarize(text: &str) -> Summary {
         meta: Meta::default(),
         chart: Vec::new(),
         parts: Vec::new(),
+        tracks: Vec::new(),
+        clips: Vec::new(),
     };
-    // parseSong keeps an implicit section going across meta lines.
+    // parseSong keeps an implicit section going across meta (and track /
+    // clip) lines.
     let mut implicit_continues = false;
     for block in split(text) {
         let ls = lines(&block.text);
@@ -145,6 +161,14 @@ fn summarize(text: &str) -> Summary {
                 });
                 implicit_continues = false;
             }
+            BlockKind::Track { id } => summary.tracks.push(TimelineLine {
+                id: id.clone(),
+                line: ls[0].to_string(),
+            }),
+            BlockKind::Clip { id } => summary.clips.push(TimelineLine {
+                id: id.clone(),
+                line: ls[0].to_string(),
+            }),
             BlockKind::SetMeta { .. } | BlockKind::SetSong { .. } | BlockKind::SetLine => {
                 panic!("{:?} in a song", block.kind)
             }

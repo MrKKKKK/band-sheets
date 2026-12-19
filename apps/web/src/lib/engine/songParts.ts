@@ -79,6 +79,8 @@ export interface EngineSong {
   bars: number;
   /** Where the song ends, in ticks. */
   endTick: number;
+  /** Every bar's time signature, bar 1 first (the timeline's places, #242). */
+  barSizes: BarInfo[];
   parts: EnginePart[];
   /**
    * The viewer's sections in order (D5-3: the session panel's section
@@ -235,6 +237,7 @@ export function songToEngine(song: Song): EngineSong {
   const chords: EngineNote[] = [];
   const chordBass: EngineNote[] = [];
   const sectionList: EngineSection[] = [];
+  const barSizes: BarInfo[] = [];
 
   let sectionTick = 0;
   let barCount = 0;
@@ -244,6 +247,7 @@ export function songToEngine(song: Song): EngineSong {
         ? section.bars
         : estimateChartBars(section.chart, songBar);
     const length = bars.reduce((sum, b) => sum + barTicksOf(b), 0);
+    barSizes.push(...bars);
     sectionList.push({
       label: section.label,
       firstBar: barCount + 1,
@@ -437,6 +441,7 @@ export function songToEngine(song: Song): EngineSong {
     endTick: sectionTick,
     parts,
     sections: sectionList,
+    barSizes,
     skipped,
   };
 }

@@ -1,0 +1,180 @@
+//! Tracks and audio clips as blocks (D6-1, #242, docs/timeline-design.md
+//! §5): each `{x_track:}` / `{x_clip:}` line is its own block, so clips
+//! merge, conflict, get proposed and adopted like any other block.
+
+use std::fs;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use band_sheets_core::{ChangeKind, Decision, DirStore, Project, SongDoc};
+
+const SONG: &str = "{title: 録音}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n\n\
+    {x_track: t1 | 歌 | audio}\n";
+
+type P = Project<DirStore>;
+
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "band-sheets-timeline-{name}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn clip(id: &str, bar: &str) -> String {
+    format!(
+        "{{x_clip: {id} | t1 | {}.wav | at: A#1 1.1 | bar: {bar}}}\n",
+        "ab".repeat(32)
+    )
+}
+
+fn set_text(p: &mut P, text: &str) {
+    p.edit(|s| s.import_text(text)).unwrap();
+}
+
+fn adopt_all(p: &mut P, writer: &str) {
+    let ids: Vec<String> = p
+        .proposal_changes(writer)
+        .unwrap()
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    p.adopt(writer, &ids).unwrap();
+}
+
+/// `pc-a` founds the song; `tab-b` opens it, as a second mainline device
+/// when `both_mainline`, else as a member.
+fn shared(name: &str, both_mainline: bool) -> (Folder, P, P) {
+    let f = Folder::new(name);
+    let mut a = Project::create(DirStore::new(&f.0), "pc-a", "a", "song-1").unwrap();
+    set_text(&mut a, SONG);
+    adopt_all(&mut a, "pc-a");
+    if both_mainline {
+        a.register("tab-b.main", "b").unwrap();
+    }
+    a.save().unwrap();
+    let b = Project::open(DirStore::new(&f.0), "tab-b").unwrap();
+    assert_eq!(b.is_mainline(), both_mainline);
+    (f, a, b)
+}
+
+fn exchange(a: &mut P, b: &mut P) {
+    a.save().unwrap();
+    b.save().unwrap();
+    a.pull().unwrap();
+    b.pull().unwrap();
+}
+
+#[test]
+fn clips_added_at_once_on_two_devices_both_stay() {
+    let (_f, mut a, mut b) = shared("two-adds", true);
+    set_text(&mut a, &format!("{SONG}{}", clip("c1", "1.1")));
+    adopt_all(&mut a, "pc-a");
+    set_text(&mut b, &format!("{SONG}{}", clip("c2", "1.1")));
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+
+    for p in [&a, &b] {
+        let text = p.mainline().text();
+        assert!(text.contains(&clip("c1", "1.1")), "{text}");
+        assert!(text.contains(&clip("c2", "1.1")), "{text}");
+        assert!(p.mainline().conflicts().is_empty());
+    }
+    assert_eq!(a.mainline().text(), b.mainline().text());
+}
+
+#[test]
+fn one_clip_moved_on_two_devices_gives_alternatives() {
+    let (_f, mut a, mut b) = shared("two-moves", true);
+    set_text(&mut a, &format!("{SONG}{}", clip("c1", "1.1")));
+    adopt_all(&mut a, "pc-a");
+    exchange(&mut a, &mut b);
+    assert!(b.view().text().contains(&clip("c1", "1.1")));
+
+    let text = a.view().text();
+    set_text(&mut a, &text.replace("bar: 1.1", "bar: 2.1"));
+    adopt_all(&mut a, "pc-a");
+    let text = b.view().text();
+    set_text(&mut b, &text.replace("bar: 1.1", "bar: 3.1"));
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+
+    let conflicts = a.mainline().conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(conflicts[0].id.starts_with("clip \"c1\""));
+    let mut candidates = conflicts[0].candidates.clone();
+    candidates.sort();
+    assert_eq!(candidates, [clip("c1", "2.1"), clip("c1", "3.1")]);
+}
+
+#[test]
+fn a_members_clip_reaches_the_inbox_and_is_adopted() {
+    let (_f, mut a, mut b) = shared("member", false);
+    set_text(&mut b, &format!("{SONG}{}", clip("c1", "5.1")));
+    let changes = b.proposal_changes("tab-b").unwrap();
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].kind, ChangeKind::Added);
+    let id = changes[0].id.clone();
+    assert!(id.starts_with("clip \"c1\""), "{id}");
+    assert_eq!(b.send(&[&id], 1000).unwrap(), 1);
+    b.save().unwrap();
+    a.pull().unwrap();
+
+    let inbox = a.inbox().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].changes[0].id, id);
+    a.decide("tab-b", &[&id], Decision::Adopted, "", 2000)
+        .unwrap();
+    assert!(a.mainline().text().contains(&clip("c1", "5.1")));
+    a.save().unwrap();
+    b.pull().unwrap();
+    assert!(b.proposal_changes("tab-b").unwrap().is_empty());
+}
+
+#[test]
+fn a_new_clip_never_takes_a_removed_clips_id() {
+    let mut song = SongDoc::new("song-1").unwrap();
+    song.import_text(&format!("{SONG}{}", clip("c1", "1.1")))
+        .unwrap();
+    let before = song.block_ids();
+    let c1 = before.last().unwrap().clone();
+    assert!(c1.starts_with("clip \"c1\""), "{c1}");
+
+    // Same place, same (empty) body: a section would count as renamed.
+    song.import_text(&format!("{SONG}{}", clip("c2", "1.1")))
+        .unwrap();
+    let after = song.block_ids();
+    let c2 = after.last().unwrap();
+    assert!(c2.starts_with("clip \"c2\""), "{c2}");
+    assert!(!after.contains(&c1));
+    assert_eq!(after[..after.len() - 1], before[..before.len() - 1]);
+}
+
+#[test]
+fn a_repeated_clip_id_gives_two_blocks() {
+    let mut song = SongDoc::new("song-1").unwrap();
+    let text = format!("{SONG}{}{}", clip("c1", "1.1"), clip("c1", "2.1"));
+    song.import_text(&text).unwrap();
+    let ids = song.block_ids();
+    assert_eq!(
+        ids[ids.len() - 2..],
+        ["clip \"c1\"#0".to_string(), "clip \"c1\"#1".to_string()]
+    );
+    assert_eq!(song.text(), text);
+}

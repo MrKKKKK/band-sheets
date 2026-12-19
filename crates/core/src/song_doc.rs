@@ -89,6 +89,8 @@ pub fn kind_key(kind: &BlockKind) -> String {
         BlockKind::PartPreamble { part } => format!("part {part:?}"),
         BlockKind::PartSection { part, label } => format!("section {part:?} {label:?}"),
         BlockKind::PartEnd { part } => format!("end {part:?}"),
+        BlockKind::Track { id } => format!("track {id:?}"),
+        BlockKind::Clip { id } => format!("clip {id:?}"),
         BlockKind::SetMeta { name } => format!("setmeta {name:?}"),
         BlockKind::SetSong { song } => format!("setsong {song:?}"),
         BlockKind::SetLine => "setline".into(),
@@ -98,6 +100,13 @@ pub fn kind_key(kind: &BlockKind) -> String {
 /// The first word of a kind key: a rename never changes it.
 fn category(key: &str) -> &str {
     key.split(' ').next().unwrap_or(key)
+}
+
+/// Whether a block of this kind key can be a rename of another. A track or
+/// clip is one line, so its body is always empty: removing one clip and
+/// adding another must not hand the new one the removed one's id (#242).
+fn renamable(key: &str) -> bool {
+    !matches!(category(key), "track" | "clip")
 }
 
 /// A block's text without its first line (the line that holds the label).
@@ -485,6 +494,9 @@ impl SongDoc {
         for (&(oi, nj), &(oe, ne)) in bounds.iter().zip(&ends) {
             for j in nj..ne {
                 let (key, block) = &new[j];
+                if !renamable(key) {
+                    continue;
+                }
                 let found = (oi..oe).find(|&i| {
                     !used_old[i]
                         && category(&old[i].key) == category(key)

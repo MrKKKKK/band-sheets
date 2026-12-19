@@ -2,12 +2,19 @@
  * In-memory model of one song file (ChordPro container + alphaTex part blocks).
  * See docs/format-decision.md and docs/m2-plan.md.
  */
+import type { Timeline } from './timeline';
+
 export interface Song {
   meta: SongMeta;
   /** Chord chart, in file order. */
   chart: ChartSection[];
   /** Instrument parts, in file order. */
   parts: Part[];
+  /**
+   * Tracks and audio clips (`{x_track:}` / `{x_clip:}` lines, D6-1 #242,
+   * `timeline.ts`). Absent when the song has none.
+   */
+  timeline?: Timeline;
 }
 
 export interface SongMeta {
