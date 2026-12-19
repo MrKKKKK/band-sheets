@@ -11,6 +11,8 @@ import { I18nProvider } from './components/I18nProvider/I18nProvider';
 import { createGisAuth } from './lib/auth/gis.ts';
 import { getLocalStorage } from './lib/storage.ts';
 import { tauriInvoke } from './lib/sync/desktopSync.ts';
+import { PopoutScreen } from './screens/PopoutScreen.tsx';
+import { POPOUT_HASH, desktopPopout } from './lib/popout/popout.ts';
 
 const storage = getLocalStorage();
 // The real Google sign-in (GIS token model). Without VITE_GOOGLE_CLIENT_ID
@@ -24,12 +26,20 @@ const auth = createGisAuth({
   storage,
 });
 
+const invoke = tauriInvoke();
+// The desktop app's second window (D5-3c): the performance panel only.
+const popout = invoke && location.hash === POPOUT_HASH;
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     {/* The language this device chose (設定 › 一般・言語, first-run setup). */}
     <I18nProvider storage={storage}>
-      {/* No `client`: Root uses the fetch Drive client (real Drive API). */}
-      <Root auth={auth} storage={storage} />
+      {popout ? (
+        <PopoutScreen popout={desktopPopout(invoke)} storage={storage} />
+      ) : (
+        /* No `client`: Root uses the fetch Drive client (real Drive API). */
+        <Root auth={auth} storage={storage} />
+      )}
     </I18nProvider>
   </StrictMode>,
 );

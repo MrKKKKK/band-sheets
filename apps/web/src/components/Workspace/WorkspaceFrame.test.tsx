@@ -18,6 +18,21 @@ import {
 import { LOAD_AFTER_MS, SONG_PROJECT } from '../../hooks/useWorkspaceEngine';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { MidiProvider } from '../MidiProvider/MidiProvider';
+import { useState } from 'react';
+import type { MidiCommands } from '../../lib/midi/midi';
+import {
+  createFakeChannels,
+  createFakePopout,
+  type FakePopout,
+} from '../../lib/popout/fakePopout';
+import {
+  panelChannel,
+  type ChannelFactory,
+  type HostMessage,
+} from '../../lib/popout/popout';
+import { POPOUT_CHECK_MS } from '../../hooks/usePopoutHost';
+
+const user = () => userEvent.setup();
 
 const lastLoop = (engine: { calls: { method: string; params?: unknown }[] }) =>
   engine.calls.filter((c) => c.method === 'transport.loop').at(-1);
@@ -486,5 +501,179 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
         '最後のセクションです',
       ),
     );
+  });
+});
+
+describe('WorkspaceFrame pop-out (#231 D5-3c)', () => {
+  const SECTIONED = `{title: 帰り道}
+{tempo: 120}
+{start_of_verse: A}
+[C]--------|[G]--------|
+{end_of_verse}
+{start_of_chorus: サビ}
+[F]--------|
+{end_of_chorus}
+`;
+
+  function Host({
+    engine,
+    text,
+    popout,
+    channels,
+    midi = null,
+    initialMode = 'session',
+  }: {
+    engine: EngineCommands;
+    text: SongTextSource;
+    popout: FakePopout;
+    channels: ChannelFactory;
+    midi?: MidiCommands | null;
+    initialMode?: WorkspaceMode;
+  }) {
+    const [popped, setPopped] = useState(false);
+    const [mode, setMode] = useState<WorkspaceMode>(initialMode);
+    return (
+      <MidiProvider commands={midi}>
+        <WorkspaceFrame
+          title="帰り道"
+          transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
+          place="同期フォルダに保存"
+          view="score"
+          onView={() => {}}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId="s1"
+          mode={mode}
+          onMode={(m) => {
+            if (m !== 'session') setPopped(false);
+            setMode(m);
+          }}
+          popout={popout}
+          poppedOut={popped}
+          onPoppedOut={setPopped}
+          popoutChannels={channels}
+        >
+          <p>view</p>
+        </WorkspaceFrame>
+      </MidiProvider>
+    );
+  }
+
+  it('opens the panel, sends it the song and the transport, and seeks for it', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SECTIONED);
+    const popout = createFakePopout();
+    const channels = createFakeChannels();
+    render(
+      <Host engine={engine} text={text} popout={popout} channels={channels} />,
+    );
+    await user().click(
+      screen.getByRole('button', { name: '演奏パネルを別の窓に出す' }),
+    );
+    expect(popout.opened).toBe(true);
+    expect(
+      await screen.findByRole('heading', {
+        name: '演奏パネルは別の窓に出ています',
+      }),
+    ).toBeInTheDocument();
+
+    const panel = panelChannel(channels);
+    const got: HostMessage[] = [];
+    panel.listen((m) => got.push(m));
+    panel.post({ type: 'hello' });
+    await waitFor(() =>
+      expect(got.find((m) => m.type === 'song')).toMatchObject({
+        songId: 's1',
+        title: '帰り道',
+        text: SECTIONED,
+      }),
+    );
+    await waitFor(() =>
+      expect(
+        got.findLast(
+          (m) => m.type === 'transport' && m.transport.sections.length === 2,
+        ),
+      ).toBeTruthy(),
+    );
+    // A change of the song reaches the panel.
+    act(() => text.set(`${SECTIONED}# memo\n`));
+    await waitFor(() =>
+      expect(got.findLast((m) => m.type === 'song')).toMatchObject({
+        text: `${SECTIONED}# memo\n`,
+      }),
+    );
+    // Its chip: two bars of 4/4 at 120 = 4 s.
+    panel.post({ type: 'seek', tick: 2 * 4 * 960 });
+    await waitFor(() =>
+      expect(
+        engine.calls.filter((c) => c.method === 'transport.seek').at(-1),
+      ).toEqual({ method: 'transport.seek', params: { seconds: 4 } }),
+    );
+    panel.close();
+  });
+
+  it('shows the viewer again when the window closes, and closes it on leaving the session', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SECTIONED);
+    const popout = createFakePopout();
+    const channels = createFakeChannels();
+    render(
+      <Host engine={engine} text={text} popout={popout} channels={channels} />,
+    );
+    await user().click(screen.getByTestId('popout-open'));
+    await screen.findByTestId('popped-out');
+    // Its ×: noticed by the next check.
+    popout.closeFromOutside();
+    await waitFor(() => expect(screen.queryByTestId('popped-out')).toBeNull(), {
+      timeout: POPOUT_CHECK_MS * 3,
+    });
+
+    await user().click(screen.getByTestId('popout-open'));
+    await screen.findByTestId('popped-out');
+    // 「この窓に戻す」 closes the window.
+    await user().click(screen.getByRole('button', { name: 'この窓に戻す' }));
+    await waitFor(() => expect(popout.opened).toBe(false));
+
+    await user().click(screen.getByTestId('popout-open'));
+    await screen.findByTestId('popped-out');
+    await user().click(screen.getByTestId('mode-production'));
+    await waitFor(() => expect(popout.opened).toBe(false));
+    expect(screen.queryByTestId('popped-out')).toBeNull();
+    expect(screen.queryByTestId('popout-open')).toBeNull();
+  });
+
+  it("forwards the viewer's MIDI actions to the panel", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SECTIONED);
+    const popout = createFakePopout();
+    const channels = createFakeChannels();
+    const pedal = { kind: 'cc', number: 64, channel: 1 } as const;
+    const midi = createFakeMidi({
+      mappings: [{ action: 'viewer.next', trigger: pedal }],
+    });
+    render(
+      <Host
+        engine={engine}
+        text={text}
+        popout={popout}
+        channels={channels}
+        midi={midi}
+      />,
+    );
+    const panel = panelChannel(channels);
+    const got: HostMessage[] = [];
+    panel.listen((m) => got.push(m));
+    await user().click(screen.getByTestId('popout-open'));
+    await screen.findByTestId('popped-out');
+    midi.press(pedal, 'FS-6');
+    await waitFor(() =>
+      expect(got).toContainEqual({ type: 'viewer', action: 'viewer.next' }),
+    );
+    panel.close();
   });
 });
