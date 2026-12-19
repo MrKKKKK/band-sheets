@@ -4,14 +4,15 @@
 //! `#/popout`; the two windows talk over a `BroadcastChannel` (same origin),
 //! so these commands only open, place and close the window.
 //!
-//! Where it was and 「常に手前」 are this installation's, kept in
-//! `popout.json` in the app config folder (next to `sync.json`), written
-//! through a temp name when it moves or changes size (at most every
-//! `SAVE_EVERY`) and when it closes.
+//! Where it was, whether it was maximized and 「常に手前」 are this
+//! installation's, kept in `popout.json` in the app config folder (next to
+//! `sync.json`), written through a temp name `SETTLE` after it stops moving
+//! or changing size, and when it closes.
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -21,7 +22,10 @@ use tauri::{
 
 /// The window's label (also in `capabilities/default.json`).
 pub const LABEL: &str = "popout";
-const SAVE_EVERY: Duration = Duration::from_millis(500);
+/// How long the window stays still before its state is read: maximizing
+/// moves it first and only then reports it maximized, so reading at once
+/// would keep the maximized place as its own.
+const SETTLE: Duration = Duration::from_millis(400);
 const DEFAULT_WIDTH: f64 = 900.0;
 const DEFAULT_HEIGHT: f64 = 700.0;
 
@@ -38,8 +42,41 @@ pub struct Placement {
     pub width: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<u32>,
+    /// Opened maximized next time (x / y / width / height stay the place
+    /// it goes back to).
+    #[serde(default)]
+    pub maximized: bool,
     #[serde(default)]
     pub on_top: bool,
+}
+
+/// The window's state, as read when it settled or closes.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub fullscreen: bool,
+    pub maximized: bool,
+    pub minimized: bool,
+    pub position: (i32, i32),
+    pub size: (u32, u32),
+}
+
+impl Placement {
+    /// Takes what the window shows: its place only when it is neither
+    /// maximized, minimized nor full screen; full screen and minimized
+    /// keep whether it was maximized.
+    pub fn take(&mut self, seen: Seen) {
+        if seen.fullscreen || seen.minimized {
+            return;
+        }
+        self.maximized = seen.maximized;
+        if seen.maximized || seen.size.0 == 0 || seen.size.1 == 0 {
+            return;
+        }
+        self.x = Some(seen.position.0);
+        self.y = Some(seen.position.1);
+        self.width = Some(seen.size.0);
+        self.height = Some(seen.size.1);
+    }
 }
 
 /// What the page reads (`popout_settings`).
@@ -54,7 +91,8 @@ pub struct PopoutSettings {
 pub struct Popout {
     file: Option<PathBuf>,
     placement: Mutex<Placement>,
-    saved: Mutex<Option<Instant>>,
+    /// Counts moves and resizes: only the last one's wait reads the window.
+    moves: AtomicU64,
 }
 
 pub fn state(config_dir: Option<PathBuf>) -> Popout {
@@ -67,7 +105,7 @@ pub fn state(config_dir: Option<PathBuf>) -> Popout {
     Popout {
         file,
         placement: Mutex::new(placement),
-        saved: Mutex::new(None),
+        moves: AtomicU64::new(0),
     }
 }
 
@@ -80,16 +118,9 @@ impl Popout {
         f(&mut self.placement.lock().unwrap());
     }
 
-    /// Writes `popout.json`; `force` = also within `SAVE_EVERY` of the last.
-    fn save(&self, force: bool) {
+    /// Writes `popout.json`.
+    fn save(&self) {
         let Some(file) = &self.file else { return };
-        {
-            let mut saved = self.saved.lock().unwrap();
-            if !force && saved.is_some_and(|at| at.elapsed() < SAVE_EVERY) {
-                return;
-            }
-            *saved = Some(Instant::now());
-        }
         let text = match serde_json::to_string(&self.placement()) {
             Ok(text) => text,
             Err(_) => return,
@@ -123,40 +154,44 @@ pub fn visible_on(p: &Placement, monitors: &[(i32, i32, u32, u32)]) -> bool {
     })
 }
 
-/// Full screen, maximized or minimized: not where the window goes.
-fn not_its_place(window: &tauri::WebviewWindow) -> bool {
-    window.is_fullscreen().unwrap_or(false)
-        || window.is_maximized().unwrap_or(false)
-        || window.is_minimized().unwrap_or(false)
+fn seen(window: &tauri::WebviewWindow) -> Option<Seen> {
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    Some(Seen {
+        fullscreen: window.is_fullscreen().unwrap_or(false),
+        maximized: window.is_maximized().unwrap_or(false),
+        minimized: window.is_minimized().unwrap_or(false),
+        position: (position.x, position.y),
+        size: (size.width, size.height),
+    })
+}
+
+/// Reads the window now and saves what it shows.
+fn take_and_save(app: &AppHandle, window: &tauri::WebviewWindow) {
+    let popout = app.state::<Popout>();
+    if let Some(seen) = seen(window) {
+        popout.change(|p| p.take(seen));
+    }
+    popout.save();
 }
 
 fn remember(app: &AppHandle, event: &WindowEvent) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
-    let popout = app.state::<Popout>();
     match event {
-        WindowEvent::Moved(pos) => {
-            if not_its_place(&window) {
-                return;
-            }
-            popout.change(|p| {
-                p.x = Some(pos.x);
-                p.y = Some(pos.y);
+        WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+            let popout = app.state::<Popout>();
+            let n = popout.moves.fetch_add(1, Ordering::SeqCst) + 1;
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(SETTLE);
+                if app.state::<Popout>().moves.load(Ordering::SeqCst) == n {
+                    take_and_save(&app, &window);
+                }
             });
-            popout.save(false);
         }
-        WindowEvent::Resized(size) => {
-            if not_its_place(&window) || size.width == 0 || size.height == 0 {
-                return;
-            }
-            popout.change(|p| {
-                p.width = Some(size.width);
-                p.height = Some(size.height);
-            });
-            popout.save(false);
-        }
-        WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => popout.save(true),
+        WindowEvent::CloseRequested { .. } => take_and_save(app, &window),
         _ => {}
     }
 }
@@ -207,6 +242,11 @@ pub fn popout_open(app: AppHandle, popout: State<'_, Popout>) -> Result<(), Stri
     let handle = app.clone();
     window.on_window_event(move |event| remember(&handle, event));
     window.show().map_err(|e| e.to_string())?;
+    // Shown first (a hidden window's maximize may not hold), over the place
+    // it goes back to, so on the same monitor.
+    if p.maximized {
+        let _ = window.maximize();
+    }
     window.set_focus().map_err(|e| e.to_string())
 }
 
@@ -246,7 +286,7 @@ pub fn popout_set_on_top(
         window.set_always_on_top(on).map_err(|e| e.to_string())?;
     }
     popout.change(|p| p.on_top = on);
-    popout.save(true);
+    popout.save();
     Ok(())
 }
 
@@ -278,6 +318,7 @@ mod tests {
             y: Some(40),
             width: Some(900),
             height: Some(700),
+            maximized: true,
             on_top: true,
         };
         let text = serde_json::to_string(&p).unwrap();
@@ -305,5 +346,56 @@ mod tests {
         assert!(visible_on(&at(-8, -8), &monitors));
         assert!(!visible_on(&at(100, -40), &monitors));
         assert!(!visible_on(&at(i32::MAX, i32::MAX), &monitors));
+    }
+
+    #[test]
+    fn a_maximized_window_keeps_the_place_it_goes_back_to() {
+        let normal = Seen {
+            fullscreen: false,
+            maximized: false,
+            minimized: false,
+            position: (-1800, 40),
+            size: (900, 700),
+        };
+        let mut p = Placement::default();
+        p.take(normal);
+        assert_eq!(
+            (p.x, p.y, p.width, p.height),
+            (Some(-1800), Some(40), Some(900), Some(700))
+        );
+        assert!(!p.maximized);
+        // Maximized on that monitor: remembered, its place kept.
+        p.take(Seen {
+            maximized: true,
+            position: (-1928, -8),
+            size: (1936, 1048),
+            ..normal
+        });
+        assert!(p.maximized);
+        assert_eq!(
+            (p.x, p.y, p.width, p.height),
+            (Some(-1800), Some(40), Some(900), Some(700))
+        );
+        // Full screen or minimized from there: still maximized.
+        p.take(Seen {
+            fullscreen: true,
+            maximized: false,
+            ..normal
+        });
+        p.take(Seen {
+            minimized: true,
+            maximized: false,
+            position: (-32000, -32000),
+            ..normal
+        });
+        assert!(p.maximized);
+        assert_eq!(p.x, Some(-1800));
+        // Back to normal somewhere else.
+        p.take(Seen {
+            position: (200, 100),
+            ..normal
+        });
+        assert!(!p.maximized);
+        assert_eq!((p.x, p.y), (Some(200), Some(100)));
     }
 }
