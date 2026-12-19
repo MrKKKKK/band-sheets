@@ -105,6 +105,7 @@ import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { createSongTextStore } from './lib/engine/songText';
+import { desktopPopout, type PopoutCommands } from './lib/popout/popout';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -162,6 +163,8 @@ export type RootProps = {
   mcp?: McpCommands | null;
   /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
   engine?: EngineCommands | null;
+  /** The pop-out performance panel's window (D5-3c). Default: Tauri's in the desktop app, else none. */
+  popout?: PopoutCommands | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -317,6 +320,7 @@ export function Root({
   midi: midiProp,
   mcp: mcpProp,
   engine: engineProp,
+  popout: popoutProp,
 }: RootProps) {
   const t = useT();
   // Once, before the library first reads the index (a second call — e.g.
@@ -438,6 +442,10 @@ export function Root({
   if (wsMode === 'session' && route.screen === 'edit') {
     setWsMode('production');
   }
+  // The performance panel in its own window (D5-3c): only in the session
+  // mode, which the frame closes the window on leaving.
+  const [poppedOut, setPoppedOut] = useState(false);
+  if (poppedOut && (wsMode !== 'session' || !wsSong)) setPoppedOut(false);
   const [songInfo, setSongInfo] = useState<TransportInfo>({});
   // The open song's text for the engine (D5-2), outside React state.
   const [songText] = useState(createSongTextStore);
@@ -680,6 +688,11 @@ export function Root({
     const invoke = tauriInvoke();
     return invoke ? desktopEngine(invoke) : null;
   });
+  const [popout] = useState<PopoutCommands | null>(() => {
+    if (popoutProp !== undefined) return popoutProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopPopout(invoke) : null;
+  });
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null }
   >(false);
@@ -868,12 +881,16 @@ export function Root({
         session={session}
         songId={songId}
         // The 受信箱 view unmounts the viewer (its keys are on document).
-        viewing={viewing && !(workspace && wsView === 'inbox')}
+        viewing={viewing && !(workspace && (wsView === 'inbox' || poppedOut))}
         viewFirst={viewFirst}
         start={sketchStart?.songId === songId ? sketchStart.start : undefined}
         {...(workspace
           ? {
-              panel: wsView === 'inbox' ? ('inbox' as const) : undefined,
+              panel: poppedOut
+                ? ('popout' as const)
+                : wsView === 'inbox'
+                  ? ('inbox' as const)
+                  : undefined,
               onSongInfo: setSongInfo,
               onSongText: songText.set,
               onInboxCount: setInboxWaiting,
@@ -1243,6 +1260,9 @@ export function Root({
         inboxCount={inboxWaiting}
         onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
         engine={engine}
+        popout={popout}
+        poppedOut={poppedOut}
+        onPoppedOut={setPoppedOut}
         side={
           <ProjectSideView
             songs={library.songs}

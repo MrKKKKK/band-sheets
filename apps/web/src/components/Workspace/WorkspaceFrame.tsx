@@ -14,6 +14,11 @@
  *   viewer = the performance panel) and the parts-and-scenes panel on the
  *   right; the number keys 1–9 mute / unmute the parts (the click last),
  *   and mapped MIDI controls run the session actions (D5-3b).
+ * - The pop-out (D5-3c): 「⧉ ポップアウト」 at the end of the section strip
+ *   puts the performance panel in its own window (`screens/PopoutScreen`);
+ *   this frame keeps the engine and sends it the song and the transport
+ *   (`usePopoutHost`), forwards the viewer's MIDI actions, and shows a note
+ *   with 「この窓に戻す」 where the viewer was.
  *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
@@ -41,7 +46,9 @@ import {
   togglePart,
 } from '../../lib/engine/session';
 import { useMidiActions } from '../../hooks/useMidiActions';
-import { isSessionAction } from '../../lib/midi/midi';
+import { isSessionAction, isViewerAction } from '../../lib/midi/midi';
+import { usePopoutHost } from '../../hooks/usePopoutHost';
+import type { ChannelFactory, PopoutCommands } from '../../lib/popout/popout';
 import {
   loadSessionPart,
   saveSessionPart,
@@ -83,6 +90,13 @@ export type WorkspaceFrameProps = {
   onMode?(mode: WorkspaceMode): void;
   /** Where 自分のパート is kept (per song). */
   storage?: KeyValueStorage | null;
+  /** The pop-out window's commands (desktop app); none = no 「⧉ ポップアウト」. */
+  popout?: PopoutCommands | null;
+  /** The performance panel is in its own window (Root's state). */
+  poppedOut?: boolean;
+  onPoppedOut?(open: boolean): void;
+  /** Tests: the channels between the windows. */
+  popoutChannels?: ChannelFactory;
   children: ReactNode;
 };
 
@@ -103,6 +117,10 @@ export function WorkspaceFrame({
   mode = 'production',
   onMode,
   storage = null,
+  popout = null,
+  poppedOut = false,
+  onPoppedOut,
+  popoutChannels,
   children,
 }: WorkspaceFrameProps) {
   const t = useT();
@@ -174,6 +192,52 @@ export function WorkspaceFrame({
     },
     (action) => session && !off && isSessionAction(action),
   );
+  // The pop-out (D5-3c): only from the session mode.
+  const popped = session && poppedOut && popout !== null;
+  const [popoutError, setPopoutError] = useState('');
+  const [opening, setOpening] = useState(false);
+  if (!session && popoutError) setPopoutError('');
+  const host = usePopoutHost({
+    popout,
+    open: popped,
+    onClosed: () => onPoppedOut?.(false),
+    songText,
+    songId,
+    title,
+    transport: {
+      seconds: meters?.seconds ?? 0,
+      bpm: audio.bpm,
+      beats: audio.beats,
+      playing: audio.playing,
+      sections: [...sections],
+      current: currentSection,
+      progress: songProgress(tick, engineSong?.endTick ?? 0),
+      key: transport.key,
+      timeSig: transport.timeSig,
+    },
+    onSeek: (seekTick) => {
+      if (!off) audio.seek(secondsAt(seekTick, audio.bpm));
+    },
+    channels: popoutChannels,
+  });
+  // The viewer is in the other window: its MIDI actions go there.
+  useMidiActions(
+    (action) => host.post({ type: 'viewer', action }),
+    (action) => popped && isViewerAction(action),
+  );
+  const openPopout = async () => {
+    if (!popout || opening) return;
+    setPopoutError('');
+    setOpening(true);
+    try {
+      await popout.open();
+      onPoppedOut?.(true);
+    } catch (e) {
+      setPopoutError(t('popout.failed', { message: String(e) }));
+    } finally {
+      setOpening(false);
+    }
+  };
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => keys.current(e);
@@ -355,6 +419,21 @@ export function WorkspaceFrame({
               progress={songProgress(tick, engineSong?.endTick ?? 0)}
               disabled={off}
               onSeek={(s) => audio.seek(secondsAt(s.startTick, audio.bpm))}
+              end={
+                popout ? (
+                  <button
+                    type="button"
+                    className={styles.popoutButton}
+                    aria-label={t('popout.open.label')}
+                    aria-pressed={popped}
+                    disabled={opening}
+                    onClick={() => void openPopout()}
+                    data-testid="popout-open"
+                  >
+                    {t('popout.open')}
+                  </button>
+                ) : null
+              }
             />
           </div>
           <div className={styles.sessionPanel}>
@@ -425,9 +504,24 @@ export function WorkspaceFrame({
       >
         {side}
       </aside>
-      <div className={styles.view}>{children}</div>
+      <div className={styles.view}>
+        {popped ? (
+          <section
+            className={styles.poppedOut}
+            aria-labelledby="popped-out-title"
+            data-testid="popped-out"
+          >
+            <h2 id="popped-out-title">{t('popout.placeholder.title')}</h2>
+            <p>{t('popout.placeholder.note')}</p>
+            <button type="button" onClick={() => onPoppedOut?.(false)}>
+              {t('popout.back')}
+            </button>
+          </section>
+        ) : null}
+        {children}
+      </div>
       <footer className={styles.status} data-testid="workspace-status">
-        <span aria-live="polite">{statusLine}</span>
+        <span aria-live="polite">{popoutError || statusLine}</span>
       </footer>
     </div>
   );

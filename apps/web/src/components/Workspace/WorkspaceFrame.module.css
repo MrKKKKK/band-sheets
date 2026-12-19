@@ -297,3 +297,49 @@
     display: none;
   }
 }
+
+/* The pop-out (D5-3c): the button at the end of the section strip, and
+   the note where the viewer was. */
+.popoutButton {
+  flex: none;
+  padding: 2px var(--space-3);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font-size: var(--font-size-sm);
+}
+
+.popoutButton[aria-pressed='true'] {
+  border-color: var(--frame-accent);
+}
+
+.poppedOut {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  min-height: var(--app-height);
+  padding: var(--space-4);
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.poppedOut h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+}
+
+.poppedOut p {
+  margin: 0;
+  color: var(--text-muted);
+}
+
+.poppedOut button {
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}

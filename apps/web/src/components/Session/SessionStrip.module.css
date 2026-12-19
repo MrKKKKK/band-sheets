@@ -11,7 +11,15 @@
   color: var(--frame-text);
 }
 
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .chips {
+  flex: 1;
+  min-width: 0;
   display: flex;
   gap: var(--space-1);
   overflow-x: auto;

@@ -1,6 +1,7 @@
 mod engine;
 mod mcp;
 mod midi;
+mod popout;
 mod sync;
 
 use tauri::Manager;
@@ -27,7 +28,15 @@ pub fn run() {
             app.manage(midi::state(app.handle())?);
             app.manage(mcp::state(app.handle()));
             app.manage(engine::state(app.path().app_config_dir().ok()));
+            app.manage(popout::state(app.path().app_config_dir().ok()));
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                popout::main_closing(window.app_handle());
+            }
         })
         .invoke_handler(tauri::generate_handler![
             sync::sync_settings,
@@ -76,6 +85,12 @@ pub fn run() {
             engine::engine_devices,
             engine::engine_audio_settings,
             engine::engine_set_audio,
+            popout::popout_open,
+            popout::popout_close,
+            popout::popout_is_open,
+            popout::popout_settings,
+            popout::popout_set_on_top,
+            popout::popout_set_fullscreen,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

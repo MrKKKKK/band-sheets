@@ -9,6 +9,10 @@ import { ProjectSideView } from './ProjectSideView';
 import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createMemoryStorage } from '../../lib/storage';
+import {
+  createFakeChannels,
+  createFakePopout,
+} from '../../lib/popout/fakePopout';
 
 const at = '2026-12-13T09:00:00.000Z';
 const entry = (
@@ -58,12 +62,18 @@ function Frame({
   onOpenSettings,
   engine = null,
   initialMode = 'production',
+  withPopout = false,
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
   engine?: EngineCommands | null;
   initialMode?: WorkspaceMode;
+  /** 「⧉ ポップアウト」 on a window in memory (D5-3c). */
+  withPopout?: boolean;
 }) {
+  const [popout] = useState(() => (withPopout ? createFakePopout() : null));
+  const [channels] = useState(createFakeChannels);
+  const [poppedOut, setPoppedOut] = useState(false);
   const [view, setView] = useState<WorkspaceView>('score');
   const [mode, setMode] = useState<WorkspaceMode>(initialMode);
   const [songText] = useState(() => {
@@ -86,7 +96,14 @@ function Frame({
       songId="s1"
       storage={storage}
       mode={mode}
-      onMode={setMode}
+      onMode={(m) => {
+        if (m !== 'session') setPoppedOut(false);
+        setMode(m);
+      }}
+      popout={popout}
+      poppedOut={poppedOut}
+      onPoppedOut={setPoppedOut}
+      popoutChannels={channels}
       side={
         <ProjectSideView
           songs={songs}
@@ -226,5 +243,28 @@ export const Session: Story = {
     await expect(
       c.queryByRole('region', { name: 'パートとシーン' }),
     ).toBeNull();
+  },
+};
+
+/**
+ * The pop-out (D5-3c; canvas Popout): 「⧉ ポップアウト」 puts the performance
+ * panel in its own window; this window says so where the viewer was.
+ */
+export const PoppedOut: Story = {
+  args: {
+    engine: createFakeAudioEngine(),
+    initialMode: 'session',
+    withPopout: true,
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(
+      c.getByRole('button', { name: '演奏パネルを別の窓に出す' }),
+    );
+    await expect(
+      await c.findByRole('heading', { name: '演奏パネルは別の窓に出ています' }),
+    ).toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: 'この窓に戻す' }));
+    await expect(c.queryByTestId('popped-out')).toBeNull();
   },
 };

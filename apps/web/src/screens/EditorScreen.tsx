@@ -92,8 +92,12 @@ export type EditorScreenProps = {
    * the song goes to the trash. No button when omitted.
    */
   onDeclineSketch?: () => void;
-  /** The desktop workspace's 受信箱 view (#216): proposals instead of the editor. */
-  panel?: 'inbox';
+  /**
+   * The desktop workspace's 受信箱 view (#216): proposals instead of the
+   * editor; `popout` (D5-3c): the performance panel is in its own window,
+   * so nothing shows here (the frame says so) while the sync keeps running.
+   */
+  panel?: 'inbox' | 'popout';
   /** The open song's tempo / time / key, whenever they change (#216). */
   onSongInfo?: (info: TransportInfo) => void;
   /**
@@ -423,7 +427,7 @@ export function EditorScreen({
         </section>
       )
     ) : null;
-  const editorHidden = panel === 'inbox';
+  const editorHidden = panel !== undefined;
 
   return (
     <>
