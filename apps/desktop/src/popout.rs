@@ -11,8 +11,7 @@
 
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -24,7 +23,9 @@ use tauri::{
 pub const LABEL: &str = "popout";
 /// How long the window stays still before its state is read: maximizing
 /// moves it first and only then reports it maximized, so reading at once
-/// would keep the maximized place as its own.
+/// would keep the maximized place as its own. (A window maximized within
+/// this time of a move, or moved while maximized, goes back to its earlier
+/// place: what Tauri tells allows no better.)
 const SETTLE: Duration = Duration::from_millis(400);
 const DEFAULT_WIDTH: f64 = 900.0;
 const DEFAULT_HEIGHT: f64 = 700.0;
@@ -68,10 +69,15 @@ impl Placement {
         if seen.fullscreen || seen.minimized {
             return;
         }
-        self.maximized = seen.maximized;
-        if seen.maximized || seen.size.0 == 0 || seen.size.1 == 0 {
+        if seen.maximized {
+            self.maximized = true;
             return;
         }
+        // A window in between (no size yet) says nothing.
+        if seen.size.0 == 0 || seen.size.1 == 0 {
+            return;
+        }
+        self.maximized = false;
         self.x = Some(seen.position.0);
         self.y = Some(seen.position.1);
         self.width = Some(seen.size.0);
@@ -91,8 +97,18 @@ pub struct PopoutSettings {
 pub struct Popout {
     file: Option<PathBuf>,
     placement: Mutex<Placement>,
-    /// Counts moves and resizes: only the last one's wait reads the window.
-    moves: AtomicU64,
+    /// When the window is read after its last move or resize, and whether
+    /// a thread waits for it (at most one).
+    pending: Mutex<Pending>,
+    /// One write of `popout.json` at a time (the waiting thread, a close,
+    /// 「常に手前」).
+    writing: Mutex<()>,
+}
+
+#[derive(Default)]
+struct Pending {
+    at: Option<Instant>,
+    waiting: bool,
 }
 
 pub fn state(config_dir: Option<PathBuf>) -> Popout {
@@ -105,7 +121,8 @@ pub fn state(config_dir: Option<PathBuf>) -> Popout {
     Popout {
         file,
         placement: Mutex::new(placement),
-        moves: AtomicU64::new(0),
+        pending: Mutex::new(Pending::default()),
+        writing: Mutex::new(()),
     }
 }
 
@@ -121,6 +138,8 @@ impl Popout {
     /// Writes `popout.json`.
     fn save(&self) {
         let Some(file) = &self.file else { return };
+        let _writing = self.writing.lock().unwrap();
+        // Read under the lock: the last writer writes the latest placement.
         let text = match serde_json::to_string(&self.placement()) {
             Ok(text) => text,
             Err(_) => return,
@@ -158,9 +177,9 @@ fn seen(window: &tauri::WebviewWindow) -> Option<Seen> {
     let position = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
     Some(Seen {
-        fullscreen: window.is_fullscreen().unwrap_or(false),
-        maximized: window.is_maximized().unwrap_or(false),
-        minimized: window.is_minimized().unwrap_or(false),
+        fullscreen: window.is_fullscreen().ok()?,
+        maximized: window.is_maximized().ok()?,
+        minimized: window.is_minimized().ok()?,
         position: (position.x, position.y),
         size: (size.width, size.height),
     })
@@ -175,23 +194,55 @@ fn take_and_save(app: &AppHandle, window: &tauri::WebviewWindow) {
     popout.save();
 }
 
+/// Waits until `SETTLE` after the last move or resize (each one moves the
+/// time on), then reads the window that is open then; ends without reading
+/// when a close took the wait away.
+fn wait_and_take(app: AppHandle) {
+    loop {
+        let wake = {
+            let popout = app.state::<Popout>();
+            let mut pending = popout.pending.lock().unwrap();
+            match pending.at {
+                None => {
+                    pending.waiting = false;
+                    return;
+                }
+                Some(at) if Instant::now() >= at => {
+                    *pending = Pending::default();
+                    break;
+                }
+                Some(at) => at,
+            }
+        };
+        std::thread::sleep(wake.saturating_duration_since(Instant::now()));
+    }
+    if let Some(window) = app.get_webview_window(LABEL) {
+        take_and_save(&app, &window);
+    }
+}
+
 fn remember(app: &AppHandle, event: &WindowEvent) {
-    let Some(window) = app.get_webview_window(LABEL) else {
-        return;
-    };
     match event {
         WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
             let popout = app.state::<Popout>();
-            let n = popout.moves.fetch_add(1, Ordering::SeqCst) + 1;
-            let app = app.clone();
-            std::thread::spawn(move || {
-                std::thread::sleep(SETTLE);
-                if app.state::<Popout>().moves.load(Ordering::SeqCst) == n {
-                    take_and_save(&app, &window);
-                }
-            });
+            let mut pending = popout.pending.lock().unwrap();
+            pending.at = Some(Instant::now() + SETTLE);
+            if !pending.waiting {
+                pending.waiting = true;
+                let app = app.clone();
+                std::thread::spawn(move || wait_and_take(app));
+            }
         }
-        WindowEvent::CloseRequested { .. } => take_and_save(app, &window),
+        WindowEvent::CloseRequested { .. } => {
+            // Read now; a wait still running reads nothing after this.
+            app.state::<Popout>().pending.lock().unwrap().at = None;
+            if let Some(window) = app.get_webview_window(LABEL) {
+                take_and_save(app, &window);
+            }
+        }
+        WindowEvent::Destroyed => {
+            app.state::<Popout>().pending.lock().unwrap().at = None;
+        }
         _ => {}
     }
 }
@@ -390,6 +441,12 @@ mod tests {
         });
         assert!(p.maximized);
         assert_eq!(p.x, Some(-1800));
+        // A window in between (no size yet): still maximized.
+        p.take(Seen {
+            size: (0, 0),
+            ..normal
+        });
+        assert!(p.maximized);
         // Back to normal somewhere else.
         p.take(Seen {
             position: (200, 100),
