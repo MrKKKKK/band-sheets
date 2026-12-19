@@ -35,10 +35,11 @@ const TRANSPORT: PopoutTransport = {
   timeSig: '4/4',
 };
 
-function setup() {
+function setup(fullscreen = false) {
   const channels = createFakeChannels();
   const popout = createFakePopout();
   popout.opened = true;
+  popout.fullscreen = fullscreen;
   const host = hostChannel(channels);
   const got: PanelMessage[] = [];
   host.listen((m) => got.push(m));
@@ -114,6 +115,20 @@ describe('PopoutScreen (#231 D5-3c)', () => {
     await user.click(screen.getByRole('button', { name: '全画面' }));
     expect(await screen.findByRole('alert')).toHaveTextContent(
       '窓を操作できませんでした：Error: 演奏パネルの窓が開いていません',
+    );
+    host.close();
+  });
+
+  it('shows the window full screen as it is, also after a change from outside', async () => {
+    const { host, popout } = setup(true);
+    const button = screen.getByRole('button', { name: '全画面' });
+    await waitFor(() => expect(button).toHaveAttribute('aria-pressed', 'true'));
+    popout.fullscreen = false;
+    act(() => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    await waitFor(() =>
+      expect(button).toHaveAttribute('aria-pressed', 'false'),
     );
     host.close();
   });

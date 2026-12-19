@@ -4,10 +4,7 @@
   --popout-top-h: 2.75rem;
   --session-strip-h: 3.25rem;
   display: grid;
-  grid-template-rows: var(--popout-top-h) var(--session-strip-h) auto minmax(
-      0,
-      1fr
-    );
+  grid-template-rows: var(--popout-top-h) var(--session-strip-h) minmax(0, 1fr);
   height: 100dvh;
   background: var(--frame-bg);
   color: var(--frame-text);
@@ -78,7 +75,11 @@
   min-width: 0;
 }
 
+/* Over the top of the view (no row of its own: the view keeps its height). */
 .error {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 1;
   margin: 0;
   padding: var(--space-1) var(--space-3);
   background: var(--frame-surface);
@@ -87,6 +88,7 @@
 }
 
 .view {
+  position: relative;
   min-height: 0;
   overflow: auto;
   background: var(--bg);

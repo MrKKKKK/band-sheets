@@ -21,8 +21,8 @@ export interface PopoutCommands {
   open(): Promise<void>;
   close(): Promise<void>;
   isOpen(): Promise<boolean>;
-  /** 「常に手前」 as kept for this installation. */
-  settings(): Promise<{ onTop: boolean }>;
+  /** 「常に手前」 as kept for this installation; whether it is full screen now. */
+  settings(): Promise<{ onTop: boolean; fullscreen: boolean }>;
   setOnTop(on: boolean): Promise<void>;
   setFullscreen(on: boolean): Promise<void>;
 }

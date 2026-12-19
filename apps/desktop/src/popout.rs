@@ -47,6 +47,8 @@ pub struct Placement {
 #[serde(rename_all = "camelCase")]
 pub struct PopoutSettings {
     on_top: bool,
+    /// The window is full screen now (whoever made it so).
+    fullscreen: bool,
 }
 
 pub struct Popout {
@@ -102,16 +104,30 @@ impl Popout {
     }
 }
 
+/// How far above a monitor's top a window may start: Windows puts the
+/// invisible resize border of a window snapped to the top there (~8 px).
+const TOP_SLACK: i32 = 16;
+
 /// Whether a window at `p` would show on one of `monitors` (position and
-/// size of each, physical): at least 100 × 50 px of its top-left part.
+/// size of each, physical): at least 100 × 50 px of its top-left part, its
+/// title bar not above the monitor (but for the border).
 pub fn visible_on(p: &Placement, monitors: &[(i32, i32, u32, u32)]) -> bool {
     let (Some(x), Some(y)) = (p.x, p.y) else {
         return false;
     };
+    let (left, top) = (x.saturating_add(100), y.saturating_add(50));
     monitors.iter().any(|&(mx, my, mw, mh)| {
-        let (right, bottom) = (mx + mw as i32, my + mh as i32);
-        x + 100 > mx && x + 100 < right && y >= my && y + 50 < bottom
+        let right = mx.saturating_add(i32::try_from(mw).unwrap_or(i32::MAX));
+        let bottom = my.saturating_add(i32::try_from(mh).unwrap_or(i32::MAX));
+        left > mx && left < right && y >= my.saturating_sub(TOP_SLACK) && top < bottom
     })
+}
+
+/// Full screen, maximized or minimized: not where the window goes.
+fn not_its_place(window: &tauri::WebviewWindow) -> bool {
+    window.is_fullscreen().unwrap_or(false)
+        || window.is_maximized().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
 }
 
 fn remember(app: &AppHandle, event: &WindowEvent) {
@@ -120,9 +136,8 @@ fn remember(app: &AppHandle, event: &WindowEvent) {
     };
     let popout = app.state::<Popout>();
     match event {
-        // Not while full screen or minimized: those are not where it goes.
         WindowEvent::Moved(pos) => {
-            if window.is_fullscreen().unwrap_or(false) || window.is_minimized().unwrap_or(false) {
+            if not_its_place(&window) {
                 return;
             }
             popout.change(|p| {
@@ -132,10 +147,7 @@ fn remember(app: &AppHandle, event: &WindowEvent) {
             popout.save(false);
         }
         WindowEvent::Resized(size) => {
-            if window.is_fullscreen().unwrap_or(false)
-                || window.is_minimized().unwrap_or(false)
-                || size.width == 0
-            {
+            if not_its_place(&window) || size.width == 0 || size.height == 0 {
                 return;
             }
             popout.change(|p| {
@@ -168,9 +180,6 @@ pub fn popout_open(app: AppHandle, popout: State<'_, Popout>) -> Result<(), Stri
             .visible(false)
             .build()
             .map_err(|e| e.to_string())?;
-    if let (Some(width), Some(height)) = (p.width, p.height) {
-        let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
-    }
     let monitors: Vec<_> = window
         .available_monitors()
         .unwrap_or_default()
@@ -180,10 +189,19 @@ pub fn popout_open(app: AppHandle, popout: State<'_, Popout>) -> Result<(), Stri
             (pos.x, pos.y, size.width, size.height)
         })
         .collect();
+    let size = |window: &tauri::WebviewWindow| {
+        if let (Some(width), Some(height)) = (p.width, p.height) {
+            let _ = window.set_size(Size::Physical(PhysicalSize::new(width, height)));
+        }
+    };
     if visible_on(&p, &monitors) {
+        // The position first: moving to a monitor of another scale rescales
+        // the window, which would change a size set before.
         let (x, y) = (p.x.unwrap_or(0), p.y.unwrap_or(0));
         let _ = window.set_position(Position::Physical(PhysicalPosition::new(x, y)));
+        size(&window);
     } else {
+        size(&window);
         let _ = window.center();
     }
     let handle = app.clone();
@@ -207,9 +225,13 @@ pub fn popout_is_open(app: AppHandle) -> bool {
 }
 
 #[tauri::command]
-pub fn popout_settings(popout: State<'_, Popout>) -> PopoutSettings {
+pub fn popout_settings(app: AppHandle, popout: State<'_, Popout>) -> PopoutSettings {
     PopoutSettings {
         on_top: popout.placement().on_top,
+        fullscreen: app
+            .get_webview_window(LABEL)
+            .and_then(|w| w.is_fullscreen().ok())
+            .unwrap_or(false),
     }
 }
 
@@ -279,5 +301,9 @@ mod tests {
         assert!(!visible_on(&at(4000, 100), &monitors));
         assert!(!visible_on(&at(100, 2000), &monitors));
         assert!(!visible_on(&Placement::default(), &monitors));
+        // Snapped to the top: its border is a little above the monitor.
+        assert!(visible_on(&at(-8, -8), &monitors));
+        assert!(!visible_on(&at(100, -40), &monitors));
+        assert!(!visible_on(&at(i32::MAX, i32::MAX), &monitors));
     }
 }

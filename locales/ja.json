@@ -210,7 +210,7 @@
   "popout.onTop": "常に手前",
   "popout.fullscreen": "全画面",
   "popout.return": "⇲ 元の窓に戻す",
-  "popout.viewerBack": "元の窓に戻す",
+  "popout.viewerBack": "‹ 元の窓に戻す",
   "popout.waiting": "メインの窓から曲を受け取っています…",
   "popout.actionFailed": "窓を操作できませんでした：{message}",
   "midi.action.muteDrums": "ドラムのミュート",

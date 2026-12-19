@@ -195,6 +195,8 @@ export function WorkspaceFrame({
   // The pop-out (D5-3c): only from the session mode.
   const popped = session && poppedOut && popout !== null;
   const [popoutError, setPopoutError] = useState('');
+  const [opening, setOpening] = useState(false);
+  if (!session && popoutError) setPopoutError('');
   const host = usePopoutHost({
     popout,
     open: popped,
@@ -224,13 +226,16 @@ export function WorkspaceFrame({
     (action) => popped && isViewerAction(action),
   );
   const openPopout = async () => {
-    if (!popout) return;
+    if (!popout || opening) return;
     setPopoutError('');
+    setOpening(true);
     try {
       await popout.open();
       onPoppedOut?.(true);
     } catch (e) {
       setPopoutError(t('popout.failed', { message: String(e) }));
+    } finally {
+      setOpening(false);
     }
   };
   useEffect(() => {
@@ -421,6 +426,7 @@ export function WorkspaceFrame({
                     className={styles.popoutButton}
                     aria-label={t('popout.open.label')}
                     aria-pressed={popped}
+                    disabled={opening}
                     onClick={() => void openPopout()}
                     data-testid="popout-open"
                   >

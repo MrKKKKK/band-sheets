@@ -111,17 +111,26 @@ export function PopoutScreen({
     };
   }, [channels]);
 
+  // 「常に手前」 as kept, and whether the window is full screen: read at
+  // the start and after each resize (the window may change by other means).
   useEffect(() => {
     if (!popout) return;
     let gone = false;
-    popout
-      .settings()
-      .then((s) => {
-        if (!gone) setOnTop(s.onTop);
-      })
-      .catch(() => {});
+    const read = (first: boolean) =>
+      popout
+        .settings()
+        .then((s) => {
+          if (gone) return;
+          if (first) setOnTop(s.onTop);
+          setFullscreen(s.fullscreen);
+        })
+        .catch(() => {});
+    void read(true);
+    const onResize = () => void read(false);
+    window.addEventListener('resize', onResize);
     return () => {
       gone = true;
+      window.removeEventListener('resize', onResize);
     };
   }, [popout]);
 
@@ -212,12 +221,12 @@ export function PopoutScreen({
           onSeek={(s) => send.current({ type: 'seek', tick: s.startTick })}
         />
       </div>
-      {error ? (
-        <p className={styles.error} role="alert">
-          {error}
-        </p>
-      ) : null}
       <main className={styles.view}>
+        {error ? (
+          <p className={styles.error} role="alert">
+            {error}
+          </p>
+        ) : null}
         {song && parsed ? (
           <MidiContext.Provider value={hub}>
             <Viewer

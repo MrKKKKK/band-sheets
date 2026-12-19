@@ -17,6 +17,19 @@ import {
 } from '../lib/popout/popout';
 
 export const POPOUT_CHECK_MS = 1000;
+
+function sendSong(
+  ch: { post(message: HostMessage): void },
+  {
+    songText,
+    songId,
+    title,
+  }: { songText: SongTextSource | null; songId: string | null; title: string },
+) {
+  const text = songText?.get();
+  if (songId && typeof text === 'string')
+    ch.post({ type: 'song', songId, title, text });
+}
 /** After a 「bye」: long enough for a reload to come back. */
 export const BYE_CHECK_MS = 500;
 
@@ -56,12 +69,6 @@ export function usePopoutHost({
     const ch = hostChannel(channels);
     channel.current = ch;
     let stopped = false;
-    const sendSong = () => {
-      const { songText: source, songId: id, title: name } = live.current;
-      const text = source?.get();
-      if (id && typeof text === 'string')
-        ch.post({ type: 'song', songId: id, title: name, text });
-    };
     const check = async () => {
       try {
         if (!(await popout.isOpen()) && !stopped) live.current.onClosed();
@@ -72,7 +79,7 @@ export function usePopoutHost({
     let byeTimer: ReturnType<typeof setTimeout> | undefined;
     const unlisten = ch.listen((m) => {
       if (m.type === 'hello') {
-        sendSong();
+        sendSong(ch, live.current);
         ch.post({ type: 'transport', transport: live.current.transport });
       } else if (m.type === 'seek') {
         live.current.onSeek(m.tick);
@@ -81,15 +88,11 @@ export function usePopoutHost({
         byeTimer = setTimeout(() => void check(), BYE_CHECK_MS);
       }
     });
-    const unsubscribe = live.current.songText?.subscribe(sendSong);
     const timer = setInterval(() => void check(), POPOUT_CHECK_MS);
-    // The panel may have said hello before this end listened.
-    sendSong();
     return () => {
       stopped = true;
       clearInterval(timer);
       clearTimeout(byeTimer);
-      unsubscribe?.();
       unlisten();
       ch.close();
       channel.current = null;
@@ -97,15 +100,19 @@ export function usePopoutHost({
     };
   }, [active, popout, channels]);
 
-  // The song's title or id changed: the panel gets it again.
+  // The song: now (the panel may have said hello before this end listened,
+  // or the song or its title changed) and on every change of its text. Runs
+  // after the effect above opened the channel.
   useEffect(() => {
-    const text = songText?.get();
-    if (active && songId && typeof text === 'string')
-      channel.current?.post({ type: 'song', songId, title, text });
-  }, [active, songId, title, songText]);
+    const ch = channel.current;
+    if (!active || !ch) return;
+    const send = () => sendSong(ch, { songText, songId, title });
+    send();
+    return songText?.subscribe(send);
+  }, [active, songText, songId, title]);
 
   const sent = useRef('');
-  const json = JSON.stringify(transport);
+  const json = active ? JSON.stringify(transport) : '';
   useEffect(() => {
     if (!active) {
       sent.current = '';

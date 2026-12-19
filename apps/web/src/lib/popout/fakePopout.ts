@@ -25,7 +25,7 @@ export function createFakePopout(): FakePopout {
       fake.fullscreen = false;
     },
     isOpen: async () => fake.opened,
-    settings: async () => ({ onTop: fake.onTop }),
+    settings: async () => ({ onTop: fake.onTop, fullscreen: fake.fullscreen }),
     setOnTop: async (on) => {
       fake.onTop = on;
     },

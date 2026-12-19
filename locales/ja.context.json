@@ -210,7 +210,7 @@
   "popout.onTop": "Pop-out window's top band, checkbox: keep the window above other windows (remembered on this computer).",
   "popout.fullscreen": "Pop-out window's top band, toggle button: make the window full screen.",
   "popout.return": "Pop-out window's top band, button: close this window and show the performance panel in the main window again. Keep the ⇲ mark.",
-  "popout.viewerBack": "Back button of the score viewer inside the pop-out window (shown after 「‹」): closes the window and returns the panel to the main window.",
+  "popout.viewerBack": "Back button of the score viewer inside the pop-out window (the toolbar's first button): closes the window and returns the panel to the main window. Keep the ‹ mark.",
   "popout.waiting": "Pop-out window, shown until the main window has sent the song.",
   "popout.actionFailed": "Pop-out window, shown when the window could not be changed (always on top / full screen / close); {message} is the system's error text.",
   "midi.action.muteDrums": "Settings › MIDI, an action a control can be mapped to (session mode): mutes / unmutes every drum part.",
