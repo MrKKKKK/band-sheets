@@ -27,7 +27,10 @@ pub fn run() {
             app.manage(sync::state(app.handle())?);
             app.manage(midi::state(app.handle())?);
             app.manage(mcp::state(app.handle()));
-            app.manage(engine::state(app.path().app_config_dir().ok()));
+            app.manage(engine::state(
+                app.path().app_config_dir().ok(),
+                app.path().app_local_data_dir().ok(),
+            ));
             app.manage(popout::state(app.path().app_config_dir().ok()));
             Ok(())
         })
@@ -85,6 +88,8 @@ pub fn run() {
             engine::engine_devices,
             engine::engine_audio_settings,
             engine::engine_set_audio,
+            engine::engine_record_start,
+            engine::engine_record_stop,
             popout::popout_open,
             popout::popout_close,
             popout::popout_is_open,

@@ -4,7 +4,8 @@
  * time.
  *
  * - Top: the transport band on the audio engine (D5-1b, #231: ▶ / ■, ⏮,
- *   ⟲ loop with its bars, クリック; ● waits for D6), the mode switch
+ *   ⟲ loop with its bars, クリック; ● records a take (D6-2): stopped and
+ *   at 100 % only, the loop / seek / ⏮ wait while it records), the mode switch
  *   (セッション comes with D5-3) and the save place.
  * - Left: the activity bar switching the views (アレンジ / MIX / ブラウザ are
  *   disabled until their stage), then the project list as a side view.
@@ -250,7 +251,22 @@ export function WorkspaceFrame({
   };
   const running = audio.status?.state === 'running';
   const hello = audio.status?.hello ?? null;
+  const recording = audio.recording;
+  const elapsed = Math.floor(audio.recordedSeconds);
+  const recordLine =
+    recording === 'countingIn'
+      ? t('workspace.record.countingIn')
+      : recording === 'running'
+        ? t('workspace.record.running', {
+            time: `${Math.floor(elapsed / 60)}:${String(elapsed % 60).padStart(2, '0')}`,
+          })
+        : '';
+  const recordOff =
+    off ||
+    recording === 'busy' ||
+    (!recording && (audio.playing || audio.speed !== 100));
   const statusLine =
+    recordLine ||
     audio.message ||
     (audio.status && audio.status.state !== 'stopped'
       ? [
@@ -284,7 +300,7 @@ export function WorkspaceFrame({
         >
           <button
             type="button"
-            disabled={off}
+            disabled={off || recording !== null}
             aria-label={t('workspace.transport.toStart')}
             onClick={audio.toStart}
           >
@@ -292,29 +308,41 @@ export function WorkspaceFrame({
           </button>
           <button
             type="button"
-            disabled={off}
+            disabled={off || recording === 'busy'}
             aria-label={t(
-              audio.playing
+              audio.playing || recording
                 ? 'workspace.transport.stop'
                 : 'workspace.transport.play',
             )}
             className={audio.playing ? styles.on : undefined}
-            onClick={audio.playing ? audio.stop : audio.play}
+            onClick={audio.playing || recording ? audio.stop : audio.play}
             data-testid="transport-play"
           >
-            {audio.playing ? '■' : '▶'}
+            {audio.playing || recording ? '■' : '▶'}
           </button>
           <button
             type="button"
-            disabled
-            aria-label={t('workspace.transport.record')}
-            title={t('workspace.transport.recordLater')}
+            disabled={recordOff}
+            aria-label={t(
+              recording
+                ? 'workspace.transport.recordStop'
+                : 'workspace.transport.record',
+            )}
+            aria-pressed={recording !== null}
+            title={
+              !recording && audio.speed !== 100
+                ? t('workspace.record.speedOnly')
+                : undefined
+            }
+            className={recording ? styles.rec : undefined}
+            onClick={audio.record}
+            data-testid="transport-record"
           >
             ●
           </button>
           <button
             type="button"
-            disabled={off}
+            disabled={off || recording !== null}
             aria-label={t('workspace.transport.loop')}
             aria-pressed={loopOn}
             className={loopOn ? styles.on : undefined}
@@ -328,6 +356,7 @@ export function WorkspaceFrame({
               <input
                 type="number"
                 min={1}
+                disabled={recording !== null}
                 value={loopBars.first}
                 aria-label={t('workspace.transport.loopFrom')}
                 onChange={(e) =>
@@ -341,6 +370,7 @@ export function WorkspaceFrame({
               <input
                 type="number"
                 min={loopBars.first}
+                disabled={recording !== null}
                 value={loopBars.last}
                 aria-label={t('workspace.transport.loopTo')}
                 onChange={(e) =>
@@ -354,7 +384,7 @@ export function WorkspaceFrame({
           ) : null}
           <button
             type="button"
-            disabled={off}
+            disabled={off || recording !== null}
             aria-pressed={clickOn}
             className={`${styles.textButton} ${clickOn ? styles.on : ''}`}
             onClick={() => audio.setClick(!clickOn)}
@@ -417,7 +447,7 @@ export function WorkspaceFrame({
               sections={sections}
               current={currentSection}
               progress={songProgress(tick, engineSong?.endTick ?? 0)}
-              disabled={off}
+              disabled={off || recording !== null}
               onSeek={(s) => audio.seek(secondsAt(s.startTick, audio.bpm))}
               end={
                 popout ? (
@@ -452,6 +482,7 @@ export function WorkspaceFrame({
               speed={audio.speed}
               onSpeed={audio.setSpeed}
               disabled={off}
+              transportLocked={recording !== null}
               live={live}
               onSay={say}
             />

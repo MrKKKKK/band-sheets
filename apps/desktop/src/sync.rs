@@ -531,6 +531,21 @@ impl Sync {
         Ok(path.is_file().then_some(path))
     }
 
+    /// Whether a sync root is chosen (a take needs `blobs/` to go to).
+    pub fn has_root(&self) -> Result<bool, String> {
+        Ok(self.lock()?.settings.root.is_some())
+    }
+
+    /// Stores a recorded take as a blob in the sync root (D6-2) and gives
+    /// its name; the take's file stays (the caller removes it).
+    pub fn put_blob_file(&self, take: &Path) -> Result<String, String> {
+        let lib = {
+            let inner = self.lock()?;
+            self.library(&inner)?
+        };
+        lib.put_blob_file(take).map_err(err)
+    }
+
     /// Songs and parent projects in the root.
     pub fn songs(&self) -> Result<Vec<String>, String> {
         let inner = self.lock()?;

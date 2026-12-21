@@ -893,6 +893,7 @@ export function Root({
                   : undefined,
               onSongInfo: setSongInfo,
               onSongText: songText.set,
+              onSongEditor: songText.setEditor,
               onInboxCount: setInboxWaiting,
             }
           : {})}

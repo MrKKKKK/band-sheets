@@ -55,6 +55,7 @@ import { StaleNotice } from './StaleNotice';
 import { ProposalsNotice } from './ProposalsNotice';
 import { SketchNotice } from './SketchNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
+import type { SongEditor } from '../lib/engine/songText';
 
 export type EditorScreenProps = {
   session: DriveSession;
@@ -105,6 +106,11 @@ export type EditorScreenProps = {
    * Called on each key: keep it cheap (no React state).
    */
   onSongText?: (text: string) => void;
+  /**
+   * Registers how the workspace changes the open song's text (D6-2: a
+   * recorded take's lines), applied as one edit; null when it closes.
+   */
+  onSongEditor?: (editor: SongEditor | null) => void;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
 };
@@ -143,6 +149,7 @@ export function EditorScreen({
   panel,
   onSongInfo,
   onSongText,
+  onSongEditor,
   onInboxCount,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
@@ -219,7 +226,10 @@ export function EditorScreen({
   }, [syncOn, ask, opening, answerOpen]);
 
   const infoKey = useRef<string | null>(null);
+  /** The editor's text as last seen (opened, typed or incoming). */
+  const latestText = useRef<string | null>(null);
   const reportInfo = (text: string) => {
+    latestText.current = text;
     onSongText?.(text);
     if (!onSongInfo) return;
     const info = transportInfo(text);
@@ -256,6 +266,26 @@ export function EditorScreen({
       upsertEntry(storage, { songId, ...textFields(text), modifiedTime: at });
     }
   };
+
+  // The workspace's edits (a recorded take) go in as one edit: the editor
+  // shows them like another device's change and they are saved and synced.
+  const applyEdit = useRef<SongEditor>(() => false);
+  useEffect(() => {
+    applyEdit.current = (change) => {
+      const current = latestText.current;
+      if (current === null || doc.phase !== 'ready') return false;
+      const next = change(current);
+      if (next === current) return true;
+      onTextChange(next);
+      setIncoming({ text: next });
+      return true;
+    };
+  });
+  useEffect(() => {
+    if (!onSongEditor || isSet) return;
+    onSongEditor((change) => applyEdit.current(change));
+    return () => onSongEditor(null);
+  }, [onSongEditor, isSet]);
 
   const leave = () => {
     if (sync.active) {

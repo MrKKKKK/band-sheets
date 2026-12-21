@@ -1,0 +1,124 @@
+/**
+ * Recorded takes in the song's text (D6-2, #242; docs/recording-design.md
+ * §4, §9 1): what `engine_record_start` / `engine_record_stop` answer, and
+ * the one edit a finished take makes — its clip on the song's 「録音」 track
+ * (made when missing), placed at the beat the recording started on, with
+ * every earlier clip of that track it overlaps muted (the newer take is
+ * the one heard, like a retake in a DAW).
+ */
+import type { Song } from '../song';
+import {
+  clipLine,
+  formatAt,
+  formatBarBeat,
+  setClipField,
+  trackLine,
+  type BarBeat,
+} from '../timeline';
+import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
+import { atOfPlace, resolveClips } from './timeline';
+
+/** `engine_record_start`'s answer. */
+export interface RecordStarted {
+  /** The tick the take starts at (the beat the transport was put on). */
+  tick: number;
+  inputRate: number;
+  /** The input's name. */
+  input: string;
+  inputId: string | null;
+  /** The chosen input was missing: the default one records. */
+  fallback: boolean;
+}
+
+/** `engine_record_stop`'s answer for a kept take. */
+export interface RecordedTake {
+  blob: string;
+  rate: number;
+  channels: number;
+  /** The frame of the file heard at `tick` (after the count-in). */
+  in: number;
+  len: number;
+  tick: number;
+  /** Frames lost: the take's times are off. */
+  dropped: number;
+  /** It reached 60 minutes and stopped by itself. */
+  limited: boolean;
+}
+
+export type RecordStopped = RecordedTake | { cancelled: true };
+
+export function isCancelled(r: RecordStopped): r is { cancelled: true } {
+  return 'cancelled' in r && r.cancelled;
+}
+
+/** Ticks a clip of `frames` at `rate` Hz lasts at the song's tempo. */
+function ticksOf(frames: number, rate: number, bpm: number): number {
+  return (frames / rate) * (bpm / 60) * TICKS_PER_QUARTER;
+}
+
+/** `base`, else the first of `base-2`, `base-3`, … not in `taken`. */
+function freeId(base: string, taken: ReadonlySet<string>): string {
+  if (!taken.has(base)) return base;
+  for (let n = 2; ; n++) if (!taken.has(`${base}-${n}`)) return `${base}-${n}`;
+}
+
+/**
+ * `text` with the take as a clip at `place`: on the audio track named
+ * `trackName` (added as `rec` when the song has none), earlier clips of that
+ * track it overlaps muted. One edit; everything else as written.
+ */
+export function addTake(
+  text: string,
+  song: Song,
+  engine: EngineSong,
+  take: RecordedTake,
+  place: BarBeat,
+  trackName: string,
+): string {
+  const tracks = song.timeline?.tracks ?? [];
+  const clips = song.timeline?.clips ?? [];
+  const existing = tracks.find(
+    (t) => !t.duplicate && t.kind === 'audio' && t.name === trackName,
+  );
+  const trackId =
+    existing?.id ?? freeId('rec', new Set(tracks.map((t) => t.id)));
+  const clipIds = new Set(clips.map((c) => c.id));
+  let n = 1;
+  while (clipIds.has(`take-${n}`)) n++;
+  const id = `take-${n}`;
+  const at = atOfPlace(engine, place);
+  const line = clipLine({
+    id,
+    track: trackId,
+    blob: take.blob,
+    fields: [
+      ['at', at ? formatAt(at) : ''],
+      ['bar', formatBarBeat(place)],
+      ['in', String(take.in)],
+      ['len', String(take.len)],
+      ['rate', String(take.rate)],
+    ],
+  });
+
+  // A song saved with CRLF keeps its line ends.
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const start = take.tick;
+  const end = start + ticksOf(take.len, take.rate, engine.tempo);
+  for (const p of resolveClips(song, engine)) {
+    const c = p.clip;
+    if (c.duplicate || c.mute || c.track !== trackId || p.tick === undefined)
+      continue;
+    if (c.len === undefined) continue;
+    const from = p.tick;
+    const to = from + ticksOf(c.len, c.rate ?? take.rate, engine.tempo);
+    if (from >= end || start >= to) continue;
+    const at = lines.indexOf(c.line);
+    if (at >= 0) lines[at] = setClipField(c, 'mute', '1');
+  }
+  if (lines.at(-1) === '') lines.pop();
+  if (!existing)
+    lines.push(trackLine({ id: trackId, name: trackName, kind: 'audio' }));
+  lines.push(line, '');
+  return lines.join(eol);
+}

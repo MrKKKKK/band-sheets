@@ -77,6 +77,13 @@
   color: var(--frame-text);
 }
 
+/* ● while a take is recorded (D6-2). */
+.transport .rec {
+  border-color: var(--frame-error);
+  background: var(--frame-active-bg);
+  color: var(--frame-error);
+}
+
 .loopBars {
   display: inline-flex;
   align-items: center;

@@ -40,6 +40,17 @@
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
 //!   [`MAX_CLIP_BYTES`] of samples in all. `clip.remove {project, id}`.
+//! - `record.start {path}` (D6-2, docs/recording-design.md §4; only while
+//!   stopped): the main loop opens the input ([`Reply::RecordStart`]), a
+//!   take is written to `path` from then on, and the transport counts in
+//!   one bar once the input flows, then plays. Answers `{tick, inputRate,
+//!   input, fallback}`. While recording, the transport (`transport.*`) and
+//!   `audio.open` are refused (-32005). `record.stop` ([`Reply::RecordStop`])
+//!   stops, closes the file and answers `{path, rate, channels, in, len,
+//!   tick, dropped, limited}` (`in` = the frame heard at `tick`), or
+//!   `{cancelled: true}` (stopped during the count-in; the file is gone).
+//!   A take that reaches 60 minutes stops by itself and says so with an
+//!   `engine.recording {state: "limit"}` notification.
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -157,6 +168,11 @@ pub enum Reply {
     /// Read a clip on the loader thread ([`Load::run`]), then hand it to
     /// [`Server::loaded`], which answers.
     Load(Load),
+    /// Open the input and start a take at `path`, then
+    /// [`Server::begin_recording`] at `tick` and answer.
+    RecordStart { id: Value, path: PathBuf, tick: u64 },
+    /// [`Server::end_recording`], finish the take and answer.
+    RecordStop(Value),
 }
 
 /// A clip to read off the main thread.
@@ -225,6 +241,10 @@ pub struct Server {
     parts: [[Option<StoredPart>; MAX_PARTS]; MAX_PROJECTS],
     clips: [[Option<StoredClip>; MAX_CLIPS]; MAX_PROJECTS],
     serial: u64,
+    /// The tick a take being recorded starts at.
+    recording: Option<u64>,
+    /// The take reached its limit (meters say so until `record.stop`).
+    recording_limited: bool,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -267,6 +287,8 @@ impl Server {
             parts: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             clips: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             serial: 0,
+            recording: None,
+            recording_limited: false,
         }
     }
 
@@ -557,6 +579,22 @@ impl Server {
             "debug.crash" => Reply::Crash,
             "debug.hang" => Reply::Hang,
             "engine.devices" => Reply::Devices(id),
+            m if self.recording.is_some()
+                && (m.starts_with("transport.") || m == "audio.open" || m == "record.start") =>
+            {
+                Reply::Answer(error(&id, -32005, "recording: record.stop first"))
+            }
+            "record.start" => match self.record_start(params) {
+                Ok((path, tick)) => Reply::RecordStart { id, path, tick },
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
+            "record.stop" => {
+                if self.recording.is_some() {
+                    Reply::RecordStop(id)
+                } else {
+                    Reply::Answer(error(&id, -32005, "not recording"))
+                }
+            }
             "audio.open" => match AudioSettings::from_json(params) {
                 Ok(settings) => Reply::Open(id, settings),
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
@@ -878,6 +916,19 @@ impl Server {
             }
         }
         let underruns10m = self.underruns_in_window(now);
+        let (input_peak, clipped) = self.shared.take_input_peak();
+        let input = self
+            .recording
+            .map(|_| json!({ "peak": round(input_peak), "clipped": clipped }));
+        let recording = self.recording.map(|tick| {
+            json!({
+                "tick": tick,
+                "countingIn": self.shared.counting_in.load(Ordering::Relaxed),
+                "started": self.shared.record_started.load(Ordering::Acquire),
+                "limited": self.recording_limited,
+                "dropped": self.shared.input_dropped.load(Ordering::Relaxed),
+            })
+        });
         json!({
             "jsonrpc": "2.0",
             "method": "engine.meters",
@@ -894,8 +945,58 @@ impl Server {
                 "master": pair(peaks[0]),
                 "projects": projects,
                 "parts": parts,
+                "input": input,
+                "recording": recording,
             }
         })
+    }
+
+    /// `record.start`'s checks: the take's path and the tick it starts at
+    /// (the transport's place now).
+    fn record_start(&self, p: &Map<String, Value>) -> Result<(PathBuf, u64), (i64, String)> {
+        let path = p
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| (-32602, "path is required".to_string()))?;
+        if self.commands.is_none() {
+            let why = self.info.error.clone().unwrap_or_default();
+            return Err((-32001, format!("no audio output: {why}")));
+        }
+        if self.shared.playing.load(Ordering::Relaxed) {
+            return Err((-32005, "playing: stop first".to_string()));
+        }
+        let rate = f64::from(self.info.sample_rate);
+        let tick_frames = rate * 60.0 / (self.tempo.0 * f64::from(TICKS_PER_QUARTER));
+        let frame = self.shared.frame.load(Ordering::Relaxed) as f64;
+        Ok((path, (frame / tick_frames).round() as u64))
+    }
+
+    /// The input is open and the take is being written: arm the transport
+    /// (one bar of count-in once the input flows).
+    pub fn begin_recording(&mut self, tick: u64) -> Result<(), (i64, String)> {
+        self.send(Command::Arm {
+            count_in_beats: self.tempo.1,
+        })?;
+        self.recording = Some(tick);
+        self.recording_limited = false;
+        Ok(())
+    }
+
+    /// Stops the transport and ends the recording; gives its tick.
+    pub fn end_recording(&mut self) -> Option<u64> {
+        let _ = self.send(Command::Disarm);
+        self.recording_limited = false;
+        self.recording.take()
+    }
+
+    /// A take reached its limit: the transport stops (the take waits for
+    /// `record.stop`); the `engine.recording` notification to send.
+    pub fn recording_limit(&mut self) -> Value {
+        let _ = self.send(Command::Disarm);
+        self.recording_limited = true;
+        json!({ "jsonrpc": "2.0", "method": "engine.recording", "params": { "state": "limit" } })
     }
 
     /// The `engine.device` notification: the output changed by itself.
@@ -997,6 +1098,25 @@ impl Server {
             rate: self.info.sample_rate,
         }))
     }
+}
+
+/// `record.stop`'s answer for a finished take started at `tick`; a take
+/// stopped during the count-in is `{cancelled: true}` (the caller removes
+/// its file).
+pub fn take_answer(take: &crate::record::Take, tick: u64) -> Value {
+    let Some(start) = take.start else {
+        return json!({ "cancelled": true });
+    };
+    json!({
+        "path": take.path.to_string_lossy(),
+        "rate": take.rate,
+        "channels": 1,
+        "in": start,
+        "len": take.frames.saturating_sub(start),
+        "tick": tick,
+        "dropped": take.dropped,
+        "limited": take.limited,
+    })
 }
 
 /// `[[tick, ticks, key, velocity], …]` → notes sorted by tick.
@@ -1674,5 +1794,101 @@ mod tests {
         assert_eq!(set_and_run(&mut s, clip).unwrap()["error"]["code"], -32004);
         assert_eq!(peak(&mut r, &s, 100), [0.0, 0.0], "the old range is gone");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_recording_starts_where_the_transport_is_and_holds_it_still() {
+        let (mut s, mut r) = engine();
+        let line = |m: &str, p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 5, "method": m, "params": p }).to_string()
+        };
+        // 120 bpm: 2 s in is beat 5 = tick 3 840.
+        call(&mut s, "transport.seek", json!({ "seconds": 2.0 }));
+        let mut out = vec![0.0; 20];
+        r.render(&mut out);
+        match s.handle(&line("record.start", json!({ "path": "C:/takes/a.wav" }))) {
+            Reply::RecordStart { id, path, tick } => {
+                assert_eq!((id, tick), (json!(5), 3_840));
+                assert_eq!(path, PathBuf::from("C:/takes/a.wav"));
+            }
+            other => panic!("{other:?}"),
+        }
+        s.begin_recording(3_840).unwrap();
+        for m in [
+            "transport.play",
+            "transport.seek",
+            "transport.loop",
+            "transport.tempo",
+            "audio.open",
+            "record.start",
+        ] {
+            match s.handle(&line(m, json!({}))) {
+                Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005, "{m}"),
+                other => panic!("{m}: {other:?}"),
+            }
+        }
+        let meters = s.meters(Instant::now());
+        assert_eq!(meters["params"]["recording"]["tick"], 3_840);
+        assert_eq!(meters["params"]["recording"]["started"], false);
+        assert_eq!(meters["params"]["recording"]["limited"], false);
+        assert!(meters["params"]["input"].is_object());
+        // A take at its limit says so until record.stop.
+        assert_eq!(s.recording_limit()["params"]["state"], "limit");
+        assert_eq!(
+            s.meters(Instant::now())["params"]["recording"]["limited"],
+            true
+        );
+        assert!(matches!(
+            s.handle(&line("record.stop", json!({}))),
+            Reply::RecordStop(_)
+        ));
+        assert_eq!(s.end_recording(), Some(3_840));
+        assert!(s.meters(Instant::now())["params"]["recording"].is_null());
+        match s.handle(&line("record.stop", json!({}))) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn record_start_needs_a_path_an_output_and_a_still_transport() {
+        let (mut s, mut r) = engine();
+        let start = |s: &mut Server, p: Value| match s.handle(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "record.start", "params": p })
+                .to_string(),
+        ) {
+            Reply::Answer(v) => v["error"]["code"].clone(),
+            Reply::RecordStart { .. } => json!("start"),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(start(&mut s, json!({})), -32602);
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 20];
+        r.render(&mut out);
+        assert_eq!(start(&mut s, json!({ "path": "a.wav" })), -32005);
+        let mut none = Server::new(None, Arc::new(Shared::default()), DeviceInfo::default());
+        assert_eq!(start(&mut none, json!({ "path": "a.wav" })), -32001);
+    }
+
+    #[test]
+    fn a_take_answers_where_its_first_beat_is_or_that_it_was_cancelled() {
+        let take = crate::record::Take {
+            path: PathBuf::from("t.wav"),
+            rate: 44_100,
+            frames: 100_000,
+            start: Some(30_000),
+            dropped: 0,
+            limited: false,
+        };
+        assert_eq!(
+            take_answer(&take, 3_840),
+            json!({ "path": "t.wav", "rate": 44_100, "channels": 1, "in": 30_000,
+                    "len": 70_000, "tick": 3_840, "dropped": 0, "limited": false })
+        );
+        let cancelled = crate::record::Take {
+            start: None,
+            ..take
+        };
+        assert_eq!(take_answer(&cancelled, 0), json!({ "cancelled": true }));
     }
 }
