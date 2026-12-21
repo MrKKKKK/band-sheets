@@ -147,6 +147,38 @@ export const DragToAnotherTrack: Story = {
   },
 };
 
+/** D6-3b: the Gt track's name dragged above Vo reorders the tracks. */
+export const ReorderTracks: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const name = c.getByRole('button', { name: /^Gt\s*音声$/ });
+    const vo = canvasElement
+      .querySelector('[data-track-row="vo"]')!
+      .getBoundingClientRect();
+    const from = name.getBoundingClientRect();
+    const x = from.left + 20;
+    await userEvent.pointer([
+      {
+        keys: '[MouseLeft>]',
+        target: name,
+        coords: { clientX: x, clientY: from.top + from.height / 2 },
+      },
+      { target: name, coords: { clientX: x, clientY: vo.top + 12 } },
+      { target: name, coords: { clientX: x, clientY: vo.top + 10 } },
+      {
+        keys: '[/MouseLeft]',
+        target: name,
+        coords: { clientX: x, clientY: vo.top + 10 },
+      },
+    ]);
+    const rows = canvasElement.querySelectorAll('[data-track-row]');
+    await expect(rows[0]).toHaveAttribute('data-track-row', 'gt');
+    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
+      'Gt を 1 番目にしました',
+    );
+  },
+};
+
 /** The engine is not running: no waveforms yet. */
 export const NoEngine: Story = {
   args: { running: false },

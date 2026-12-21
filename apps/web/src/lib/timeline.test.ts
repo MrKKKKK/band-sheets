@@ -9,7 +9,12 @@ import {
   parseBarBeat,
   readClip,
   readTrack,
+  addTrackLine,
   insertLine,
+  moveTrackLine,
+  newTrackNumber,
+  removeTrackLines,
+  renameTrackLine,
   removeLine,
   replaceLines,
   setClipField,
@@ -251,5 +256,79 @@ describe('in the song', () => {
     ).toBe(true);
     expect(serializeSong(parseSong(text))).toBe(text);
     expect(parseSong(text).timeline).toEqual(parseSong(TEXT).timeline);
+  });
+});
+
+describe('editing tracks (D6-3b)', () => {
+  const TEXT = [
+    '{title: x}',
+    '{x_track: vo | 歌 | audio | color: red}',
+    '{x_track: a1 | 音声 1 | audio}',
+    '{x_track: gt | Gt | audio}',
+    `{x_clip: c1 | vo | ${BLOB} | bar: 1.1 | in: 0 | len: 1}`,
+    `{x_clip: c2 | gt | ${BLOB} | bar: 1.1 | in: 0 | len: 1}`,
+    `{x_clip: c3 | vo | ${BLOB} | bar: 2.1 | in: 0 | len: 1}`,
+    '',
+  ].join('\n');
+  const timeline = () => parseSong(TEXT).timeline!;
+
+  it('numbers a new track by the first free a<n>', () => {
+    expect(newTrackNumber(timeline().tracks)).toBe(2);
+    expect(newTrackNumber([])).toBe(1);
+  });
+
+  it('adds a track line after the last track, else before the clips, else at the end', () => {
+    const line = '{x_track: a2 | 音声 2 | audio}';
+    expect(addTrackLine(TEXT, timeline(), line).split('\n')[4]).toBe(line);
+    const noTracks = `{title: x}\n{x_clip: c1 | z | ${BLOB}}\n`;
+    expect(
+      addTrackLine(noTracks, parseSong(noTracks).timeline, line).split('\n')[1],
+    ).toBe(line);
+    expect(addTrackLine('{title: x}\n', undefined, line)).toBe(
+      `{title: x}\n${line}\n`,
+    );
+  });
+
+  it('renames a track, keeping its other fields', () => {
+    const [vo] = timeline().tracks;
+    expect(renameTrackLine(vo, 'ボーカル|2')).toBe(
+      '{x_track: vo | ボーカル2 | audio | color: red}',
+    );
+    expect(renameTrackLine(vo, '  ')).toBeUndefined();
+    const bare = parseSong('{x_track: t9}\n').timeline!.tracks[0];
+    expect(renameTrackLine(bare, '新')).toBe('{x_track: t9 | 新}');
+  });
+
+  it('removes a track with its clips in one edit', () => {
+    const tl = timeline();
+    const out = removeTrackLines(TEXT, tl, tl.tracks[0])!;
+    expect(out).not.toContain('vo |');
+    expect(out).toContain('{x_clip: c2 ');
+    expect(out.split('\n')).toHaveLength(TEXT.split('\n').length - 3);
+  });
+
+  it('keeps the clips when another track keeps the id', () => {
+    const text = `{x_track: vo | 歌 | audio}\n{x_track: vo | 二つ目 | audio}\n{x_clip: c1 | vo | ${BLOB}}\n`;
+    const tl = parseSong(text).timeline!;
+    expect(removeTrackLines(text, tl, tl.tracks[1])).toBe(
+      `{x_track: vo | 歌 | audio}\n{x_clip: c1 | vo | ${BLOB}}\n`,
+    );
+  });
+
+  it('reorders the track lines in their places', () => {
+    const tl = timeline();
+    const [vo, a1, gt] = tl.tracks;
+    const lines = (text: string | null) => text!.split('\n').slice(1, 4);
+    expect(lines(moveTrackLine(TEXT, tl.tracks, gt, vo))).toEqual([
+      gt.line,
+      vo.line,
+      a1.line,
+    ]);
+    expect(lines(moveTrackLine(TEXT, tl.tracks, vo, null))).toEqual([
+      a1.line,
+      gt.line,
+      vo.line,
+    ]);
+    expect(moveTrackLine('{title: x}\n', tl.tracks, vo, null)).toBeNull();
   });
 });

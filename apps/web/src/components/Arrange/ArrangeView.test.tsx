@@ -488,4 +488,124 @@ describe('ArrangeView', () => {
       expect(live()).toHaveTextContent('曲が変わったため、直せませんでした');
     });
   });
+
+  describe('tracks (D6-3b)', () => {
+    function editable(text = TEXT) {
+      const result = setup({}, text);
+      result.store.setEditor((change) => {
+        result.store.set(change(result.store.get()!));
+        return true;
+      });
+      return result;
+    }
+    const trackLines = (text: string) =>
+      text.split('\n').filter((l) => l.startsWith('{x_track:'));
+    const live = () => screen.getByTestId('arrange-live');
+    const inspector = () =>
+      screen.getByRole('complementary', { name: 'インスペクター' });
+
+    it('adds an audio track, chosen and focused', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: '＋ 音声トラック' }));
+      expect(trackLines(store.get()!)).toEqual([
+        '{x_track: a1 | 歌 | audio}',
+        '{x_track: a2 | ギター | audio}',
+        '{x_track: a3 | 音声 3 | audio}',
+      ]);
+      expect(live()).toHaveTextContent('音声 3 を足しました');
+      const head = within(screen.getByTestId('track-a3')).getAllByRole(
+        'button',
+      )[0];
+      expect(head).toHaveFocus();
+      expect(head).toHaveAttribute('aria-pressed', 'true');
+    });
+
+    it('renames a track in the inspector and by a double-click', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+      const field = within(inspector()).getByLabelText('名前');
+      await user.clear(field);
+      await user.type(field, 'ボーカル{Enter}');
+      expect(trackLines(store.get()!)).toEqual([
+        '{x_track: a1 | ボーカル | audio}',
+        '{x_track: a2 | ギター | audio}',
+      ]);
+      expect(live()).toHaveTextContent('トラックの名前を ボーカル にしました');
+      await user.dblClick(
+        screen.getByRole('button', { name: /^ギター\s*音声$/ }),
+      );
+      const inline = screen.getByLabelText('ギターの名前を変える');
+      expect(inline).toHaveFocus();
+      await user.keyboard('{Escape}');
+      expect(trackLines(store.get()!)[1]).toBe(
+        '{x_track: a2 | ギター | audio}',
+      );
+      await user.dblClick(
+        screen.getByRole('button', { name: /^ギター\s*音声$/ }),
+      );
+      await user.keyboard('Gt{Enter}');
+      expect(trackLines(store.get()!)[1]).toBe('{x_track: a2 | Gt | audio}');
+      expect(screen.getByRole('button', { name: /^Gt\s*音声$/ })).toHaveFocus();
+    });
+
+    it('moves a track with 上へ / 下へ, keeping focus on a button that works', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: /^ギター\s*音声$/ }));
+      await user.click(
+        within(inspector()).getByRole('button', { name: '上へ' }),
+      );
+      expect(trackLines(store.get()!)).toEqual([
+        '{x_track: a2 | ギター | audio}',
+        '{x_track: a1 | 歌 | audio}',
+      ]);
+      expect(live()).toHaveTextContent('ギター を 1 番目にしました');
+      expect(
+        within(inspector()).getByRole('button', { name: '上へ' }),
+      ).toBeDisabled();
+      expect(
+        within(inspector()).getByRole('button', { name: '下へ' }),
+      ).toHaveFocus();
+    });
+
+    it('asks before deleting a track with clips, then takes them all out', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+      await user.click(
+        within(inspector()).getByRole('button', { name: 'トラックを消す' }),
+      );
+      const dialog = screen.getByRole('dialog', {
+        name: '「歌」を消しますか？',
+      });
+      // c1 and c3 (in 「その他」) are on it.
+      expect(dialog).toHaveTextContent('クリップ 2 個');
+      await user.click(within(dialog).getByRole('button', { name: '消す' }));
+      const text = store.get()!;
+      expect(trackLines(text)).toEqual(['{x_track: a2 | ギター | audio}']);
+      expect(text).not.toContain('{x_clip: c1 ');
+      expect(text).not.toContain('{x_clip: c3 ');
+      expect(text).toContain('{x_clip: c2 ');
+      expect(live()).toHaveTextContent('歌 を消しました');
+      expect(screen.getByTestId('arrange-add-track')).toHaveFocus();
+    });
+
+    it('shows an unused track in 「その他」, and deletes it at once when it has no clips', async () => {
+      const { user, store } = editable(
+        TEXT.replace(
+          '{x_track: a2 | ギター | audio}',
+          '{x_track: a2 | ギター | audio}\n{x_track: m1 | 謎 | midi}',
+        ),
+      );
+      await user.click(
+        within(screen.getByTestId('arrange-others')).getByRole('button', {
+          name: '⚠ トラック m1',
+        }),
+      );
+      expect(inspector()).toHaveTextContent('知らない種類のトラック');
+      await user.click(
+        within(inspector()).getByRole('button', { name: 'トラックを消す' }),
+      );
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(store.get()).not.toContain('m1 |');
+    });
+  });
 });
