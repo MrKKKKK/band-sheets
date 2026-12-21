@@ -244,6 +244,39 @@ describe('AudioSettingsPage input and latency (#242 D6-2)', () => {
     );
   });
 
+  it('stops the tone and holds the choices while it measures', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    let finish: (v: { failed: 'tooFew' }) => void = () => {};
+    engine.measureLatency = () =>
+      new Promise((resolve) => {
+        finish = resolve;
+      });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    await user.click(screen.getByRole('button', { name: 'テスト音を鳴らす' }));
+    await user.click(
+      screen.getByRole('button', { name: '遅れを測る（ループバック）' }),
+    );
+    await waitFor(() =>
+      expect(engine.calls.at(-1)).toEqual({
+        method: 'test.tone',
+        params: { on: false },
+      }),
+    );
+    for (const name of ['出力', '入力', 'バッファ']) {
+      expect(screen.getByLabelText(name)).toBeDisabled();
+    }
+    expect(
+      screen.getByRole('button', { name: 'エンジンを再起動' }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'テスト音を鳴らす' }),
+    ).toBeDisabled();
+    act(() => finish({ failed: 'tooFew' }));
+    await waitFor(() => expect(screen.getByLabelText('出力')).toBeEnabled());
+  });
+
   it('says how to connect when the clicks were not heard', async () => {
     const user = userEvent.setup();
     const engine = createFakeAudioEngine();

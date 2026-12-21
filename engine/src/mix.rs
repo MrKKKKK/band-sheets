@@ -848,7 +848,8 @@ impl Renderer {
                 mix[0] += v;
                 mix[1] += v;
             }
-            if self.test_tone {
+            // The test tone would bury the loopback's clicks.
+            if self.test_tone && self.probe.is_none() {
                 let v = TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
                 mix[0] += v;
                 mix[1] += v;

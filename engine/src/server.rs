@@ -1210,6 +1210,9 @@ pub fn take_answer(take: &crate::record::Take, tick: u64, offset_ms: Option<f64>
     })
 }
 
+/// The start of `latency.measure`'s error message; the reason follows.
+pub const MEASURE_FAILED: &str = "the latency could not be measured: ";
+
 /// `latency.measure`'s answer: the verdict (None = the input never gave
 /// anything) with the input that was measured (`{input, inputId}`).
 pub fn measure_answer(
@@ -1240,7 +1243,7 @@ fn measure_error(id: &Value, reason: &str) -> Value {
         "id": id,
         "error": {
             "code": -32006,
-            "message": format!("the latency could not be measured: {reason}"),
+            "message": format!("{MEASURE_FAILED}{reason}"),
             "data": { "reason": reason },
         },
     })

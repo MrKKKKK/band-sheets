@@ -33,6 +33,8 @@ const FAULTS: Record<LatencyFault, MessageKey> = {
 
 /** How often the page reads the engine's state while shown. */
 export const STATUS_EVERY_MS = 500;
+/** … and while the input's level shows (it moves quickly). */
+export const LEVEL_EVERY_MS = 50;
 
 export type AudioSettingsPageProps = {
   engine: EngineCommands;
@@ -112,6 +114,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     };
   }, [engine, needDevices, t]);
 
+  const every = level || measuring ? LEVEL_EVERY_MS : STATUS_EVERY_MS;
   useEffect(() => {
     let cancelled = false;
     const timer = window.setInterval(() => {
@@ -137,12 +140,12 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
           setStatus(s);
         })
         .catch(() => {});
-    }, STATUS_EVERY_MS);
+    }, every);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [engine, t]);
+  }, [engine, t, every]);
 
   // Leaving the page silences the test tone and closes the input.
   useEffect(
@@ -186,6 +189,9 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
       setStatus(s);
       toneRef.current = false;
       setTone(false);
+      // A new engine has no input open.
+      levelRef.current = false;
+      setLevel(false);
       setError(null);
       say(t('audio.restarted'));
     } catch (e) {
@@ -222,6 +228,12 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const measure = async () => {
     setMeasuring(true);
     setMeasured('');
+    // The test tone would bury the clicks.
+    if (toneRef.current) {
+      await engine.call('test.tone', { on: false }).catch(() => {});
+      toneRef.current = false;
+      setTone(false);
+    }
     // The measurement takes the input over.
     levelRef.current = false;
     setLevel(false);
@@ -319,7 +331,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               id={`${id}-output`}
               className={styles.select}
               value={settings?.output ?? ''}
-              disabled={!ready || busy}
+              disabled={!ready || busy || measuring}
               onChange={(e) =>
                 void change({
                   output: e.target.value || null,
@@ -363,7 +375,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 id={`${id}-input`}
                 className={styles.select}
                 value={settings?.input ?? ''}
-                disabled={!ready || busy}
+                disabled={!ready || busy || measuring}
                 onChange={(e) => void change({ input: e.target.value || null })}
               >
                 <option value="">
@@ -412,7 +424,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               id={`${id}-rate`}
               className={styles.select}
               value={settings?.sampleRate ?? ''}
-              disabled={!ready || busy}
+              disabled={!ready || busy || measuring}
               onChange={(e) =>
                 void change({
                   sampleRate: e.target.value ? Number(e.target.value) : null,
@@ -441,7 +453,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 id={`${id}-buffer`}
                 className={styles.select}
                 value={settings?.bufferFrames ?? ''}
-                disabled={!ready || busy}
+                disabled={!ready || busy || measuring}
                 onChange={(e) =>
                   void change({
                     bufferFrames: e.target.value
@@ -486,7 +498,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
             </span>
             <Button
               variant="secondary"
-              disabled={busy}
+              disabled={busy || measuring}
               onClick={() => void restart()}
             >
               {t('audio.restart')}
@@ -503,7 +515,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
         <div className={styles.inline}>
           <Button
             variant="secondary"
-            disabled={!running || Boolean(hello?.error)}
+            disabled={!running || measuring || Boolean(hello?.error)}
             aria-pressed={tone}
             onClick={() => void toggleTone()}
           >

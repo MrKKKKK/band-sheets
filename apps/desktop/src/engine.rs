@@ -127,11 +127,18 @@ impl AudioSettings {
     }
 
     /// Keeps `ms` for the setup chosen now (replacing an older one).
+    #[cfg(test)]
     fn set_latency_offset(&mut self, ms: f64) {
+        let setup = self.clone();
+        self.keep_latency_offset(&setup, ms);
+    }
+
+    /// Keeps `ms` for the setup `setup` chooses (replacing an older one).
+    fn keep_latency_offset(&mut self, setup: &AudioSettings, ms: f64) {
         let offset = LatencyOffset {
-            output: self.output.clone(),
-            input: self.input.clone(),
-            buffer_frames: self.buffer_frames,
+            output: setup.output.clone(),
+            input: setup.input.clone(),
+            buffer_frames: setup.buffer_frames,
             ms,
         };
         self.latency_offsets.retain(|o| {
@@ -767,14 +774,16 @@ impl Engine {
     /// one that does not is `{failed: tooFew | unstable | outOfRange |
     /// noInput}`.
     pub fn measure_latency(&self) -> Result<Value, String> {
+        // The setup measured is the one chosen when it began.
+        let measured = self.audio_settings();
         let answer = match self.request("latency.measure", json!({}), CLIP_TIMEOUT) {
             Ok(answer) => answer,
             Err(e) => {
-                let reason = e.rsplit(": ").next().unwrap_or_default();
-                if ["tooFew", "unstable", "outOfRange", "noInput"].contains(&reason) {
-                    return Ok(json!({ "failed": reason }));
-                }
-                return Err(e);
+                // The engine's `MEASURE_FAILED` + the reason.
+                return match e.strip_prefix("the latency could not be measured: ") {
+                    Some(reason) => Ok(json!({ "failed": reason })),
+                    None => Err(e),
+                };
             }
         };
         let ms = answer
@@ -782,7 +791,7 @@ impl Engine {
             .and_then(Value::as_f64)
             .ok_or("the engine gave no offset")?;
         let mut settings = self.audio_settings();
-        settings.set_latency_offset(ms);
+        settings.keep_latency_offset(&measured, ms);
         if let Some(file) = &self.settings_file {
             settings.save(file)?;
         }
@@ -1204,6 +1213,14 @@ mod tests {
             ..s.clone()
         };
         assert_eq!(other.latency_offset(), None);
+        // Chosen another buffer during a measurement: kept for the setup
+        // it began with.
+        let mut now = other.clone();
+        now.keep_latency_offset(&s, 9.0);
+        assert_eq!(now.latency_offset(), None);
+        assert_eq!(now.latency_offsets.len(), 1);
+        assert_eq!(now.latency_offsets[0].buffer_frames, Some(256));
+        assert_eq!(now.latency_offsets[0].ms, 9.0);
         // Kept in audio.json; an older file without them still reads.
         let read: AudioSettings =
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();

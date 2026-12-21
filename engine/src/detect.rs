@@ -6,7 +6,9 @@
 //! - a band-pass around the click (1–1.5 kHz): two first-order high-passes
 //!   (~1 kHz) take out DC, hum and low room noise, two first-order
 //!   low-passes (~2 kHz) leave out broadband noise;
-//! - search window = [expected − before, expected + after];
+//! - search window = [expected − before, expected + after] (`before` is
+//!   55 ms here, 5 in the web app: an offset may be negative, down to
+//!   [`MIN_OFFSET_MS`]);
 //! - noise = the median |x| of the window (the click covers a few ms of
 //!   hundreds), peak = the max |x|; the click counts only if peak ≥
 //!   `min_snr` × noise and ≥ `min_peak`;
@@ -34,7 +36,7 @@ pub struct DetectOptions {
 impl Default for DetectOptions {
     fn default() -> Self {
         Self {
-            before_ms: 5.0,
+            before_ms: 55.0,
             after_ms: 400.0,
             high_pass_hz: 1000.0,
             low_pass_hz: 2000.0,
@@ -122,7 +124,7 @@ pub fn detect_clicks(
             }
             let from = (exp - o.before_ms / 1000.0 * rate).floor().max(0.0) as usize;
             let to = ((exp + o.after_ms / 1000.0 * rate).ceil().max(0.0) as usize).min(band.len());
-            if to < from + 16 {
+            if to.saturating_sub(from) < 16 {
                 return None;
             }
             let window: Vec<f64> = band[from..to].iter().map(|v| v.abs()).collect();
@@ -314,6 +316,14 @@ mod tests {
         let v = measure(&collected, &sent).unwrap();
         assert_eq!(v.found, CLICKS);
         assert!((12.0..13.0).contains(&v.offset_ms), "{v:?}");
+        // A clock that runs ahead: the clicks come 20 ms "early".
+        let early: Vec<usize> = at.iter().map(|&a| a - 576 - 960).collect();
+        let ahead = Collected {
+            samples: take(5.0, &early, 0.5, 0.01),
+            ..collected.clone()
+        };
+        let v = measure(&ahead, &sent).unwrap();
+        assert!((-20.0..-19.0).contains(&v.offset_ms), "{v:?}");
         // Nothing came back.
         let silent = Collected {
             samples: take(5.0, &[], 0.0, 0.01),

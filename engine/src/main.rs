@@ -351,13 +351,12 @@ fn main() {
                     if let Some(open) = level.take() {
                         open.close();
                     }
+                    server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_monitoring(false);
                     match listen(&settings, &shared, MEASURE_KEEP_SECONDS) {
-                        Err(why) => {
-                            let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
-                            s.set_monitoring(false);
-                            drop(s);
-                            write_line(&out, &failure(&id, why));
-                        }
+                        Err(why) => write_line(&out, &failure(&id, why)),
                         Ok((listening, input)) => {
                             let begun = server
                                 .lock()
@@ -384,6 +383,10 @@ fn main() {
                     if let Some(open) = level.take() {
                         open.close();
                     }
+                    server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_monitoring(false);
                     let on_limit = {
                         let (server, out) = (server.clone(), out.clone());
                         move || {
@@ -433,10 +436,12 @@ fn main() {
                             drop(take._input);
                             match recorder.finish() {
                                 Ok(done) => {
-                                    if done.start.is_none() {
+                                    let answer = take_answer(&done, tick, offset);
+                                    // Also a take the offset leaves empty.
+                                    if answer.get("cancelled").is_some() {
                                         let _ = std::fs::remove_file(&done.path);
                                     }
-                                    result(&id, take_answer(&done, tick, offset))
+                                    result(&id, answer)
                                 }
                                 Err(why) => failure(&id, why),
                             }
@@ -446,7 +451,20 @@ fn main() {
                     write_line(&out, &answer);
                 }
                 Reply::Open(id, wanted) => {
+                    let input_changed = wanted.input != settings.input;
                     settings = wanted;
+                    // The level shows the input chosen now.
+                    if input_changed && let Some(open) = level.take() {
+                        open.close();
+                        match listen(&settings, &shared, 0) {
+                            Ok((open, _)) => level = Some(open),
+                            Err(why) => eprintln!("ice-engine: input: {why}"),
+                        }
+                        server
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .set_monitoring(level.is_some());
+                    }
                     let (tx, info) = output.open(&settings);
                     let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
                     let loads = s.attach(tx, info);
