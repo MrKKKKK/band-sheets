@@ -322,3 +322,111 @@ export function insertLine(text: string, index: number, line: string): string {
   lines.splice(Math.min(index, last), 0, line);
   return lines.join(eol);
 }
+
+// --- Editing tracks (D6-3b, docs/arrange-design.md §4) --------------------
+
+/** A track's name as a line keeps it: without `|` `{` `}` or line breaks, trimmed. */
+export function cleanTrackName(name: string): string {
+  return cleanField(name);
+}
+
+/** The first free number n for a new audio track `a<n>` (its name uses it too). */
+export function newTrackNumber(tracks: readonly TimelineTrack[]): number {
+  const taken = new Set(tracks.map((t) => t.id));
+  let n = 1;
+  while (taken.has(`a${n}`)) n++;
+  return n;
+}
+
+/**
+ * `text` with `line` (a new track) after the last track line, else before
+ * the first clip line, else at the end.
+ */
+export function addTrackLine(
+  text: string,
+  timeline: Timeline | undefined,
+  line: string,
+): string {
+  const { lines, eol } = linesOf(text);
+  const last = timeline?.tracks.at(-1)?.line;
+  const firstClip = timeline?.clips[0]?.line;
+  const after = last === undefined ? -1 : lines.lastIndexOf(last);
+  const before = firstClip === undefined ? -1 : lines.indexOf(firstClip);
+  const end = lines.at(-1) === '' ? lines.length - 1 : lines.length;
+  lines.splice(after >= 0 ? after + 1 : before >= 0 ? before : end, 0, line);
+  return lines.join(eol);
+}
+
+/**
+ * The track's line with its name changed; every other field as written.
+ * Undefined when the name is empty once cleaned.
+ */
+export function renameTrackLine(
+  track: TimelineTrack,
+  name: string,
+): string | undefined {
+  const clean = cleanField(name);
+  const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
+  if (!clean || !m) return undefined;
+  const fields = m[2].split('|');
+  if (fields.length < 2) fields.push('');
+  if (fields.length === 2) fields[0] = `${fields[0].trimEnd()} `;
+  fields[1] = fields.length > 2 ? ` ${clean} ` : ` ${clean}`;
+  return `${m[1]}${fields.join('|')}${m[3]}`;
+}
+
+/**
+ * `text` without the track's line and, unless another track keeps its id,
+ * without its clips' lines: one edit. Null when the track line is not there.
+ */
+export function removeTrackLines(
+  text: string,
+  timeline: Timeline,
+  track: TimelineTrack,
+): string | null {
+  const { lines, eol } = linesOf(text);
+  const at = lines.indexOf(track.line);
+  if (at < 0) return null;
+  lines.splice(at, 1);
+  const kept = timeline.tracks.some((t) => t !== track && t.id === track.id);
+  if (!kept) {
+    for (const clip of timeline.clips) {
+      if (clip.track !== track.id) continue;
+      const i = lines.indexOf(clip.line);
+      if (i >= 0) lines.splice(i, 1);
+    }
+  }
+  return lines.join(eol);
+}
+
+/**
+ * `text` with the track lines reordered: `track` put before `before` (null =
+ * after every track). `tracks` = the tracks to reorder among, in the text's
+ * order (other track lines stay where they are). The track lines keep their places in the text; only
+ * which track is on which of them changes. Null when a line is not there.
+ */
+export function moveTrackLine(
+  text: string,
+  tracks: readonly TimelineTrack[],
+  track: TimelineTrack,
+  before: TimelineTrack | null,
+): string | null {
+  if (!tracks.includes(track)) return null;
+  const { lines, eol } = linesOf(text);
+  const slots: number[] = [];
+  for (const t of tracks) {
+    const i = lines.findIndex((l, j) => l === t.line && !slots.includes(j));
+    if (i < 0) return null;
+    slots.push(i);
+  }
+  const order = tracks.filter((t) => t !== track);
+  const at = before ? order.indexOf(before) : order.length;
+  if (at < 0) return null;
+  order.splice(at, 0, track);
+  // `tracks` are in text order, so the slots are too: each gets the track
+  // now at its place.
+  slots.forEach((slot, i) => {
+    lines[slot] = order[i].line;
+  });
+  return lines.join(eol);
+}

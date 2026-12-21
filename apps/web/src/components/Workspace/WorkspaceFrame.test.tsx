@@ -364,11 +364,13 @@ describe('WorkspaceFrame and audio clips that cannot play (#242 D6-2)', () => {
     expect(clipSets(engine).map((p) => p.id)).toEqual(['c1']);
     engine.calls.length = 0;
     unmount();
+    // (The tempo the running engine got may land in between.)
     await waitFor(() =>
-      expect(engine.calls.map((c) => c.method)).toEqual([
-        'transport.stop',
-        'project.remove',
-      ]),
+      expect(
+        engine.calls
+          .map((c) => c.method)
+          .filter((m) => m !== 'transport.tempo'),
+      ).toEqual(['transport.stop', 'project.remove']),
     );
   });
 });

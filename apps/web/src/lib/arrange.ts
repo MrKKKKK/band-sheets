@@ -14,7 +14,12 @@ import {
   tickOf,
   type ClipPlace,
 } from './engine/timeline';
-import { formatAt, formatBarBeat, setClipFields } from './timeline';
+import {
+  formatAt,
+  formatBarBeat,
+  setClipFields,
+  type TimelineTrack,
+} from './timeline';
 import type { PartMutes } from './engine/session';
 
 /** Pixels per quarter note, the zoom steps (− / ＋, Ctrl + wheel). */
@@ -107,6 +112,8 @@ export interface ArrangeModel {
    * 「その他」 row.
    */
   others: ClipPlace[];
+  /** Tracks that are not used (a repeated id, a kind this app does not know): 「その他」 too. */
+  otherTracks: TimelineTrack[];
   parts: EnginePart[];
 }
 
@@ -189,6 +196,9 @@ export function arrangeModel(
     endTick,
     tracks,
     others,
+    otherTracks: (song.timeline?.tracks ?? []).filter(
+      (t) => t.duplicate || t.kind !== 'audio',
+    ),
     parts: engine.parts,
   };
 }
