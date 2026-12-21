@@ -558,9 +558,16 @@ impl Engine {
         {
             // A clip that failed is gone from the engine too.
             match &answer {
-                Ok(_) => i.wanted.clips.insert(key, params.clone()),
-                Err(_) => i.wanted.clips.remove(&key),
-            };
+                Ok(_) => i
+                    .wanted
+                    .clips
+                    .entry(key)
+                    .or_default()
+                    .extend(params.clone()),
+                Err(_) => {
+                    i.wanted.clips.remove(&key);
+                }
+            }
         }
         let answer = answer?;
         match (method, id.clone()) {

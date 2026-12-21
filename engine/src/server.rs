@@ -357,6 +357,19 @@ impl Server {
         loads
     }
 
+    /// A clip whose read failed: gone from the server (so the next
+    /// clip.set reads it again) and from the audio thread (the samples of
+    /// its earlier range must not keep sounding).
+    fn forget_clip(&mut self, load: &Load) {
+        self.clips[load.project][load.clip] = None;
+        let _ = self.send(Command::Clip {
+            project: load.project,
+            clip: load.clip,
+            audio: None,
+            place: ClipPlace::default(),
+        });
+    }
+
     fn clip_slot(&self, project: usize, id: &str) -> Option<usize> {
         self.clips[project]
             .iter()
@@ -394,7 +407,8 @@ impl Server {
     ) -> Option<Value> {
         let answer = self.finish_load(&load, audio);
         if load.id.is_none()
-            && let Err((_, why)) = &answer
+            && let Err((code, why)) = &answer
+            && *code != -32003
         {
             eprintln!("ice-engine: a clip could not be read again: {why}");
         }
@@ -415,13 +429,12 @@ impl Server {
         let audio = match audio.ok_or_else(replaced)? {
             Ok(audio) => audio,
             Err(why) => {
-                // So the next clip.set reads it again.
-                self.clips[load.project][load.clip] = None;
+                self.forget_clip(load);
                 return Err((-32004, why));
             }
         };
         if audio.bytes() > budget {
-            self.clips[load.project][load.clip] = None;
+            self.forget_clip(load);
             return Err((
                 -32004,
                 format!(
@@ -1642,6 +1655,24 @@ mod tests {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32001),
             other => panic!("{other:?}"),
         }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_failed_read_again_silences_the_old_range() {
+        let (mut s, mut r) = engine();
+        let path = wav_file("again", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0,
+        });
+        assert!(set_and_run(&mut s, clip.clone()).unwrap()["result"].is_object());
+        call(&mut s, "transport.play", json!({}));
+        assert_eq!(peak(&mut r, &s, 100), [0.5, 0.5]);
+        clip["in"] = json!(10_000);
+        assert_eq!(set_and_run(&mut s, clip).unwrap()["error"]["code"], -32004);
+        assert_eq!(peak(&mut r, &s, 100), [0.0, 0.0], "the old range is gone");
         std::fs::remove_file(path).unwrap();
     }
 }

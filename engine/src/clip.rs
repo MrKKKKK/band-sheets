@@ -94,7 +94,7 @@ pub fn load(
     let len = len.min(info.frames - start);
     let channels = usize::from(info.channels).min(2) as u64;
     let out_frames = (len as f64 * f64::from(out_rate) / f64::from(info.sample_rate)).ceil() as u64;
-    if out_frames * channels * 4 > budget {
+    if out_frames.saturating_mul(channels * 4) > budget {
         return Err(format!(
             "{}: too long to keep in memory (clips take {} MB at most)",
             path.display(),
@@ -104,7 +104,11 @@ pub fn load(
     let samples = wav::read_frames(&mut file, &info, start, len)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let (samples, channels) = first_two(samples, usize::from(info.channels));
-    let samples = resample(&samples, channels, info.sample_rate, out_rate)?;
+    let samples = if info.sample_rate == out_rate {
+        samples
+    } else {
+        resample(&samples, channels, info.sample_rate, out_rate)?
+    };
     Ok(ClipAudio { channels, samples })
 }
 

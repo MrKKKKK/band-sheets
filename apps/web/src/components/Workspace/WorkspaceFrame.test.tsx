@@ -256,6 +256,51 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
   });
 });
 
+describe('WorkspaceFrame and audio clips that cannot play (#242 D6-2)', () => {
+  const ONLY_CLIPS = `{title: 帰り道}
+{x_track: t1 | 録音 | audio}
+{x_clip: c1 | t1 | ${HERE} | bar: 1.1 | in: 0 | len: 10}
+`;
+
+  it('keeps saying a clip could not be read after ▶', async () => {
+    const engine = createFakeAudioEngine();
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      if (method === 'clip.set') {
+        engine.calls.push({ method, params });
+        throw new Error('not a WAV file');
+      }
+      return call(method, params);
+    };
+    const text = createSongTextStore();
+    text.set(ONLY_CLIPS);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    expect(
+      await screen.findByText(/音声クリップ c1 を読めませんでした/),
+    ).toBeInTheDocument();
+  });
+
+  it('takes a song of clips only out when the frame goes', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(ONLY_CLIPS);
+    const { unmount } = render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    expect(clipSets(engine).map((p) => p.id)).toEqual(['c1']);
+    engine.calls.length = 0;
+    unmount();
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toEqual([
+        'transport.stop',
+        'project.remove',
+      ]),
+    );
+  });
+});
+
 describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
   it('sends the song before the first ▶, and again after a change', async () => {
     const engine = createFakeAudioEngine();

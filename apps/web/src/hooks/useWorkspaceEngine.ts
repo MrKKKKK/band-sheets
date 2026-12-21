@@ -179,6 +179,9 @@ export function useWorkspaceEngine(
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
   const [clipsWaiting, setClipsWaiting] = useState(false);
+  // Why a clip could not be read, kept for the status line until the clips
+  // are sent again without a failure (a transport call clears the rest).
+  const clipFailure = useRef('');
   /** Sends the clips of `of` that changed (inside the queue). */
   const sendClips = useCallback(
     async (of: EngineSong) => {
@@ -193,11 +196,10 @@ export function useWorkspaceEngine(
       clipsSent.current = result.sent;
       setClipsWaiting(result.waiting.length > 0);
       const failed = result.failed[0];
-      if (failed) {
-        setMessage(
-          t('audio.clipFailed', { clip: failed.id, error: failed.error }),
-        );
-      }
+      clipFailure.current = failed
+        ? t('audio.clipFailed', { clip: failed.id, error: failed.error })
+        : '';
+      if (failed) setMessage(clipFailure.current);
     },
     [engine, t],
   );
@@ -263,6 +265,11 @@ export function useWorkspaceEngine(
     // parts the song lost meanwhile are still removed.
     if (!running) {
       loaded.current = { ...loaded.current, song: null };
+      // Every clip is sent again when it runs (one the restarted engine
+      // could not get back is said then); gone ones are still removed.
+      clipsSent.current = new Map(
+        [...clipsSent.current.keys()].map((id) => [id, '']),
+      );
       return;
     }
     load(engineSong).catch((e: unknown) =>
@@ -306,7 +313,7 @@ export function useWorkspaceEngine(
       if (playingRef.current) {
         void engine.call('transport.stop').catch(() => {});
       }
-      if (loaded.current.ids.length > 0) {
+      if (loaded.current.ids.length > 0 || clipsSent.current.size > 0) {
         void engine
           .call('project.remove', { id: SONG_PROJECT })
           .catch(() => {});
@@ -331,7 +338,7 @@ export function useWorkspaceEngine(
         await load(songNow());
         await engine.call(method, params);
         setStatus(await engine.status());
-        setMessage('');
+        setMessage(clipFailure.current);
       } catch (e) {
         setMessage(t('audio.callFailed', { error: String(e) }));
       }
