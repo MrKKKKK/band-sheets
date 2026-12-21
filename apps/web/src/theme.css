@@ -110,6 +110,26 @@
   --frame-muted-bg: #3a3220; /* a muted part (session mode) */
   --frame-muted-text: #f0b450; /* ~7:1 on --frame-muted-bg */
   --frame-progress: #3fb96b;
+  /* The arrange view (D6-3a; canvas Arrange): clips and parts by kind. */
+  --arrange-grid: #20242c;
+  --arrange-audio-bg: #2b3d66;
+  --arrange-audio-edge: #5b8def;
+  --arrange-audio-text: #c9d8fb; /* ~8:1 on --arrange-audio-bg */
+  --arrange-audio-wave: #a9c3fa;
+  --arrange-lead-bg: #1d3a52;
+  --arrange-lead-edge: #4aa3df;
+  --arrange-lead-text: #c4e4fa;
+  --arrange-chords-bg: #1d4a44;
+  --arrange-chords-edge: #2fb5a0;
+  --arrange-chords-text: #bff0e6;
+  --arrange-bass-bg: #4a3519;
+  --arrange-bass-edge: #e09a3e;
+  --arrange-bass-text: #f7d6a6;
+  --arrange-drums-bg: #352552;
+  --arrange-drums-edge: #a777e0;
+  --arrange-drums-text: #e2d4fa;
+  --arrange-solo-bg: #f0b450;
+  --arrange-solo-text: #1a1300;
   --frame-top-h: 48px;
   --frame-status-h: 26px;
 }

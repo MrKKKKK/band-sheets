@@ -880,8 +880,15 @@ export function Root({
         key={songId}
         session={session}
         songId={songId}
-        // The 受信箱 view unmounts the viewer (its keys are on document).
-        viewing={viewing && !(workspace && (wsView === 'inbox' || poppedOut))}
+        // The 受信箱 and アレンジ views unmount the viewer (its keys are on
+        // document).
+        viewing={
+          viewing &&
+          !(
+            workspace &&
+            (wsView === 'inbox' || wsView === 'arrange' || poppedOut)
+          )
+        }
         viewFirst={viewFirst}
         start={sketchStart?.songId === songId ? sketchStart.start : undefined}
         {...(workspace
@@ -890,7 +897,9 @@ export function Root({
                 ? ('popout' as const)
                 : wsView === 'inbox'
                   ? ('inbox' as const)
-                  : undefined,
+                  : wsView === 'arrange'
+                    ? ('arrange' as const)
+                    : undefined,
               onSongInfo: setSongInfo,
               onSongText: songText.set,
               onSongEditor: songText.setEditor,

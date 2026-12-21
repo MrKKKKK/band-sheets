@@ -207,6 +207,33 @@ export interface EngineCommands {
   measureLatency(): Promise<LatencyMeasured>;
   /** Opens (or closes) the input for its level (the meters' `input`). */
   monitorInput(on: boolean): Promise<unknown>;
+  /**
+   * A blob's waveform (D6-3, docs/arrange-design.md §2): the engine reads
+   * the whole file the first time. `{waiting: true}` while the file has not
+   * come; fails while the engine is not running.
+   */
+  peaks(blob: string): Promise<BlobPeaks>;
+}
+
+/** `engine_peaks`' answer (the engine's `clip.peaks`). */
+export type BlobPeaks =
+  | {
+      /** The file's sample rate and frames. */
+      rate: number;
+      frames: number;
+      /** Frames each peak covers. */
+      every: number;
+      /** base64: one byte (0…255, the largest swing) per `every` frames. */
+      peaks: string;
+    }
+  | { waiting: true };
+
+/** The peak bytes of a `BlobPeaks`. */
+export function decodePeaks(base64: string): Uint8Array {
+  const text = atob(base64);
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i);
+  return out;
 }
 
 export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
@@ -225,6 +252,7 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     measureLatency: () =>
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),
+    peaks: (blob) => invoke('engine_peaks', { blob }) as Promise<BlobPeaks>,
   };
 }
 

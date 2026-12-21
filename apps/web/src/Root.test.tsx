@@ -1505,12 +1505,12 @@ describe('Root desktop workspace (#216)', () => {
       'Key G',
     );
     expect(within(frame).getByRole('button', { name: '再生' })).toBeDisabled();
-    // 譜面 is the view; アレンジ / MIX / ブラウザ wait for their stage.
+    // 譜面 is the view; MIX / ブラウザ wait for their stage.
     expect(screen.getByTestId('activity-score')).toHaveAttribute(
       'aria-pressed',
       'true',
     );
-    expect(screen.getByTestId('activity-arrange')).toBeDisabled();
+    expect(screen.getByTestId('activity-arrange')).toBeEnabled();
     expect(screen.getByTestId('activity-mix')).toBeDisabled();
     expect(screen.getByTestId('activity-browser')).toBeDisabled();
     // The side view marks the open song and remembers it for next start.
@@ -1535,6 +1535,29 @@ describe('Root desktop workspace (#216)', () => {
     );
     expect(await screen.findByTestId('song-row-s-mine')).toBeInTheDocument();
     expect(screen.queryByTestId('workspace')).toBeNull();
+  });
+
+  it('shows the song in the アレンジ view instead of the viewer (D6-3a)', async () => {
+    const desktop = await folderWithMine();
+    const { user } = setup({
+      status: 'unconfigured',
+      desktop,
+      hash: '#/view/s-mine',
+    });
+    await screen.findByTestId('viewer');
+    await user.click(screen.getByTestId('activity-arrange'));
+    const arrange = await screen.findByRole('region', { name: 'アレンジ' });
+    // The song's section, its part from the chart, the viewer unmounted.
+    expect(
+      await within(arrange).findByRole('button', { name: '「A」から' }),
+    ).toBeInTheDocument();
+    expect(
+      within(arrange).getByRole('group', { name: 'コード（コード譜から）' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId('viewer')).toBeNull();
+    await user.click(screen.getByTestId('activity-score'));
+    expect(await screen.findByTestId('viewer')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'アレンジ' })).toBeNull();
   });
 
   it('offers the last song at start: 一覧のまま stays, 開く opens it', async () => {

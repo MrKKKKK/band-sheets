@@ -3,7 +3,7 @@
  * transport (#231): `fakeEngine.ts` plus saved settings, a moving transport
  * and a failing `setAudio`.
  */
-import { FAKE_HELLO, fakeMeters } from './fakeEngine';
+import { FAKE_HELLO, fakeBlobPeaks, fakeMeters } from './fakeEngine';
 import {
   DEFAULT_AUDIO_SETTINGS,
   latencyOffsetFor,
@@ -199,6 +199,11 @@ export function createFakeAudioEngine(
         };
       }
       return answer;
+    },
+    peaks: async (blob) => {
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      return fakeBlobPeaks(blob);
     },
     monitorInput: async (on) => {
       monitors.push(on);

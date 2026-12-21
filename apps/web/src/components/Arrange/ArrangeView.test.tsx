@@ -1,0 +1,338 @@
+import { act, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { describe, expect, it, vi } from 'vitest';
+import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
+import { createSongTextStore } from '../../lib/engine/songText';
+import { createFakeEngine } from '../../lib/engine/fakeEngine';
+
+const Q = 960;
+const BAR = 4 * Q;
+const BLOB = `${'ab'.repeat(32)}.wav`;
+const OTHER = `${'cd'.repeat(32)}.wav`;
+
+/** A (2 bars), サビ (3 bars), A (2 bars) at ♩120, a bass part, two tracks. */
+const TEXT = [
+  '{title: テスト}',
+  '{tempo: 120}',
+  '{time: 4/4}',
+  '{start_of_verse: A}',
+  '[C]a [G]b',
+  '{end_of_verse}',
+  '{start_of_chorus: サビ}',
+  '[F]x [C]y [G]z',
+  '{end_of_chorus}',
+  '{start_of_verse: A}',
+  '[C]a [G]b',
+  '{end_of_verse}',
+  '{x_track: a1 | 歌 | audio}',
+  '{x_track: a2 | ギター | audio}',
+  `{x_clip: c1 | a1 | ${BLOB} | at: サビ#1 1.1 | bar: 3.1 | in: 0 | len: 96000 | rate: 48000}`,
+  `{x_clip: c2 | a2 | ${OTHER} | at: A#2 1.1 | bar: 7.1 | in: 0 | len: 48000 | rate: 48000 | mute: 1}`,
+  `{x_clip: c3 | a1 | ${BLOB} | in: 0 | len: 10}`,
+  '',
+].join('\n');
+
+function setup(over: Partial<ArrangeViewProps> = {}, text = TEXT) {
+  const store = createSongTextStore();
+  store.set(text);
+  const engine = createFakeEngine({ state: 'running' });
+  const props: ArrangeViewProps = {
+    songText: store,
+    engine,
+    running: true,
+    tick: 0,
+    playing: false,
+    locked: false,
+    onSeek: vi.fn(),
+    mutes: {},
+    onMutes: vi.fn(),
+    trackMutes: {},
+    onTrackMutes: vi.fn(),
+    solo: [],
+    onSolo: vi.fn(),
+    ...over,
+  };
+  const user = userEvent.setup();
+  const view = render(<ArrangeView {...props} />);
+  return { user, props, engine, store, view };
+}
+
+describe('ArrangeView', () => {
+  it('shows the sections, marking the one a clip to check is tied to, and seeks to them', async () => {
+    const { user, props } = setup();
+    const sections = screen.getByRole('group', { name: 'セクション' });
+    const buttons = within(sections).getAllByRole('button');
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      'A 1',
+      'サビ 3',
+      'A 6 ⚠',
+    ]);
+    expect(buttons[2]).toHaveAccessibleName(
+      '「A」から （要確認のクリップあり）',
+    );
+    await user.click(buttons[1]);
+    expect(props.onSeek).toHaveBeenCalledWith(2 * BAR);
+  });
+
+  it('seeks to the beat clicked on the ruler, not while recording', async () => {
+    const { user, props, view } = setup();
+    // 12 px a quarter (jsdom puts the ruler at x 0): 30 px is in beat 3.
+    await user.pointer({
+      keys: '[MouseLeft]',
+      target: screen.getByTestId('arrange-ruler'),
+      coords: { clientX: 30, clientY: 5 },
+    });
+    expect(props.onSeek).toHaveBeenCalledWith(2 * Q);
+    view.rerender(<ArrangeView {...props} locked onSeek={vi.fn()} />);
+    expect(
+      within(screen.getByRole('group', { name: 'セクション' })).getAllByRole(
+        'button',
+      )[0],
+    ).toBeDisabled();
+  });
+
+  it('draws the audio tracks with their clips and waveforms, then the parts', async () => {
+    const { engine } = setup();
+    const vocal = screen.getByRole('group', { name: '歌' });
+    const c1 = within(vocal).getByRole('button', {
+      name: 'c1：3.1 から 2.0 秒',
+    });
+    // Bar 3 at 12 px a quarter; 2 s at ♩120 = a bar.
+    expect(c1).toHaveStyle({ left: '96px', width: '48px' });
+    expect(await screen.findByTestId('wave-c1')).toBeInTheDocument();
+    expect(await screen.findByTestId('wave-c2')).toBeInTheDocument();
+    // One question per blob of a clip that plays.
+    expect([...engine.peakCalls].sort()).toEqual([BLOB, OTHER].sort());
+    const guitar = screen.getByRole('group', { name: 'ギター' });
+    expect(
+      within(guitar).getByRole('button', { name: /^c2：/ }),
+    ).toHaveTextContent('⚠ c2 · 消音');
+    // The chart's parts follow, read only.
+    expect(
+      screen.getByRole('group', { name: 'コード（コード譜から）' }),
+    ).toHaveTextContent('譜面から');
+  });
+
+  it('names a clip with its place, and says when it is to check or muted', () => {
+    setup(
+      {},
+      TEXT.replace(
+        `{x_clip: c3 | a1 | ${BLOB} | in: 0 | len: 10}`,
+        `{x_clip: c3 | a1 | ${BLOB} | at: サビ#1 2.1 | in: 0 | len: 48000}`,
+      ),
+    );
+    expect(screen.getByTestId('clip-c2')).toHaveAccessibleName(
+      'c2：7.1 から 1.0 秒、要確認：セクションの位置とずれています、消音',
+    );
+    // Only `at`: its place in the song.
+    expect(screen.getByTestId('clip-c3')).toHaveAccessibleName(
+      'c3：4.1 から 1.0 秒',
+    );
+  });
+
+  it('zooms with Ctrl + wheel, not on a sideways wheel', () => {
+    setup();
+    const scroller = screen.getByTestId('arrange-scroller');
+    act(() => {
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -100,
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '128px' });
+    act(() => {
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaX: 50,
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '128px' });
+  });
+
+  it('chooses one of two clips that share an id in 「その他」', async () => {
+    const { user } = setup(
+      {},
+      TEXT + `{x_clip: c1 | a1 | ${OTHER} | bar: 2.1 | in: 0 | len: 10}\n`,
+    );
+    const others = screen.getByRole('group', { name: 'その他' });
+    await user.click(within(others).getByRole('button', { name: '⚠ c1' }));
+    const inspector = screen.getByRole('complementary', {
+      name: 'インスペクター',
+    });
+    expect(inspector).toHaveTextContent(
+      '同じ id のクリップが前にあるため、鳴りません。',
+    );
+    expect(
+      within(others).getByRole('button', { name: '⚠ c1' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(others).getByRole('button', { name: '⚠ c3' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('says why there is no waveform', async () => {
+    setup({ running: false });
+    expect(screen.getByTestId('clip-c1')).toHaveTextContent(
+      'エンジンを起動すると波形が出ます',
+    );
+  });
+
+  it('asks again for a blob whose file has not come', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const store = createSongTextStore();
+      store.set(TEXT);
+      const engine = createFakeEngine({ state: 'running' });
+      engine.missingBlobs.add(OTHER);
+      render(
+        <ArrangeView
+          songText={store}
+          engine={engine}
+          running
+          tick={0}
+          playing={false}
+          locked={false}
+          onSeek={() => {}}
+          mutes={{}}
+          onMutes={() => {}}
+          trackMutes={{}}
+          onTrackMutes={() => {}}
+          solo={[]}
+          onSolo={() => {}}
+        />,
+      );
+      expect(await screen.findByTestId('wave-c1')).toBeInTheDocument();
+      expect(screen.getByTestId('clip-c2')).toHaveTextContent(
+        '音声ファイルを待っています',
+      );
+      // Only the waiting blob is asked again.
+      const asked = engine.peakCalls.length;
+      engine.missingBlobs.clear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(5000);
+      });
+      expect(await screen.findByTestId('wave-c2')).toBeInTheDocument();
+      expect(engine.peakCalls.slice(asked)).toEqual([OTHER]);
+      // Nothing waits: nothing more is asked.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(engine.peakCalls.slice(asked)).toEqual([OTHER]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('turns M and S of tracks and parts', async () => {
+    const { user, props } = setup({ solo: ['part:chart:chords'] });
+    await user.click(screen.getByRole('button', { name: '歌をミュート' }));
+    expect(props.onTrackMutes).toHaveBeenCalledWith({ a1: true });
+    await user.click(screen.getByRole('button', { name: '歌をソロ' }));
+    expect(props.onSolo).toHaveBeenCalledWith([
+      'part:chart:chords',
+      'track:a1',
+    ]);
+    await user.click(
+      screen.getByRole('button', { name: 'コード（コード譜から）をソロ' }),
+    );
+    expect(props.onSolo).toHaveBeenLastCalledWith([]);
+    await user.click(
+      screen.getByRole('button', { name: 'コード（コード譜から）をミュート' }),
+    );
+    expect(props.onMutes).toHaveBeenCalledWith({ 'chart:chords': true });
+  });
+
+  it('lists the clips that do not play and says why in the inspector', async () => {
+    const { user } = setup();
+    const others = screen.getByRole('group', { name: 'その他' });
+    await user.click(within(others).getByRole('button', { name: '⚠ c3' }));
+    const inspector = screen.getByRole('complementary', {
+      name: 'インスペクター',
+    });
+    expect(inspector).toHaveTextContent(
+      '置き場所（小節）が分からないため、鳴りません。',
+    );
+  });
+
+  it('shows the chosen clip and track in the inspector', async () => {
+    const { user } = setup();
+    const inspector = screen.getByRole('complementary', {
+      name: 'インスペクター',
+    });
+    expect(inspector).toHaveTextContent('トラックかクリップを選ぶと');
+    await user.click(screen.getByTestId('clip-c2'));
+    expect(inspector).toHaveTextContent('位置7 小節 1 拍目');
+    expect(inspector).toHaveTextContent('セクションA の 1 小節 1 拍目');
+    expect(inspector).toHaveTextContent('長さ1.0 秒');
+    expect(inspector).toHaveTextContent('消音あり');
+    expect(inspector).toHaveTextContent('合わなくなっています');
+    await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+    expect(inspector).toHaveTextContent('クリップ1 個');
+    expect(inspector).toHaveTextContent('インサートD7 から');
+  });
+
+  it('follows the playhead while playing until scrolled by hand', async () => {
+    const { props, view } = setup({ playing: true, tick: 0 });
+    const scroller = screen.getByTestId('arrange-scroller');
+    Object.defineProperty(scroller, 'clientWidth', { value: 400 });
+    // Bar 6 = 240 px, past the 212 px left of the heads: a page on.
+    view.rerender(<ArrangeView {...props} tick={5 * BAR} />);
+    expect(scroller.scrollLeft).toBeCloseTo(240 - 21.2);
+    expect(screen.getByTestId('arrange-follow')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    // A scroll of the person's own.
+    scroller.scrollLeft = 10;
+    act(() => {
+      scroller.dispatchEvent(new Event('scroll'));
+    });
+    expect(screen.getByTestId('arrange-follow')).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+    view.rerender(<ArrangeView {...props} tick={7 * BAR} />);
+    expect(scroller.scrollLeft).toBe(10);
+  });
+
+  it('zooms with − / ＋', async () => {
+    const { user } = setup();
+    await user.click(screen.getByRole('button', { name: '広くする' }));
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '128px' });
+    await user.click(screen.getByRole('button', { name: '狭くする' }));
+    await user.click(screen.getByRole('button', { name: '狭くする' }));
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '64px' });
+  });
+
+  it('draws the song again when its text changes', async () => {
+    const { store } = setup();
+    act(() => store.set(TEXT.replace('{x_track: a2 | ギター | audio}\n', '')));
+    expect(screen.queryByRole('group', { name: 'ギター' })).toBeNull();
+  });
+
+  it('has nothing for a setlist, and waits for the text', () => {
+    setup({ isSet: true });
+    expect(screen.getByTestId('arrange')).toHaveTextContent(
+      'セットリストにはアレンジがありません',
+    );
+  });
+
+  it('says so while the song is loading, and where to record', () => {
+    const store = createSongTextStore();
+    const { view, props } = setup({ songText: store });
+    expect(screen.getByTestId('arrange')).toHaveTextContent(
+      '曲を読み込んでいます',
+    );
+    act(() => store.set('{title: 空}\n'));
+    view.rerender(<ArrangeView {...props} />);
+    expect(screen.getByTestId('arrange')).toHaveTextContent(
+      '音声トラックはまだありません',
+    );
+  });
+});

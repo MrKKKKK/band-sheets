@@ -206,6 +206,75 @@ const clipSets = (engine: { calls: { method: string; params?: unknown }[] }) =>
     .filter((c) => c.method === 'clip.set')
     .map((c) => c.params as Record<string, unknown>);
 
+describe('WorkspaceFrame アレンジ view (#242 D6-3a)', () => {
+  const lastMix = (engine: { calls: { method: string; params?: unknown }[] }) =>
+    (
+      engine.calls.filter((c) => c.method === 'part.mix').at(-1)?.params as
+        { parts: Record<string, { mute: boolean }> } | undefined
+    )?.parts ?? {};
+  /** The last `clip.set` of c1 (the clips go in their text's order). */
+  const lastClip = (engine: {
+    calls: { method: string; params?: unknown }[];
+  }) =>
+    clipSets(engine)
+      .filter((p) => p.id === 'c1')
+      .at(-1);
+
+  it("sends the rows' M and S to the engine, and the session mode takes S off", async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(WITH_CLIPS);
+    const arrange = (mode: WorkspaceMode) => (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="arrange"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+        mode={mode}
+        onMode={() => {}}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const view = render(arrange('production'));
+    expect(
+      screen.getByRole('region', { name: 'アレンジ' }),
+    ).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    expect(lastClip(engine)).toMatchObject({ id: 'c1', mute: false });
+
+    await user.click(screen.getByRole('button', { name: 'Leadをソロ' }));
+    await waitFor(() => expect(lastClip(engine)).toMatchObject({ mute: true }));
+    const mix = lastMix(engine);
+    expect(Object.entries(mix).filter(([, m]) => !m.mute)).toHaveLength(1);
+    expect(Object.values(mix).filter((m) => m.mute).length).toBeGreaterThan(0);
+
+    // The session mode has no S: everything sounds again.
+    view.rerender(arrange('session'));
+    await waitFor(() =>
+      expect(Object.values(lastMix(engine)).every((m) => !m.mute)).toBe(true),
+    );
+    expect(lastClip(engine)).toMatchObject({ id: 'c1', mute: false });
+    expect(screen.queryByRole('region', { name: 'アレンジ' })).toBeNull();
+
+    // An audio track's M mutes its clips (their lines unchanged).
+    view.rerender(arrange('production'));
+    await user.click(screen.getByRole('button', { name: '録音をミュート' }));
+    await waitFor(() => expect(lastClip(engine)).toMatchObject({ mute: true }));
+    expect(text.get()).toBe(WITH_CLIPS);
+  });
+});
+
 describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
   it('sends the clips that play, and a waiting one again until its file comes', async () => {
     const missing = new Set([COMING]);
@@ -223,8 +292,9 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
       expect(methods.indexOf('clip.set')).toBeGreaterThan(
         methods.indexOf('part.mix'),
       );
-      // c3 has no range: not sent. The text is 4/4: bar 2 = 3840.
-      expect(clipSets(engine)).toEqual([
+      // c3 has no range: not sent. The text is 4/4: bar 2 = 3840. (The
+      // engine running may already have sent the waiting c2 again.)
+      expect(clipSets(engine).slice(0, 2)).toEqual([
         {
           project: SONG_PROJECT,
           id: 'c1',
@@ -528,11 +598,13 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
     await screen.findByRole('button', { name: '停止' });
     engine.calls.length = 0;
     unmount();
+    // (The tempo the running engine got may land in between.)
     await waitFor(() =>
-      expect(engine.calls.map((c) => c.method)).toEqual([
-        'transport.stop',
-        'project.remove',
-      ]),
+      expect(
+        engine.calls
+          .map((c) => c.method)
+          .filter((m) => m !== 'transport.tempo'),
+      ).toEqual(['transport.stop', 'project.remove']),
     );
     // Another song in a new frame: whatever was left is cleared first.
     engine.calls.length = 0;

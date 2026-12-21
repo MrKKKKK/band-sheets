@@ -20,11 +20,7 @@ export type Activity = {
 
 /** Top to bottom, as in the canvas (改訂A). */
 export const ACTIVITIES: readonly Activity[] = [
-  {
-    view: 'arrange',
-    label: 'workspace.view.arrange',
-    stage: 'workspace.stage.d6',
-  },
+  { view: 'arrange', label: 'workspace.view.arrange' },
   { view: 'score', label: 'workspace.view.score' },
   { view: 'mix', label: 'workspace.view.mix', stage: 'workspace.stage.d7' },
   { view: 'inbox', label: 'workspace.view.inbox' },

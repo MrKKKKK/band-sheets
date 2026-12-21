@@ -216,6 +216,7 @@ describe('the clips the engine plays (D6-2)', () => {
     expect(engineClips(places)).toEqual([
       {
         id: 'ok',
+        track: 't1',
         blob: BLOB,
         in: 0,
         len: 48000,
@@ -228,6 +229,7 @@ describe('the clips the engine plays (D6-2)', () => {
 
   const a = {
     id: 'a',
+    track: 't1',
     blob: BLOB,
     in: 0,
     len: 10,
@@ -258,6 +260,26 @@ describe('the clips the engine plays (D6-2)', () => {
     engine.calls.length = 0;
     await loadClips(engine, 'p', [moved], slow.sent, true);
     expect(engine.calls).toHaveLength(0);
+  });
+
+  it('mutes the clips of a silenced track (M / S) without changing them', async () => {
+    const engine = createFakeEngine({ state: 'running' });
+    const c = { ...a, id: 'c', track: 't2' };
+    const first = await loadClips(
+      engine,
+      'p',
+      [a, c],
+      new Map(),
+      false,
+      new Set(['t2']),
+    );
+    expect(engine.clips.p.a.mute).toBe(false);
+    expect(engine.clips.p.c.mute).toBe(true);
+    engine.calls.length = 0;
+    await loadClips(engine, 'p', [a, c], first.sent, false);
+    expect(
+      engine.calls.map((x) => [x.method, x.params?.id, x.params?.mute]),
+    ).toEqual([['clip.set', 'c', false]]);
   });
 
   it('sends a clip again until its file has come', async () => {
