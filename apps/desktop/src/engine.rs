@@ -1372,8 +1372,9 @@ mod tests {
         assert_eq!(answer["every"], 480);
         assert_eq!(answer["peaks"], "Pj4+Pj4+Pj4+Pg==");
         assert!(engine.peaks(&path.with_extension("none")).is_err());
-        drop(engine);
-        let _ = std::fs::remove_file(path);
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

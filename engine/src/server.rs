@@ -41,8 +41,9 @@
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
 //!   [`MAX_CLIP_BYTES`] of samples in all. `clip.remove {project, id}`.
 //! - `clip.peaks {path}` (protocol 5, D6-3, docs/arrange-design.md §2): the
-//!   waveform of the whole WAV at `path`, read on the loader thread
-//!   ([`Reply::Peaks`], answered by [`Server::peaks_read`]): `{rate, frames,
+//!   waveform of the whole WAV at `path`, read on the peaks thread (never
+//!   delaying a `clip.set`; [`Reply::Peaks`], answered by
+//!   [`Server::peaks_read`]): `{rate, frames,
 //!   every, peaks}` (`peaks` = base64, one byte per `every` frames, see
 //!   [`crate::peaks`]). The last [`MAX_PEAKS`] files' peaks are kept and
 //!   answered at once; an unreadable file is -32004. Needs no output.
@@ -200,8 +201,9 @@ pub enum Reply {
     /// Open (true) or close the input for its level, then
     /// [`Server::set_monitoring`] and answer.
     Monitor(Value, bool),
-    /// Read the peaks of the file at the path on the loader thread
-    /// ([`crate::peaks::compute`]), then [`Server::peaks_read`] answers.
+    /// Read the peaks of the file at the path on the peaks thread
+    /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
+    /// asked twice is done once), then [`Server::peaks_read`] answers.
     Peaks(Value, PathBuf),
 }
 
@@ -282,7 +284,7 @@ pub struct Server {
     /// The input is open for its level (the settings page).
     monitoring: bool,
     /// The last files' peaks, the latest used last.
-    peaks: VecDeque<(PathBuf, Arc<Peaks>)>,
+    peaks: VecDeque<(PathBuf, Peaks)>,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -344,6 +346,16 @@ impl Server {
         })
     }
 
+    /// The answer for `path`'s peaks when they are kept (it becomes the
+    /// latest used).
+    pub fn kept_peaks(&mut self, id: &Value, path: &std::path::Path) -> Option<Value> {
+        let at = self.peaks.iter().position(|(p, _)| p == path)?;
+        let kept = self.peaks.remove(at).expect("found");
+        let answer = Self::peaks_answer(&kept.1);
+        self.peaks.push_back(kept);
+        Some(result(id, answer))
+    }
+
     /// A `clip.peaks` read ended: keeps the peaks and answers.
     pub fn peaks_read(&mut self, id: &Value, path: PathBuf, read: Result<Peaks, String>) -> Value {
         match read {
@@ -353,7 +365,7 @@ impl Server {
                 if self.peaks.len() >= MAX_PEAKS {
                     self.peaks.pop_front();
                 }
-                self.peaks.push_back((path, Arc::new(peaks)));
+                self.peaks.push_back((path, peaks));
                 result(id, answer)
             }
             Err(why) => error(id, -32004, why),
@@ -706,13 +718,8 @@ impl Server {
                 else {
                     return Reply::Answer(error(&id, -32602, "path is required"));
                 };
-                match self.peaks.iter().position(|(p, _)| *p == path) {
-                    Some(at) => {
-                        let kept = self.peaks.remove(at).expect("found");
-                        let answer = Self::peaks_answer(&kept.1);
-                        self.peaks.push_back(kept);
-                        Reply::Answer(result(&id, answer))
-                    }
+                match self.kept_peaks(&id, &path) {
+                    Some(answer) => Reply::Answer(answer),
                     None => Reply::Peaks(id, path),
                 }
             }
@@ -2234,7 +2241,12 @@ mod tests {
             s.peaks_read(&json!(5), fake(n), Ok(one.clone()));
         }
         assert!(matches!(ask(&mut s, text), Reply::Peaks(..)));
-        assert!(matches!(ask(&mut s, "f1.wav"), Reply::Answer(_)));
+        // Asking keeps a file longest: f0 stays, f1 goes.
+        assert!(matches!(ask(&mut s, "f0.wav"), Reply::Answer(_)));
+        s.peaks_read(&json!(6), fake(MAX_PEAKS), Ok(one.clone()));
+        assert!(matches!(ask(&mut s, "f0.wav"), Reply::Answer(_)));
+        assert!(matches!(ask(&mut s, "f1.wav"), Reply::Peaks(..)));
+        assert!(s.kept_peaks(&json!(7), &fake(2)).is_some());
         match ask(&mut s, "") {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
             other => panic!("{other:?}"),

@@ -11,7 +11,8 @@
 //! threads): it handles each line, and between lines reopens an output
 //! that went away (the chosen one, else the default) every
 //! [`REOPEN_EVERY`], telling the app with `engine.device`. Clips are read
-//! (and `clip.peaks` files summed up) on the loader thread, one at a time, without the server's lock (the
+//! on the loader thread, one at a time (`clip.peaks` files on a thread of
+//! their own), without the server's lock (the
 //! meters must keep coming). The input's stream lives here too (also
 //! !Send), for a take (its writer is a thread of its own,
 //! `record::Recorder`), the loopback measurement or the level alone (a
@@ -39,32 +40,42 @@ fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     }
 }
 
-/// What the loader thread reads.
-enum Job {
-    /// A clip (`Reply::Load`, and those `attach` gives back).
-    Clip(Load),
-    /// A file's peaks (`Reply::Peaks`).
-    Peaks(serde_json::Value, PathBuf),
+/// Reads `clip.peaks` files as they come (`Reply::Peaks`), on a thread of
+/// their own so a long take never delays a clip. A file read for an
+/// earlier request is answered from what the server kept.
+fn spawn_peaks(
+    server: Arc<Mutex<Server>>,
+    out: Arc<Mutex<std::io::Stdout>>,
+) -> mpsc::Sender<(serde_json::Value, PathBuf)> {
+    let (tx, rx) = mpsc::channel::<(serde_json::Value, PathBuf)>();
+    std::thread::spawn(move || {
+        for (id, path) in rx {
+            let kept = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .kept_peaks(&id, &path);
+            let answer = kept.unwrap_or_else(|| {
+                let read = ice_engine::peaks::compute(&path);
+                server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .peaks_read(&id, path, read)
+            });
+            write_line(&out, &answer);
+        }
+    });
+    tx
 }
 
-/// Reads clips and peaks as they come, then hands them to the server,
-/// which answers.
-fn spawn_loader(server: Arc<Mutex<Server>>, out: Arc<Mutex<std::io::Stdout>>) -> mpsc::Sender<Job> {
-    let (tx, rx) = mpsc::channel::<Job>();
+/// Reads clips as they come (`Reply::Load`, and those `attach` gives back),
+/// then hands them to the server, which answers.
+fn spawn_loader(
+    server: Arc<Mutex<Server>>,
+    out: Arc<Mutex<std::io::Stdout>>,
+) -> mpsc::Sender<Load> {
+    let (tx, rx) = mpsc::channel::<Load>();
     std::thread::spawn(move || {
-        for job in rx {
-            let load = match job {
-                Job::Clip(load) => load,
-                Job::Peaks(id, path) => {
-                    let read = ice_engine::peaks::compute(&path);
-                    let answer = server
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .peaks_read(&id, path, read);
-                    write_line(&out, &answer);
-                    continue;
-                }
-            };
+        for load in rx {
             let budget = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -290,9 +301,10 @@ fn main() {
     }
 
     let loader = spawn_loader(server.clone(), out.clone());
+    let peaks = spawn_peaks(server.clone(), out.clone());
     let reload = |loads: Vec<Load>| {
         for load in loads {
-            let _ = loader.send(Job::Clip(load));
+            let _ = loader.send(load);
         }
     };
 
@@ -345,7 +357,7 @@ fn main() {
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
                 Reply::Load(load) => reload(vec![load]),
                 Reply::Peaks(id, path) => {
-                    let _ = loader.send(Job::Peaks(id, path));
+                    let _ = peaks.send((id, path));
                 }
                 Reply::Monitor(id, on) => {
                     if let Some(open) = level.take() {
