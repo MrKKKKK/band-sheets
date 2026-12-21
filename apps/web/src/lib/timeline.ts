@@ -325,6 +325,11 @@ export function insertLine(text: string, index: number, line: string): string {
 
 // --- Editing tracks (D6-3b, docs/arrange-design.md §4) --------------------
 
+/** A track's name as a line keeps it: without `|` `{` `}` or line breaks, trimmed. */
+export function cleanTrackName(name: string): string {
+  return cleanField(name);
+}
+
 /** The first free number n for a new audio track `a<n>` (its name uses it too). */
 export function newTrackNumber(tracks: readonly TimelineTrack[]): number {
   const taken = new Set(tracks.map((t) => t.id));
@@ -396,7 +401,8 @@ export function removeTrackLines(
 
 /**
  * `text` with the track lines reordered: `track` put before `before` (null =
- * after every track). `tracks` = every track of the text, in its order. The track lines keep their places in the text; only
+ * after every track). `tracks` = the tracks to reorder among, in the text's
+ * order (other track lines stay where they are). The track lines keep their places in the text; only
  * which track is on which of them changes. Null when a line is not there.
  */
 export function moveTrackLine(
@@ -405,6 +411,7 @@ export function moveTrackLine(
   track: TimelineTrack,
   before: TimelineTrack | null,
 ): string | null {
+  if (!tracks.includes(track)) return null;
   const { lines, eol } = linesOf(text);
   const slots: number[] = [];
   for (const t of tracks) {

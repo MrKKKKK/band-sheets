@@ -330,5 +330,12 @@ describe('editing tracks (D6-3b)', () => {
       vo.line,
     ]);
     expect(moveTrackLine('{title: x}\n', tl.tracks, vo, null)).toBeNull();
+    // Among some tracks only: the others stay; one not among them is refused.
+    expect(lines(moveTrackLine(TEXT, [vo, gt], gt, vo))).toEqual([
+      gt.line,
+      a1.line,
+      vo.line,
+    ]);
+    expect(moveTrackLine(TEXT, [vo, gt], a1, null)).toBeNull();
   });
 });

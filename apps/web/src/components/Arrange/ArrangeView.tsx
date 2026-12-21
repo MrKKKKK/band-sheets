@@ -71,6 +71,7 @@ import {
   moveTrackLine,
   newTrackNumber,
   removeLine,
+  cleanTrackName,
   removeTrackLines,
   renameTrackLine,
   replaceLines,
@@ -471,45 +472,50 @@ function Arrange({
   };
   const writeText = (
     change: (text: string) => string | null,
-    message: string,
+    message: string | (() => string),
   ): boolean => {
     if (edit(change) === null) {
       say(t('arrange.edit.failed'));
       return false;
     }
     setUndo(null);
-    say(message);
+    say(typeof message === 'string' ? message : message());
     return true;
   };
   const addTrack = () => {
-    const n = newTrackNumber(read.song.timeline?.tracks ?? []);
-    const id = `a${n}`;
-    const name = t('arrange.track.newName', { n: String(n) });
-    const line = trackLine({ id, name, kind: 'audio' });
+    // The number from the text the edit is made on.
+    const made = { id: '', name: '' };
     const done = writeText(
-      (text) => addTrackLine(text, parseSong(text).timeline, line),
-      t('arrange.edit.trackAdded', { name }),
+      (text) => {
+        const timeline = parseSong(text).timeline;
+        const n = newTrackNumber(timeline?.tracks ?? []);
+        made.id = `a${n}`;
+        made.name = t('arrange.track.newName', { n: String(n) });
+        const line = trackLine({ id: made.id, name: made.name, kind: 'audio' });
+        return addTrackLine(text, timeline, line);
+      },
+      () => t('arrange.edit.trackAdded', { name: made.name }),
     );
     if (done) {
-      setSelected({ kind: 'track', id });
-      focusAfter.current = { track: id };
+      setSelected({ kind: 'track', id: made.id });
+      focusAfter.current = { track: made.id };
     }
   };
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** Renames audio track `id` (nothing when the name, cleaned, is empty or the same). */
   const renameTrack = (id: string, name: string) => {
+    const clean = cleanTrackName(name);
     const found = trackIn(read.text, id);
-    if (!found || name.trim() === found.track.name) return;
-    const clean = renameTrackLine(found.track, name);
-    if (!clean) return;
+    if (!found || !clean || clean === found.track.name) return;
     writeText(
       (text) => {
         const now = trackIn(text, id);
-        const line = now && renameTrackLine(now.track, name);
+        const line = now && renameTrackLine(now.track, clean);
         return now && line
           ? replaceLines(text, [[now.track.line, line]])
           : null;
       },
-      t('arrange.edit.trackRenamed', { name: name.trim() }),
+      t('arrange.edit.trackRenamed', { name: clean }),
     );
   };
   const [confirmTrack, setConfirmTrack] = useState<{
@@ -549,25 +555,46 @@ function Arrange({
     const from = order.indexOf(id);
     if (from < 0 || before === id || order[from + 1] === (before ?? undefined))
       return false;
-    const rest = order.filter((x) => x !== id);
-    const place = before === null ? rest.length : rest.indexOf(before);
+    const want = order.filter((x) => x !== id);
+    const place = before === null ? want.length : want.indexOf(before);
+    want.splice(place, 0, id);
     const track = model.tracks[from];
-    return writeText(
-      (text) => {
-        const now = trackIn(text, id);
-        if (!now) return null;
-        const target =
-          before === null
-            ? null
-            : now.timeline.tracks.find((x) => x.id === before && !x.duplicate);
-        if (target === undefined) return null;
-        return moveTrackLine(text, now.timeline.tracks, now.track, target);
-      },
+    let blocked = false;
+    const done = edit((text) => {
+      const now = trackIn(text, id);
+      if (!now) return null;
+      // Only among the audio tracks in use: other lines stay where they are.
+      const used = now.timeline.tracks.filter(
+        (x) => !x.duplicate && x.kind === 'audio',
+      );
+      const target = before === null ? null : used.find((x) => x.id === before);
+      if (target === undefined) return null;
+      const next = moveTrackLine(text, used, now.track, target);
+      if (next === null) return null;
+      // A track put after a line with its own id would give way to it: the
+      // tracks in use must be the same lines, in the new order.
+      const lineOf = new Map(used.map((x) => [x.id, x.line]));
+      const after = (parseSong(next).timeline?.tracks ?? [])
+        .filter((x) => !x.duplicate && x.kind === 'audio')
+        .map((x) => x.line);
+      if (after.join('\n') !== want.map((x) => lineOf.get(x)).join('\n')) {
+        blocked = true;
+        return null;
+      }
+      return next;
+    });
+    if (done === null) {
+      say(t(blocked ? 'arrange.edit.trackNotMoved' : 'arrange.edit.failed'));
+      return false;
+    }
+    setUndo(null);
+    say(
       t('arrange.edit.trackMoved', {
         name: track.name || track.id,
         n: String(place + 1),
       }),
     );
+    return true;
   };
   const stepTrack = (id: string, dir: -1 | 1) => {
     const order = model.tracks.map((x) => x.id);
@@ -584,15 +611,28 @@ function Arrange({
     }
   };
 
+  /** A track's name as written ('' when it has none). */
+  const trackNameOf = (id: string) =>
+    model.tracks.find((x) => x.id === id)?.name ?? '';
+
   // Dragging a track's name up or down reorders the tracks.
   const [rowDrag, setRowDrag] = useState<RowDrag | null>(null);
   const rowDragRef = useRef<RowDrag | null>(null);
+  const dropping = (() => {
+    if (!rowDrag?.moved) return false;
+    const order = model.tracks.map((x) => x.id);
+    const from = order.indexOf(rowDrag.id);
+    return (
+      rowDrag.before !== rowDrag.id &&
+      order[from + 1] !== (rowDrag.before ?? undefined)
+    );
+  })();
   const onHeadPointerDown = (
     e: PointerEvent<HTMLButtonElement>,
     id: string,
   ) => {
     if (e.button !== 0) return;
-    rowDragRef.current = { id, y0: e.clientY, moved: false, before: null };
+    rowDragRef.current = { id, y0: e.clientY, moved: false, before: id };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
   const onHeadPointerMove = (e: PointerEvent<HTMLButtonElement>) => {
@@ -620,7 +660,9 @@ function Arrange({
     const d = rowDragRef.current;
     rowDragRef.current = null;
     setRowDrag(null);
-    if (d?.moved) moveTrack(d.id, d.before);
+    if (d?.moved && moveTrack(d.id, d.before)) {
+      focusAfter.current = { track: d.id };
+    }
   };
   const onHeadPointerCancel = () => {
     rowDragRef.current = null;
@@ -742,7 +784,7 @@ function Arrange({
         <input
           className={styles.rename}
           aria-label={t('arrange.track.rename', { name })}
-          defaultValue={name}
+          defaultValue={trackNameOf(trackId)}
           ref={(el) => {
             if (el && !el.dataset.ready) {
               el.dataset.ready = '1';
@@ -755,13 +797,15 @@ function Arrange({
             renameTrack(trackId, e.currentTarget.value);
           }}
           onKeyDown={(e) => {
+            // Enter / Esc that end a conversion stay with the IME.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === 'Enter') {
               e.preventDefault();
               focusAfter.current = { track: trackId };
               e.currentTarget.blur();
             } else if (e.key === 'Escape') {
               e.preventDefault();
-              e.currentTarget.value = name;
+              e.currentTarget.value = trackNameOf(trackId);
               focusAfter.current = { track: trackId };
               e.currentTarget.blur();
             }
@@ -1107,12 +1151,12 @@ function Arrange({
                 <div
                   key={track.id}
                   className={`${styles.row} ${
-                    rowDrag?.moved && rowDrag.before === track.id
+                    dropping && rowDrag?.before === track.id
                       ? styles.dropBefore
                       : ''
                   } ${
-                    rowDrag?.moved &&
-                    rowDrag.before === null &&
+                    dropping &&
+                    rowDrag?.before === null &&
                     track === model.tracks.at(-1)
                       ? styles.dropAfter
                       : ''
@@ -1565,8 +1609,10 @@ function TrackNameField({
     setText(name);
   }
   const commit = () => {
-    if (text.trim() === '') setText(name);
-    else onCommit(text);
+    const clean = cleanTrackName(text);
+    // Nothing to write: the field shows the name again.
+    if (!clean || clean === name) setText(name);
+    else onCommit(clean);
   };
   return (
     <label className={styles.trackName}>
@@ -1576,7 +1622,7 @@ function TrackNameField({
         onChange={(e) => setText(e.currentTarget.value)}
         onBlur={commit}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') commit();
+          if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit();
         }}
       />
     </label>

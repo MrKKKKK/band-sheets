@@ -1,4 +1,4 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
@@ -586,6 +586,49 @@ describe('ArrangeView', () => {
       expect(text).toContain('{x_clip: c2 ');
       expect(live()).toHaveTextContent('歌 を消しました');
       expect(screen.getByTestId('arrange-add-track')).toHaveFocus();
+    });
+
+    it('leaves the name to the IME, and writes nothing for an empty or unchanged name', async () => {
+      const { user, store } = editable(
+        TEXT.replace(
+          '{x_track: a2 | ギター | audio}',
+          '{x_track: a2 |  | audio}',
+        ),
+      );
+      const before = store.get();
+      await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+      const field = within(inspector()).getByLabelText('名前');
+      await user.clear(field);
+      await user.type(field, 'ボ');
+      fireEvent.keyDown(field, { key: 'Enter', isComposing: true });
+      expect(store.get()).toBe(before);
+      await user.clear(field);
+      await user.type(field, '|||{Enter}');
+      expect(field).toHaveValue('歌');
+      await user.clear(field);
+      await user.type(field, '歌|{Enter}');
+      expect(store.get()).toBe(before);
+      // A track without a name: its id is shown, never written as its name.
+      await user.dblClick(screen.getByRole('button', { name: /^a2\s*音声$/ }));
+      expect(screen.getByLabelText('a2の名前を変える')).toHaveValue('');
+      await user.keyboard('{Escape}');
+      expect(store.get()).toBe(before);
+    });
+
+    it('will not move a track after a line with its own id', async () => {
+      const { user, store } = editable(
+        TEXT.replace(
+          '{x_track: a2 | ギター | audio}',
+          '{x_track: a1 | 二つ目 | audio}\n{x_track: a2 | ギター | audio}',
+        ),
+      );
+      const before = store.get();
+      await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+      await user.click(
+        within(inspector()).getByRole('button', { name: '下へ' }),
+      );
+      expect(store.get()).toBe(before);
+      expect(live()).toHaveTextContent('同じ id のトラックがあるため');
     });
 
     it('shows an unused track in 「その他」, and deletes it at once when it has no clips', async () => {

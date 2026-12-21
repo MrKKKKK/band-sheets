@@ -339,5 +339,6 @@
   "arrange.edit.trackAdded": "{name} を足しました",
   "arrange.edit.trackRenamed": "トラックの名前を {name} にしました",
   "arrange.edit.trackDeleted": "{name} を消しました",
-  "arrange.edit.trackMoved": "{name} を {n} 番目にしました"
+  "arrange.edit.trackMoved": "{name} を {n} 番目にしました",
+  "arrange.edit.trackNotMoved": "同じ id のトラックがあるため、動かせませんでした。「その他」のトラックを消してから動かしてください。"
 }

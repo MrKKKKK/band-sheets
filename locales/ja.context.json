@@ -339,5 +339,6 @@
   "arrange.edit.trackAdded": "Read out after a new audio track was added. {name} = its name.",
   "arrange.edit.trackRenamed": "Read out after a track was renamed. {name} = the new name.",
   "arrange.edit.trackDeleted": "Read out after a track (with its clips) was deleted. {name} = its name.",
-  "arrange.edit.trackMoved": "Read out after a track was moved up or down. {n} = its place among the audio tracks now (1 = top)."
+  "arrange.edit.trackMoved": "Read out after a track was moved up or down. {n} = its place among the audio tracks now (1 = top).",
+  "arrange.edit.trackNotMoved": "Read out when a track cannot be moved because another track line has the same id (it would take over). Tells the person to delete the 「その他」 track first."
 }
