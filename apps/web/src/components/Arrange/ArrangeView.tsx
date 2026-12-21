@@ -12,10 +12,21 @@
  * - The playhead; while playing the view follows it until scrolled by hand.
  *   Ctrl + wheel and − / ＋ change the zoom.
  *
- * Drawn from the editor's text at once (`useArrangeSong`); the edits come
- * with D6-3b, recording on a track with D6-3c.
+ * Drawn from the editor's text at once (`useArrangeSong`). Clip edits
+ * (D6-3b, docs/arrange-design.md §3) are one line edit each through
+ * `songText.edit`: drag a clip (or ← → on it, Shift = a bar) to move it,
+ * drag its ends to trim it, M mutes it, Delete takes its line out (the band's
+ * 「元に戻す」 puts it back), the inspector sets the gain and settles
+ * 「要確認」. Recording on a track comes with D6-3c.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+} from 'react';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong } from '../../hooks/useArrangeSong';
 import { useBlobPeaks, type PeaksEntry } from '../../hooks/useBlobPeaks';
@@ -24,23 +35,43 @@ import {
   arrangeModel,
   beatStart,
   followScroll,
+  gainValue,
+  movedShape,
   noteMarks,
   partKey,
+  shapeLine,
+  shapeOf,
+  stepTick,
   tickOfX,
+  trimmedShape,
   trackKey,
   waveformPath,
   xOfTick,
   zoomStep,
   type ArrangeClip,
   type ArrangeModel,
+  type ClipShape,
   type RowKey,
 } from '../../lib/arrange';
 import type { EngineCommands } from '../../lib/engine/engine';
-import type { EnginePart } from '../../lib/engine/songParts';
+import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import { partLabel, type PartMutes } from '../../lib/engine/session';
-import type { ClipPlace, ClipProblem } from '../../lib/engine/timeline';
-import { formatBarBeat } from '../../lib/timeline';
+import {
+  followSection,
+  keepPlace,
+  placeOfTick,
+  type ClipPlace,
+  type ClipProblem,
+} from '../../lib/engine/timeline';
+import {
+  formatBarBeat,
+  insertLine,
+  removeLine,
+  replaceLines,
+  setClipField,
+  type TimelineClip,
+} from '../../lib/timeline';
 import type { MessageKey } from '../../lib/i18n/i18n';
 import styles from './ArrangeView.module.css';
 
@@ -51,7 +82,8 @@ const TAIL_PX = 120;
 const WAVE_H = 30;
 
 export type ArrangeViewProps = {
-  songText: Pick<SongTextSource, 'get' | 'subscribe'> | null;
+  /** The open song's text; clip edits go back through `edit`. */
+  songText: SongTextSource | null;
   /** The engine, for the clips' waveforms; none = the desktop has none. */
   engine: Pick<EngineCommands, 'peaks'> | null;
   /** The engine runs (peaks are only asked then). */
@@ -94,6 +126,33 @@ function seconds(clip: ArrangeClip): string {
   return ((clip.place.clip.len ?? 0) / clip.rate).toFixed(1);
 }
 
+/** A clip being dragged: what it would become, drawn before it is written. */
+type Drag = {
+  id: string;
+  mode: 'move' | 'start' | 'end';
+  x0: number;
+  y0: number;
+  moved: boolean;
+  shape: ClipShape;
+  /** How far the row it would go to is below its own (px). */
+  dy: number;
+};
+
+/** A deleted clip line, until the next edit or another change of the text. */
+type Undo = {
+  id: string;
+  /** It was in 「その他」 (focus goes back there). */
+  other: boolean;
+  line: string;
+  index: number;
+  /** The text before and after (any other text = changed elsewhere). */
+  before: string;
+  after: string;
+};
+
+/** A pointer moves this far before a press becomes a drag. */
+const DRAG_PX = 4;
+
 export function ArrangeView(props: ArrangeViewProps) {
   const t = useT();
   const read = useArrangeSong(props.isSet ? null : props.songText);
@@ -115,6 +174,7 @@ export function ArrangeView(props: ArrangeViewProps) {
 
 function Arrange({
   read,
+  songText,
   engine,
   running,
   tick,
@@ -134,6 +194,40 @@ function Arrange({
   const [zoom, setZoom] = useState(DEFAULT_ARRANGE_ZOOM);
   const [selected, setSelected] = useState<Selection>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  // The view's one live region (edits said in words).
+  const [said, setSaid] = useState('');
+  const say = (message: string) =>
+    setSaid((prev) => (prev === message ? `${message}\u00a0` : message));
+  const [undo, setUndo] = useState<Undo | null>(null);
+  if (undo && read.text !== undo.before && read.text !== undo.after) {
+    setUndo(null);
+  }
+  const [drag, setDrag] = useState<Drag | null>(null);
+  const dragRef = useRef<Drag | null>(null);
+  // Where focus goes after an edit, so it never falls to the page: the clip
+  // (a move may put it in another row; a clip of 「その他」 by its id
+  // there), or 「元に戻す」 when the clip went.
+  const focusAfter = useRef<{ clip: string; other?: boolean } | 'undo' | null>(
+    null,
+  );
+  const root = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const want = focusAfter.current;
+    if (want === null) return;
+    focusAfter.current = null;
+    const find = (selector: string) =>
+      root.current?.querySelector<HTMLElement>(selector);
+    if (want === 'undo') {
+      find('[data-testid="arrange-undo"] button')?.focus();
+      return;
+    }
+    const playing = `[data-testid="clip-${want.clip}"]`;
+    const other = `[data-other-id="${want.clip}"]`;
+    (want.other
+      ? (find(other) ?? find(playing))
+      : (find(playing) ?? find(other))
+    )?.focus();
+  });
   // Only the clips that play have their waveform asked for.
   const blobs = useMemo(
     () =>
@@ -205,6 +299,232 @@ function Arrange({
   const toggleSolo = (key: RowKey) =>
     onSolo(solo.includes(key) ? solo.filter((k) => k !== key) : [...solo, key]);
 
+  // --- Edits: each one line edit of the song's text ------------------------
+
+  /** Applies `change` to the editor's text; the new text, or null when nothing took it. */
+  const edit = (change: (text: string) => string | null): string | null => {
+    if (!songText) return null;
+    let next: string | null = null;
+    const taken = songText.edit((text) => {
+      next = change(text);
+      return next ?? text;
+    });
+    return taken ? next : null;
+  };
+  /** The clip's line replaced by `line`, then `message` said. */
+  const writeClip = (clip: TimelineClip, line: string, message: string) => {
+    if (edit((text) => replaceLines(text, [[clip.line, line]])) === null) {
+      say(t('arrange.edit.failed'));
+      return;
+    }
+    setUndo(null);
+    say(message);
+  };
+  const placeWords = (tick: number) => {
+    const p = placeOfTick(read.engine, tick);
+    return { bar: String(p.bar), beat: String(p.beat) };
+  };
+  const trackName = (id: string) => {
+    const track = model.tracks.find((x) => x.id === id);
+    return track ? track.name || track.id : id;
+  };
+  const writeShape = (c: ArrangeClip, shape: ClipShape, trimmed: boolean) => {
+    const line = shapeLine(c, read.engine, shape);
+    if (!line) return;
+    const clip = c.place.clip.id;
+    focusAfter.current = { clip };
+    writeClip(
+      c.place.clip,
+      line,
+      trimmed
+        ? t('arrange.edit.trimmed', {
+            clip,
+            ...placeWords(shape.tick),
+            seconds: (shape.len / c.rate).toFixed(1),
+          })
+        : shape.track !== c.place.clip.track
+          ? t('arrange.edit.movedTrack', {
+              clip,
+              track: trackName(shape.track),
+              ...placeWords(shape.tick),
+            })
+          : t('arrange.edit.moved', { clip, ...placeWords(shape.tick) }),
+    );
+  };
+  const toggleMute = (clip: TimelineClip) =>
+    writeClip(
+      clip,
+      setClipField(clip, 'mute', clip.mute ? undefined : '1'),
+      t(clip.mute ? 'arrange.edit.unmuted' : 'arrange.edit.muted', {
+        clip: clip.id,
+      }),
+    );
+  const setGain = (clip: TimelineClip, db: number) => {
+    const value = gainValue(db);
+    if (value === (clip.gain === undefined ? undefined : gainValue(clip.gain)))
+      return;
+    writeClip(
+      clip,
+      setClipField(clip, 'gain', value),
+      t('arrange.edit.gain', { clip: clip.id, db: value ?? '0' }),
+    );
+  };
+  const deleteClip = (clip: TimelineClip, other = false) => {
+    const removed: { index?: number } = {};
+    const before = read.text;
+    const after = edit((text) => {
+      const r = removeLine(text, clip.line);
+      removed.index = r?.index;
+      return r?.text ?? null;
+    });
+    if (after === null || removed.index === undefined) {
+      say(t('arrange.edit.failed'));
+      return;
+    }
+    const name = clip.id || t('arrange.others.noId');
+    setUndo({
+      id: clip.id,
+      other,
+      line: clip.line,
+      index: removed.index,
+      before,
+      after,
+    });
+    setSelected(null);
+    focusAfter.current = 'undo';
+    say(t('arrange.edit.deleted', { clip: name }));
+  };
+  const restore = () => {
+    if (!undo) return;
+    // Only onto the text the delete left: anything else changed meanwhile.
+    const done = edit((text) =>
+      text === undo.after ? insertLine(text, undo.index, undo.line) : null,
+    );
+    setUndo(null);
+    if (done === null) {
+      say(t('arrange.edit.failed'));
+      return;
+    }
+    focusAfter.current = { clip: undo.id, other: undo.other };
+    say(
+      t('arrange.edit.restored', {
+        clip: undo.id || t('arrange.others.noId'),
+      }),
+    );
+  };
+  const settle = (place: ClipPlace, how: 'follow' | 'keep') => {
+    const line =
+      how === 'follow' ? followSection(place) : keepPlace(place, read.engine);
+    if (!line) return;
+    // The buttons go with the mark: focus goes to the clip.
+    focusAfter.current = { clip: place.clip.id };
+    writeClip(
+      place.clip,
+      line,
+      t(how === 'follow' ? 'arrange.edit.followed' : 'arrange.edit.kept', {
+        clip: place.clip.id,
+      }),
+    );
+  };
+
+  const onClipKey = (e: KeyboardEvent<HTMLButtonElement>, c: ArrangeClip) => {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      const tick = stepTick(
+        read.engine,
+        c.tick,
+        e.key === 'ArrowLeft' ? -1 : 1,
+        e.shiftKey,
+      );
+      writeShape(c, { ...shapeOf(c), tick }, false);
+    } else if ((e.key === 'm' || e.key === 'M') && !e.shiftKey) {
+      e.preventDefault();
+      toggleMute(c.place.clip);
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault();
+      deleteClip(c.place.clip);
+    }
+  };
+
+  // Dragging: the body moves the clip (to another track's row too), the
+  // ends trim it. Nothing is written until the pointer is let go.
+  const onClipPointerDown = (
+    e: PointerEvent<HTMLButtonElement>,
+    c: ArrangeClip,
+  ) => {
+    if (e.button !== 0) return;
+    const edge = (e.target as Element)
+      .closest('[data-edge]')
+      ?.getAttribute('data-edge');
+    dragRef.current = {
+      id: c.place.clip.id,
+      mode: edge === 'start' ? 'start' : edge === 'end' ? 'end' : 'move',
+      x0: e.clientX,
+      y0: e.clientY,
+      moved: false,
+      shape: shapeOf(c),
+      dy: 0,
+    };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+  };
+  const onClipPointerMove = (
+    e: PointerEvent<HTMLButtonElement>,
+    c: ArrangeClip,
+  ) => {
+    const d = dragRef.current;
+    if (!d || d.id !== c.place.clip.id) return;
+    const dx = e.clientX - d.x0;
+    if (
+      !d.moved &&
+      Math.abs(dx) < DRAG_PX &&
+      Math.abs(e.clientY - d.y0) < DRAG_PX
+    ) {
+      return;
+    }
+    const ticks = (dx / zoom) * TICKS_PER_QUARTER;
+    let { shape, dy } = d;
+    if (d.mode === 'move') {
+      // The row under the pointer, not the dragged clip itself (drawn
+      // over that row once it is there).
+      const self = e.currentTarget;
+      const lane = document
+        .elementsFromPoint?.(e.clientX, e.clientY)
+        .find((el) => !self.contains(el))
+        ?.closest<HTMLElement>('[data-track-id]');
+      const own = self.parentElement;
+      const track = lane?.dataset.trackId ?? shape.track;
+      if (lane && own) {
+        dy = lane.getBoundingClientRect().top - own.getBoundingClientRect().top;
+      }
+      shape = movedShape(c, read.engine, c.tick + ticks, track);
+    } else {
+      const entry = peaks.get(c.place.clip.blob);
+      shape = trimmedShape(
+        c,
+        read.engine,
+        d.mode,
+        (d.mode === 'start' ? c.tick : c.tick + c.ticks) + ticks,
+        entry?.state === 'ready' ? entry.frames : undefined,
+      );
+    }
+    const next = { ...d, moved: true, shape, dy };
+    dragRef.current = next;
+    setDrag(next);
+  };
+  const onClipPointerUp = (c: ArrangeClip) => {
+    const d = dragRef.current;
+    dragRef.current = null;
+    setDrag(null);
+    if (d?.moved && d.id === c.place.clip.id) {
+      writeShape(c, d.shape, d.mode !== 'move');
+    }
+  };
+  const onClipPointerCancel = () => {
+    dragRef.current = null;
+    setDrag(null);
+  };
+
   const rowHead = (
     key: RowKey,
     name: string,
@@ -257,8 +577,10 @@ function Arrange({
 
   const clipButton = (c: ArrangeClip) => {
     const { clip } = c.place;
-    const left = xOfTick(c.tick, zoom);
-    const w = Math.max(6, xOfTick(c.ticks, zoom));
+    const dragged = drag?.id === clip.id && drag.moved ? drag : null;
+    const shape = dragged?.shape ?? shapeOf(c);
+    const left = xOfTick(shape.tick, zoom);
+    const w = Math.max(6, xOfTick(shape.ticks, zoom));
     const entry = peaks.get(clip.blob);
     const cols = Math.min(2000, Math.max(1, Math.round(w)));
     const isSelected = selected?.kind === 'clip' && selected.id === clip.id;
@@ -268,9 +590,19 @@ function Arrange({
         type="button"
         className={`${styles.clip} ${clip.mute ? styles.clipMuted : ''} ${
           c.place.check ? styles.clipCheck : ''
-        }`}
-        style={{ left, width: w }}
+        } ${dragged ? styles.clipDragged : ''}`}
+        style={{
+          left,
+          width: w,
+          ...(dragged?.dy ? { transform: `translateY(${dragged.dy}px)` } : {}),
+        }}
         aria-pressed={isSelected}
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight M Delete"
+        onKeyDown={(e) => onClipKey(e, c)}
+        onPointerDown={(e) => onClipPointerDown(e, c)}
+        onPointerMove={(e) => onClipPointerMove(e, c)}
+        onPointerUp={() => onClipPointerUp(c)}
+        onPointerCancel={onClipPointerCancel}
         aria-label={[
           t('arrange.clip.label', {
             clip: clip.id,
@@ -305,8 +637,8 @@ function Arrange({
               d={waveformPath(
                 entry.data,
                 entry.every,
-                clip.in ?? 0,
-                clip.len ?? 0,
+                shape.in,
+                shape.len,
                 cols,
                 WAVE_H,
               )}
@@ -315,6 +647,12 @@ function Arrange({
         ) : (
           <span className={styles.clipNote}>{clipNote(entry)}</span>
         )}
+        <span
+          className={styles.edgeStart}
+          data-edge="start"
+          aria-hidden="true"
+        />
+        <span className={styles.edgeEnd} data-edge="end" aria-hidden="true" />
       </button>
     );
   };
@@ -350,11 +688,18 @@ function Arrange({
 
   const showEvery = zoom * 4 >= 28 ? 1 : zoom * 16 >= 28 ? 4 : 8;
   const inspector = (
-    <Inspector model={model} selected={selected} peaks={peaks} read={read} />
+    <Inspector
+      model={model}
+      selected={selected}
+      peaks={peaks}
+      read={read}
+      actions={{ toggleMute, setGain, deleteClip, settle }}
+    />
   );
 
   return (
     <section
+      ref={root}
       className={styles.arrange}
       aria-label={t('workspace.view.arrange')}
       data-testid="arrange"
@@ -397,6 +742,25 @@ function Arrange({
         >
           {t('arrange.inspector.title')}
         </button>
+        {undo ? (
+          <div className={styles.undoBand} data-testid="arrange-undo">
+            <span>
+              {t('arrange.edit.deleted', {
+                clip: undo.id || t('arrange.others.noId'),
+              })}
+            </span>
+            <button type="button" className={styles.toggle} onClick={restore}>
+              {t('arrange.undo')}
+            </button>
+          </div>
+        ) : null}
+        <p
+          className={styles.live}
+          aria-live="polite"
+          data-testid="arrange-live"
+        >
+          {said}
+        </p>
       </div>
       <div className={styles.body}>
         <div
@@ -503,7 +867,11 @@ function Arrange({
                     () => setSelected({ kind: 'track', id: track.id }),
                     'audio',
                   )}
-                  <div className={styles.lane} style={{ width }}>
+                  <div
+                    className={styles.lane}
+                    style={{ width }}
+                    data-track-id={track.id}
+                  >
                     {track.clips.map(clipButton)}
                   </div>
                 </div>
@@ -551,6 +919,7 @@ function Arrange({
                       key={`${i}-${p.clip.id}`}
                       type="button"
                       className={styles.other}
+                      data-other-id={p.clip.id}
                       aria-pressed={
                         selected?.kind === 'other' && selected.index === i
                       }
@@ -582,16 +951,25 @@ function Arrange({
   );
 }
 
+type ClipActions = {
+  toggleMute(clip: TimelineClip): void;
+  setGain(clip: TimelineClip, db: number): void;
+  deleteClip(clip: TimelineClip, other: boolean): void;
+  settle(place: ClipPlace, how: 'follow' | 'keep'): void;
+};
+
 function Inspector({
   model,
   selected,
   peaks,
   read,
+  actions,
 }: {
   model: ArrangeModel;
   selected: Selection;
   peaks: ReadonlyMap<string, PeaksEntry>;
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
+  actions: ClipActions;
 }) {
   const t = useT();
   const rows = (pairs: [string, string][]) => (
@@ -704,17 +1082,55 @@ function Inspector({
                   })
                 : '—',
             ],
-            [t('arrange.inspector.gain'), `${clip.gain ?? 0} dB`],
-            [
-              t('arrange.inspector.mute'),
-              t(clip.mute ? 'arrange.inspector.yes' : 'arrange.inspector.no'),
-            ],
           ])}
           {place.problem ? (
             <p className={styles.warn}>{t(PROBLEM_KEYS[place.problem])}</p>
-          ) : place.check ? (
-            <p className={styles.warn}>{t('arrange.inspector.checkNote')}</p>
-          ) : null}
+          ) : (
+            <>
+              {place.check ? (
+                <div className={styles.settle}>
+                  <p className={styles.warn}>
+                    {t('arrange.inspector.checkNote')}
+                  </p>
+                  <button
+                    type="button"
+                    disabled={!place.canFollow}
+                    onClick={() => actions.settle(place, 'follow')}
+                  >
+                    {t('arrange.clip.follow')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => actions.settle(place, 'keep')}
+                  >
+                    {t('arrange.clip.keep')}
+                  </button>
+                </div>
+              ) : null}
+              <div className={styles.controls}>
+                <GainField
+                  key={clip.id}
+                  gain={clip.gain ?? 0}
+                  onCommit={(db) => actions.setGain(clip, db)}
+                />
+                <button
+                  type="button"
+                  aria-pressed={clip.mute}
+                  onClick={() => actions.toggleMute(clip)}
+                >
+                  {t('arrange.clip.mute')}
+                </button>
+              </div>
+              <p className={styles.hint}>{t('arrange.clip.keys')}</p>
+            </>
+          )}
+          <button
+            type="button"
+            className={styles.danger}
+            onClick={() => actions.deleteClip(clip, selected.kind === 'other')}
+          >
+            {t('arrange.clip.delete')}
+          </button>
         </>
       );
     }
@@ -724,5 +1140,49 @@ function Inspector({
       <h2 className={styles.inspectorTitle}>{t('arrange.inspector.title')}</h2>
       {body ?? <p className={styles.hint}>{t('arrange.inspector.empty')}</p>}
     </div>
+  );
+}
+
+/**
+ * A clip's gain in dB: written on Enter or when focus leaves. The field
+ * stays (focus with it) and shows the clip's value again after each commit,
+ * so an empty or out-of-range entry shows what the line holds.
+ */
+function GainField({
+  gain,
+  onCommit,
+}: {
+  gain: number;
+  onCommit(db: number): void;
+}) {
+  const t = useT();
+  const [text, setText] = useState(String(gain));
+  const [shown, setShown] = useState(gain);
+  if (shown !== gain) {
+    setShown(gain);
+    setText(String(gain));
+  }
+  const commit = () => {
+    const db = Number(text);
+    const ok = text.trim() !== '' && Number.isFinite(db);
+    if (ok) onCommit(db);
+    setText(ok ? (gainValue(db) ?? '0') : String(gain));
+  };
+  return (
+    <label className={styles.gain}>
+      {t('arrange.clip.gain')}
+      <input
+        type="number"
+        min={-60}
+        max={24}
+        step={0.5}
+        value={text}
+        onChange={(e) => setText(e.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit();
+        }}
+      />
+    </label>
   );
 }

@@ -41,6 +41,11 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
   const [store] = useState(() => {
     const s = createSongTextStore();
     s.set(props.text ?? SONG);
+    // Stands in for the open editor: every edit is taken.
+    s.setEditor((change) => {
+      s.set(change(s.get()!));
+      return true;
+    });
     return s;
   });
   const [engine] = useState(() => {
@@ -96,9 +101,49 @@ export const Default: Story = {
       'true',
     );
     await userEvent.click(c.getByTestId('clip-stem'));
-    await expect(
-      c.getByRole('complementary', { name: 'インスペクター' }),
-    ).toHaveTextContent('-6 dB');
+    await expect(c.getByLabelText('音量（dB）')).toHaveValue(-6);
+  },
+};
+
+/** D6-3b: a clip dragged onto the other track's row, a bar later. */
+export const DragToAnotherTrack: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const clip = c.getByTestId('clip-take-3');
+    const lane = canvasElement.querySelector('[data-track-id="gt"]')!;
+    const from = clip.getBoundingClientRect();
+    const to = lane.getBoundingClientRect();
+    const x = from.left + 30;
+    const y = from.top + from.height / 2;
+    // 12 px a quarter: 48 px = a bar.
+    await userEvent.pointer([
+      {
+        keys: '[MouseLeft>]',
+        target: clip,
+        coords: { clientX: x, clientY: y },
+      },
+      {
+        target: clip,
+        coords: { clientX: x + 40, clientY: to.top + to.height / 2 },
+      },
+      // Once more over that row, where the clip itself is now drawn.
+      {
+        target: clip,
+        coords: { clientX: x + 48, clientY: to.top + to.height / 2 },
+      },
+      {
+        keys: '[/MouseLeft]',
+        target: clip,
+        coords: { clientX: x + 48, clientY: to.top + to.height / 2 },
+      },
+    ]);
+    const moved = await within(
+      canvasElement.querySelector<HTMLElement>('[data-track-id="gt"]')!,
+    ).findByTestId('clip-take-3');
+    await expect(moved).toHaveAccessibleName(/4\.1 から/);
+    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
+      'take-3 を Gt の 4 小節 1 拍目へ動かしました',
+    );
   },
 };
 

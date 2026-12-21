@@ -11,6 +11,8 @@ import { songToEngine, type EngineSong } from '../lib/engine/songParts';
 import type { SongTextSource } from '../lib/engine/songText';
 
 export interface ArrangeSong {
+  /** The text it was read from (edits are made against it). */
+  text: string;
   song: Song;
   engine: EngineSong;
 }
@@ -30,7 +32,7 @@ export function useArrangeSong(
     if (text === null) return null;
     try {
       const song = parseSong(text);
-      return { song, engine: songToEngine(song) };
+      return { text, song, engine: songToEngine(song) };
     } catch {
       return null;
     }
