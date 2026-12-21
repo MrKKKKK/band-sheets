@@ -64,7 +64,12 @@ import {
   tickAt,
   type PartMutes,
 } from '../lib/engine/session';
-import { silentTracks, soundingPartMutes, type RowKey } from '../lib/arrange';
+import {
+  presentSolo,
+  silentTracks,
+  soundingPartMutes,
+  type RowKey,
+} from '../lib/arrange';
 import { useT } from './useT';
 
 export const IDLE_EVERY_MS = 500;
@@ -159,6 +164,9 @@ export function useWorkspaceEngine(
           next = {
             ...engineSong,
             clips: engineClips(resolveClips(parsed, engineSong)),
+            trackIds: (parsed.timeline?.tracks ?? [])
+              .filter((tr) => !tr.duplicate && tr.kind === 'audio')
+              .map((tr) => tr.id),
           };
         }
       } catch {
@@ -200,14 +208,24 @@ export function useWorkspaceEngine(
     trackMutesRef.current = trackMutes;
     soloRef.current = solo;
   }, [mutes, trackMutes, solo]);
-  /** The parts' mutes as the engine gets them (M, and what S leaves out). */
-  const partMix = useCallback(
-    (parts: EngineSong['parts']) =>
-      mixParams(
-        parts,
-        soundingPartMutes(parts, mutesRef.current, soloRef.current),
+  /** The solos of rows `of` still has (a gone row's would silence all). */
+  const soloOf = useCallback(
+    (of: EngineSong) =>
+      presentSolo(
+        soloRef.current,
+        of.parts.map((p) => p.id),
+        of.trackIds ?? [],
       ),
     [],
+  );
+  /** The parts' mutes as the engine gets them (M, and what S leaves out). */
+  const partMix = useCallback(
+    (of: EngineSong) =>
+      mixParams(
+        of.parts,
+        soundingPartMutes(of.parts, mutesRef.current, soloOf(of)),
+      ),
+    [soloOf],
   );
 
   /** The latest song, read now if a change is still waiting. */
@@ -247,7 +265,7 @@ export function useWorkspaceEngine(
         silentTracks(
           [...new Set(clips.map((c) => c.track))],
           trackMutesRef.current,
-          soloRef.current,
+          soloOf(of),
         ),
       );
       clipsSent.current = result.sent;
@@ -258,7 +276,7 @@ export function useWorkspaceEngine(
         : '';
       if (failed) setMessage(clipFailure.current);
     },
-    [engine, t],
+    [engine, t, soloOf],
   );
   /** Sends the loaded song's clips again (a speed change, a waiting file). */
   const resendClips = useCallback(() => {
@@ -291,7 +309,7 @@ export function useWorkspaceEngine(
         // them out, and a restarted engine gets back the mix it had then.
         await engine.call('part.mix', {
           project: SONG_PROJECT,
-          parts: partMix(next.parts),
+          parts: partMix(next),
         });
         await sendClips(next);
       });
@@ -548,7 +566,7 @@ export function useWorkspaceEngine(
         if (!loadedSong) return;
         await engine.call('part.mix', {
           project: SONG_PROJECT,
-          parts: partMix(loadedSong.parts),
+          parts: partMix(loadedSong),
         });
         if (clips) await sendClips(loadedSong);
       });

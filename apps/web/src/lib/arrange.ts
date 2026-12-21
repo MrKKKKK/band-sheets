@@ -168,7 +168,7 @@ export function arrangeModel(
     };
   });
   for (const place of places) {
-    if (!place.check) continue;
+    if (!place.check || place.problem) continue;
     const at = place.clip.at;
     const named = at
       ? sections.find((s) => s.label === at.label && s.n === at.n)
@@ -204,6 +204,22 @@ export function audible(
   solo: readonly RowKey[],
 ): boolean {
   return !muted && (solo.length === 0 || solo.includes(key));
+}
+
+/**
+ * The solos of rows the song still has: a soloed row that went (an edit,
+ * another device's change) would otherwise silence everything.
+ */
+export function presentSolo(
+  solo: readonly RowKey[],
+  partIds: readonly string[],
+  trackIds: readonly string[],
+): RowKey[] {
+  const here = new Set<string>([
+    ...partIds.map(partKey),
+    ...trackIds.map(trackKey),
+  ]);
+  return solo.filter((k) => here.has(k));
 }
 
 /** The parts' mutes the engine gets: the M's, and every part a solo leaves out. */

@@ -101,8 +101,8 @@ describe('ArrangeView', () => {
     expect(c1).toHaveStyle({ left: '96px', width: '48px' });
     expect(await screen.findByTestId('wave-c1')).toBeInTheDocument();
     expect(await screen.findByTestId('wave-c2')).toBeInTheDocument();
-    // One question per blob.
-    expect(engine.peakCalls.sort()).toEqual([BLOB, OTHER].sort());
+    // One question per blob of a clip that plays.
+    expect([...engine.peakCalls].sort()).toEqual([BLOB, OTHER].sort());
     const guitar = screen.getByRole('group', { name: 'ギター' });
     expect(
       within(guitar).getByRole('button', { name: /^c2：/ }),
@@ -111,6 +111,69 @@ describe('ArrangeView', () => {
     expect(
       screen.getByRole('group', { name: 'コード（コード譜から）' }),
     ).toHaveTextContent('譜面から');
+  });
+
+  it('names a clip with its place, and says when it is to check or muted', () => {
+    setup(
+      {},
+      TEXT.replace(
+        `{x_clip: c3 | a1 | ${BLOB} | in: 0 | len: 10}`,
+        `{x_clip: c3 | a1 | ${BLOB} | at: サビ#1 2.1 | in: 0 | len: 48000}`,
+      ),
+    );
+    expect(screen.getByTestId('clip-c2')).toHaveAccessibleName(
+      'c2：7.1 から 1.0 秒、要確認：セクションの位置とずれています、消音',
+    );
+    // Only `at`: its place in the song.
+    expect(screen.getByTestId('clip-c3')).toHaveAccessibleName(
+      'c3：4.1 から 1.0 秒',
+    );
+  });
+
+  it('zooms with Ctrl + wheel, not on a sideways wheel', () => {
+    setup();
+    const scroller = screen.getByTestId('arrange-scroller');
+    act(() => {
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaY: -100,
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '128px' });
+    act(() => {
+      scroller.dispatchEvent(
+        new WheelEvent('wheel', {
+          deltaX: 50,
+          ctrlKey: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(screen.getByTestId('clip-c1')).toHaveStyle({ left: '128px' });
+  });
+
+  it('chooses one of two clips that share an id in 「その他」', async () => {
+    const { user } = setup(
+      {},
+      TEXT + `{x_clip: c1 | a1 | ${OTHER} | bar: 2.1 | in: 0 | len: 10}\n`,
+    );
+    const others = screen.getByRole('group', { name: 'その他' });
+    await user.click(within(others).getByRole('button', { name: '⚠ c1' }));
+    const inspector = screen.getByRole('complementary', {
+      name: 'インスペクター',
+    });
+    expect(inspector).toHaveTextContent(
+      '同じ id のクリップが前にあるため、鳴りません。',
+    );
+    expect(
+      within(others).getByRole('button', { name: '⚠ c1' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    expect(
+      within(others).getByRole('button', { name: '⚠ c3' }),
+    ).toHaveAttribute('aria-pressed', 'false');
   });
 
   it('says why there is no waveform', async () => {
@@ -148,11 +211,19 @@ describe('ArrangeView', () => {
       expect(screen.getByTestId('clip-c2')).toHaveTextContent(
         '音声ファイルを待っています',
       );
+      // Only the waiting blob is asked again.
+      const asked = engine.peakCalls.length;
       engine.missingBlobs.clear();
       await act(async () => {
         await vi.advanceTimersByTimeAsync(5000);
       });
       expect(await screen.findByTestId('wave-c2')).toBeInTheDocument();
+      expect(engine.peakCalls.slice(asked)).toEqual([OTHER]);
+      // Nothing waits: nothing more is asked.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+      expect(engine.peakCalls.slice(asked)).toEqual([OTHER]);
     } finally {
       vi.useRealTimers();
     }

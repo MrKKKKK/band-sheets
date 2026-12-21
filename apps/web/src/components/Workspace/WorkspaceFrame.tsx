@@ -567,7 +567,7 @@ export function WorkspaceFrame({
             running={running}
             tick={tick}
             playing={audio.playing}
-            locked={recording !== null}
+            locked={off || recording !== null}
             onSeek={(at) => {
               if (!off) audio.seek(secondsAt(at, audio.bpm));
             }}

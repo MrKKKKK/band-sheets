@@ -15,7 +15,7 @@
  * Drawn from the editor's text at once (`useArrangeSong`); the edits come
  * with D6-3b, recording on a track with D6-3c.
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong } from '../../hooks/useArrangeSong';
 import { useBlobPeaks, type PeaksEntry } from '../../hooks/useBlobPeaks';
@@ -59,7 +59,7 @@ export type ArrangeViewProps = {
   /** The playhead, in the song's ticks. */
   tick: number;
   playing: boolean;
-  /** A take is being recorded: no seeking. */
+  /** No seeking: a take is being recorded, or there is no engine. */
   locked: boolean;
   onSeek(tick: number): void;
   /** The parts' M (shared with the session mode). */
@@ -77,7 +77,9 @@ export type ArrangeViewProps = {
 type Selection =
   | { kind: 'track'; id: string }
   | { kind: 'part'; id: string }
-  | { kind: 'clip'; id: string; other: boolean }
+  | { kind: 'clip'; id: string }
+  /** A clip of 「その他」, by its place there (ids may repeat). */
+  | { kind: 'other'; index: number }
   | null;
 
 const PROBLEM_KEYS: Record<ClipProblem, MessageKey> = {
@@ -132,7 +134,14 @@ function Arrange({
   const [zoom, setZoom] = useState(DEFAULT_ARRANGE_ZOOM);
   const [selected, setSelected] = useState<Selection>(null);
   const [inspectorOpen, setInspectorOpen] = useState(false);
-  const blobs = (read.song.timeline?.clips ?? []).map((c) => c.blob);
+  // Only the clips that play have their waveform asked for.
+  const blobs = useMemo(
+    () =>
+      arrangeModel(read.song, read.engine).tracks.flatMap((tr) =>
+        tr.clips.map((c) => c.place.clip.blob),
+      ),
+    [read],
+  );
   const peaks = useBlobPeaks(engine, running, blobs);
   const model: ArrangeModel = arrangeModel(read.song, read.engine, (blob) => {
     const p = peaks.get(blob);
@@ -160,8 +169,10 @@ function Arrange({
       playheadX,
     );
     if (next === null || next === el.scrollLeft) return;
-    ours.current = next;
+    const before = el.scrollLeft;
     el.scrollLeft = next;
+    // What the browser made of it (kept within what can scroll).
+    if (el.scrollLeft !== before) ours.current = el.scrollLeft;
   }, [playing, follow, playheadX]);
   const onScroll = () => {
     const el = scroller.current;
@@ -181,6 +192,7 @@ function Arrange({
     const onWheel = (e: WheelEvent) => {
       if (!e.ctrlKey) return;
       e.preventDefault();
+      if (e.deltaY === 0) return;
       setZoom((z) => zoomStep(z, e.deltaY < 0 ? 1 : -1));
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -259,13 +271,21 @@ function Arrange({
         }`}
         style={{ left, width: w }}
         aria-pressed={isSelected}
-        aria-label={t('arrange.clip.label', {
-          clip: clip.id,
-          place: formatBarBeat(clip.bar ?? { bar: 1, beat: 1 }),
-          seconds: seconds(c),
-        })}
+        aria-label={[
+          t('arrange.clip.label', {
+            clip: clip.id,
+            place: formatBarBeat(
+              clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 },
+            ),
+            seconds: seconds(c),
+          }),
+          c.place.check ? t('arrange.clip.check') : '',
+          clip.mute ? t('arrange.clip.muted') : '',
+        ]
+          .filter(Boolean)
+          .join('、')}
         title={c.place.check ? t('arrange.clip.check') : undefined}
-        onClick={() => setSelected({ kind: 'clip', id: clip.id, other: false })}
+        onClick={() => setSelected({ kind: 'clip', id: clip.id })}
         data-testid={`clip-${clip.id}`}
       >
         <span className={styles.clipName}>
@@ -532,17 +552,9 @@ function Arrange({
                       type="button"
                       className={styles.other}
                       aria-pressed={
-                        selected?.kind === 'clip' &&
-                        selected.other &&
-                        selected.id === p.clip.id
+                        selected?.kind === 'other' && selected.index === i
                       }
-                      onClick={() =>
-                        setSelected({
-                          kind: 'clip',
-                          id: p.clip.id,
-                          other: true,
-                        })
-                      }
+                      onClick={() => setSelected({ kind: 'other', index: i })}
                     >
                       ⚠ {p.clip.id || t('arrange.others.noId')}
                     </button>
@@ -637,12 +649,13 @@ function Inspector({
         </>
       );
     }
-  } else if (selected?.kind === 'clip') {
-    const place: ClipPlace | undefined = selected.other
-      ? model.others.find((p) => p.clip.id === selected.id)
-      : model.tracks
-          .flatMap((tr) => tr.clips)
-          .find((c) => c.place.clip.id === selected.id)?.place;
+  } else if (selected?.kind === 'clip' || selected?.kind === 'other') {
+    const place: ClipPlace | undefined =
+      selected.kind === 'other'
+        ? model.others[selected.index]
+        : model.tracks
+            .flatMap((tr) => tr.clips)
+            .find((c) => c.place.clip.id === selected.id)?.place;
     const arranged = model.tracks
       .flatMap((tr) => tr.clips)
       .find((c) => c.place === place);

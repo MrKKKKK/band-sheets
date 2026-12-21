@@ -9,6 +9,7 @@ import {
   framesToTicks,
   noteMarks,
   partKey,
+  presentSolo,
   silentTracks,
   soundingPartMutes,
   tickOfX,
@@ -141,6 +142,16 @@ describe('arrangeModel', () => {
     });
   });
 
+  it('does not mark a section for a clip that does not play', () => {
+    const { parsed, engine } = song([
+      '{x_track: a1 | 歌 | audio}',
+      `{x_clip: c1 | a1 | bad.wav | at: A#2 1.1 | bar: 7.1 | in: 0 | len: 10}`,
+    ]);
+    const model = arrangeModel(parsed, engine);
+    expect(model.others.map((p) => p.problem)).toEqual(['blobName']);
+    expect(model.sections.some((s) => s.check)).toBe(false);
+  });
+
   it('marks the section holding the clip when its own is gone', () => {
     const { parsed, engine } = song([
       '{x_track: a1 | 歌 | audio}',
@@ -178,6 +189,16 @@ describe('mute and solo', () => {
       p2: true,
       p3: false,
     });
+  });
+
+  it('keeps only the solos of rows the song still has', () => {
+    expect(
+      presentSolo(
+        [partKey('p1'), trackKey('gone'), trackKey('a1')],
+        ['p1'],
+        ['a1'],
+      ),
+    ).toEqual([partKey('p1'), trackKey('a1')]);
   });
 
   it('finds the audio tracks that do not sound', () => {

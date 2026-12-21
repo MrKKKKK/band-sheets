@@ -96,6 +96,8 @@ export interface EngineSong {
    * `engineClips`), added by the reader that has the song; none = no clips.
    */
   clips?: EngineClip[];
+  /** The song's audio tracks' ids (added with `clips`; their M / S, D6-3). */
+  trackIds?: string[];
 }
 
 export interface EngineSection {

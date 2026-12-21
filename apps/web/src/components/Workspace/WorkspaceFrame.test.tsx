@@ -598,11 +598,13 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
     await screen.findByRole('button', { name: '停止' });
     engine.calls.length = 0;
     unmount();
+    // (The tempo the running engine got may land in between.)
     await waitFor(() =>
-      expect(engine.calls.map((c) => c.method)).toEqual([
-        'transport.stop',
-        'project.remove',
-      ]),
+      expect(
+        engine.calls
+          .map((c) => c.method)
+          .filter((m) => m !== 'transport.tempo'),
+      ).toEqual(['transport.stop', 'project.remove']),
     );
     // Another song in a new frame: whatever was left is cleared first.
     engine.calls.length = 0;
