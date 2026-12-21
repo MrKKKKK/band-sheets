@@ -1448,6 +1448,41 @@ describe('Root desktop workspace (#216)', () => {
     expect(within(frame).getByLabelText('曲一覧')).toBeVisible();
   });
 
+  it('puts a recorded take into the open song as an edit (D6-2, #242)', async () => {
+    const desktop = await folderWithMine();
+    const engine = createFakeAudioEngine();
+    const { user, storage } = setup({
+      status: 'unconfigured',
+      desktop,
+      engine,
+    });
+    const row = await screen.findByTestId('song-row-s-mine');
+    await user.click(
+      within(row).getByRole('button', { name: '自分の曲を開く' }),
+    );
+    const frame = await screen.findByTestId('workspace');
+    await waitFor(() =>
+      expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+        '♩96',
+      ),
+    );
+    await user.click(within(frame).getByRole('button', { name: '録音' }));
+    await within(frame).findByText('録音：カウントイン');
+    engine.countInDone();
+    engine.advance(1);
+    await user.click(
+      within(frame).getByRole('button', { name: '録音を止める' }),
+    );
+    await waitFor(() =>
+      expect(loadDraftRecord(storage, 's-mine')?.text).toContain(
+        `{x_clip: take-1 | rec | ${'ef'.repeat(32)}.wav |`,
+      ),
+    );
+    expect(loadDraftRecord(storage, 's-mine')?.text).toContain(
+      '{x_track: rec | 録音 | audio}',
+    );
+  });
+
   it('opens a song inside the frame and switches songs from the side view', async () => {
     const desktop = await folderWithMine();
     const { user, storage } = setup({ status: 'unconfigured', desktop });

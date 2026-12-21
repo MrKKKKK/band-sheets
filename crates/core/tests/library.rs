@@ -245,6 +245,31 @@ fn blobs_are_stored_once_by_their_hash() {
 }
 
 #[test]
+fn a_take_file_becomes_a_blob_without_being_read_whole() {
+    let root = Root::new("blob-files");
+    let lib = root.library();
+    // Bigger than one piece of the copy (64 KiB).
+    let take: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+    fs::create_dir_all(&root.0).unwrap();
+    let source = root.0.join("take.wav");
+    fs::write(&source, &take).unwrap();
+    let name = lib.put_blob_file(&source).unwrap();
+    assert_eq!(
+        name,
+        lib.put_blob(&take).unwrap(),
+        "the same name as its bytes"
+    );
+    assert_eq!(fs::read(lib.blob_path(&name).unwrap()).unwrap(), take);
+    assert!(source.is_file(), "the caller removes the take");
+    // Again: the blob is there already, and no temporary file is left.
+    assert_eq!(lib.put_blob_file(&source).unwrap(), name);
+    assert_eq!(fs::read_dir(lib.blob_dir()).unwrap().count(), 1);
+    // A take that cannot be read fails and leaves nothing behind.
+    assert!(lib.put_blob_file(&root.0.join("gone.wav")).is_err());
+    assert_eq!(fs::read_dir(lib.blob_dir()).unwrap().count(), 1);
+}
+
+#[test]
 fn the_web_apps_folder_keeps_blobs_at_its_root_too() {
     let root = Root::new("web-blobs");
     fs::create_dir_all(root.0.join("sync")).unwrap();

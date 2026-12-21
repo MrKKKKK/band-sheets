@@ -1,0 +1,387 @@
+//! Takes (D6-2, docs/recording-design.md §3–§4), platform-free: the input
+//! callback's side ([`InputSink`]: the first channel into a ring of
+//! [`RING_SECONDS`], each packet's place and time as a [`Mark`]) and the
+//! writer thread ([`Recorder`]) that drains it into a 32-bit float WAV,
+//! rewriting the header every second so a crash leaves a readable file.
+//!
+//! Where the recording starts in the file ([`frame_at`]): the renderer says
+//! when the first transport frame went to the output (`record_start_ns`, on
+//! [`Shared::epoch`]'s clock); each input packet says when it arrived on
+//! the same clock. A packet's last frame arrived at its callback, so each
+//! packet near the start gives an estimate of the frame captured at that
+//! moment; the median of them is the take's `in` (before the latency
+//! offset measured by loopback, which comes later).
+
+use std::fs::File;
+use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use crate::mix::Shared;
+use crate::wav;
+
+/// The input ring holds this long (the writer drains it every few ms).
+pub const RING_SECONDS: usize = 2;
+/// Marks in the ring at most (WASAPI calls back ~100 times a second).
+pub const MARKS: usize = 1024;
+/// A take stops by itself after this long (60 minutes).
+pub const MAX_SECONDS: u64 = 60 * 60;
+const HEADER_EVERY: Duration = Duration::from_secs(1);
+const DRAIN_EVERY: Duration = Duration::from_millis(10);
+
+/// One input packet: its first frame in the take, its length, and when its
+/// callback ran (nanoseconds on [`Shared::epoch`]'s clock).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mark {
+    pub frame: u64,
+    pub frames: u32,
+    pub ns: u64,
+}
+
+/// The input callback's end: never locks, allocates or does I/O.
+pub struct InputSink {
+    samples: rtrb::Producer<f32>,
+    marks: rtrb::Producer<Mark>,
+    /// Frames put in the ring so far (the take's frame count).
+    written: u64,
+    shared: Arc<Shared>,
+}
+
+/// The writer's end.
+pub struct InputSource {
+    samples: rtrb::Consumer<f32>,
+    marks: rtrb::Consumer<Mark>,
+}
+
+/// A ring for an input at `rate` Hz.
+pub fn input_ring(rate: u32, shared: Arc<Shared>) -> (InputSink, InputSource) {
+    let (samples_tx, samples_rx) = rtrb::RingBuffer::new(rate as usize * RING_SECONDS);
+    let (marks_tx, marks_rx) = rtrb::RingBuffer::new(MARKS);
+    (
+        InputSink {
+            samples: samples_tx,
+            marks: marks_tx,
+            written: 0,
+            shared,
+        },
+        InputSource {
+            samples: samples_rx,
+            marks: marks_rx,
+        },
+    )
+}
+
+impl InputSink {
+    /// One packet of the first channel, which arrived at `ns`. Frames the
+    /// ring has no room for are dropped and counted (`input_dropped`).
+    pub fn packet(&mut self, mono: impl Iterator<Item = f32>, ns: u64) {
+        let first = self.written;
+        let mut peak = 0.0f32;
+        let mut dropped = 0u64;
+        for v in mono {
+            peak = peak.max(v.abs());
+            if self.samples.push(v).is_ok() {
+                self.written += 1;
+            } else {
+                dropped += 1;
+            }
+        }
+        let frames = (self.written - first) as u32;
+        if frames > 0 {
+            // A lost mark only makes the start's estimate use fewer packets.
+            let _ = self.marks.push(Mark {
+                frame: first,
+                frames,
+                ns,
+            });
+        }
+        let s = &self.shared;
+        if dropped > 0 {
+            s.input_dropped.fetch_add(dropped, Ordering::Relaxed);
+        }
+        s.hold_input(peak);
+        s.input_flowing.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The input frame captured at `at_ns`: the median of what the packets
+/// within a second of it say (all packets when none are that near). None
+/// without packets.
+pub fn frame_at(marks: &[Mark], rate: u32, at_ns: u64) -> Option<u64> {
+    let near: Vec<&Mark> = marks
+        .iter()
+        .filter(|m| m.ns.abs_diff(at_ns) <= 1_000_000_000)
+        .collect();
+    let used: Vec<&Mark> = if near.is_empty() {
+        marks.iter().collect()
+    } else {
+        near
+    };
+    let per_ns = f64::from(rate) / 1e9;
+    let mut estimates: Vec<f64> = used
+        .iter()
+        .map(|m| (m.frame + u64::from(m.frames)) as f64 - (m.ns as f64 - at_ns as f64) * per_ns)
+        .collect();
+    if estimates.is_empty() {
+        return None;
+    }
+    estimates.sort_by(f64::total_cmp);
+    let mid = estimates.len() / 2;
+    let median = if estimates.len() % 2 == 1 {
+        estimates[mid]
+    } else {
+        0.5 * (estimates[mid - 1] + estimates[mid])
+    };
+    Some(median.round().max(0.0) as u64)
+}
+
+/// A finished take.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Take {
+    pub path: PathBuf,
+    pub rate: u32,
+    /// Frames in the file (the count-in included).
+    pub frames: u64,
+    /// The frame where the recording's first beat was heard; None when it
+    /// was stopped during the count-in (nothing to keep).
+    pub start: Option<u64>,
+    /// Frames lost because the writer fell behind (the take's times are off).
+    pub dropped: u64,
+    /// It reached [`MAX_SECONDS`] and stopped by itself.
+    pub limited: bool,
+}
+
+/// The writer thread of one take.
+pub struct Recorder {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Result<Take, String>>,
+}
+
+struct Writer {
+    path: PathBuf,
+    file: BufWriter<File>,
+    rate: u32,
+    frames: u64,
+    max_frames: u64,
+    marks: Vec<Mark>,
+    source: InputSource,
+    limited: bool,
+}
+
+impl Writer {
+    /// Moves what the ring holds into the file (dropped after the limit).
+    fn drain(&mut self) -> io::Result<()> {
+        while let Ok(mark) = self.source.marks.pop() {
+            self.marks.push(mark);
+        }
+        let ready = self.source.samples.slots();
+        if ready == 0 {
+            return Ok(());
+        }
+        let chunk = self
+            .source
+            .samples
+            .read_chunk(ready)
+            .expect("as many as there are");
+        let room = self.max_frames.saturating_sub(self.frames) as usize;
+        let (a, b) = chunk.as_slices();
+        let mut kept = 0;
+        for v in a.iter().chain(b.iter()).take(room) {
+            self.file.write_all(&v.to_le_bytes())?;
+            kept += 1;
+        }
+        chunk.commit_all();
+        self.frames += kept as u64;
+        if self.frames >= self.max_frames {
+            self.limited = true;
+        }
+        Ok(())
+    }
+
+    /// The header for the frames written so far (the file stays at its end).
+    fn header(&mut self) -> io::Result<()> {
+        self.file.flush()?;
+        let file = self.file.get_mut();
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&wav::header_f32(self.rate, 1, self.frames))?;
+        file.seek(SeekFrom::End(0))?;
+        Ok(())
+    }
+}
+
+impl Recorder {
+    /// Starts writing `source` (an input at `rate` Hz) to a new file at
+    /// `path`. `on_limit` runs once if the take reaches `max_seconds`
+    /// (the writer stops taking frames then, and waits for [`finish`]).
+    ///
+    /// [`finish`]: Recorder::finish
+    pub fn start(
+        path: &Path,
+        rate: u32,
+        source: InputSource,
+        shared: Arc<Shared>,
+        max_seconds: u64,
+        on_limit: impl FnOnce() + Send + 'static,
+    ) -> Result<Self, String> {
+        let mut file = File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        file.write_all(&wav::header_f32(rate, 1, 0))
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut writer = Writer {
+            path: path.to_path_buf(),
+            file: BufWriter::with_capacity(1 << 16, file),
+            rate,
+            frames: 0,
+            max_frames: max_seconds * u64::from(rate),
+            marks: Vec::new(),
+            source,
+            limited: false,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let thread = std::thread::spawn(move || {
+            let shown = writer.path.display().to_string();
+            let failed = |e: io::Error| format!("{shown}: {e}");
+            let mut on_limit = Some(on_limit);
+            let mut last_header = Instant::now();
+            loop {
+                let done = stopping.load(Ordering::Acquire);
+                writer.drain().map_err(failed)?;
+                if writer.limited
+                    && let Some(f) = on_limit.take()
+                {
+                    f();
+                }
+                if done {
+                    break;
+                }
+                if last_header.elapsed() >= HEADER_EVERY {
+                    writer.header().map_err(failed)?;
+                    last_header = Instant::now();
+                }
+                std::thread::sleep(DRAIN_EVERY);
+            }
+            writer.header().map_err(failed)?;
+            writer.file.get_ref().sync_all().map_err(failed)?;
+            let start = shared
+                .record_started
+                .load(Ordering::Relaxed)
+                .then(|| {
+                    let at = shared.record_start_ns.load(Ordering::Relaxed);
+                    frame_at(&writer.marks, writer.rate, at)
+                })
+                .flatten()
+                .map(|f| f.min(writer.frames));
+            Ok(Take {
+                path: writer.path.clone(),
+                rate: writer.rate,
+                frames: writer.frames,
+                start,
+                dropped: shared.input_dropped.load(Ordering::Relaxed),
+                limited: writer.limited,
+            })
+        });
+        Ok(Self { stop, thread })
+    }
+
+    /// Takes what is left, closes the file and gives the take. Call after
+    /// the input stopped (or nothing more comes).
+    pub fn finish(self) -> Result<Take, String> {
+        self.stop.store(true, Ordering::Release);
+        self.thread
+            .join()
+            .map_err(|_| "the take's writer failed".to_string())?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_start_is_the_frame_heard_when_the_first_beat_went_out() {
+        // 48 kHz, packets of 480 frames every 10 ms, each arriving when its
+        // last frame was captured: frame f was captured at f / 48 µs·1000.
+        let marks: Vec<Mark> = (0..300)
+            .map(|i| Mark {
+                frame: i * 480,
+                frames: 480,
+                ns: (i + 1) * 10_000_000 + if i % 7 == 0 { 2_000_000 } else { 0 },
+            })
+            .collect();
+        // At 1.5 s: frame 72 000 (a late packet now and then changes nothing).
+        assert_eq!(frame_at(&marks, 48_000, 1_500_000_000), Some(72_000));
+        assert_eq!(frame_at(&[], 48_000, 0), None);
+        // Before the first packet: never below 0.
+        assert_eq!(frame_at(&marks[..1], 48_000, 0), Some(0));
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        std::env::temp_dir().join(format!("ice-engine-take-{name}-{}.wav", std::process::id()))
+    }
+
+    #[test]
+    fn a_take_is_written_as_it_comes_and_says_where_it_starts() {
+        let shared = Arc::new(Shared::default());
+        let (mut sink, source) = input_ring(1_000, shared.clone());
+        let path = temp("write");
+        let recorder = Recorder::start(&path, 1_000, source, shared.clone(), 60, || {}).unwrap();
+        // 3 s at 1 kHz in packets of 10 frames, every 10 ms of the clock.
+        for i in 0..300u64 {
+            let values = (0..10).map(move |j| ((i * 10 + j) % 100) as f32 / 100.0);
+            sink.packet(values, (i + 1) * 10_000_000);
+            if i % 50 == 0 {
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        }
+        assert!(shared.input_flowing.load(Ordering::Relaxed));
+        shared
+            .record_start_ns
+            .store(1_000_000_000, Ordering::Relaxed);
+        shared.record_started.store(true, Ordering::Relaxed);
+        let take = recorder.finish().unwrap();
+        assert_eq!(take.frames, 3_000);
+        assert_eq!(take.start, Some(1_000));
+        assert_eq!((take.dropped, take.limited), (0, false));
+        let (mut file, info) = wav::open(&path).unwrap();
+        assert_eq!(
+            (info.sample_rate, info.channels, info.frames),
+            (1_000, 1, 3_000)
+        );
+        let samples = wav::read_frames(&mut file, &info, 1_234, 2).unwrap();
+        assert_eq!(samples, [0.34, 0.35]);
+        let (peak, clipped) = shared.take_input_peak();
+        assert!((peak - 0.99).abs() < 1e-6 && !clipped);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_full_ring_drops_and_counts_and_a_long_take_stops_itself() {
+        let shared = Arc::new(Shared::default());
+        // A ring of 2 s at 10 Hz = 20 frames; nobody drains it yet.
+        let (mut sink, source) = input_ring(10, shared.clone());
+        sink.packet((0..25).map(|_| 0.5), 1);
+        assert_eq!(shared.input_dropped.load(Ordering::Relaxed), 5);
+
+        let path = temp("limit");
+        let limited = Arc::new(AtomicBool::new(false));
+        let told = limited.clone();
+        // At most 1 s = 10 frames.
+        let recorder = Recorder::start(&path, 10, source, shared.clone(), 1, move || {
+            told.store(true, Ordering::Relaxed)
+        })
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while !limited.load(Ordering::Relaxed) {
+            assert!(Instant::now() < until, "never told");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let take = recorder.finish().unwrap();
+        assert_eq!((take.frames, take.limited, take.dropped), (10, true, 5));
+        assert_eq!(take.start, None, "the count-in never ended");
+        assert_eq!(wav::open(&path).unwrap().1.frames, 10);
+        std::fs::remove_file(path).unwrap();
+    }
+}

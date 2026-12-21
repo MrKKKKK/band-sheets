@@ -5,6 +5,7 @@
  * sound stays in the engine.
  */
 import type { DesktopInvoke } from '../sync/desktopSync';
+import type { RecordStarted, RecordStopped } from './takes';
 
 export type EngineState =
   'stopped' | 'starting' | 'running' | 'restarting' | 'down';
@@ -89,6 +90,15 @@ export interface EngineMeters {
   projects: Record<string, [number, number]>;
   /** Each project's parts' peaks (0 … 1) by part id (D5-2). */
   parts: Record<string, Record<string, number>>;
+  /** The input's level while it is open (a take, D6-2). */
+  input?: { peak: number; clipped: boolean } | null;
+  /** A take being recorded (D6-2): counting in, or started (playing). */
+  recording?: {
+    tick: number;
+    countingIn: boolean;
+    started: boolean;
+    dropped: number;
+  } | null;
 }
 
 /** A part's place in the mix (`part.mix`; a scene is several at once). */
@@ -141,6 +151,14 @@ export interface EngineCommands {
     method: EngineMethod,
     params?: Record<string, unknown>,
   ): Promise<unknown>;
+  /**
+   * Records a take where the transport stands (stopped): one bar of
+   * count-in once the input flows, then it plays (D6-2). Fails without a
+   * sync folder.
+   */
+  recordStart(): Promise<RecordStarted>;
+  /** Stops the take and stores it as a blob in the sync folder. */
+  recordStop(): Promise<RecordStopped>;
 }
 
 export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
@@ -154,6 +172,8 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     setAudio: (settings) =>
       invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
+    recordStart: () => invoke('engine_record_start') as Promise<RecordStarted>,
+    recordStop: () => invoke('engine_record_stop') as Promise<RecordStopped>,
   };
 }
 

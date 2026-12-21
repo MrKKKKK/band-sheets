@@ -31,6 +31,12 @@
 //!   not come (the page sends it again later). The engine reads the file
 //!   before it answers, so `clip.set` waits up to [`CLIP_TIMEOUT`], also
 //!   when a restarted engine gets its clips back.
+//! - Recording (D6-2, docs/recording-design.md §4): `engine_record_start`
+//!   has the engine write a take to `takes/` in the app's local data folder
+//!   (never the sync root), `engine_record_stop` stops it and makes the take
+//!   a blob in the sync root (`put_blob_file`), removing the take only once
+//!   that worked. A crash forgets the recording; the restarted engine does
+//!   not record again (the take's file stays in `takes/`).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -177,6 +183,8 @@ struct Inner {
     wanted: Wanted,
     /// When the running engine last sent a line.
     last_seen: Instant,
+    /// The take being recorded.
+    recording: Option<PathBuf>,
     /// The generation `last_exit` is about (its exit code may come later).
     last_crash: u64,
 }
@@ -187,6 +195,8 @@ pub struct Engine {
     program: PathBuf,
     /// `audio.json`; none in tests that do not keep settings.
     settings_file: Option<PathBuf>,
+    /// Where takes are written (`<local data>/takes`); none = no recording.
+    takes_dir: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
 }
 
@@ -199,10 +209,15 @@ fn exit_text(status: Option<std::process::ExitStatus>) -> String {
 }
 
 impl Engine {
-    pub fn new(program: PathBuf, settings_file: Option<PathBuf>) -> Self {
+    pub fn new(
+        program: PathBuf,
+        settings_file: Option<PathBuf>,
+        takes_dir: Option<PathBuf>,
+    ) -> Self {
         Self {
             program,
             settings_file,
+            takes_dir,
             inner: Arc::new(Mutex::new(Inner {
                 state: EngineState::Stopped,
                 generation: 0,
@@ -220,6 +235,7 @@ impl Engine {
                 stopping: false,
                 wanted: Wanted::default(),
                 last_seen: Instant::now(),
+                recording: None,
                 last_crash: 0,
             })),
         }
@@ -430,6 +446,7 @@ impl Engine {
                 std::thread::spawn(move || engine.reap(generation, child));
             }
             i.stdin = None;
+            i.recording = None;
             for (_, tx) in i.pending.drain() {
                 let _ = tx.send(Err("the engine stopped".into()));
             }
@@ -645,6 +662,57 @@ impl Engine {
         Ok(())
     }
 
+    /// Starts recording a take where the transport is (stopped): the
+    /// engine opens the input and counts in. Answers the engine's
+    /// `{tick, inputRate, input, fallback}`.
+    pub fn record_start(&self) -> Result<Value, String> {
+        let dir = self.takes_dir.as_ref().ok_or("no folder for takes")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let path = dir.join(format!("take-{nanos}-{}.wav", std::process::id()));
+        let text = path.to_str().ok_or("the take's path is not UTF-8")?;
+        // Opening an input can take a moment.
+        let answer = self.request("record.start", json!({ "path": text }), HELLO_TIMEOUT)?;
+        self.lock().recording = Some(path);
+        Ok(answer)
+    }
+
+    /// Stops the take and stores it with `put` (→ the blob's name), then
+    /// removes the take's file. Answers `{blob, rate, channels, in, len,
+    /// tick, dropped, limited}`, or `{cancelled: true}` (stopped during the
+    /// count-in). When `put` fails the take stays, and the error says where.
+    pub fn record_stop(
+        &self,
+        put: impl FnOnce(&Path) -> Result<String, String>,
+    ) -> Result<Value, String> {
+        let answer = self.request("record.stop", Value::Object(Map::new()), CLIP_TIMEOUT);
+        self.lock().recording = None;
+        let mut answer = answer?;
+        if answer.get("cancelled").and_then(Value::as_bool) == Some(true) {
+            return Ok(answer);
+        }
+        let path = answer
+            .get("path")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .ok_or("the engine gave no take")?;
+        let blob =
+            put(&path).map_err(|e| format!("{e} (the take is kept at {})", path.display()))?;
+        let _ = std::fs::remove_file(&path);
+        let fields = answer.as_object_mut().ok_or("the engine's answer")?;
+        fields.remove("path");
+        fields.insert("blob".into(), Value::String(blob));
+        Ok(answer)
+    }
+
+    /// The take being recorded, if any.
+    #[cfg(test)]
+    fn recording(&self) -> Option<PathBuf> {
+        self.lock().recording.clone()
+    }
+
     /// The engine's outputs and inputs (`engine.devices`).
     pub fn devices(&self) -> Result<Value, String> {
         self.request("engine.devices", Value::Object(Map::new()), HELLO_TIMEOUT)
@@ -660,8 +728,8 @@ impl Engine {
 
 /// The sidecar next to this exe (Tauri copies `binaries/ice-engine-<triple>`
 /// there, and the installer puts it beside the app), with the settings in
-/// `config_dir/audio.json`.
-pub fn state(config_dir: Option<PathBuf>) -> Engine {
+/// `config_dir/audio.json` and takes in `local_dir/takes`.
+pub fn state(config_dir: Option<PathBuf>, local_dir: Option<PathBuf>) -> Engine {
     let name = if cfg!(windows) {
         "ice-engine.exe"
     } else {
@@ -670,7 +738,11 @@ pub fn state(config_dir: Option<PathBuf>) -> Engine {
     let program = std::env::current_exe()
         .map(|p| p.with_file_name(name))
         .unwrap_or_else(|_| PathBuf::from(name));
-    Engine::new(program, config_dir.map(|d| d.join("audio.json")))
+    Engine::new(
+        program,
+        config_dir.map(|d| d.join("audio.json")),
+        local_dir.map(|d| d.join("takes")),
+    )
 }
 
 #[tauri::command(async)]
@@ -733,6 +805,25 @@ pub fn clip_path(
 }
 
 #[tauri::command(async)]
+pub fn engine_record_start(
+    engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
+) -> Result<Value, String> {
+    if !sync.has_root()? {
+        return Err("no sync folder: a take needs one".into());
+    }
+    engine.record_start()
+}
+
+#[tauri::command(async)]
+pub fn engine_record_stop(
+    engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
+) -> Result<Value, String> {
+    engine.record_stop(|take| sync.put_blob_file(take))
+}
+
+#[tauri::command(async)]
 pub fn engine_call(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
@@ -770,7 +861,11 @@ mod tests {
                     .is_some_and(|n| n.starts_with("ice-engine-"))
             })
             .expect("binaries/ice-engine-<triple>");
-        Engine::new(file, None)
+        Engine::new(
+            file,
+            None,
+            Some(std::env::temp_dir().join("band-sheets-engine-takes")),
+        )
     }
 
     fn wait_until(engine: &Engine, done: impl Fn(&EngineStatus) -> bool) -> EngineStatus {
@@ -997,7 +1092,7 @@ mod tests {
 
     #[test]
     fn a_missing_engine_is_said_and_the_app_goes_on() {
-        let engine = Engine::new(PathBuf::from("no-such-ice-engine.exe"), None);
+        let engine = Engine::new(PathBuf::from("no-such-ice-engine.exe"), None, None);
         assert!(engine.start().is_err());
         let status = engine.status();
         assert_eq!(status.state, EngineState::Down);
@@ -1098,5 +1193,105 @@ mod tests {
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// Records from the default input (skipped on a PC without one). The
+    /// takes go to the temp folder and are removed.
+    #[test]
+    fn a_take_counts_in_records_and_becomes_a_blob() {
+        let engine = engine();
+        engine.start().unwrap();
+        engine
+            .call("transport.tempo", json!({ "bpm": 240, "beatsPerBar": 4 }))
+            .unwrap();
+        // Stopped during the count-in: nothing is kept.
+        match engine.record_start() {
+            Err(e) if e.contains("no input device") => {
+                eprintln!("no input device: skipped");
+                engine.shutdown();
+                return;
+            }
+            other => {
+                let started = other.unwrap();
+                assert_eq!(started["tick"], 0);
+                assert!(started["inputRate"].as_u64().unwrap() > 0);
+            }
+        }
+        let path = engine.recording().unwrap();
+        assert!(
+            engine.call("transport.play", Value::Null).is_err(),
+            "the transport waits while recording"
+        );
+        let cancelled = engine.record_stop(|_| panic!("nothing to store")).unwrap();
+        assert_eq!(cancelled, json!({ "cancelled": true }));
+        assert!(!path.exists(), "the take is gone");
+
+        // A take past the count-in (one bar at 240 bpm: 1 s).
+        engine.record_start().unwrap();
+        let path = engine.recording().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while engine
+            .status()
+            .meters
+            .is_none_or(|m| m["recording"]["started"] != true)
+        {
+            assert!(Instant::now() < until, "the count-in never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let kept =
+            std::env::temp_dir().join(format!("band-sheets-blob-{}.wav", std::process::id()));
+        let done = engine
+            .record_stop(|take| {
+                std::fs::copy(take, &kept).map_err(|e| e.to_string())?;
+                Ok("blob.wav".into())
+            })
+            .unwrap();
+        assert_eq!(done["blob"], "blob.wav");
+        assert!(done.get("path").is_none());
+        let rate = done["rate"].as_f64().unwrap();
+        let start = done["in"].as_f64().unwrap();
+        // The count-in (1 s) is in the file before `in`, give or take the
+        // input's own delay.
+        assert!((start / rate - 1.0).abs() < 0.3, "{done}");
+        assert!(done["len"].as_f64().unwrap() / rate > 0.3, "{done}");
+        assert_eq!(done["dropped"], 0);
+        assert!(!path.exists(), "the take went into the blob");
+        assert!(std::fs::metadata(&kept).unwrap().len() > 44);
+        std::fs::remove_file(&kept).unwrap();
+
+        // A failed store keeps the take.
+        engine.record_start().unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while engine
+            .status()
+            .meters
+            .is_none_or(|m| m["recording"]["started"] != true)
+        {
+            assert!(Instant::now() < until, "the count-in never ended");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let path = engine.recording().unwrap();
+        let failed = engine.record_stop(|_| Err("disk full".into())).unwrap_err();
+        assert!(
+            failed.contains("disk full") && failed.contains("kept"),
+            "{failed}"
+        );
+        assert!(path.exists());
+        std::fs::remove_file(&path).unwrap();
+
+        // A crash while recording forgets it; the new engine does not record.
+        engine.record_start().unwrap();
+        let path = engine.recording().unwrap();
+        engine.call("debug.crash", Value::Null).unwrap();
+        wait_until(&engine, |s| {
+            s.crashes == 1 && s.state == EngineState::Running
+        });
+        assert!(engine.recording().is_none());
+        engine.call("transport.play", Value::Null).unwrap();
+        engine.call("transport.stop", Value::Null).unwrap();
+        let _ = std::fs::remove_file(&path);
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
     }
 }

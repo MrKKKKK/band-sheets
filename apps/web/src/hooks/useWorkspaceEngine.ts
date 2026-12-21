@@ -20,6 +20,12 @@
  * (`loadClips`); clips whose file has not come into the sync folder yet are
  * sent again every {@link WAITING_CLIPS_EVERY_MS}. At a practice speed
  * other than 100 % every clip is muted (they are not stretched).
+ *
+ * Recording (D6-2, docs/recording-design.md §4): ● (stopped, at 100 %)
+ * puts the transport on the start of its beat and records a take there
+ * (the engine counts in one bar); ● again stops it and the take goes into
+ * the open song as one edit (`addTake` through `songText.edit`). A take
+ * that stopped by itself (60 minutes) is stored the same way.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -30,17 +36,26 @@ import type {
   EngineStatus,
 } from '../lib/engine/engine';
 import { parseSong } from '../lib/parseSong';
+import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   loadSong,
   songToEngine,
   type EngineSong,
 } from '../lib/engine/songParts';
 import type { SongTextSource } from '../lib/engine/songText';
-import { engineClips, loadClips, resolveClips } from '../lib/engine/timeline';
+import {
+  engineClips,
+  loadClips,
+  placeOfTick,
+  resolveClips,
+  tickOf,
+} from '../lib/engine/timeline';
 import {
   clampSessionSpeed,
   mixParams,
+  secondsAt,
   speedBpm,
+  tickAt,
   type PartMutes,
 } from '../lib/engine/session';
 import { useT } from './useT';
@@ -81,6 +96,12 @@ export type WorkspaceEngine = {
   /** The practice speed in % (100 = the song's tempo). */
   speed: number;
   setSpeed(pct: number): void;
+  /** A take is being recorded (counting in or running), or starting / stopping. */
+  recording: 'countingIn' | 'running' | 'busy' | null;
+  /** Seconds recorded since the count-in ended. */
+  recordedSeconds: number;
+  /** ● starts a take, or stops the one being recorded. */
+  record(): void;
 };
 
 export function useWorkspaceEngine(
@@ -322,20 +343,26 @@ export function useWorkspaceEngine(
     [engine],
   );
 
+  /** Starts the engine when it does not run, and gives it the latest song. */
+  const prepare = useCallback(async () => {
+    if (!engine) return;
+    let s = status;
+    if (s?.state !== 'running') {
+      s = await engine.start();
+      setStatus(s);
+      if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
+      await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
+    }
+    // The latest song first, even when a change is still waiting (a song
+    // just opened or edited): nothing when it is loaded already.
+    await load(songNow());
+  }, [engine, status, bpm, beats, load, songNow]);
+
   const send = useCallback(
     async (method: EngineMethod, params?: Record<string, unknown>) => {
       if (!engine) return;
       try {
-        let s = status;
-        if (s?.state !== 'running') {
-          s = await engine.start();
-          setStatus(s);
-          if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
-          await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
-        }
-        // The latest song first, even when a change is still waiting (a
-        // song just opened or edited): nothing when it is loaded already.
-        await load(songNow());
+        await prepare();
         await engine.call(method, params);
         setStatus(await engine.status());
         setMessage(clipFailure.current);
@@ -343,8 +370,120 @@ export function useWorkspaceEngine(
         setMessage(t('audio.callFailed', { error: String(e) }));
       }
     },
-    [engine, status, bpm, beats, t, load, songNow],
+    [engine, t, prepare],
   );
+
+  // Recording: the place the take starts at (the beat ● put the transport
+  // on), kept until the take is stored.
+  const [recordBusy, setRecordBusy] = useState(false);
+  const takePlace = useRef<{ bar: number; beat: number } | null>(null);
+  const recordingMeters = status?.meters?.recording ?? null;
+  const stopTake = useCallback(async () => {
+    if (!engine) return;
+    setRecordBusy(true);
+    try {
+      const done = await engine.recordStop();
+      setStatus(await engine.status());
+      if (isCancelled(done)) {
+        setMessage(t('workspace.record.cancelled'));
+        return;
+      }
+      const at = takePlace.current;
+      const written = songText?.edit((text) => {
+        const song = parseSong(text);
+        const engineSong = songToEngine(song);
+        const place = at ?? placeOfTick(engineSong, done.tick);
+        return addTake(
+          text,
+          song,
+          engineSong,
+          done,
+          place,
+          t('workspace.record.trackName'),
+        );
+      });
+      setMessage(
+        !written
+          ? t('workspace.record.notWritten', { blob: done.blob })
+          : done.dropped > 0
+            ? t('workspace.record.dropped', { frames: String(done.dropped) })
+            : '',
+      );
+    } catch (e) {
+      setMessage(t('workspace.record.failed', { error: String(e) }));
+    } finally {
+      takePlace.current = null;
+      setRecordBusy(false);
+    }
+  }, [engine, songText, t]);
+
+  const startTake = useCallback(async () => {
+    if (!engine) return;
+    setRecordBusy(true);
+    try {
+      await prepare();
+      const song = loaded.current.song;
+      if (!song) throw new Error(t('workspace.record.noSong'));
+      // A clip line keeps only a beat's start: the take starts on one.
+      const seconds = (await engine.status()).meters?.seconds ?? 0;
+      const place = placeOfTick(song, tickAt(seconds, bpm));
+      await engine.call('transport.seek', {
+        seconds: secondsAt(tickOf(song, place), bpm),
+      });
+      await engine.recordStart();
+      takePlace.current = place;
+      setStatus(await engine.status());
+      setMessage('');
+    } catch (e) {
+      setMessage(t('workspace.record.failed', { error: String(e) }));
+    } finally {
+      setRecordBusy(false);
+    }
+  }, [engine, prepare, bpm, t]);
+
+  // A take that stopped by itself (its 60 minutes) is stored like any.
+  const limitSeen = useRef(false);
+  useEffect(() => {
+    const stoppedItself = Boolean(
+      recordingMeters?.started && !status?.meters?.playing,
+    );
+    if (stoppedItself && !recordBusy && !limitSeen.current) {
+      limitSeen.current = true;
+      void stopTake();
+    }
+    if (!recordingMeters) limitSeen.current = false;
+  }, [recordingMeters, status, recordBusy, stopTake]);
+
+  // Leaving the workspace stops a take (the mic closes) and stores it.
+  const recordingRef = useRef(false);
+  useEffect(() => {
+    recordingRef.current = Boolean(recordingMeters);
+  }, [recordingMeters]);
+  const stopTakeRef = useRef(stopTake);
+  useEffect(() => {
+    stopTakeRef.current = stopTake;
+  }, [stopTake]);
+  useEffect(
+    () => () => {
+      if (recordingRef.current) void stopTakeRef.current();
+    },
+    [],
+  );
+
+  const recording: WorkspaceEngine['recording'] = recordBusy
+    ? 'busy'
+    : recordingMeters
+      ? recordingMeters.started
+        ? 'running'
+        : 'countingIn'
+      : null;
+  const recordedSeconds =
+    recordingMeters?.started && status?.meters
+      ? Math.max(
+          0,
+          status.meters.seconds - secondsAt(recordingMeters.tick, bpm),
+        )
+      : 0;
 
   const setMutes = useCallback(
     (next: PartMutes) => {
@@ -393,5 +532,12 @@ export function useWorkspaceEngine(
     setMutes,
     speed,
     setSpeed: (pct) => setSpeedState(clampSessionSpeed(pct)),
+    recording,
+    recordedSeconds,
+    record: () => {
+      if (recordBusy) return;
+      if (recordingMeters) void stopTake();
+      else if (speed === 100 && !playing) void startTake();
+    },
   };
 }

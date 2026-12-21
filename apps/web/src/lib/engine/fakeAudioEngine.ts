@@ -12,6 +12,7 @@ import {
   type EngineMethod,
   type EngineStatus,
 } from './engine';
+import type { RecordStopped } from './takes';
 
 export const FAKE_DEVICES: EngineDevices = {
   outputs: [
@@ -66,6 +67,12 @@ export interface FakeAudioEngine extends EngineCommands {
   advance(seconds: number): void;
   /** Makes the next `setAudio` fail with this message. */
   failNextSet(message: string): void;
+  /** `recordStart` / `recordStop` calls, in order. */
+  records: ('start' | 'stop')[];
+  /** What the next `recordStop` answers (else a take of the time played). */
+  nextStop(answer: RecordStopped | Error): void;
+  /** Ends the count-in of a take (the fake starts it counting in). */
+  countInDone(): void;
 }
 
 export function createFakeAudioEngine(
@@ -118,12 +125,69 @@ export function createFakeAudioEngine(
   });
   const calls: FakeAudioEngine['calls'] = [];
   const saved: AudioSettings[] = [];
+  const records: FakeAudioEngine['records'] = [];
+  let bpm = 120;
+  let stopAnswer: RecordStopped | Error | null = null;
+  let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = { ...state, meters: { ...meters(), ...over } };
   };
   return {
     calls,
     saved,
+    records,
+    nextStop: (answer) => {
+      stopAnswer = answer;
+    },
+    countInDone: () => {
+      const r = meters().recording;
+      if (!r) return;
+      takeFrom = meters().seconds;
+      setMeters({
+        playing: true,
+        recording: { ...r, countingIn: false, started: true },
+      });
+    },
+    recordStart: async () => {
+      records.push('start');
+      const m = meters();
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      if (m.playing || m.recording) throw new Error('playing: stop first');
+      const tick = Math.round(m.seconds * (bpm / 60) * 960);
+      setMeters({
+        recording: { tick, countingIn: true, started: false, dropped: 0 },
+      });
+      return {
+        tick,
+        inputRate: 48000,
+        input: 'マイク配列 (内蔵)',
+        inputId: 'in-array',
+        fallback: false,
+      };
+    },
+    recordStop: async () => {
+      records.push('stop');
+      const m = meters();
+      if (!m.recording) throw new Error('not recording');
+      setMeters({ playing: false, recording: null });
+      const answer = stopAnswer;
+      stopAnswer = null;
+      if (answer instanceof Error) throw answer;
+      if (answer) return answer;
+      if (!m.recording.started) return { cancelled: true };
+      const seconds = Math.max(0.5, m.seconds - takeFrom);
+      return {
+        blob: `${'ef'.repeat(32)}.wav`,
+        rate: 48000,
+        channels: 1,
+        in: 96000,
+        len: Math.round(seconds * 48000),
+        tick: m.recording.tick,
+        dropped: 0,
+        limited: false,
+      };
+    },
     set: (o) => {
       state = { ...state, ...o };
     },
@@ -186,6 +250,7 @@ export function createFakeAudioEngine(
         setMeters({ seconds: Number(p.seconds ?? 0) });
       }
       if (method === 'transport.click') setMeters({ click: Boolean(p.on) });
+      if (method === 'transport.tempo') bpm = Number(p.bpm ?? bpm);
       if (method === 'transport.loop') {
         setMeters({
           loop: p.on

@@ -12,7 +12,8 @@
 //! that went away (the chosen one, else the default) every
 //! [`REOPEN_EVERY`], telling the app with `engine.device`. Clips are read
 //! on the loader thread, one at a time, without the server's lock (the
-//! meters must keep coming).
+//! meters must keep coming). A take's input stream lives here too (also
+//! !Send); its writer is a thread of its own (`record::Recorder`).
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -20,7 +21,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ice_engine::mix::{Controls, Shared};
-use ice_engine::server::{AudioSettings, DeviceInfo, Load, Reply, Server, failure, result};
+use ice_engine::server::{
+    AudioSettings, DeviceInfo, Load, Reply, Server, failure, result, take_answer,
+};
 
 const RING: usize = 1024;
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
@@ -76,6 +79,52 @@ struct Output {
     #[cfg(feature = "device")]
     stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
+}
+
+/// A take being recorded: the input's stream, its writer, its tick.
+struct Recording {
+    #[cfg(feature = "device")]
+    _input: cpal::Stream,
+    recorder: ice_engine::record::Recorder,
+}
+
+/// Opens the input and starts writing a take at `path`; the input's
+/// `{inputRate, input, fallback}`.
+fn start_take(
+    settings: &AudioSettings,
+    path: &std::path::Path,
+    shared: &Arc<Shared>,
+    on_limit: impl FnOnce() + Send + 'static,
+) -> Result<(Recording, serde_json::Value), String> {
+    #[cfg(feature = "device")]
+    {
+        let (input, info, source) = ice_engine::device::open_input(settings, shared.clone())?;
+        let recorder = ice_engine::record::Recorder::start(
+            path,
+            info.sample_rate,
+            source,
+            shared.clone(),
+            ice_engine::record::MAX_SECONDS,
+            on_limit,
+        )?;
+        Ok((
+            Recording {
+                _input: input,
+                recorder,
+            },
+            serde_json::json!({
+                "inputRate": info.sample_rate,
+                "input": info.device,
+                "inputId": info.input_id,
+                "fallback": info.fallback,
+            }),
+        ))
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        let _ = (settings, path, shared, on_limit);
+        Err("built without the device feature".into())
+    }
 }
 
 impl Output {
@@ -175,6 +224,7 @@ fn main() {
         }
     });
 
+    let mut recording: Option<Recording> = None;
     let mut last_try = Instant::now();
     loop {
         let line = match lines.recv_timeout(Duration::from_millis(250)) {
@@ -208,6 +258,65 @@ fn main() {
                 }
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
                 Reply::Load(load) => reload(vec![load]),
+                Reply::RecordStart { id, path, tick } => {
+                    let on_limit = {
+                        let (server, out) = (server.clone(), out.clone());
+                        move || {
+                            let notice = server
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .recording_limit();
+                            write_line(&out, &notice);
+                        }
+                    };
+                    let answer = match start_take(&settings, &path, &shared, on_limit) {
+                        Err(why) => failure(&id, why),
+                        Ok((take, mut input)) => {
+                            let begun = server
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .begin_recording(tick);
+                            match begun {
+                                Ok(()) => {
+                                    recording = Some(take);
+                                    input["tick"] = tick.into();
+                                    result(&id, input)
+                                }
+                                Err((_, why)) => {
+                                    drop(take.recorder.finish());
+                                    let _ = std::fs::remove_file(&path);
+                                    failure(&id, why)
+                                }
+                            }
+                        }
+                    };
+                    write_line(&out, &answer);
+                }
+                Reply::RecordStop(id) => {
+                    let tick = server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .end_recording();
+                    let answer = match (recording.take(), tick) {
+                        (Some(take), Some(tick)) => {
+                            let recorder = take.recorder;
+                            // The input stops first: nothing more comes.
+                            #[cfg(feature = "device")]
+                            drop(take._input);
+                            match recorder.finish() {
+                                Ok(done) => {
+                                    if done.start.is_none() {
+                                        let _ = std::fs::remove_file(&done.path);
+                                    }
+                                    result(&id, take_answer(&done, tick))
+                                }
+                                Err(why) => failure(&id, why),
+                            }
+                        }
+                        _ => failure(&id, "not recording"),
+                    };
+                    write_line(&out, &answer);
+                }
                 Reply::Open(id, wanted) => {
                     settings = wanted;
                     let (tx, info) = output.open(&settings);

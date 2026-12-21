@@ -15,6 +15,13 @@
 //! The transport can loop a range of bars: past its end it jumps back to
 //! its start, inside the same buffer.
 //!
+//! Recording (D6-2, docs/recording-design.md §4): `Arm` waits for the
+//! input's first data ([`Shared::input_flowing`]), then counts in one bar of
+//! clicks with the transport still, then plays; the frame it starts on and
+//! the moment it was rendered go out through [`Shared`] (`record_*`), which
+//! the take's writer turns into the input frame heard there. While armed
+//! the loop is off.
+//!
 //! A part's notes and a clip's samples come in a `Box` built off the audio
 //! thread; the box it replaces goes back through the trash ring
 //! ([`Controls::empty_trash`]) so the audio thread never frees memory
@@ -23,6 +30,7 @@
 use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::time::Instant;
 
 use crate::clip::{ClipAudio, MAX_CLIPS};
 use crate::synth::{Instrument, MAX_PARTS, Synth};
@@ -147,6 +155,14 @@ pub enum Command {
         clip: usize,
         place: ClipPlace,
     },
+    /// Record from here: once the input flows, count in this many beats of
+    /// clicks (the click on or off), then play. The loop is off until
+    /// `Disarm`.
+    Arm {
+        count_in_beats: u32,
+    },
+    /// Recording ends: the transport stops (also during the count-in).
+    Disarm,
 }
 
 /// What the audio thread gives back to free.
@@ -235,6 +251,25 @@ pub struct Shared {
     peaks: [AtomicU32; 2 * (MAX_PROJECTS + 1)],
     /// Each project's parts' peaks (mono), f32 bits.
     part_peaks: [[AtomicU32; MAX_PARTS]; MAX_PROJECTS],
+    /// The clock both the output and the input stamp their callbacks with
+    /// (nanoseconds since this, [`Shared::now_ns`]).
+    pub epoch: Instant,
+    /// The input has delivered data since it was opened (the count-in waits
+    /// for it). Set by the input, cleared by whoever opens it.
+    pub input_flowing: AtomicBool,
+    /// The input's peak since the last [`Shared::take_input_peak`] (f32
+    /// bits), and whether it reached full scale.
+    input_peak: AtomicU32,
+    input_clipped: AtomicBool,
+    /// Input frames the take's ring had no room for.
+    pub input_dropped: AtomicU64,
+    /// Armed and counting in (no transport yet).
+    pub counting_in: AtomicBool,
+    /// The recording's first transport frame was rendered: at
+    /// `record_start_frame`, handed to the output at `record_start_ns`.
+    pub record_started: AtomicBool,
+    pub record_start_frame: AtomicU64,
+    pub record_start_ns: AtomicU64,
 }
 
 impl Default for Shared {
@@ -248,6 +283,15 @@ impl Default for Shared {
             lost: AtomicBool::new(false),
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
             part_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+            epoch: Instant::now(),
+            input_flowing: AtomicBool::new(false),
+            input_peak: AtomicU32::new(0),
+            input_clipped: AtomicBool::new(false),
+            input_dropped: AtomicU64::new(0),
+            counting_in: AtomicBool::new(false),
+            record_started: AtomicBool::new(false),
+            record_start_frame: AtomicU64::new(0),
+            record_start_ns: AtomicU64::new(0),
         }
     }
 }
@@ -270,6 +314,36 @@ fn hold_peak(cell: &AtomicU32, value: f32) {
 impl Shared {
     fn hold(&self, index: usize, value: f32) {
         hold_peak(&self.peaks[index], value);
+    }
+
+    /// Nanoseconds since [`Shared::epoch`].
+    pub fn now_ns(&self) -> u64 {
+        self.epoch.elapsed().as_nanos() as u64
+    }
+
+    /// Called by the input with each packet's peak.
+    pub fn hold_input(&self, peak: f32) {
+        hold_peak(&self.input_peak, peak);
+        if peak >= 0.999 {
+            self.input_clipped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    /// The input's peak since the last call and whether it clipped.
+    pub fn take_input_peak(&self) -> (f32, bool) {
+        (
+            f32::from_bits(self.input_peak.swap(0, Ordering::Relaxed)),
+            self.input_clipped.swap(false, Ordering::Relaxed),
+        )
+    }
+
+    /// Before a recording: nothing started, nothing dropped, the input not
+    /// flowing yet.
+    pub fn reset_recording(&self) {
+        self.input_flowing.store(false, Ordering::Relaxed);
+        self.input_dropped.store(0, Ordering::Relaxed);
+        self.counting_in.store(false, Ordering::Relaxed);
+        self.record_started.store(false, Ordering::Relaxed);
     }
 
     /// Each project's parts' peaks since the last call, and starts again.
@@ -328,6 +402,14 @@ struct Clip {
     start: u64,
 }
 
+/// A recording's count-in: `None` while the input has not flowed yet.
+#[derive(Debug, Clone, Copy)]
+struct Arm {
+    beats: u32,
+    /// Frames of the count-in rendered so far.
+    counted: Option<u64>,
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
@@ -348,6 +430,8 @@ pub struct Renderer {
     /// Each project's clip slots with samples, one bit each (so a buffer
     /// looks only at those).
     clips_in: [u64; MAX_PROJECTS],
+    /// Armed to record (`Some` until `Disarm`, also after the count-in).
+    arm: Option<Arm>,
     synth: Synth,
     feed: Feed,
     shared: Arc<Shared>,
@@ -371,6 +455,7 @@ impl Renderer {
             parts: std::array::from_fn(|_| std::array::from_fn(|_| Part::default())),
             clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
             clips_in: [0; MAX_PROJECTS],
+            arm: None,
             synth: Synth::new(f64::from(sample_rate)),
             feed,
             shared,
@@ -423,6 +508,19 @@ impl Renderer {
             Command::Stop => {
                 self.playing = false;
                 self.synth.release_all();
+            }
+            Command::Arm { count_in_beats } => {
+                self.playing = false;
+                self.arm = Some(Arm {
+                    beats: count_in_beats.max(1),
+                    counted: None,
+                });
+            }
+            Command::Disarm => {
+                self.arm = None;
+                self.playing = false;
+                self.synth.release_all();
+                self.shared.counting_in.store(false, Ordering::Relaxed);
             }
             Command::Seek(frame) => {
                 self.frame = frame;
@@ -602,6 +700,43 @@ impl Renderer {
         v
     }
 
+    /// One frame of an armed recording before the transport moves: waits
+    /// for the input, then counts in (clicks whether the click is on or
+    /// not), then starts playing and says where and when. `index` = the
+    /// frame's place in this buffer.
+    fn count_in(&mut self, index: usize, beat_frames: f64) -> f32 {
+        let Some(mut arm) = self.arm else {
+            return 0.0;
+        };
+        let mut v = 0.0;
+        match arm.counted {
+            None => {
+                if self.shared.input_flowing.load(Ordering::Relaxed) {
+                    arm.counted = Some(0);
+                    self.shared.counting_in.store(true, Ordering::Relaxed);
+                }
+            }
+            Some(counted) => {
+                let total = (f64::from(arm.beats) * beat_frames).round() as u64;
+                if counted < total {
+                    v = self.click(counted) * self.click.unwrap_or(1.0);
+                    arm.counted = Some(counted + 1);
+                } else {
+                    self.playing = true;
+                    self.resync();
+                    let s = &self.shared;
+                    let at = s.now_ns() + (index as f64 * 1e9 / self.sample_rate) as u64;
+                    s.record_start_frame.store(self.frame, Ordering::Relaxed);
+                    s.record_start_ns.store(at, Ordering::Relaxed);
+                    s.counting_in.store(false, Ordering::Relaxed);
+                    s.record_started.store(true, Ordering::Relaxed);
+                }
+            }
+        }
+        self.arm = Some(arm);
+        v
+    }
+
     fn tone(&self, slot: usize, frame: u64) -> f32 {
         let t = frame as f64 / self.sample_rate;
         TONE_LEVEL * (TAU * TONES[slot] * t).sin() as f32
@@ -615,11 +750,21 @@ impl Renderer {
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
         let mut part_peaks = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
-        let looping = self.loop_frames();
+        let looping = if self.arm.is_some() {
+            None
+        } else {
+            self.loop_frames()
+        };
+        let beat_frames = self.sample_rate * 60.0 / self.bpm;
         let tone_step = TAU * TONES[0] / self.sample_rate;
         let tick_frames = self.tick_frames();
-        for chunk in out.chunks_exact_mut(self.channels) {
+        for (index, chunk) in out.chunks_exact_mut(self.channels).enumerate() {
             let mut mix = [0.0f32; 2];
+            if self.arm.is_some() && !self.playing {
+                let v = self.count_in(index, beat_frames);
+                mix[0] += v;
+                mix[1] += v;
+            }
             if self.test_tone {
                 let v = TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
                 mix[0] += v;
@@ -1119,5 +1264,66 @@ mod tests {
         }
         assert_eq!(freed, 2);
         assert_eq!(r.clips_in[0], 0);
+    }
+
+    #[test]
+    fn a_recording_waits_for_the_input_counts_in_one_bar_then_plays() {
+        let (mut r, mut tx, shared) = renderer(1);
+        // 120 bpm, 4/4 at 48 kHz: a beat is 24 000 frames, a bar 96 000.
+        tx.push(Command::Seek(96_000)).unwrap();
+        tx.push(Command::Loop(Some((2, 3)))).unwrap();
+        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        let mut out = vec![0.0; 24_000];
+        r.render(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0), "no input yet: silent");
+        assert!(!shared.counting_in.load(Ordering::Relaxed));
+
+        shared.input_flowing.store(true, Ordering::Relaxed);
+        let mut bar = vec![0.0; 96_000];
+        r.render(&mut bar);
+        assert!(shared.counting_in.load(Ordering::Relaxed));
+        let loud =
+            |b: &[f32], at: usize| b[at..at + 1_000].iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        for beat in 0..4 {
+            assert!(
+                loud(&bar, beat * 24_000) > 0.1,
+                "click {beat} (the click is off)"
+            );
+        }
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 96_000, "still");
+        assert!(!shared.record_started.load(Ordering::Relaxed));
+
+        let before = shared.now_ns();
+        r.render(&mut out[..100]);
+        assert!(shared.record_started.load(Ordering::Relaxed));
+        assert!(!shared.counting_in.load(Ordering::Relaxed));
+        assert_eq!(shared.record_start_frame.load(Ordering::Relaxed), 96_000);
+        assert!(shared.record_start_ns.load(Ordering::Relaxed) >= before);
+        assert!(shared.playing.load(Ordering::Relaxed));
+
+        // The loop (bars 2–3) is off while armed: it goes straight on.
+        let mut long = vec![0.0; 2 * 96_000];
+        r.render(&mut long);
+        assert!(shared.frame.load(Ordering::Relaxed) > 3 * 96_000);
+
+        tx.push(Command::Disarm).unwrap();
+        r.render(&mut out[..10]);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_recording_stopped_during_the_count_in_never_starts() {
+        let (mut r, mut tx, shared) = renderer(1);
+        shared.input_flowing.store(true, Ordering::Relaxed);
+        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        let mut out = vec![0.0; 24_000];
+        r.render(&mut out);
+        tx.push(Command::Disarm).unwrap();
+        let mut rest = vec![0.0; 96_000];
+        r.render(&mut rest);
+        assert!(rest.iter().all(|&v| v == 0.0));
+        assert!(!shared.record_started.load(Ordering::Relaxed));
+        assert!(!shared.counting_in.load(Ordering::Relaxed));
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 0);
     }
 }

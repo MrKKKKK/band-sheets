@@ -7,6 +7,8 @@
 //!   chosen rate and buffer when it takes them, in its own sample format:
 //!   the renderer works in f32 and each callback converts. The stream lives
 //!   as long as the returned value.
+//! - [`open_input`] = the chosen input (else the default) at its own rate
+//!   and format, for a take (D6-2): the first channel goes into a ring.
 //! - Glitches: WASAPI does not report underruns, so a callback that comes
 //!   much later than the last one's length is counted as one.
 
@@ -18,6 +20,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{Value, json};
 
 use crate::mix::{Feed, Renderer, Shared};
+use crate::record::{InputSource, input_ring};
 use crate::server::{AudioSettings, DeviceInfo};
 
 /// Frames rendered at once; a longer callback is rendered in parts.
@@ -238,6 +241,111 @@ where
                 }
                 other => eprintln!("ice-engine: output error: {other}"),
             },
+            None,
+        )
+        .map_err(|e| e.to_string())
+}
+
+/// The input a take is recorded from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputInfo {
+    pub device: String,
+    pub input_id: Option<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// The chosen input was not found: the default one is used.
+    pub fallback: bool,
+}
+
+/// Opens the input `settings` ask for (WASAPI shared: at the mixer's rate)
+/// and starts it; its first channel flows into the returned ring.
+pub fn open_input(
+    settings: &AudioSettings,
+    shared: Arc<Shared>,
+) -> Result<(cpal::Stream, InputInfo, InputSource), String> {
+    let host = cpal::default_host();
+    let chosen = settings.input.as_deref().and_then(|id| {
+        host.input_devices()
+            .ok()?
+            .find(|d| id_of(d).as_deref() == Some(id))
+    });
+    let fallback = settings.input.is_some() && chosen.is_none();
+    let device = match chosen {
+        Some(d) => d,
+        None => host.default_input_device().ok_or("no input device")?,
+    };
+    let name = name_of(&device);
+    let default = device
+        .default_input_config()
+        .map_err(|e| format!("{name}: {e}"))?;
+    let config = default.config();
+    let rate = config.sample_rate;
+    shared.reset_recording();
+    let (sink, source) = input_ring(rate, shared.clone());
+    let stream = build_input(&device, &config, default.sample_format(), sink, shared)
+        .map_err(|e| format!("{name}: {e}"))?;
+    stream.play().map_err(|e| format!("{name}: {e}"))?;
+    Ok((
+        stream,
+        InputInfo {
+            device: name,
+            input_id: id_of(&device),
+            sample_rate: rate,
+            channels: config.channels,
+            fallback,
+        },
+        source,
+    ))
+}
+
+fn build_input(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    format: cpal::SampleFormat,
+    sink: crate::record::InputSink,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream, String> {
+    use cpal::SampleFormat as F;
+    match format {
+        F::F32 => input_stream::<f32>(device, config, sink, shared),
+        F::F64 => input_stream::<f64>(device, config, sink, shared),
+        F::I8 => input_stream::<i8>(device, config, sink, shared),
+        F::I16 => input_stream::<i16>(device, config, sink, shared),
+        F::I24 => input_stream::<cpal::I24>(device, config, sink, shared),
+        F::I32 => input_stream::<i32>(device, config, sink, shared),
+        F::U8 => input_stream::<u8>(device, config, sink, shared),
+        F::U16 => input_stream::<u16>(device, config, sink, shared),
+        F::U32 => input_stream::<u32>(device, config, sink, shared),
+        other => Err(format!("the input's format {other} is not supported")),
+    }
+}
+
+/// An input stream of `T`: each packet's first channel, as f32, stamped with
+/// the callback's time on the shared clock.
+fn input_stream<T>(
+    device: &cpal::Device,
+    config: &cpal::StreamConfig,
+    mut sink: crate::record::InputSink,
+    shared: Arc<Shared>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample,
+    f32: cpal::FromSample<T>,
+{
+    use cpal::Sample;
+    let channels = usize::from(config.channels.max(1));
+    let clock = shared.clone();
+    device
+        .build_input_stream(
+            config,
+            move |data: &[T], _: &cpal::InputCallbackInfo| {
+                let ns = clock.now_ns();
+                sink.packet(
+                    data.chunks_exact(channels).map(|f| f32::from_sample(f[0])),
+                    ns,
+                );
+            },
+            move |e| eprintln!("ice-engine: input error: {e}"),
             None,
         )
         .map_err(|e| e.to_string())

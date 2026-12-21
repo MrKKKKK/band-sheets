@@ -190,6 +190,10 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         state = { ...state, hello: helloFor(audio) };
       return state;
     },
+    recordStart: async () => {
+      throw new Error('the fake engine does not record (fakeAudioEngine does)');
+    },
+    recordStop: async () => ({ cancelled: true }),
     call: async (method, params) => {
       calls.push({ method, params });
       if (state.state !== 'running')

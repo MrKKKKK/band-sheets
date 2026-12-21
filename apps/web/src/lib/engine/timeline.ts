@@ -74,6 +74,23 @@ export function tickOf(song: EngineSong, place: BarBeat): number {
   return tick + (place.beat - 1) * beatTicks(sizeOf(song, place.bar));
 }
 
+/**
+ * The beat `tick` is in, as bar.beat (the inverse of `tickOf`, rounded down
+ * to the beat's start; bars past the end go on at the last bar's size).
+ */
+export function placeOfTick(song: EngineSong, tick: number): BarBeat {
+  let bar = 1;
+  let start = 0;
+  for (;;) {
+    const length = barTicks(sizeOf(song, bar));
+    if (tick < start + length) break;
+    start += length;
+    bar += 1;
+  }
+  const beat = Math.floor((tick - start) / beatTicks(sizeOf(song, bar))) + 1;
+  return { bar, beat };
+}
+
 /** The song's bar.beat of `at`, or undefined when its section is gone or shorter. */
 export function placeOfAt(song: EngineSong, at: ClipAt): BarBeat | undefined {
   let n = 0;

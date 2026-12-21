@@ -167,8 +167,26 @@ pub fn write_f32(
     channels: u16,
     samples: &[f32],
 ) -> io::Result<()> {
-    let data = (samples.len() * 4) as u32;
-    let mut head = Vec::with_capacity(44);
+    out.write_all(&header_f32(
+        sample_rate,
+        channels,
+        samples.len() as u64 / u64::from(channels.max(1)),
+    ))?;
+    for s in samples {
+        out.write_all(&s.to_le_bytes())?;
+    }
+    Ok(())
+}
+
+/// Bytes of [`header_f32`].
+pub const HEADER_F32: usize = 44;
+
+/// The header of a 32-bit float WAV of `frames` frames (the data follows
+/// it); a take rewrites it as it grows (D6-2). Sizes past 4 GiB are kept at
+/// the most a header can say.
+pub fn header_f32(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER_F32] {
+    let data = (frames * u64::from(channels) * 4).min(u64::from(u32::MAX - 36)) as u32;
+    let mut head = Vec::with_capacity(HEADER_F32);
     head.extend_from_slice(b"RIFF");
     head.extend_from_slice(&(36 + data).to_le_bytes());
     head.extend_from_slice(b"WAVEfmt ");
@@ -181,11 +199,7 @@ pub fn write_f32(
     head.extend_from_slice(&32u16.to_le_bytes());
     head.extend_from_slice(b"data");
     head.extend_from_slice(&data.to_le_bytes());
-    out.write_all(&head)?;
-    for s in samples {
-        out.write_all(&s.to_le_bytes())?;
-    }
-    Ok(())
+    head.try_into().expect("44 bytes")
 }
 
 #[cfg(test)]

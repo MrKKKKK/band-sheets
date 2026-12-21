@@ -301,6 +301,91 @@ describe('WorkspaceFrame and audio clips that cannot play (#242 D6-2)', () => {
   });
 });
 
+describe('WorkspaceFrame records takes (#242 D6-2)', () => {
+  /** A song store whose "editor" applies edits to its text. */
+  function editable(text: string) {
+    const store = createSongTextStore();
+    store.set(text);
+    store.setEditor((change) => {
+      store.set(change(store.get() ?? ''));
+      return true;
+    });
+    return store;
+  }
+
+  it('starts on a beat, counts in, records and puts the take in the song', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    render(frame(engine, text));
+    // Start the engine, then stand between beats 3 and 4 of bar 1.
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    await screen.findByRole('button', { name: '再生' });
+    engine.set({
+      meters: { ...(await engine.status()).meters!, seconds: 1.3 },
+    });
+    engine.calls.length = 0;
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await waitFor(() => expect(engine.records).toEqual(['start']));
+    // 120 bpm: beat 3 starts at 1 s.
+    expect(engine.calls).toContainEqual({
+      method: 'transport.seek',
+      params: { seconds: 1 },
+    });
+    const stop = await screen.findByRole('button', { name: '録音を止める' });
+    expect(stop).toHaveAttribute('aria-pressed', 'true');
+    expect(await screen.findByText('録音：カウントイン')).toBeInTheDocument();
+    for (const name of ['再生', 'ループ', '先頭へ']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled();
+    }
+
+    engine.countInDone();
+    await screen.findByText(/録音中 0:00/, {}, { timeout: 2000 });
+    engine.advance(2);
+    fireEvent.click(stop);
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
+    await waitFor(() =>
+      expect(text.get()).toContain('{x_track: rec | 録音 | audio}'),
+    );
+    expect(text.get()).toContain(
+      `{x_clip: take-1 | rec | ${'ef'.repeat(32)}.wav | at: A#1 1.3 | bar: 1.3 | in: 96000 | len: 96000 | rate: 48000}`,
+    );
+    expect(await screen.findByRole('button', { name: '録音' })).toHaveAttribute(
+      'aria-pressed',
+      'false',
+    );
+  });
+
+  it('keeps nothing when stopped during the count-in', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    fireEvent.click(
+      await screen.findByRole('button', { name: '録音を止める' }),
+    );
+    expect(
+      await screen.findByText(
+        'カウントインのうちに止めたので、録音しませんでした',
+      ),
+    ).toBeInTheDocument();
+    expect(text.get()).toBe(SONG);
+  });
+
+  it('says why a take could not start', async () => {
+    const engine = createFakeAudioEngine();
+    engine.recordStart = async () => {
+      throw new Error('no sync folder: a take needs one');
+    };
+    render(frame(engine, editable(SONG)));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    expect(
+      await screen.findByText(/録音できませんでした.*no sync folder/),
+    ).toBeInTheDocument();
+  });
+});
+
 describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
   it('sends the song before the first ▶, and again after a change', async () => {
     const engine = createFakeAudioEngine();
@@ -576,6 +661,8 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
       }),
     );
     expect(clipSets(engine).at(-1)).toMatchObject({ id: 'c1', mute: true });
+    // No takes at that speed either.
+    expect(screen.getByRole('button', { name: '録音' })).toBeDisabled();
     fireEvent.change(screen.getByLabelText('練習の速さ'), {
       target: { value: '100' },
     });
