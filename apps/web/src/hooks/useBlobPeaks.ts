@@ -36,11 +36,13 @@ export function useBlobPeaks(
   const retrying = useRef(false);
   const key = [...new Set(blobs)].sort().join('\n');
   useEffect(() => {
+    // Read and cleared before anything returns: a retry the engine stopping
+    // overtook must not make the next round skip blobs never asked.
+    const onlyWaiting = retrying.current;
+    retrying.current = false;
     if (!engine || !running || !key) return;
     let cancelled = false;
     let timer: number | undefined;
-    const onlyWaiting = retrying.current;
-    retrying.current = false;
     const list = key.split('\n');
     void (async () => {
       for (const blob of list) {
