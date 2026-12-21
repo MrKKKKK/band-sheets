@@ -90,6 +90,8 @@ pub fn run() {
             engine::engine_set_audio,
             engine::engine_record_start,
             engine::engine_record_stop,
+            engine::engine_measure_latency,
+            engine::engine_monitor_input,
             popout::popout_open,
             popout::popout_close,
             popout::popout_is_open,

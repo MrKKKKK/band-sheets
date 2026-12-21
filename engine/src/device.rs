@@ -334,15 +334,26 @@ where
 {
     use cpal::Sample;
     let channels = usize::from(config.channels.max(1));
+    let rate = u64::from(config.sample_rate.max(1));
     let clock = shared.clone();
     device
         .build_input_stream(
             config,
-            move |data: &[T], _: &cpal::InputCallbackInfo| {
+            move |data: &[T], info: &cpal::InputCallbackInfo| {
                 let ns = clock.now_ns();
-                sink.packet(
+                // The host's capture time of the packet's first frame, as
+                // our clock's: moved to its last frame (what the marks say).
+                let stamp = info.timestamp();
+                let frames = (data.len() / channels) as u64;
+                let capture = stamp
+                    .callback
+                    .duration_since(&stamp.capture)
+                    .and_then(|before| ns.checked_sub(before.as_nanos() as u64))
+                    .map(|first| first + frames * 1_000_000_000 / rate);
+                sink.packet_captured(
                     data.chunks_exact(channels).map(|f| f32::from_sample(f[0])),
                     ns,
+                    capture,
                 );
             },
             move |e| eprintln!("ice-engine: input error: {e}"),

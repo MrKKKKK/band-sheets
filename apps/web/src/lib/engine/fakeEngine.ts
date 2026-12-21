@@ -194,6 +194,10 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       throw new Error('the fake engine does not record (fakeAudioEngine does)');
     },
     recordStop: async () => ({ cancelled: true }),
+    measureLatency: async () => ({ failed: 'noInput' }),
+    monitorInput: async () => {
+      throw new Error('the fake engine has no input (fakeAudioEngine does)');
+    },
     call: async (method, params) => {
       calls.push({ method, params });
       if (state.state !== 'running')

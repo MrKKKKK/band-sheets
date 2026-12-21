@@ -40,17 +40,29 @@
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
 //!   [`MAX_CLIP_BYTES`] of samples in all. `clip.remove {project, id}`.
-//! - `record.start {path}` (D6-2, docs/recording-design.md §4; only while
+//! - `record.start {path, offsetMs?}` (D6-2, docs/recording-design.md §4; only while
 //!   stopped): the main loop opens the input ([`Reply::RecordStart`]), a
 //!   take is written to `path` from then on, and the transport counts in
 //!   one bar once the input flows, then plays. Answers `{tick, inputRate,
 //!   input, fallback}`. While recording, the transport (`transport.*`) and
 //!   `audio.open` are refused (-32005). `record.stop` ([`Reply::RecordStop`])
 //!   stops, closes the file and answers `{path, rate, channels, in, len,
-//!   tick, dropped, limited}` (`in` = the frame heard at `tick`), or
-//!   `{cancelled: true}` (stopped during the count-in; the file is gone).
-//!   A take that reaches 60 minutes stops by itself and says so with an
-//!   `engine.recording {state: "limit"}` notification.
+//!   tick, dropped, limited, measured}` (`in` = the frame heard at `tick`:
+//!   the time correspondence's frame + `offsetMs`, the loopback's offset
+//!   for this setup; `measured` = one was given), or `{cancelled: true}`
+//!   (stopped during the count-in; the file is gone). A take that reaches
+//!   60 minutes stops by itself and says so with an `engine.recording
+//!   {state: "limit"}` notification.
+//! - `latency.measure {}` (D6-2, §5.2; stopped, not recording): the main
+//!   loop opens the input ([`Reply::Measure`]), the output plays
+//!   [`crate::detect::CLICKS`] clicks once the input flows, and the answer comes when they
+//!   are found: `{offsetMs, spreadMs, found, clicks, input, inputId}`, or
+//!   an error -32006 with `data: {reason: tooFew | unstable | outOfRange |
+//!   noInput}`. Meanwhile the transport, `audio.open`, `record.start` and
+//!   another measurement are refused (-32005).
+//! - `input.monitor {on}` (D6-2, §6): opens or closes the input for its
+//!   level only ([`Reply::Monitor`]); the meters carry `input` while it is
+//!   open. A take or a measurement closes it.
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -173,6 +185,12 @@ pub enum Reply {
     RecordStart { id: Value, path: PathBuf, tick: u64 },
     /// [`Server::end_recording`], finish the take and answer.
     RecordStop(Value),
+    /// Open the input, [`Server::begin_measuring`], and answer when the
+    /// clicks are done ([`Server::end_measuring`]).
+    Measure(Value),
+    /// Open (true) or close the input for its level, then
+    /// [`Server::set_monitoring`] and answer.
+    Monitor(Value, bool),
 }
 
 /// A clip to read off the main thread.
@@ -245,6 +263,12 @@ pub struct Server {
     recording: Option<u64>,
     /// The take reached its limit (meters say so until `record.stop`).
     recording_limited: bool,
+    /// The loopback offset `record.start` gave (ms).
+    recording_offset: Option<f64>,
+    /// A loopback measurement is running.
+    measuring: bool,
+    /// The input is open for its level (the settings page).
+    monitoring: bool,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -289,6 +313,9 @@ impl Server {
             serial: 0,
             recording: None,
             recording_limited: false,
+            recording_offset: None,
+            measuring: false,
+            monitoring: false,
         }
     }
 
@@ -584,8 +611,38 @@ impl Server {
             {
                 Reply::Answer(error(&id, -32005, "recording: record.stop first"))
             }
+            m if self.measuring
+                && (m.starts_with("transport.")
+                    || m == "audio.open"
+                    || m == "record.start"
+                    || m == "latency.measure") =>
+            {
+                Reply::Answer(error(&id, -32005, "measuring the latency"))
+            }
+            "latency.measure" => {
+                if self.recording.is_some() {
+                    Reply::Answer(error(&id, -32005, "recording: record.stop first"))
+                } else if self.commands.is_none() {
+                    let why = self.info.error.clone().unwrap_or_default();
+                    Reply::Answer(error(&id, -32001, format!("no audio output: {why}")))
+                } else if self.shared.playing.load(Ordering::Relaxed) {
+                    Reply::Answer(error(&id, -32005, "playing: stop first"))
+                } else {
+                    Reply::Measure(id)
+                }
+            }
+            "input.monitor" => match params.get("on").and_then(Value::as_bool) {
+                Some(_) if self.recording.is_some() || self.measuring => {
+                    Reply::Answer(error(&id, -32005, "the input is in use"))
+                }
+                Some(on) => Reply::Monitor(id, on),
+                None => Reply::Answer(error(&id, -32602, "on must be true or false")),
+            },
             "record.start" => match self.record_start(params) {
-                Ok((path, tick)) => Reply::RecordStart { id, path, tick },
+                Ok((path, tick)) => {
+                    self.recording_offset = params.get("offsetMs").and_then(Value::as_f64);
+                    Reply::RecordStart { id, path, tick }
+                }
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "record.stop" => {
@@ -917,9 +974,8 @@ impl Server {
         }
         let underruns10m = self.underruns_in_window(now);
         let (input_peak, clipped) = self.shared.take_input_peak();
-        let input = self
-            .recording
-            .map(|_| json!({ "peak": round(input_peak), "clipped": clipped }));
+        let input = (self.recording.is_some() || self.measuring || self.monitoring)
+            .then(|| json!({ "peak": round(input_peak), "clipped": clipped }));
         let recording = self.recording.map(|tick| {
             json!({
                 "tick": tick,
@@ -981,14 +1037,42 @@ impl Server {
         })?;
         self.recording = Some(tick);
         self.recording_limited = false;
+        self.monitoring = false;
         Ok(())
     }
 
-    /// Stops the transport and ends the recording; gives its tick.
-    pub fn end_recording(&mut self) -> Option<u64> {
+    /// Stops the transport and ends the recording; gives its tick and the
+    /// loopback offset `record.start` gave.
+    pub fn end_recording(&mut self) -> Option<(u64, Option<f64>)> {
         let _ = self.send(Command::Disarm);
         self.recording_limited = false;
-        self.recording.take()
+        let offset = self.recording_offset.take();
+        self.recording.take().map(|tick| (tick, offset))
+    }
+
+    /// The input is open: play the loopback clicks (every half second)
+    /// once it flows.
+    pub fn begin_measuring(&mut self) -> Result<(), (i64, String)> {
+        let every_frames = u64::from(self.info.sample_rate) / 2;
+        self.send(Command::Probe { every_frames })?;
+        self.measuring = true;
+        self.monitoring = false;
+        Ok(())
+    }
+
+    /// The measurement ended (done, timed out or failed).
+    pub fn end_measuring(&mut self) {
+        let _ = self.send(Command::ProbeStop);
+        self.measuring = false;
+    }
+
+    pub fn measuring(&self) -> bool {
+        self.measuring
+    }
+
+    /// The input is open (or closed) for its level.
+    pub fn set_monitoring(&mut self, on: bool) {
+        self.monitoring = on;
     }
 
     /// A take reached its limit: the transport stops (the take waits for
@@ -1103,11 +1187,18 @@ impl Server {
 /// `record.stop`'s answer for a finished take started at `tick`; a take
 /// stopped during the count-in is `{cancelled: true}` (the caller removes
 /// its file).
-pub fn take_answer(take: &crate::record::Take, tick: u64) -> Value {
-    let Some(start) = take.start else {
+pub fn take_answer(take: &crate::record::Take, tick: u64, offset_ms: Option<f64>) -> Value {
+    // The loopback's offset: the sound came that much later.
+    let shift = (offset_ms.unwrap_or(0.0) * f64::from(take.rate) / 1000.0).round() as i64;
+    let start = take
+        .start
+        .map(|s| s.saturating_add_signed(shift))
+        .filter(|&s| s < take.frames);
+    let Some(start) = start else {
         return json!({ "cancelled": true });
     };
     json!({
+        "measured": offset_ms.is_some(),
         "path": take.path.to_string_lossy(),
         "rate": take.rate,
         "channels": 1,
@@ -1116,6 +1207,42 @@ pub fn take_answer(take: &crate::record::Take, tick: u64) -> Value {
         "tick": tick,
         "dropped": take.dropped,
         "limited": take.limited,
+    })
+}
+
+/// `latency.measure`'s answer: the verdict (None = the input never gave
+/// anything) with the input that was measured (`{input, inputId}`).
+pub fn measure_answer(
+    id: &Value,
+    verdict: Option<Result<crate::detect::Verdict, crate::detect::Fault>>,
+    input: &Value,
+) -> Value {
+    match verdict {
+        Some(Ok(v)) => result(
+            id,
+            json!({
+                "offsetMs": (v.offset_ms * 10.0).round() / 10.0,
+                "spreadMs": (v.spread_ms * 10.0).round() / 10.0,
+                "found": v.found,
+                "clicks": crate::detect::CLICKS,
+                "input": input["input"],
+                "inputId": input["inputId"],
+            }),
+        ),
+        Some(Err(fault)) => measure_error(id, fault.key()),
+        None => measure_error(id, "noInput"),
+    }
+}
+
+fn measure_error(id: &Value, reason: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0",
+        "id": id,
+        "error": {
+            "code": -32006,
+            "message": format!("the latency could not be measured: {reason}"),
+            "data": { "reason": reason },
+        },
     })
 }
 
@@ -1842,7 +1969,7 @@ mod tests {
             s.handle(&line("record.stop", json!({}))),
             Reply::RecordStop(_)
         ));
-        assert_eq!(s.end_recording(), Some(3_840));
+        assert_eq!(s.end_recording(), Some((3_840, None)));
         assert!(s.meters(Instant::now())["params"]["recording"].is_null());
         match s.handle(&line("record.stop", json!({}))) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
@@ -1881,14 +2008,117 @@ mod tests {
             limited: false,
         };
         assert_eq!(
-            take_answer(&take, 3_840),
+            take_answer(&take, 3_840, None),
             json!({ "path": "t.wav", "rate": 44_100, "channels": 1, "in": 30_000,
-                    "len": 70_000, "tick": 3_840, "dropped": 0, "limited": false })
+                    "len": 70_000, "tick": 3_840, "dropped": 0, "limited": false,
+                    "measured": false })
+        );
+        // The loopback's 20 ms: the beat is 882 frames later in the file.
+        let measured = take_answer(&take, 3_840, Some(20.0));
+        assert_eq!(
+            (&measured["in"], &measured["len"]),
+            (&json!(30_882), &json!(69_118))
+        );
+        assert_eq!(measured["measured"], true);
+        // An offset past the end leaves nothing.
+        let past = crate::record::Take {
+            frames: 30_500,
+            ..take.clone()
+        };
+        assert_eq!(
+            take_answer(&past, 0, Some(20.0)),
+            json!({ "cancelled": true })
         );
         let cancelled = crate::record::Take {
             start: None,
             ..take
         };
-        assert_eq!(take_answer(&cancelled, 0), json!({ "cancelled": true }));
+        assert_eq!(
+            take_answer(&cancelled, 0, None),
+            json!({ "cancelled": true })
+        );
+    }
+
+    #[test]
+    fn a_measurement_holds_the_transport_and_answers_what_it_found() {
+        let (mut s, mut r) = engine();
+        let line = |m: &str, p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 5, "method": m, "params": p }).to_string()
+        };
+        match s.handle(&line("latency.measure", json!({}))) {
+            Reply::Measure(id) => assert_eq!(id, json!(5)),
+            other => panic!("{other:?}"),
+        }
+        s.begin_measuring().unwrap();
+        assert!(s.measuring());
+        // The clicks wait for the input, then sound without the transport.
+        s.shared.input_flowing.store(true, Ordering::Relaxed);
+        let mut out = vec![0.0; 2 * 48_000];
+        r.render(&mut out);
+        assert!(out.iter().any(|v| v.abs() > 0.1));
+        assert!(!s.shared.playing.load(Ordering::Relaxed));
+        for m in [
+            "transport.play",
+            "audio.open",
+            "record.start",
+            "latency.measure",
+        ] {
+            match s.handle(&line(m, json!({ "path": "a.wav" }))) {
+                Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005, "{m}"),
+                other => panic!("{m}: {other:?}"),
+            }
+        }
+        match s.handle(&line("input.monitor", json!({ "on": true }))) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
+            other => panic!("{other:?}"),
+        }
+        assert!(s.meters(Instant::now())["params"]["input"].is_object());
+        s.end_measuring();
+        assert!(!s.measuring());
+        assert!(s.meters(Instant::now())["params"]["input"].is_null());
+
+        let input = json!({ "input": "Mic", "inputId": "m1" });
+        let ok = crate::detect::Verdict {
+            offset_ms: 12.345,
+            spread_ms: 0.81,
+            found: 7,
+        };
+        assert_eq!(
+            measure_answer(&json!(5), Some(Ok(ok)), &input)["result"],
+            json!({ "offsetMs": 12.3, "spreadMs": 0.8, "found": 7, "clicks": 8,
+                    "input": "Mic", "inputId": "m1" })
+        );
+        let few = measure_answer(&json!(5), Some(Err(crate::detect::Fault::TooFew)), &input);
+        assert_eq!(few["error"]["code"], -32006);
+        assert_eq!(few["error"]["data"]["reason"], "tooFew");
+        let none = measure_answer(&json!(5), None, &input);
+        assert_eq!(none["error"]["data"]["reason"], "noInput");
+    }
+
+    #[test]
+    fn the_input_level_opens_and_closes_by_itself() {
+        let (mut s, _r) = engine();
+        let line = |m: &str, p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 5, "method": m, "params": p }).to_string()
+        };
+        match s.handle(&line("input.monitor", json!({ "on": true }))) {
+            Reply::Monitor(_, true) => {}
+            other => panic!("{other:?}"),
+        }
+        s.set_monitoring(true);
+        assert!(s.meters(Instant::now())["params"]["input"].is_object());
+        assert!(s.meters(Instant::now())["params"]["recording"].is_null());
+        // A take takes the input over.
+        s.begin_recording(0).unwrap();
+        match s.handle(&line("input.monitor", json!({ "on": false }))) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(s.end_recording(), Some((0, None)));
+        assert!(s.meters(Instant::now())["params"]["input"].is_null());
+        match s.handle(&line("input.monitor", json!({}))) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
     }
 }

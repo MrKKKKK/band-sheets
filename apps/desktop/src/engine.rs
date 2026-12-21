@@ -93,9 +93,54 @@ pub struct AudioSettings {
     pub input: Option<String>,
     pub sample_rate: Option<u32>,
     pub buffer_frames: Option<u32>,
+    /// The loopback's offsets (D6-2, docs/recording-design.md §5.2), one per
+    /// output, input and buffer as chosen here (None = the default). Only
+    /// `measure_latency` changes them; `set_audio` keeps them.
+    #[serde(default)]
+    pub latency_offsets: Vec<LatencyOffset>,
+}
+
+/// How much later a sound comes in than the engine's clocks say, for one
+/// setup (ms).
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LatencyOffset {
+    pub output: Option<String>,
+    pub input: Option<String>,
+    pub buffer_frames: Option<u32>,
+    pub ms: f64,
+}
+
+impl LatencyOffset {
+    fn is_for(&self, s: &AudioSettings) -> bool {
+        self.output == s.output && self.input == s.input && self.buffer_frames == s.buffer_frames
+    }
 }
 
 impl AudioSettings {
+    /// The offset measured for the setup chosen now, if any.
+    pub fn latency_offset(&self) -> Option<f64> {
+        self.latency_offsets
+            .iter()
+            .find(|o| o.is_for(self))
+            .map(|o| o.ms)
+    }
+
+    /// Keeps `ms` for the setup chosen now (replacing an older one).
+    fn set_latency_offset(&mut self, ms: f64) {
+        let offset = LatencyOffset {
+            output: self.output.clone(),
+            input: self.input.clone(),
+            buffer_frames: self.buffer_frames,
+            ms,
+        };
+        self.latency_offsets.retain(|o| {
+            (&o.output, &o.input, o.buffer_frames)
+                != (&offset.output, &offset.input, offset.buffer_frames)
+        });
+        self.latency_offsets.push(offset);
+    }
+
     fn load(file: &Path) -> Self {
         std::fs::read_to_string(file)
             .ok()
@@ -650,7 +695,8 @@ impl Engine {
     /// Saves `settings` and, when the engine runs, reopens its output with
     /// them (the transport stops there). A failed open keeps the settings:
     /// the engine tries again by itself, and so does the next start.
-    pub fn set_audio(&self, settings: AudioSettings) -> Result<(), String> {
+    pub fn set_audio(&self, mut settings: AudioSettings) -> Result<(), String> {
+        settings.latency_offsets = self.audio_settings().latency_offsets;
         if let Some(file) = &self.settings_file {
             settings.save(file)?;
         }
@@ -677,8 +723,12 @@ impl Engine {
         let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("take-{nanos}-{}-{n}.wav", std::process::id()));
         let text = path.to_str().ok_or("the take's path is not UTF-8")?;
+        let mut params = json!({ "path": text });
+        if let Some(ms) = self.audio_settings().latency_offset() {
+            params["offsetMs"] = json!(ms);
+        }
         // Opening an input can take a moment.
-        let answer = self.request("record.start", json!({ "path": text }), HELLO_TIMEOUT)?;
+        let answer = self.request("record.start", params, HELLO_TIMEOUT)?;
         self.lock().recording = Some(path);
         Ok(answer)
     }
@@ -709,6 +759,39 @@ impl Engine {
         fields.remove("path");
         fields.insert("blob".into(), Value::String(blob));
         Ok(answer)
+    }
+
+    /// The loopback measurement (stopped): the engine plays clicks and
+    /// finds them in the input. A result that counts is kept for the setup
+    /// chosen now: `{offsetMs, spreadMs, found, clicks, input, inputId}`;
+    /// one that does not is `{failed: tooFew | unstable | outOfRange |
+    /// noInput}`.
+    pub fn measure_latency(&self) -> Result<Value, String> {
+        let answer = match self.request("latency.measure", json!({}), CLIP_TIMEOUT) {
+            Ok(answer) => answer,
+            Err(e) => {
+                let reason = e.rsplit(": ").next().unwrap_or_default();
+                if ["tooFew", "unstable", "outOfRange", "noInput"].contains(&reason) {
+                    return Ok(json!({ "failed": reason }));
+                }
+                return Err(e);
+            }
+        };
+        let ms = answer
+            .get("offsetMs")
+            .and_then(Value::as_f64)
+            .ok_or("the engine gave no offset")?;
+        let mut settings = self.audio_settings();
+        settings.set_latency_offset(ms);
+        if let Some(file) = &self.settings_file {
+            settings.save(file)?;
+        }
+        Ok(answer)
+    }
+
+    /// Opens or closes the input for its level (the settings page).
+    pub fn monitor_input(&self, on: bool) -> Result<Value, String> {
+        self.request("input.monitor", json!({ "on": on }), HELLO_TIMEOUT)
     }
 
     /// The take being recorded, if any.
@@ -817,6 +900,16 @@ pub fn engine_record_start(
         return Err("no sync folder: a take needs one".into());
     }
     engine.record_start()
+}
+
+#[tauri::command(async)]
+pub fn engine_measure_latency(engine: State<'_, Engine>) -> Result<Value, String> {
+    engine.measure_latency()
+}
+
+#[tauri::command(async)]
+pub fn engine_monitor_input(engine: State<'_, Engine>, on: bool) -> Result<Value, String> {
+    engine.monitor_input(on)
 }
 
 #[tauri::command(async)]
@@ -1091,6 +1184,76 @@ mod tests {
         engine.call("engine.ping", Value::Null).unwrap();
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_latency_offset_belongs_to_the_setup_it_was_measured_for() {
+        let mut s = AudioSettings {
+            input: Some("mic".into()),
+            buffer_frames: Some(256),
+            ..AudioSettings::default()
+        };
+        assert_eq!(s.latency_offset(), None);
+        s.set_latency_offset(12.5);
+        s.set_latency_offset(11.0);
+        assert_eq!(s.latency_offsets.len(), 1, "measured again: replaced");
+        assert_eq!(s.latency_offset(), Some(11.0));
+        let other = AudioSettings {
+            buffer_frames: Some(512),
+            ..s.clone()
+        };
+        assert_eq!(other.latency_offset(), None);
+        // Kept in audio.json; an older file without them still reads.
+        let read: AudioSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(read, s);
+        let old: AudioSettings = serde_json::from_str(r#"{"output":null}"#).unwrap();
+        assert!(old.latency_offsets.is_empty());
+    }
+
+    #[test]
+    fn measuring_the_latency_answers_and_keeps_what_counts() {
+        let dir = std::env::temp_dir().join(format!("ice-latency-test-{}", std::process::id()));
+        let file = dir.join("audio.json");
+        let _ = std::fs::remove_file(&file);
+        let mut engine = engine();
+        engine.settings_file = Some(file.clone());
+        engine.start().unwrap();
+        // The level alone.
+        match engine.monitor_input(true) {
+            Err(e) if e.contains("no input device") => {
+                eprintln!("no input device: skipped");
+                engine.shutdown();
+                return;
+            }
+            other => assert!(other.unwrap()["inputRate"].as_u64().unwrap() > 0),
+        }
+        wait_until(&engine, |s| {
+            s.meters.as_ref().is_some_and(|m| m["input"].is_object())
+        });
+        engine.monitor_input(false).unwrap();
+        wait_until(&engine, |s| {
+            s.meters.as_ref().is_some_and(|m| m["input"].is_null())
+        });
+        // No cable here: a result, or why it did not count. Either way the
+        // engine is free again.
+        let answer = engine.measure_latency().unwrap();
+        eprintln!("latency.measure: {answer}");
+        match answer.get("offsetMs").and_then(Value::as_f64) {
+            Some(ms) => assert_eq!(engine.audio_settings().latency_offset(), Some(ms)),
+            None => {
+                let reason = answer["failed"].as_str().unwrap();
+                assert!(
+                    ["tooFew", "unstable", "outOfRange"].contains(&reason),
+                    "{answer}"
+                );
+                assert_eq!(engine.audio_settings().latency_offset(), None);
+            }
+        }
+        engine.call("transport.play", Value::Null).unwrap();
+        engine.call("transport.stop", Value::Null).unwrap();
+        engine.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -7,10 +7,14 @@
 //! Where the recording starts in the file ([`frame_at`]): the renderer says
 //! when the first transport frame went to the output (`record_start_ns`, on
 //! [`Shared::epoch`]'s clock); each input packet says when it arrived on
-//! the same clock. A packet's last frame arrived at its callback, so each
-//! packet near the start gives an estimate of the frame captured at that
-//! moment; the median of them is the take's `in` (before the latency
-//! offset measured by loopback, which comes later).
+//! the same clock: when its last frame was captured (the host's capture
+//! time, when it agrees with the packets before it), else when its
+//! callback ran. Each packet near the start gives an estimate of the frame
+//! captured at that moment; the median of them is the take's `in`, before
+//! the offset the loopback measured (`server::take_answer`).
+//!
+//! The same ring feeds a [`Collector`] (into memory: the loopback
+//! measurement; or nowhere: the input level on the settings page).
 
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
@@ -33,7 +37,8 @@ const HEADER_EVERY: Duration = Duration::from_secs(1);
 const DRAIN_EVERY: Duration = Duration::from_millis(10);
 
 /// One input packet: its first frame in the take, its length, and when its
-/// callback ran (nanoseconds on [`Shared::epoch`]'s clock).
+/// last frame was captured (nanoseconds on [`Shared::epoch`]'s clock; see
+/// [`stamp`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mark {
     pub frame: u64,
@@ -47,7 +52,37 @@ pub struct InputSink {
     marks: rtrb::Producer<Mark>,
     /// Frames put in the ring so far (the take's frame count).
     written: u64,
+    rate: u32,
+    /// The last packet's capture time (its last frame), when it had one.
+    last_capture: Option<u64>,
     shared: Arc<Shared>,
+}
+
+/// How far a capture time may stray from the packets before it (and lie
+/// after its callback) and still be used.
+pub const CAPTURE_SLACK_NS: u64 = 2_000_000;
+
+/// When a packet's last frame was captured: the host's `capture` (already
+/// moved to the packet's last frame), when the packet before it had one
+/// and the two are as far apart as this packet is long, and it is not
+/// after the callback; else the callback's time. (cpal's WASAPI capture
+/// times drop the host's "discontinuity" and "timestamp error" flags,
+/// docs/recording-design.md §5.)
+pub fn stamp(
+    previous: Option<u64>,
+    capture: Option<u64>,
+    callback: u64,
+    frames: u32,
+    rate: u32,
+) -> u64 {
+    let (Some(prev), Some(cap)) = (previous, capture) else {
+        return callback;
+    };
+    let length = u64::from(frames) * 1_000_000_000 / u64::from(rate.max(1));
+    let agrees = cap > prev
+        && (cap - prev).abs_diff(length) <= CAPTURE_SLACK_NS
+        && cap <= callback + CAPTURE_SLACK_NS;
+    if agrees { cap } else { callback }
 }
 
 /// The writer's end.
@@ -65,6 +100,8 @@ pub fn input_ring(rate: u32, shared: Arc<Shared>) -> (InputSink, InputSource) {
             samples: samples_tx,
             marks: marks_tx,
             written: 0,
+            rate,
+            last_capture: None,
             shared,
         },
         InputSource {
@@ -78,6 +115,17 @@ impl InputSink {
     /// One packet of the first channel, which arrived at `ns`. Frames the
     /// ring has no room for are dropped and counted (`input_dropped`).
     pub fn packet(&mut self, mono: impl Iterator<Item = f32>, ns: u64) {
+        self.packet_captured(mono, ns, None);
+    }
+
+    /// [`packet`](Self::packet) with the host's time of the packet's last
+    /// frame (`capture`), used when it agrees with the packets before it.
+    pub fn packet_captured(
+        &mut self,
+        mono: impl Iterator<Item = f32>,
+        callback: u64,
+        capture: Option<u64>,
+    ) {
         let first = self.written;
         let mut peak = 0.0f32;
         let mut dropped = 0u64;
@@ -90,6 +138,8 @@ impl InputSink {
             }
         }
         let frames = (self.written - first) as u32;
+        let ns = stamp(self.last_capture, capture, callback, frames, self.rate);
+        self.last_capture = capture;
         if frames > 0 {
             // A lost mark only makes the start's estimate use fewer packets.
             let _ = self.marks.push(Mark {
@@ -136,6 +186,63 @@ pub fn frame_at(marks: &[Mark], rate: u32, at_ns: u64) -> Option<u64> {
         0.5 * (estimates[mid - 1] + estimates[mid])
     };
     Some(median.round().max(0.0) as u64)
+}
+
+/// What a [`Collector`] kept.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Collected {
+    pub rate: u32,
+    pub samples: Vec<f32>,
+    pub marks: Vec<Mark>,
+}
+
+/// A thread draining an input ring into memory (at most `keep_seconds`;
+/// later frames are dropped) — or nowhere with 0 (the level only).
+pub struct Collector {
+    stop: Arc<AtomicBool>,
+    thread: JoinHandle<Collected>,
+}
+
+impl Collector {
+    pub fn start(mut source: InputSource, rate: u32, keep_seconds: u64) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopping = stop.clone();
+        let room = (keep_seconds * u64::from(rate)) as usize;
+        let thread = std::thread::spawn(move || {
+            let mut kept = Collected {
+                rate,
+                samples: Vec::with_capacity(room),
+                marks: Vec::new(),
+            };
+            loop {
+                let done = stopping.load(Ordering::Acquire);
+                while let Ok(mark) = source.marks.pop() {
+                    if room > 0 {
+                        kept.marks.push(mark);
+                    }
+                }
+                let ready = source.samples.slots();
+                if let Ok(chunk) = source.samples.read_chunk(ready) {
+                    let (a, b) = chunk.as_slices();
+                    let free = room - kept.samples.len();
+                    kept.samples
+                        .extend(a.iter().chain(b.iter()).take(free).copied());
+                    chunk.commit_all();
+                }
+                if done {
+                    return kept;
+                }
+                std::thread::sleep(DRAIN_EVERY);
+            }
+        });
+        Self { stop, thread }
+    }
+
+    /// Takes what is left and gives what was kept.
+    pub fn finish(self) -> Collected {
+        self.stop.store(true, Ordering::Release);
+        self.thread.join().unwrap_or_default()
+    }
 }
 
 /// A finished take.
@@ -357,6 +464,67 @@ mod tests {
         let (peak, clipped) = shared.take_input_peak();
         assert!((peak - 0.99).abs() < 1e-6 && !clipped);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_capture_time_is_used_only_when_it_agrees_with_the_one_before() {
+        // 480 frames at 48 kHz = 10 ms.
+        let ms = 1_000_000;
+        assert_eq!(stamp(None, Some(95 * ms), 100 * ms, 480, 48_000), 100 * ms);
+        assert_eq!(
+            stamp(Some(85 * ms), Some(95 * ms), 100 * ms, 480, 48_000),
+            95 * ms
+        );
+        // A jump, a step back or a time after the callback: the callback's.
+        assert_eq!(
+            stamp(Some(80 * ms), Some(95 * ms), 100 * ms, 480, 48_000),
+            100 * ms
+        );
+        assert_eq!(
+            stamp(Some(96 * ms), Some(95 * ms), 100 * ms, 480, 48_000),
+            100 * ms
+        );
+        assert_eq!(
+            stamp(Some(100 * ms), Some(110 * ms), 100 * ms, 480, 48_000),
+            100 * ms
+        );
+        assert_eq!(stamp(Some(85 * ms), None, 100 * ms, 480, 48_000), 100 * ms);
+
+        let shared = Arc::new(Shared::default());
+        let (mut sink, source) = input_ring(48_000, shared);
+        let collector = Collector::start(source, 48_000, 1);
+        sink.packet_captured((0..480).map(|_| 0.1), 10 * ms, Some(9 * ms));
+        sink.packet_captured((0..480).map(|_| 0.2), 21 * ms, Some(19 * ms));
+        // More than the collector keeps (1 s) is dropped there.
+        for i in 0..110u64 {
+            sink.packet((0..480).map(|_| 0.3), (30 + i * 10) * ms);
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        let kept = collector.finish();
+        assert_eq!(kept.samples.len(), 48_000);
+        assert_eq!((kept.samples[0], kept.samples[480]), (0.1, 0.2));
+        assert_eq!(
+            kept.marks[..2],
+            [
+                Mark {
+                    frame: 0,
+                    frames: 480,
+                    ns: 10 * ms
+                },
+                Mark {
+                    frame: 480,
+                    frames: 480,
+                    ns: 19 * ms
+                },
+            ]
+        );
+        // The level only keeps nothing.
+        let shared = Arc::new(Shared::default());
+        let (mut sink, source) = input_ring(1_000, shared);
+        let level = Collector::start(source, 1_000, 0);
+        sink.packet((0..10).map(|_| 0.5), 1);
+        let kept = level.finish();
+        assert!(kept.samples.is_empty() && kept.marks.is_empty());
     }
 
     #[test]

@@ -355,6 +355,10 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     expect(text.get()).toContain(
       `{x_clip: take-1 | rec | ${'ef'.repeat(32)}.wav | at: A#1 1.3 | bar: 1.3 | in: 96000 | len: 96000 | rate: 48000}`,
     );
+    // No loopback measured for this setup: said once the take is in.
+    expect(
+      await screen.findByText(/この組み合わせの遅れはまだ測っていない/),
+    ).toBeInTheDocument();
     expect(await screen.findByRole('button', { name: '録音' })).toHaveAttribute(
       'aria-pressed',
       'false',
@@ -379,6 +383,9 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
 
   it('ends a take with ■ too', async () => {
     const engine = createFakeAudioEngine();
+    // Measured: nothing more to say.
+    await engine.start();
+    await engine.measureLatency();
     const text = editable(SONG);
     render(frame(engine, text));
     fireEvent.click(screen.getByRole('button', { name: '録音' }));
@@ -388,6 +395,7 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     fireEvent.click(screen.getByRole('button', { name: '停止' }));
     await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
     await waitFor(() => expect(text.get()).toContain('take-1'));
+    expect(screen.queryByText(/遅れはまだ測っていない/)).toBeNull();
   });
 
   it('stores a take that reached its limit', async () => {

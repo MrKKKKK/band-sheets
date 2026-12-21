@@ -183,3 +183,81 @@ describe('AudioSettingsPage (#231 D5-1b)', () => {
     expect(texts).toContain('Steinberg UR22C');
   });
 });
+
+describe('AudioSettingsPage input and latency (#242 D6-2)', () => {
+  it('shows the input level and closes the input on leaving', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    const { unmount } = render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(screen.queryByTestId('audio-input-level')).toBeNull();
+    await user.click(
+      screen.getByRole('button', { name: '入力のレベルを見る' }),
+    );
+    expect(engine.monitors).toEqual([true]);
+    expect(
+      screen.getByRole('button', { name: '入力を閉じる' }),
+    ).toHaveAttribute('aria-pressed', 'true');
+    // The meters say −12 dB (a peak of 0.25).
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-input-level')).toHaveTextContent(
+        '−12 dB',
+      ),
+    );
+    act(() => unmount());
+    expect(engine.monitors).toEqual([true, false]);
+  });
+
+  it('measures the latency and keeps it for this setup', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+      'この組み合わせの遅れはまだ測っていません。',
+    );
+    await user.click(
+      screen.getByRole('button', { name: '遅れを測る（ループバック）' }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        '遅れの補正：12.3 ms（ばらつき 0.8 ms、8 / 8 回聞こえました）',
+      ),
+    );
+    expect(await engine.audioSettings()).toMatchObject({
+      latencyOffsets: [
+        { output: null, input: null, bufferFrames: null, ms: 12.3 },
+      ],
+    });
+    // Another buffer is another setup, not measured yet; back again, kept.
+    await user.selectOptions(screen.getByLabelText('バッファ'), '256');
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        'この組み合わせの遅れはまだ測っていません。',
+      ),
+    );
+    await user.selectOptions(screen.getByLabelText('バッファ'), '');
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        'この組み合わせの遅れの補正：12.3 ms',
+      ),
+    );
+  });
+
+  it('says how to connect when the clicks were not heard', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    engine.nextMeasure({ failed: 'tooFew' });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    await user.click(
+      screen.getByRole('button', { name: '遅れを測る（ループバック）' }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        'クリックがほとんど聞こえませんでした',
+      ),
+    );
+    expect((await engine.audioSettings()).latencyOffsets).toBeUndefined();
+  });
+});

@@ -62,6 +62,45 @@ export interface AudioSettings {
   input: string | null;
   sampleRate: number | null;
   bufferFrames: number | null;
+  /**
+   * The loopback's offsets, one per output / input / buffer as chosen
+   * (D6-2): only `measureLatency` changes them (`setAudio` keeps them).
+   */
+  latencyOffsets?: LatencyOffset[];
+}
+
+/** How much later a sound comes in than the engine's clocks say (ms). */
+export interface LatencyOffset {
+  output: string | null;
+  input: string | null;
+  bufferFrames: number | null;
+  ms: number;
+}
+
+/** Why a loopback measurement did not count. */
+export type LatencyFault = 'tooFew' | 'unstable' | 'outOfRange' | 'noInput';
+
+/** `engine_measure_latency` (D6-2, docs/recording-design.md §5.2). */
+export type LatencyMeasured =
+  | {
+      offsetMs: number;
+      spreadMs: number;
+      found: number;
+      clicks: number;
+      input: string;
+      inputId: string | null;
+    }
+  | { failed: LatencyFault };
+
+/** The offset measured for the setup `settings` chooses, if any. */
+export function latencyOffsetFor(settings: AudioSettings): number | null {
+  const found = settings.latencyOffsets?.find(
+    (o) =>
+      o.output === settings.output &&
+      o.input === settings.input &&
+      o.bufferFrames === settings.bufferFrames,
+  );
+  return found ? found.ms : null;
 }
 
 export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
@@ -161,6 +200,13 @@ export interface EngineCommands {
   recordStart(): Promise<RecordStarted>;
   /** Stops the take and stores it as a blob in the sync folder. */
   recordStop(): Promise<RecordStopped>;
+  /**
+   * The loopback measurement (stopped): clicks out, found in the input; a
+   * result that counts is kept for the setup chosen now.
+   */
+  measureLatency(): Promise<LatencyMeasured>;
+  /** Opens (or closes) the input for its level (the meters' `input`). */
+  monitorInput(on: boolean): Promise<unknown>;
 }
 
 export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
@@ -176,6 +222,9 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     call: (method, params) => invoke('engine_call', { method, params }),
     recordStart: () => invoke('engine_record_start') as Promise<RecordStarted>,
     recordStop: () => invoke('engine_record_stop') as Promise<RecordStopped>,
+    measureLatency: () =>
+      invoke('engine_measure_latency') as Promise<LatencyMeasured>,
+    monitorInput: (on) => invoke('engine_monitor_input', { on }),
   };
 }
 
