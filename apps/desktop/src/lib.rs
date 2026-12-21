@@ -92,6 +92,7 @@ pub fn run() {
             engine::engine_record_stop,
             engine::engine_measure_latency,
             engine::engine_monitor_input,
+            engine::engine_peaks,
             popout::popout_open,
             popout::popout_close,
             popout::popout_is_open,

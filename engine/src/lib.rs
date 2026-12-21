@@ -7,6 +7,7 @@
 //!   the master, the parts' notes, meters), lock-free.
 //! - [`synth`]: the built-in sound source the parts play (D5-2).
 //! - [`clip`] / [`wav`]: audio clips read from WAV blobs (D6-2).
+//! - [`peaks`]: waveform peaks of a blob for the arrange view (D6-3).
 //! - [`record`]: takes from the input, written as they come (D6-2).
 //! - [`detect`]: the loopback measurement's click finder (D6-2).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
@@ -18,6 +19,7 @@ pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod mix;
+pub mod peaks;
 pub mod record;
 pub mod server;
 pub mod synth;

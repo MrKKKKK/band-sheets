@@ -11,13 +11,14 @@
 //! threads): it handles each line, and between lines reopens an output
 //! that went away (the chosen one, else the default) every
 //! [`REOPEN_EVERY`], telling the app with `engine.device`. Clips are read
-//! on the loader thread, one at a time, without the server's lock (the
+//! (and `clip.peaks` files summed up) on the loader thread, one at a time, without the server's lock (the
 //! meters must keep coming). The input's stream lives here too (also
 //! !Send), for a take (its writer is a thread of its own,
 //! `record::Recorder`), the loopback measurement or the level alone (a
 //! `record::Collector`); one at a time.
 
 use std::io::{BufRead, Write};
+use std::path::PathBuf;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -38,15 +39,32 @@ fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     }
 }
 
-/// Reads clips as they come (`Reply::Load`, and those `attach` gives back),
-/// then hands them to the server, which answers.
-fn spawn_loader(
-    server: Arc<Mutex<Server>>,
-    out: Arc<Mutex<std::io::Stdout>>,
-) -> mpsc::Sender<Load> {
-    let (tx, rx) = mpsc::channel::<Load>();
+/// What the loader thread reads.
+enum Job {
+    /// A clip (`Reply::Load`, and those `attach` gives back).
+    Clip(Load),
+    /// A file's peaks (`Reply::Peaks`).
+    Peaks(serde_json::Value, PathBuf),
+}
+
+/// Reads clips and peaks as they come, then hands them to the server,
+/// which answers.
+fn spawn_loader(server: Arc<Mutex<Server>>, out: Arc<Mutex<std::io::Stdout>>) -> mpsc::Sender<Job> {
+    let (tx, rx) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
-        for load in rx {
+        for job in rx {
+            let load = match job {
+                Job::Clip(load) => load,
+                Job::Peaks(id, path) => {
+                    let read = ice_engine::peaks::compute(&path);
+                    let answer = server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .peaks_read(&id, path, read);
+                    write_line(&out, &answer);
+                    continue;
+                }
+            };
             let budget = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -274,7 +292,7 @@ fn main() {
     let loader = spawn_loader(server.clone(), out.clone());
     let reload = |loads: Vec<Load>| {
         for load in loads {
-            let _ = loader.send(load);
+            let _ = loader.send(Job::Clip(load));
         }
     };
 
@@ -326,6 +344,9 @@ fn main() {
                 }
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
                 Reply::Load(load) => reload(vec![load]),
+                Reply::Peaks(id, path) => {
+                    let _ = loader.send(Job::Peaks(id, path));
+                }
                 Reply::Monitor(id, on) => {
                     if let Some(open) = level.take() {
                         open.close();
