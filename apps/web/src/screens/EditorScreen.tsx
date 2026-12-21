@@ -96,9 +96,12 @@ export type EditorScreenProps = {
   /**
    * The desktop workspace's 受信箱 view (#216): proposals instead of the
    * editor; `popout` (D5-3c): the performance panel is in its own window,
-   * so nothing shows here (the frame says so) while the sync keeps running.
+   * so nothing shows here (the frame says so) while the sync keeps running;
+   * `arrange` (D6-3a): the frame shows the arrange view over the hidden
+   * editor, whose text it reads and edits through `onSongText` /
+   * `onSongEditor`.
    */
-  panel?: 'inbox' | 'popout';
+  panel?: 'inbox' | 'popout' | 'arrange';
   /** The open song's tempo / time / key, whenever they change (#216). */
   onSongInfo?: (info: TransportInfo) => void;
   /**

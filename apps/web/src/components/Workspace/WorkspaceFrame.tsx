@@ -21,11 +21,16 @@
  *   (`usePopoutHost`), forwards the viewer's MIDI actions, and shows a note
  *   with 「この窓に戻す」 where the viewer was.
  *
+ * - The アレンジ view (D6-3a): `components/Arrange/ArrangeView` over the
+ *   view (the editor stays mounted, hidden, as `children`), on this
+ *   frame's engine: its playhead, seeks and the rows' M / S.
+ *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { ArrangeView } from '../Arrange/ArrangeView';
 import { SessionPanel } from '../Session/SessionPanel';
 import { SessionStrip } from '../Session/SessionStrip';
 import { useT } from '../../hooks/useT';
@@ -49,6 +54,7 @@ import {
 import { useMidiActions } from '../../hooks/useMidiActions';
 import { isSessionAction, isViewerAction } from '../../lib/midi/midi';
 import { usePopoutHost } from '../../hooks/usePopoutHost';
+import { isSetId } from '../../lib/setlist';
 import type { ChannelFactory, PopoutCommands } from '../../lib/popout/popout';
 import {
   loadSessionPart,
@@ -239,6 +245,11 @@ export function WorkspaceFrame({
       setOpening(false);
     }
   };
+  // The session mode has no S: entering it takes the solos off.
+  const { setSolo } = audio;
+  useEffect(() => {
+    if (session) setSolo([]);
+  }, [session, setSolo]);
   useEffect(() => {
     if (!session) return;
     const onKey = (e: KeyboardEvent) => keys.current(e);
@@ -548,6 +559,26 @@ export function WorkspaceFrame({
               {t('popout.back')}
             </button>
           </section>
+        ) : null}
+        {view === 'arrange' && !session ? (
+          <ArrangeView
+            songText={songText}
+            engine={engine}
+            running={running}
+            tick={tick}
+            playing={audio.playing}
+            locked={recording !== null}
+            onSeek={(at) => {
+              if (!off) audio.seek(secondsAt(at, audio.bpm));
+            }}
+            mutes={audio.mutes}
+            onMutes={audio.setMutes}
+            trackMutes={audio.trackMutes}
+            onTrackMutes={audio.setTrackMutes}
+            solo={audio.solo}
+            onSolo={audio.setSolo}
+            isSet={songId !== null && isSetId(songId)}
+          />
         ) : null}
         {children}
       </div>

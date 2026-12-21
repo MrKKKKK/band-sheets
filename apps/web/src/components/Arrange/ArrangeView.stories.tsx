@@ -1,0 +1,138 @@
+import type { Meta, StoryObj } from '@storybook/react-vite';
+import { useState } from 'react';
+import { expect, userEvent, within } from 'storybook/test';
+import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
+import { createSongTextStore } from '../../lib/engine/songText';
+import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import type { RowKey } from '../../lib/arrange';
+import type { PartMutes } from '../../lib/engine/session';
+
+const VOCAL = `${'ab'.repeat(32)}.wav`;
+const GUITAR = `${'cd'.repeat(32)}.wav`;
+const LATE = `${'ef'.repeat(32)}.wav`;
+
+/** Intro, A, サビ (one clip to check), a bass and a melody, two audio tracks. */
+const SONG = `{title: スラーの確認}
+{tempo: 120}
+{start_of_verse: Intro}
+[C]--------|[G]--------|
+{end_of_verse}
+{start_of_verse: A}
+[F]--------|[G]--------|[Em]--------|[Am]--------|
+{end_of_verse}
+{start_of_chorus: サビ}
+[Dm]--------|[G]--------|[C]--------|[C]--------|
+{end_of_chorus}
+{start_of_part: 歌}
+\\section "A"
+:2 E4 F4 | G4 A4 | G4 E4 | C4 r |
+\\section "サビ"
+:4 A4 G4 F4 E4 | D4 E4 F4 G4 | E4 D4 C4 D4 | C4 r r r |
+{end_of_part}
+{x_track: vo | Vo | audio}
+{x_track: gt | Gt | audio}
+{x_clip: take-3 | vo | ${VOCAL} | at: A#1 1.1 | bar: 3.1 | in: 0 | len: 384000 | rate: 48000}
+{x_clip: take-5 | vo | ${LATE} | at: サビ#1 1.1 | bar: 8.1 | in: 0 | len: 384000 | rate: 48000}
+{x_clip: stem | gt | ${GUITAR} | at: Intro#1 1.1 | bar: 1.1 | in: 0 | len: 960000 | rate: 48000 | gain: -6}
+{x_clip: lost | zz | ${GUITAR} | bar: 2.1 | in: 0 | len: 100}
+`;
+
+function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
+  const [store] = useState(() => {
+    const s = createSongTextStore();
+    s.set(props.text ?? SONG);
+    return s;
+  });
+  const [engine] = useState(() => {
+    const e = createFakeEngine({ state: 'running' });
+    e.missingBlobs.add(LATE);
+    return e;
+  });
+  const [mutes, setMutes] = useState<PartMutes>({});
+  const [trackMutes, setTrackMutes] = useState<PartMutes>({});
+  const [solo, setSolo] = useState<readonly RowKey[]>([]);
+  return (
+    <div style={{ height: 560, width: props.isSet ? 600 : undefined }}>
+      <ArrangeView
+        songText={store}
+        engine={engine}
+        running
+        tick={4 * 4 * 960 + 960}
+        playing={false}
+        locked={false}
+        onSeek={() => {}}
+        mutes={mutes}
+        onMutes={setMutes}
+        trackMutes={trackMutes}
+        onTrackMutes={setTrackMutes}
+        solo={solo}
+        onSolo={setSolo}
+        {...props}
+      />
+    </div>
+  );
+}
+
+const meta = {
+  title: 'Workspace/ArrangeView',
+  component: Arrange,
+  parameters: { layout: 'fullscreen' },
+} satisfies Meta<typeof Arrange>;
+
+export default meta;
+type Story = StoryObj<typeof meta>;
+
+/** Waveforms from the engine, a clip to check (サビ ⚠), 「その他」. */
+export const Default: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('wave-take-3');
+    await expect(c.getByTestId('clip-take-5')).toHaveTextContent(
+      '音声ファイルを待っています',
+    );
+    await userEvent.click(c.getByRole('button', { name: 'Voをソロ' }));
+    await expect(c.getByRole('button', { name: 'Voをソロ' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await userEvent.click(c.getByTestId('clip-stem'));
+    await expect(
+      c.getByRole('complementary', { name: 'インスペクター' }),
+    ).toHaveTextContent('-6 dB');
+  },
+};
+
+/** The engine is not running: no waveforms yet. */
+export const NoEngine: Story = {
+  args: { running: false },
+};
+
+/** A narrow window: the inspector folds behind its button. */
+export const Narrow: Story = {
+  decorators: [
+    (Story) => (
+      <div style={{ width: 700 }}>
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const panel = canvasElement.querySelector('aside');
+    await expect(panel).not.toBeVisible();
+    await userEvent.click(c.getByRole('button', { name: 'インスペクター' }));
+    await expect(panel).toBeVisible();
+  },
+};
+
+/** No audio track yet. */
+export const NoTracks: Story = {
+  args: {
+    text: '{title: 空の曲}\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n',
+  },
+};
+
+/** A setlist is open. */
+export const Setlist: Story = {
+  args: { isSet: true },
+};

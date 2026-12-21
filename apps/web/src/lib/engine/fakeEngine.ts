@@ -2,6 +2,7 @@
 import {
   DEFAULT_AUDIO_SETTINGS,
   type AudioSettings,
+  type BlobPeaks,
   type EngineDevices,
   type EngineCommands,
   type EngineHello,
@@ -89,10 +90,30 @@ export interface FakeEngine extends EngineCommands {
    * for them, like the desktop. Delete one to let it arrive.
    */
   missingBlobs: Set<string>;
+  /** `peaks` calls (blobs), in order. */
+  peakCalls: string[];
   /** Every call, in order. */
   calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Sets what `status()` answers next (merged). */
   set(over: Partial<EngineStatus>): void;
+}
+
+/**
+ * Made-up peaks of a blob (D6-3): `seconds` of audio at 48 kHz, a peak per
+ * 10 ms, swelling and fading once a second (the blob's first character
+ * shifts it, so two blobs look different).
+ */
+export function fakeBlobPeaks(blob: string, seconds = 8): BlobPeaks {
+  const rate = 48000;
+  const every = 480;
+  const count = seconds * 100;
+  const shift = blob.charCodeAt(0) || 0;
+  let text = '';
+  for (let i = 0; i < count; i++) {
+    const swell = Math.abs(Math.sin(((i + shift) / 100) * Math.PI));
+    text += String.fromCharCode(Math.round(40 + swell * 200));
+  }
+  return { rate, frames: count * every, every, peaks: btoa(text) };
 }
 
 export function fakeMeters(over: Partial<EngineMeters> = {}): EngineMeters {
@@ -133,6 +154,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   const parts: FakeEngine['parts'] = {};
   const clips: FakeEngine['clips'] = {};
   const missingBlobs = new Set<string>();
+  const peakCalls: string[] = [];
   /** The meters' parts: every part at 0 (the fake makes no sound). */
   const partMeters = () =>
     Object.fromEntries(
@@ -165,6 +187,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     parts,
     clips,
     missingBlobs,
+    peakCalls,
     calls,
     set: (o) => {
       state = { ...state, ...o };
@@ -197,6 +220,13 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     measureLatency: async () => ({ failed: 'noInput' }),
     monitorInput: async () => {
       throw new Error('the fake engine has no input (fakeAudioEngine does)');
+    },
+    peaks: async (blob) => {
+      peakCalls.push(blob);
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      if (missingBlobs.has(blob)) return { waiting: true };
+      return fakeBlobPeaks(blob);
     },
     call: async (method, params) => {
       calls.push({ method, params });

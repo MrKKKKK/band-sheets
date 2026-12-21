@@ -21,6 +21,12 @@
  * sent again every {@link WAITING_CLIPS_EVERY_MS}. At a practice speed
  * other than 100 % every clip is muted (they are not stretched).
  *
+ * The arrange view (D6-3a, docs/arrange-design.md §5) adds the audio
+ * tracks' mutes and the solos (rows of either kind): a part the solos leave
+ * out goes into `part.mix` muted, an audio track's clips go into `clip.set`
+ * muted (their lines stay as they are). Both are this device's, forgotten
+ * with the mutes; the session mode has no S, so the frame clears them there.
+ *
  * Recording (D6-2, docs/recording-design.md §4): ● (stopped, at 100 %)
  * puts the transport on the start of its beat and records a take there
  * (the engine counts in one bar); ● again stops it and the take goes into
@@ -58,6 +64,7 @@ import {
   tickAt,
   type PartMutes,
 } from '../lib/engine/session';
+import { silentTracks, soundingPartMutes, type RowKey } from '../lib/arrange';
 import { useT } from './useT';
 
 export const IDLE_EVERY_MS = 500;
@@ -93,6 +100,12 @@ export type WorkspaceEngine = {
   /** The parts' mutes (session mode). */
   mutes: PartMutes;
   setMutes(next: PartMutes): void;
+  /** The audio tracks' mutes by track id (the arrange view). */
+  trackMutes: PartMutes;
+  setTrackMutes(next: PartMutes): void;
+  /** The soloed rows (the arrange view); none = everything sounds. */
+  solo: readonly RowKey[];
+  setSolo(next: readonly RowKey[]): void;
   /** The practice speed in % (100 = the song's tempo). */
   speed: number;
   setSpeed(pct: number): void;
@@ -171,14 +184,31 @@ export function useWorkspaceEngine(
   // The mutes belong to one song: another song starts with every part on.
   const [mutes, setMutesState] = useState<PartMutes>({});
   const mutesRef = useRef<PartMutes>({});
+  const [trackMutes, setTrackMutesState] = useState<PartMutes>({});
+  const trackMutesRef = useRef<PartMutes>({});
+  const [solo, setSoloState] = useState<readonly RowKey[]>([]);
+  const soloRef = useRef<readonly RowKey[]>([]);
   const [mutesFor, setMutesFor] = useState(songKey);
   if (mutesFor !== songKey) {
     setMutesFor(songKey);
     setMutesState({});
+    setTrackMutesState({});
+    setSoloState([]);
   }
   useEffect(() => {
     mutesRef.current = mutes;
-  }, [mutes]);
+    trackMutesRef.current = trackMutes;
+    soloRef.current = solo;
+  }, [mutes, trackMutes, solo]);
+  /** The parts' mutes as the engine gets them (M, and what S leaves out). */
+  const partMix = useCallback(
+    (parts: EngineSong['parts']) =>
+      mixParams(
+        parts,
+        soundingPartMutes(parts, mutesRef.current, soloRef.current),
+      ),
+    [],
+  );
 
   /** The latest song, read now if a change is still waiting. */
   const songNow = useCallback((): EngineSong | null => {
@@ -207,12 +237,18 @@ export function useWorkspaceEngine(
   const sendClips = useCallback(
     async (of: EngineSong) => {
       if (!engine) return;
+      const clips = of.clips ?? [];
       const result = await loadClips(
         engine,
         SONG_PROJECT,
-        of.clips ?? [],
+        clips,
         clipsSent.current,
         speedRef.current !== 100,
+        silentTracks(
+          [...new Set(clips.map((c) => c.track))],
+          trackMutesRef.current,
+          soloRef.current,
+        ),
       );
       clipsSent.current = result.sent;
       setClipsWaiting(result.waiting.length > 0);
@@ -255,14 +291,14 @@ export function useWorkspaceEngine(
         // them out, and a restarted engine gets back the mix it had then.
         await engine.call('part.mix', {
           project: SONG_PROJECT,
-          parts: mixParams(next.parts, mutesRef.current),
+          parts: partMix(next.parts),
         });
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine, sendClips],
+    [engine, sendClips, partMix],
   );
 
   // Clips follow the practice speed (muted unless 100 %), and those whose
@@ -499,26 +535,54 @@ export function useWorkspaceEngine(
         )
       : 0;
 
-  const setMutes = useCallback(
-    (next: PartMutes) => {
-      mutesRef.current = next;
-      setMutesState(next);
-      // A stopped engine gets them with the song when it runs.
+  /**
+   * Sends the loaded song's mix again: the parts' (`part.mix`), and the
+   * clips' when `clips` (a track's M / a solo). A stopped engine gets it
+   * with the song when it runs.
+   */
+  const remix = useCallback(
+    (clips: boolean) => {
       if (!engine || !running) return;
       const run = queue.current.then(async () => {
         const loadedSong = loaded.current.song;
         if (!loadedSong) return;
         await engine.call('part.mix', {
           project: SONG_PROJECT,
-          parts: mixParams(loadedSong.parts, next),
+          parts: partMix(loadedSong.parts),
         });
+        if (clips) await sendClips(loadedSong);
       });
       queue.current = run.catch(() => {});
       run.catch((e: unknown) =>
         setMessage(t('audio.callFailed', { error: String(e) })),
       );
     },
-    [engine, running, t],
+    [engine, running, t, partMix, sendClips],
+  );
+  const setMutes = useCallback(
+    (next: PartMutes) => {
+      mutesRef.current = next;
+      setMutesState(next);
+      remix(false);
+    },
+    [remix],
+  );
+  const setTrackMutes = useCallback(
+    (next: PartMutes) => {
+      trackMutesRef.current = next;
+      setTrackMutesState(next);
+      remix(true);
+    },
+    [remix],
+  );
+  const setSolo = useCallback(
+    (next: readonly RowKey[]) => {
+      if (next.length === 0 && soloRef.current.length === 0) return;
+      soloRef.current = next;
+      setSoloState(next);
+      remix(true);
+    },
+    [remix],
   );
 
   return {
@@ -558,6 +622,10 @@ export function useWorkspaceEngine(
     },
     mutes,
     setMutes,
+    trackMutes,
+    setTrackMutes,
+    solo,
+    setSolo,
     speed,
     setSpeed: (pct) => {
       if (!taking) setSpeedState(clampSessionSpeed(pct));

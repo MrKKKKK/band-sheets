@@ -141,7 +141,7 @@ export const Default: Story = {
       'aria-pressed',
       'true',
     );
-    await expect(c.getByTestId('activity-arrange')).toBeDisabled();
+    await expect(c.getByTestId('activity-mix')).toBeDisabled();
     await expect(c.getByTestId('activity-inbox')).toHaveTextContent('2');
     await userEvent.click(c.getByTestId('activity-inbox'));
     await expect(

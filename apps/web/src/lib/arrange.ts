@@ -1,0 +1,306 @@
+/**
+ * The arrange view (D6-3a, #242; docs/arrange-design.md, canvas 「ICE
+ * デスクトップUI案」 › Arrange): pure helpers. Places are engine ticks (960
+ * a quarter note), drawn linearly: a bar is as wide as it is long, so the
+ * clips, the score's parts and the playhead line up with what plays.
+ */
+import type { Song } from './song';
+import type { EnginePart, EngineSong } from './engine/songParts';
+import { TICKS_PER_QUARTER } from './engine/songParts';
+import {
+  placeOfTick,
+  resolveClips,
+  tickOf,
+  type ClipPlace,
+} from './engine/timeline';
+import type { PartMutes } from './engine/session';
+
+/** Pixels per quarter note, the zoom steps (− / ＋, Ctrl + wheel). */
+export const ARRANGE_ZOOMS = [4, 6, 8, 12, 16, 24, 32, 48, 64] as const;
+export const DEFAULT_ARRANGE_ZOOM = 12;
+
+/** The next zoom step in or out (`dir` +1 / −1), kept within the steps. */
+export function zoomStep(zoom: number, dir: 1 | -1): number {
+  if (dir > 0)
+    return ARRANGE_ZOOMS.find((z) => z > zoom) ?? ARRANGE_ZOOMS.at(-1)!;
+  return [...ARRANGE_ZOOMS].reverse().find((z) => z < zoom) ?? ARRANGE_ZOOMS[0];
+}
+
+/** Pixels from the song's start to `tick` at `zoom`. */
+export function xOfTick(tick: number, zoom: number): number {
+  return (tick / TICKS_PER_QUARTER) * zoom;
+}
+
+/** The tick at `x` pixels (not snapped). */
+export function tickOfX(x: number, zoom: number): number {
+  return Math.max(0, (x / zoom) * TICKS_PER_QUARTER);
+}
+
+/** The start of the beat `tick` is in (what a click on the ruler seeks to). */
+export function beatStart(song: EngineSong, tick: number): number {
+  return tickOf(song, placeOfTick(song, tick));
+}
+
+export interface ArrangeBar {
+  /** 1-based. */
+  bar: number;
+  tick: number;
+  ticks: number;
+  /** The beats' ticks (a beat of the bar's time signature). */
+  beatTicks: number;
+}
+
+/** Bars 1… until `untilTick` is covered (past the song: the last bar's size). */
+export function arrangeBars(song: EngineSong, untilTick: number): ArrangeBar[] {
+  const out: ArrangeBar[] = [];
+  const end = Math.max(untilTick, song.endTick, 1);
+  for (let bar = 1, tick = 0; tick < end; bar++) {
+    const size = song.barSizes[bar - 1] ??
+      song.barSizes.at(-1) ?? { num: 4, den: 4 };
+    const beatTicks = Math.round((TICKS_PER_QUARTER * 4) / size.den);
+    const ticks = beatTicks * size.num;
+    out.push({ bar, tick, ticks, beatTicks });
+    tick += ticks;
+  }
+  return out;
+}
+
+export interface ArrangeSection {
+  label: string;
+  /** 1 = the first section with this label (what a clip's `at` names). */
+  n: number;
+  firstBar: number;
+  bars: number;
+  startTick: number;
+  endTick: number;
+  /** A clip tied to it is 「要確認」. */
+  check: boolean;
+}
+
+export interface ArrangeClip {
+  place: ClipPlace;
+  tick: number;
+  /** Its length in ticks at the song's own tempo. */
+  ticks: number;
+  /** The blob's sample rate used for the length. */
+  rate: number;
+}
+
+export interface ArrangeTrack {
+  id: string;
+  name: string;
+  clips: ArrangeClip[];
+}
+
+export interface ArrangeModel {
+  sections: ArrangeSection[];
+  bars: ArrangeBar[];
+  /** Where the drawing ends (the song, or the last clip, whichever is later). */
+  endTick: number;
+  /** The audio tracks in the text's order, each with the clips that play. */
+  tracks: ArrangeTrack[];
+  /**
+   * Clips that do not play (timeline-design.md §2: a missing or non-audio
+   * track, no place, no range, a repeated id, a bad blob name): the
+   * 「その他」 row.
+   */
+  others: ClipPlace[];
+  parts: EnginePart[];
+}
+
+/** A rate when neither the clip line nor the peaks say one. */
+export const ASSUMED_RATE = 48000;
+
+/** Frames → ticks at the song's tempo (the practice speed changes nothing). */
+export function framesToTicks(
+  frames: number,
+  rate: number,
+  tempo: number,
+): number {
+  return (frames / rate) * (tempo / 60) * TICKS_PER_QUARTER;
+}
+
+/**
+ * The view of a song. `rateOf` = a blob's rate when its peaks came (for
+ * clip lines without `rate`).
+ */
+export function arrangeModel(
+  song: Song,
+  engine: EngineSong,
+  rateOf: (blob: string) => number | undefined = () => undefined,
+): ArrangeModel {
+  const places = resolveClips(song, engine);
+  const audio = (song.timeline?.tracks ?? []).filter(
+    (t) => !t.duplicate && t.kind === 'audio',
+  );
+  const tracks: ArrangeTrack[] = audio.map((t) => ({
+    id: t.id,
+    name: t.name,
+    clips: [],
+  }));
+  const others: ClipPlace[] = [];
+  let endTick = engine.endTick;
+  for (const place of places) {
+    const track = tracks.find((t) => t.id === place.clip.track);
+    const { clip, tick } = place;
+    if (place.problem || !track || tick === undefined) {
+      others.push(place);
+      continue;
+    }
+    const rate = clip.rate ?? rateOf(clip.blob) ?? ASSUMED_RATE;
+    const ticks = framesToTicks(clip.len ?? 0, rate, engine.tempo);
+    track.clips.push({ place, tick, ticks, rate });
+    endTick = Math.max(endTick, tick + ticks);
+  }
+  const seen = new Map<string, number>();
+  const sections: ArrangeSection[] = engine.sections.map((s, i) => {
+    const n = (seen.get(s.label) ?? 0) + 1;
+    seen.set(s.label, n);
+    const next = engine.sections[i + 1];
+    return {
+      label: s.label,
+      n,
+      firstBar: s.firstBar,
+      bars: s.bars,
+      startTick: s.startTick,
+      endTick: next ? next.startTick : engine.endTick,
+      check: false,
+    };
+  });
+  for (const place of places) {
+    if (!place.check) continue;
+    const at = place.clip.at;
+    const named = at
+      ? sections.find((s) => s.label === at.label && s.n === at.n)
+      : undefined;
+    const tick = place.tick;
+    const holding =
+      named ??
+      (tick === undefined
+        ? undefined
+        : sections.find((s) => s.startTick <= tick && tick < s.endTick));
+    if (holding) holding.check = true;
+  }
+  return {
+    sections,
+    bars: arrangeBars(engine, endTick),
+    endTick,
+    tracks,
+    others,
+    parts: engine.parts,
+  };
+}
+
+/** A row's key for M / S: a score part or an audio track. */
+export type RowKey = `part:${string}` | `track:${string}`;
+
+export const partKey = (id: string): RowKey => `part:${id}`;
+export const trackKey = (id: string): RowKey => `track:${id}`;
+
+/** Whether a row sounds: not muted, and soloed when anything is. */
+export function audible(
+  key: RowKey,
+  muted: boolean,
+  solo: readonly RowKey[],
+): boolean {
+  return !muted && (solo.length === 0 || solo.includes(key));
+}
+
+/** The parts' mutes the engine gets: the M's, and every part a solo leaves out. */
+export function soundingPartMutes(
+  parts: readonly EnginePart[],
+  mutes: PartMutes,
+  solo: readonly RowKey[],
+): PartMutes {
+  return Object.fromEntries(
+    parts.map((p) => [
+      p.id,
+      !audible(partKey(p.id), Boolean(mutes[p.id]), solo),
+    ]),
+  );
+}
+
+/** The audio tracks that do not sound (M, or left out by a solo). */
+export function silentTracks(
+  trackIds: readonly string[],
+  mutes: PartMutes,
+  solo: readonly RowKey[],
+): Set<string> {
+  return new Set(
+    trackIds.filter((id) => !audible(trackKey(id), Boolean(mutes[id]), solo)),
+  );
+}
+
+/**
+ * The SVG path of a clip's waveform: one vertical stroke per column, the
+ * largest peak of the frames it covers, mirrored around the middle.
+ * `from` / `frames` = the clip's range in the blob, `every` = frames per peak.
+ */
+export function waveformPath(
+  peaks: Uint8Array,
+  every: number,
+  from: number,
+  frames: number,
+  columns: number,
+  height: number,
+): string {
+  const cols = Math.max(0, Math.floor(columns));
+  if (cols === 0 || frames <= 0 || every <= 0) return '';
+  const mid = height / 2;
+  let d = '';
+  for (let c = 0; c < cols; c++) {
+    const a = Math.floor((from + (c * frames) / cols) / every);
+    const b = Math.max(
+      a + 1,
+      Math.ceil((from + ((c + 1) * frames) / cols) / every),
+    );
+    let top = 0;
+    for (let i = a; i < b && i < peaks.length; i++) {
+      if (peaks[i] > top) top = peaks[i];
+    }
+    const h = Math.max(0.5, (top / 255) * mid);
+    d += `M${c + 0.5} ${(mid - h).toFixed(1)}V${(mid + h).toFixed(1)}`;
+  }
+  return d;
+}
+
+export interface NoteMark {
+  tick: number;
+  ticks: number;
+  /** 0 (top) … 1 (bottom): the highest key on top. */
+  y: number;
+}
+
+/** A part's notes as thin lines (canvas 「譜面から」: the notes' places only). */
+export function noteMarks(part: EnginePart): NoteMark[] {
+  if (part.notes.length === 0) return [];
+  let low = Infinity;
+  let high = -Infinity;
+  for (const [, , key] of part.notes) {
+    low = Math.min(low, key);
+    high = Math.max(high, key);
+  }
+  const span = high - low;
+  return part.notes.map(([tick, ticks, key]) => ({
+    tick,
+    ticks,
+    y: span === 0 ? 0.5 : (high - key) / span,
+  }));
+}
+
+/**
+ * Where to scroll to keep the playhead in sight while playing: null while
+ * it is inside the visible part (with a margin), else a page on, the
+ * playhead a little from the left.
+ */
+export function followScroll(
+  scrollLeft: number,
+  width: number,
+  playheadX: number,
+): number | null {
+  const margin = Math.min(40, width / 10);
+  if (playheadX >= scrollLeft && playheadX <= scrollLeft + width - margin) {
+    return null;
+  }
+  return Math.max(0, playheadX - width / 10);
+}

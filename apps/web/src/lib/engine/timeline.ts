@@ -187,6 +187,8 @@ export function keepPlace(
 /** A clip as the engine plays it (`clip.set`, D6-2; docs/recording-design.md §2). */
 export interface EngineClip {
   id: string;
+  /** Its track's id (M / S in the arrange view silence a track's clips). */
+  track: string;
   /** The blob's name: the desktop turns it into the file's path. */
   blob: string;
   /** Frames of the file: the first one played, and how many. */
@@ -207,6 +209,7 @@ export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
     if (clip.in === undefined || clip.len === undefined) continue;
     out.push({
       id: clip.id,
+      track: clip.track,
       blob: clip.blob,
       in: clip.in,
       len: clip.len,
@@ -230,8 +233,9 @@ export interface ClipsLoaded {
 }
 
 /**
- * `clip.set`'s params. `silent` mutes every clip (the practice speed: clips
- * are not stretched, recording-design.md §9 3).
+ * `clip.set`'s params. `silent` mutes the clip without changing its line:
+ * every clip at a practice speed (clips are not stretched,
+ * recording-design.md §9 3), a track's clips when its M / S say so (D6-3).
  */
 export function clipParams(
   project: string,
@@ -262,6 +266,7 @@ export async function loadClips(
   clips: readonly EngineClip[],
   sent: SentClips,
   silent: boolean,
+  silentTracks: ReadonlySet<string> = new Set(),
 ): Promise<ClipsLoaded> {
   const next = new Map<string, string>();
   const waiting: string[] = [];
@@ -271,7 +276,11 @@ export async function loadClips(
     if (!ids.has(id)) await engine.call('clip.remove', { project, id });
   }
   for (const clip of clips) {
-    const params = clipParams(project, clip, silent);
+    const params = clipParams(
+      project,
+      clip,
+      silent || silentTracks.has(clip.track),
+    );
     const key = JSON.stringify(params);
     if (sent.get(clip.id) === key) {
       next.set(clip.id, key);
