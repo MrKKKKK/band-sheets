@@ -335,6 +335,37 @@
   opacity: 0.55;
 }
 
+.clipDragged {
+  z-index: 3;
+  opacity: 0.85;
+  cursor: grabbing;
+}
+
+/* The ends: drag to trim (D6-3b). */
+.edgeStart,
+.edgeEnd {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.edgeStart {
+  left: 0;
+}
+
+.edgeEnd {
+  right: 0;
+}
+
+.clip:hover .edgeStart,
+.clip:hover .edgeEnd,
+.clip[aria-pressed='true'] .edgeStart,
+.clip[aria-pressed='true'] .edgeEnd {
+  background: var(--arrange-audio-edge);
+}
+
 .clipCheck {
   border-style: dashed;
   border-color: var(--frame-muted-text);
@@ -489,6 +520,89 @@
   border-radius: 6px;
   background: var(--frame-muted-bg);
   color: var(--frame-muted-text);
+}
+
+/* A deleted clip's 「元に戻す」 (D6-3b). */
+.undoBand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 0 0 0 10px;
+  border-radius: 6px;
+  background: var(--frame-raised);
+}
+
+/* The view's live region: read, not shown. */
+.live {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.inspector button,
+.inspector input {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.inspector button {
+  cursor: pointer;
+}
+
+.inspector button:disabled {
+  color: var(--frame-text-muted);
+  cursor: default;
+}
+
+.inspector button[aria-pressed='true'] {
+  border-color: var(--frame-muted-text);
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+}
+
+.inspector input:focus-visible {
+  outline: 2px solid var(--frame-focus);
+  outline-offset: 1px;
+}
+
+.settle {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.gain {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.gain input {
+  width: 72px;
+  padding: 0 6px;
+}
+
+.inspector .danger {
+  margin-top: 12px;
+  color: var(--frame-error);
 }
 
 /* A narrow view: the inspector folds behind its toolbar button. */

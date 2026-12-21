@@ -270,7 +270,9 @@ describe('ArrangeView', () => {
     expect(inspector).toHaveTextContent('位置7 小節 1 拍目');
     expect(inspector).toHaveTextContent('セクションA の 1 小節 1 拍目');
     expect(inspector).toHaveTextContent('長さ1.0 秒');
-    expect(inspector).toHaveTextContent('消音あり');
+    expect(
+      within(inspector).getByRole('button', { name: '消音' }),
+    ).toHaveAttribute('aria-pressed', 'true');
     expect(inspector).toHaveTextContent('合わなくなっています');
     await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
     expect(inspector).toHaveTextContent('クリップ1 個');
@@ -334,5 +336,126 @@ describe('ArrangeView', () => {
     expect(screen.getByTestId('arrange')).toHaveTextContent(
       '音声トラックはまだありません',
     );
+  });
+
+  describe('edits (D6-3b)', () => {
+    /** The store with an editor that takes every change. */
+    function editable(over: Partial<ArrangeViewProps> = {}) {
+      const result = setup(over);
+      result.store.setEditor((change) => {
+        result.store.set(change(result.store.get()!));
+        return true;
+      });
+      return result;
+    }
+    const lineOf = (text: string, id: string) =>
+      text.split('\n').find((l) => l.startsWith(`{x_clip: ${id} `));
+    const live = () => screen.getByTestId('arrange-live');
+
+    it('moves a focused clip by a beat with the arrows, a bar with Shift', async () => {
+      const { user, store } = editable();
+      screen.getByTestId('clip-c1').focus();
+      await user.keyboard('{ArrowRight}');
+      expect(lineOf(store.get()!, 'c1')).toBe(
+        `{x_clip: c1 | a1 | ${BLOB} | at: サビ#1 1.2 | bar: 3.2 | in: 0 | len: 96000 | rate: 48000}`,
+      );
+      expect(live()).toHaveTextContent('c1 を 3 小節 2 拍目へ動かしました');
+      expect(screen.getByTestId('clip-c1')).toHaveFocus();
+      await user.keyboard('{Shift>}{ArrowLeft}{/Shift}');
+      expect(lineOf(store.get()!, 'c1')).toContain('at: A#1 2.2 | bar: 2.2');
+    });
+
+    it('mutes with M and deletes with Delete, 元に戻す putting the line back', async () => {
+      const { user, store } = editable();
+      screen.getByTestId('clip-c1').focus();
+      await user.keyboard('m');
+      expect(lineOf(store.get()!, 'c1')).toMatch(/\| mute: 1}$/);
+      expect(live()).toHaveTextContent('c1 を消音しました');
+      await user.keyboard('{Delete}');
+      expect(lineOf(store.get()!, 'c1')).toBeUndefined();
+      expect(screen.queryByTestId('clip-c1')).toBeNull();
+      const band = screen.getByTestId('arrange-undo');
+      expect(band).toHaveTextContent('c1 を消しました');
+      const back = within(band).getByRole('button', { name: '元に戻す' });
+      expect(back).toHaveFocus();
+      await user.click(back);
+      expect(store.get()!.split('\n')[14]).toMatch(/^\{x_clip: c1 /);
+      expect(screen.queryByTestId('arrange-undo')).toBeNull();
+      expect(screen.getByTestId('clip-c1')).toHaveFocus();
+      expect(live()).toHaveTextContent('c1 を元に戻しました');
+    });
+
+    it('forgets 元に戻す when the text changes elsewhere', async () => {
+      const { user, store } = editable();
+      screen.getByTestId('clip-c1').focus();
+      await user.keyboard('{Delete}');
+      expect(screen.getByTestId('arrange-undo')).toBeInTheDocument();
+      act(() => store.set(store.get()!.replace('テスト', 'テスト2')));
+      expect(screen.queryByTestId('arrange-undo')).toBeNull();
+    });
+
+    it('sets the gain and settles a clip to check in the inspector', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByTestId('clip-c2'));
+      const inspector = screen.getByRole('complementary', {
+        name: 'インスペクター',
+      });
+      const gain = within(inspector).getByLabelText('音量（dB）');
+      await user.clear(gain);
+      await user.type(gain, '-6{Enter}');
+      expect(lineOf(store.get()!, 'c2')).toMatch(/\| gain: -6}$/);
+      expect(live()).toHaveTextContent('c2 の音量を -6 dB にしました');
+      await user.click(
+        within(inspector).getByRole('button', {
+          name: 'セクションに合わせてずらす',
+        }),
+      );
+      expect(lineOf(store.get()!, 'c2')).toContain('bar: 6.1');
+      expect(
+        within(inspector).queryByRole('button', {
+          name: 'この位置のままにする',
+        }),
+      ).toBeNull();
+      await user.click(within(inspector).getByRole('button', { name: '消音' }));
+      expect(lineOf(store.get()!, 'c2')).not.toContain('mute');
+    });
+
+    it('drags a clip to another beat, and its end to trim it, writing once', async () => {
+      const { user, store } = editable();
+      const before = store.get();
+      const clip = screen.getByTestId('clip-c1');
+      // 12 px a quarter: 48 px = a bar.
+      await user.pointer([
+        { keys: '[MouseLeft>]', target: clip, coords: { clientX: 100 } },
+        { target: clip, coords: { clientX: 130 } },
+      ]);
+      expect(store.get()).toBe(before);
+      await user.pointer([
+        { target: clip, coords: { clientX: 148 } },
+        { keys: '[/MouseLeft]', target: clip, coords: { clientX: 148 } },
+      ]);
+      expect(lineOf(store.get()!, 'c1')).toContain('at: サビ#1 2.1 | bar: 4.1');
+      const end = screen
+        .getByTestId('clip-c1')
+        .querySelector('[data-edge="end"]')!;
+      await user.pointer([
+        { keys: '[MouseLeft>]', target: end, coords: { clientX: 300 } },
+        { target: end, coords: { clientX: 276 } },
+        { keys: '[/MouseLeft]', target: end, coords: { clientX: 276 } },
+      ]);
+      expect(lineOf(store.get()!, 'c1')).toContain('len: 48000');
+      expect(live()).toHaveTextContent(
+        'c1 を 4 小節 1 拍目から 1.0 秒にしました',
+      );
+    });
+
+    it('deletes a clip of 「その他」 from the inspector', async () => {
+      const { user, store } = editable();
+      await user.click(
+        within(screen.getByTestId('arrange-others')).getByRole('button'),
+      );
+      await user.click(screen.getByRole('button', { name: 'クリップを消す' }));
+      expect(lineOf(store.get()!, 'c3')).toBeUndefined();
+    });
   });
 });

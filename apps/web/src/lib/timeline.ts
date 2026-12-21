@@ -247,15 +247,78 @@ export function setClipField(
   key: string,
   value: string | undefined,
 ): string {
-  let done = false;
+  return setClipFields(clip, { [key]: value });
+}
+
+/**
+ * The clip's line with several settings changed at once (`setClipField`'s
+ * rules for each; a key not written before is added at the end) and, when
+ * `track` is given, its track.
+ */
+export function setClipFields(
+  clip: TimelineClip,
+  changes: Readonly<Record<string, string | undefined>>,
+  track?: string,
+): string {
+  const done = new Set<string>();
   const fields: [string, string][] = [];
   for (const [k, v] of clip.fields) {
-    if (k !== key) fields.push([k, v]);
-    else if (!done) {
-      done = true;
+    if (!Object.hasOwn(changes, k)) fields.push([k, v]);
+    else if (!done.has(k)) {
+      done.add(k);
+      const value = changes[k];
       if (value !== undefined) fields.push([k, value]);
     }
   }
-  if (!done && value !== undefined) fields.push([key, value]);
-  return clipLine({ ...clip, fields });
+  for (const [k, value] of Object.entries(changes))
+    if (!done.has(k) && value !== undefined) fields.push([k, value]);
+  return clipLine({ ...clip, track: track ?? clip.track, fields });
+}
+
+/** The text's lines and its line end (a song saved with CRLF keeps it). */
+function linesOf(text: string): { lines: string[]; eol: string } {
+  return {
+    lines: text.split(/\r?\n/),
+    eol: text.includes('\r\n') ? '\r\n' : '\n',
+  };
+}
+
+/**
+ * `text` with its first line equal to `line` replaced by `next` (several
+ * lines at once with `replaceLines`); null when the line is not there (the
+ * text changed meanwhile).
+ */
+export function replaceLines(
+  text: string,
+  changes: readonly (readonly [line: string, next: string])[],
+): string | null {
+  const { lines, eol } = linesOf(text);
+  const taken = new Set<number>();
+  for (const [line, next] of changes) {
+    const at = lines.findIndex((l, i) => l === line && !taken.has(i));
+    if (at < 0) return null;
+    taken.add(at);
+    lines[at] = next;
+  }
+  return lines.join(eol);
+}
+
+/** `text` without its first line equal to `line`, and where it was; null when it is not there. */
+export function removeLine(
+  text: string,
+  line: string,
+): { text: string; index: number } | null {
+  const { lines, eol } = linesOf(text);
+  const index = lines.indexOf(line);
+  if (index < 0) return null;
+  lines.splice(index, 1);
+  return { text: lines.join(eol), index };
+}
+
+/** `text` with `line` put back as line `index` (0-based; past the end: before a last empty line). */
+export function insertLine(text: string, index: number, line: string): string {
+  const { lines, eol } = linesOf(text);
+  const last = lines.at(-1) === '' ? lines.length - 1 : lines.length;
+  lines.splice(Math.min(index, last), 0, line);
+  return lines.join(eol);
 }

@@ -7,6 +7,14 @@ import {
   beatStart,
   followScroll,
   framesToTicks,
+  gainValue,
+  movedShape,
+  shapeLine,
+  shapeOf,
+  snapTick,
+  stepTick,
+  ticksToFrames,
+  trimmedShape,
   noteMarks,
   partKey,
   presentSolo,
@@ -239,5 +247,99 @@ describe('drawing', () => {
     expect(followScroll(0, 1000, 500)).toBeNull();
     expect(followScroll(0, 1000, 990)).toBe(890);
     expect(followScroll(2000, 1000, 100)).toBe(0);
+  });
+});
+
+describe('editing clips (D6-3b)', () => {
+  const TRACK = '{x_track: t1 | 歌 | audio}';
+  // At ♩120 a beat is 0.5 s = 24000 frames; the clip is a bar long.
+  const CLIP = `{x_clip: c1 | t1 | ${BLOB} | at: サビ#1 1.1 | bar: 3.1 | in: 48000 | len: 96000 | rate: 48000 | note: kept}`;
+  const setup = () => {
+    const { parsed, engine } = song([
+      TRACK,
+      '{x_track: t2 | Gt | audio}',
+      CLIP,
+    ]);
+    const clip = arrangeModel(parsed, engine).tracks[0].clips[0];
+    return { engine, clip };
+  };
+
+  it('snaps to the nearest beat and steps by beats and bars', () => {
+    const { engine } = song([]);
+    expect(snapTick(engine, Q * 0.4)).toBe(0);
+    expect(snapTick(engine, Q * 0.6)).toBe(Q);
+    expect(snapTick(engine, -50)).toBe(0);
+    expect(stepTick(engine, BAR, 1)).toBe(BAR + Q);
+    expect(stepTick(engine, BAR, -1)).toBe(BAR - Q);
+    expect(stepTick(engine, Q * 1.5, -1)).toBe(0);
+    expect(stepTick(engine, 0, -1)).toBe(0);
+    expect(stepTick(engine, BAR + Q, 1, true)).toBe(2 * BAR + Q);
+    expect(stepTick(engine, Q, -1, true)).toBe(Q);
+  });
+
+  it('keeps a bar step within a shorter bar', () => {
+    const { engine } = song([], '3/4');
+    expect(stepTick(engine, 0, 1, true)).toBe(3 * Q);
+    expect(ticksToFrames(Q, 48000, 120)).toBe(24000);
+  });
+
+  it('moves a clip to another beat and track, writing its place again', () => {
+    const { engine, clip } = setup();
+    const moved = movedShape(clip, engine, 5 * BAR + Q * 1.2, 't2');
+    expect(moved.tick).toBe(5 * BAR + Q);
+    const line = shapeLine(clip, engine, moved);
+    expect(line).toBe(
+      `{x_clip: c1 | t2 | ${BLOB} | at: A#2 1.2 | bar: 6.2 | in: 48000 | len: 96000 | rate: 48000 | note: kept}`,
+    );
+    expect(shapeLine(clip, engine, shapeOf(clip))).toBeUndefined();
+  });
+
+  it('takes `at` off past the last section', () => {
+    const { engine, clip } = setup();
+    expect(
+      shapeLine(clip, engine, movedShape(clip, engine, 9 * BAR, 't1')),
+    ).toBe(
+      `{x_clip: c1 | t1 | ${BLOB} | bar: 10.1 | in: 48000 | len: 96000 | rate: 48000 | note: kept}`,
+    );
+  });
+
+  it('trims the end on beats, a beat at least, never past the blob', () => {
+    const { engine, clip } = setup();
+    const start = clip.tick;
+    expect(trimmedShape(clip, engine, 'end', start + 2.2 * Q).len).toBe(48000);
+    expect(trimmedShape(clip, engine, 'end', start).len).toBe(24000);
+    // Unknown blob length: it can only get shorter.
+    expect(trimmedShape(clip, engine, 'end', start + 8 * Q).len).toBe(96000);
+    expect(
+      trimmedShape(clip, engine, 'end', start + 8 * Q, 48000 + 120000).len,
+    ).toBe(120000);
+    expect(
+      trimmedShape(clip, engine, 'end', start + 5 * Q, 48000 + 500000).len,
+    ).toBe(120000);
+  });
+
+  it('trims the start, moving in and the place together', () => {
+    const { engine, clip } = setup();
+    const later = trimmedShape(clip, engine, 'start', clip.tick + Q);
+    expect(later).toMatchObject({ tick: clip.tick + Q, in: 72000, len: 72000 });
+    expect(shapeLine(clip, engine, later)).toBe(
+      `{x_clip: c1 | t1 | ${BLOB} | at: サビ#1 1.2 | bar: 3.2 | in: 72000 | len: 72000 | rate: 48000 | note: kept}`,
+    );
+    // Not before the blob's first frame (in 48000 = two beats).
+    expect(
+      trimmedShape(clip, engine, 'start', clip.tick - 3 * Q),
+    ).toMatchObject({ tick: clip.tick - 2 * Q, in: 0, len: 144000 });
+    // A beat before the end at least.
+    expect(
+      trimmedShape(clip, engine, 'start', clip.tick + 9 * Q),
+    ).toMatchObject({ tick: clip.tick + 3 * Q, len: 24000 });
+  });
+
+  it('keeps a gain within −60…+24 dB in tenths, 0 unwritten', () => {
+    expect(gainValue(-3.26)).toBe('-3.3');
+    expect(gainValue(-100)).toBe('-60');
+    expect(gainValue(30)).toBe('24');
+    expect(gainValue(0)).toBeUndefined();
+    expect(gainValue(Number.NaN)).toBeUndefined();
   });
 });

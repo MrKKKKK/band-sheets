@@ -9,7 +9,11 @@ import {
   parseBarBeat,
   readClip,
   readTrack,
+  insertLine,
+  removeLine,
+  replaceLines,
   setClipField,
+  setClipFields,
   timelineLine,
   trackLine,
 } from './timeline';
@@ -165,6 +169,38 @@ describe('writing lines', () => {
     expect(setClipField(clip, 'at', undefined)).toBe(
       `{x_clip: c1 | t1 | ${BLOB} | color: red | bar: 33.1 | bar: 2.1}`,
     );
+  });
+
+  it('changes several settings and the track in one line', () => {
+    const song = parseSong(
+      `{x_clip: c1 | t1 | ${BLOB} | bar: 3.1 | mute: 1 | at: A#1 1.1}\n`,
+    );
+    const clip = song.timeline!.clips[0];
+    expect(
+      setClipFields(clip, { bar: '5.2', mute: undefined, gain: '-6' }, 't2'),
+    ).toBe(`{x_clip: c1 | t2 | ${BLOB} | bar: 5.2 | at: A#1 1.1 | gain: -6}`);
+  });
+});
+
+describe('lines of the text', () => {
+  const TEXT = '{title: x}\r\nA\r\nB\r\nA\r\n';
+
+  it('replaces lines, each once, and keeps CRLF', () => {
+    expect(
+      replaceLines(TEXT, [
+        ['A', 'a1'],
+        ['A', 'a2'],
+      ]),
+    ).toBe('{title: x}\r\na1\r\nB\r\na2\r\n');
+    expect(replaceLines(TEXT, [['C', 'c']])).toBeNull();
+  });
+
+  it('removes a line and puts it back where it was', () => {
+    const removed = removeLine('x\nB\ny\n', 'B')!;
+    expect(removed).toEqual({ text: 'x\ny\n', index: 1 });
+    expect(insertLine(removed.text, removed.index, 'B')).toBe('x\nB\ny\n');
+    expect(insertLine('x\n', 9, 'B')).toBe('x\nB\n');
+    expect(removeLine('x\n', 'B')).toBeNull();
   });
 });
 
