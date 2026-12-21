@@ -728,8 +728,11 @@ impl Renderer {
                     let at = s.now_ns() + (index as f64 * 1e9 / self.sample_rate) as u64;
                     s.record_start_frame.store(self.frame, Ordering::Relaxed);
                     s.record_start_ns.store(at, Ordering::Relaxed);
+                    // Playing before started: a reader that sees started
+                    // (Acquire) sees the transport moving and the place.
+                    s.playing.store(true, Ordering::Relaxed);
                     s.counting_in.store(false, Ordering::Relaxed);
-                    s.record_started.store(true, Ordering::Relaxed);
+                    s.record_started.store(true, Ordering::Release);
                 }
             }
         }

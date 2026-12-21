@@ -308,17 +308,17 @@ export function WorkspaceFrame({
           </button>
           <button
             type="button"
-            disabled={off || recording !== null}
+            disabled={off || recording === 'busy'}
             aria-label={t(
-              audio.playing
+              audio.playing || recording
                 ? 'workspace.transport.stop'
                 : 'workspace.transport.play',
             )}
             className={audio.playing ? styles.on : undefined}
-            onClick={audio.playing ? audio.stop : audio.play}
+            onClick={audio.playing || recording ? audio.stop : audio.play}
             data-testid="transport-play"
           >
-            {audio.playing ? '■' : '▶'}
+            {audio.playing || recording ? '■' : '▶'}
           </button>
           <button
             type="button"
@@ -356,6 +356,7 @@ export function WorkspaceFrame({
               <input
                 type="number"
                 min={1}
+                disabled={recording !== null}
                 value={loopBars.first}
                 aria-label={t('workspace.transport.loopFrom')}
                 onChange={(e) =>
@@ -369,6 +370,7 @@ export function WorkspaceFrame({
               <input
                 type="number"
                 min={loopBars.first}
+                disabled={recording !== null}
                 value={loopBars.last}
                 aria-label={t('workspace.transport.loopTo')}
                 onChange={(e) =>
@@ -382,7 +384,7 @@ export function WorkspaceFrame({
           ) : null}
           <button
             type="button"
-            disabled={off}
+            disabled={off || recording !== null}
             aria-pressed={clickOn}
             className={`${styles.textButton} ${clickOn ? styles.on : ''}`}
             onClick={() => audio.setClick(!clickOn)}
@@ -445,7 +447,7 @@ export function WorkspaceFrame({
               sections={sections}
               current={currentSection}
               progress={songProgress(tick, engineSong?.endTick ?? 0)}
-              disabled={off}
+              disabled={off || recording !== null}
               onSeek={(s) => audio.seek(secondsAt(s.startTick, audio.bpm))}
               end={
                 popout ? (
@@ -480,6 +482,7 @@ export function WorkspaceFrame({
               speed={audio.speed}
               onSpeed={audio.setSpeed}
               disabled={off}
+              transportLocked={recording !== null}
               live={live}
               onSay={say}
             />

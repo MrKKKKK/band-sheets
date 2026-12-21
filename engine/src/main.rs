@@ -283,7 +283,10 @@ fn main() {
                                     result(&id, input)
                                 }
                                 Err((_, why)) => {
-                                    drop(take.recorder.finish());
+                                    let recorder = take.recorder;
+                                    #[cfg(feature = "device")]
+                                    drop(take._input);
+                                    drop(recorder.finish());
                                     let _ = std::fs::remove_file(&path);
                                     failure(&id, why)
                                 }

@@ -73,6 +73,8 @@ export interface FakeAudioEngine extends EngineCommands {
   nextStop(answer: RecordStopped | Error): void;
   /** Ends the count-in of a take (the fake starts it counting in). */
   countInDone(): void;
+  /** The take reaches its limit: the transport stops, the take waits. */
+  reachLimit(): void;
 }
 
 export function createFakeAudioEngine(
@@ -148,6 +150,11 @@ export function createFakeAudioEngine(
         recording: { ...r, countingIn: false, started: true },
       });
     },
+    reachLimit: () => {
+      const r = meters().recording;
+      if (!r) return;
+      setMeters({ playing: false, recording: { ...r, limited: true } });
+    },
     recordStart: async () => {
       records.push('start');
       const m = meters();
@@ -156,7 +163,13 @@ export function createFakeAudioEngine(
       if (m.playing || m.recording) throw new Error('playing: stop first');
       const tick = Math.round(m.seconds * (bpm / 60) * 960);
       setMeters({
-        recording: { tick, countingIn: true, started: false, dropped: 0 },
+        recording: {
+          tick,
+          countingIn: true,
+          started: false,
+          dropped: 0,
+          limited: false,
+        },
       });
       return {
         tick,

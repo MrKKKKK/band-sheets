@@ -44,6 +44,7 @@ const lastLoop = (engine: { calls: { method: string; params?: unknown }[] }) =>
 function frame(
   engine: EngineCommands | null,
   songText: SongTextSource | null = null,
+  songId?: string,
 ) {
   return (
     <WorkspaceFrame
@@ -56,6 +57,7 @@ function frame(
       side={null}
       engine={engine}
       songText={songText}
+      songId={songId}
     >
       <p>view</p>
     </WorkspaceFrame>
@@ -336,9 +338,11 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     const stop = await screen.findByRole('button', { name: '録音を止める' });
     expect(stop).toHaveAttribute('aria-pressed', 'true');
     expect(await screen.findByText('録音：カウントイン')).toBeInTheDocument();
-    for (const name of ['再生', 'ループ', '先頭へ']) {
+    // The engine refuses the transport while recording; ■ ends the take.
+    for (const name of ['ループ', '先頭へ', 'クリック']) {
       expect(screen.getByRole('button', { name })).toBeDisabled();
     }
+    expect(screen.getByRole('button', { name: '停止' })).toBeEnabled();
 
     engine.countInDone();
     await screen.findByText(/録音中 0:00/, {}, { timeout: 2000 });
@@ -369,6 +373,54 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       await screen.findByText(
         'カウントインのうちに止めたので、録音しませんでした',
       ),
+    ).toBeInTheDocument();
+    expect(text.get()).toBe(SONG);
+  });
+
+  it('ends a take with ■ too', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await screen.findByRole('button', { name: '録音を止める' });
+    engine.countInDone();
+    await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
+    await waitFor(() => expect(text.get()).toContain('take-1'));
+  });
+
+  it('stores a take that reached its limit', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await screen.findByRole('button', { name: '録音を止める' });
+    engine.countInDone();
+    await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    // Started but not playing for a moment is no limit.
+    expect(engine.records).toEqual(['start']);
+    engine.reachLimit();
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']), {
+      timeout: 2000,
+    });
+    await waitFor(() => expect(text.get()).toContain('take-1'));
+  });
+
+  it('stops a take on a song switch and leaves the other song alone', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    const { rerender } = render(frame(engine, text, 'song-a'));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await screen.findByRole('button', { name: '録音を止める' });
+    engine.countInDone();
+    await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    // The store now edits the other song's text.
+    text.set(SONG);
+    rerender(frame(engine, text, 'song-b'));
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
+    expect(
+      await screen.findByText(/テイクを曲に書けませんでした/),
     ).toBeInTheDocument();
     expect(text.get()).toBe(SONG);
   });

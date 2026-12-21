@@ -39,6 +39,8 @@ export type SessionPanelProps = {
   onSpeed(pct: number): void;
   /** No engine (outside the desktop app): everything is off. */
   disabled?: boolean;
+  /** A take is being recorded: the click and the speed wait (D6-2). */
+  transportLocked?: boolean;
   /** What the live region says (the frame sets it, number keys too). */
   live: string;
   onSay(message: string): void;
@@ -56,6 +58,7 @@ export function SessionPanel({
   speed,
   onSpeed,
   disabled = false,
+  transportLocked = false,
   live,
   onSay,
 }: SessionPanelProps) {
@@ -108,7 +111,7 @@ export function SessionPanel({
           type="button"
           className={`${styles.part} ${styles.click}`}
           aria-pressed={click}
-          disabled={disabled}
+          disabled={disabled || transportLocked}
           onClick={() => onClick(!click)}
           data-testid="session-click"
         >
@@ -179,7 +182,7 @@ export function SessionPanel({
           max={SPEED_MAX}
           step={SPEED_STEP}
           value={speed}
-          disabled={disabled}
+          disabled={disabled || transportLocked}
           aria-valuetext={t('session.speed.value', { pct: speed })}
           onChange={(e) => onSpeed(Number(e.target.value))}
         />

@@ -377,6 +377,13 @@ export function useWorkspaceEngine(
   // on), kept until the take is stored.
   const [recordBusy, setRecordBusy] = useState(false);
   const takePlace = useRef<{ bar: number; beat: number } | null>(null);
+  // The song the take was started in: a take stopped after a song switch
+  // is not written into the other song.
+  const takeSong = useRef<string | null>(null);
+  const songKeyRef = useRef(songKey);
+  useEffect(() => {
+    songKeyRef.current = songKey;
+  }, [songKey]);
   const recordingMeters = status?.meters?.recording ?? null;
   const stopTake = useCallback(async () => {
     if (!engine) return;
@@ -389,19 +396,22 @@ export function useWorkspaceEngine(
         return;
       }
       const at = takePlace.current;
-      const written = songText?.edit((text) => {
-        const song = parseSong(text);
-        const engineSong = songToEngine(song);
-        const place = at ?? placeOfTick(engineSong, done.tick);
-        return addTake(
-          text,
-          song,
-          engineSong,
-          done,
-          place,
-          t('workspace.record.trackName'),
-        );
-      });
+      const sameSong = takeSong.current === songKeyRef.current;
+      const written =
+        sameSong &&
+        songText?.edit((text) => {
+          const song = parseSong(text);
+          const engineSong = songToEngine(song);
+          const place = at ?? placeOfTick(engineSong, done.tick);
+          return addTake(
+            text,
+            song,
+            engineSong,
+            done,
+            place,
+            t('workspace.record.trackName'),
+          );
+        });
       setMessage(
         !written
           ? t('workspace.record.notWritten', { blob: done.blob })
@@ -413,6 +423,7 @@ export function useWorkspaceEngine(
       setMessage(t('workspace.record.failed', { error: String(e) }));
     } finally {
       takePlace.current = null;
+      takeSong.current = null;
       setRecordBusy(false);
     }
   }, [engine, songText, t]);
@@ -432,6 +443,7 @@ export function useWorkspaceEngine(
       });
       await engine.recordStart();
       takePlace.current = place;
+      takeSong.current = songKeyRef.current;
       setStatus(await engine.status());
       setMessage('');
     } catch (e) {
@@ -444,17 +456,15 @@ export function useWorkspaceEngine(
   // A take that stopped by itself (its 60 minutes) is stored like any.
   const limitSeen = useRef(false);
   useEffect(() => {
-    const stoppedItself = Boolean(
-      recordingMeters?.started && !status?.meters?.playing,
-    );
-    if (stoppedItself && !recordBusy && !limitSeen.current) {
+    if (recordingMeters?.limited && !recordBusy && !limitSeen.current) {
       limitSeen.current = true;
       void stopTake();
     }
     if (!recordingMeters) limitSeen.current = false;
-  }, [recordingMeters, status, recordBusy, stopTake]);
+  }, [recordingMeters, recordBusy, stopTake]);
 
-  // Leaving the workspace stops a take (the mic closes) and stores it.
+  // Leaving the workspace or switching songs stops a take (the mic
+  // closes) and stores it; only the song it began in gets its line.
   const recordingRef = useRef(false);
   useEffect(() => {
     recordingRef.current = Boolean(recordingMeters);
@@ -467,8 +477,10 @@ export function useWorkspaceEngine(
     () => () => {
       if (recordingRef.current) void stopTakeRef.current();
     },
-    [],
+    [songKey],
   );
+  // While a take runs the engine refuses the transport: so do we.
+  const taking = Boolean(recordingMeters) || recordBusy;
 
   const recording: WorkspaceEngine['recording'] = recordBusy
     ? 'busy'
@@ -514,11 +526,23 @@ export function useWorkspaceEngine(
     beats,
     song: engineSong,
     message,
-    play: () => void send('transport.play'),
-    stop: () => void send('transport.stop'),
-    toStart: () => void send('transport.seek', { seconds: 0 }),
-    setClick: (on) => void send('transport.click', { on }),
+    play: () => {
+      if (!taking) void send('transport.play');
+    },
+    // ■ also ends a take, like ● again.
+    stop: () => {
+      if (recordBusy) return;
+      if (recordingMeters) void stopTake();
+      else void send('transport.stop');
+    },
+    toStart: () => {
+      if (!taking) void send('transport.seek', { seconds: 0 });
+    },
+    setClick: (on) => {
+      if (!taking) void send('transport.click', { on });
+    },
     setLoop: (range) => {
+      if (taking) return;
       if (!range) {
         void send('transport.loop', { on: false });
         return;
@@ -526,12 +550,16 @@ export function useWorkspaceEngine(
       const r = loopRange(range.first, range.last);
       if (r) void send('transport.loop', { on: true, ...r });
     },
-    seek: (seconds) =>
-      void send('transport.seek', { seconds: Math.max(0, seconds) }),
+    seek: (seconds) => {
+      if (!taking)
+        void send('transport.seek', { seconds: Math.max(0, seconds) });
+    },
     mutes,
     setMutes,
     speed,
-    setSpeed: (pct) => setSpeedState(clampSessionSpeed(pct)),
+    setSpeed: (pct) => {
+      if (!taking) setSpeedState(clampSessionSpeed(pct));
+    },
     recording,
     recordedSeconds,
     record: () => {

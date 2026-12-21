@@ -243,6 +243,8 @@ pub struct Server {
     serial: u64,
     /// The tick a take being recorded starts at.
     recording: Option<u64>,
+    /// The take reached its limit (meters say so until `record.stop`).
+    recording_limited: bool,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -286,6 +288,7 @@ impl Server {
             clips: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             serial: 0,
             recording: None,
+            recording_limited: false,
         }
     }
 
@@ -921,7 +924,8 @@ impl Server {
             json!({
                 "tick": tick,
                 "countingIn": self.shared.counting_in.load(Ordering::Relaxed),
-                "started": self.shared.record_started.load(Ordering::Relaxed),
+                "started": self.shared.record_started.load(Ordering::Acquire),
+                "limited": self.recording_limited,
                 "dropped": self.shared.input_dropped.load(Ordering::Relaxed),
             })
         });
@@ -976,12 +980,14 @@ impl Server {
             count_in_beats: self.tempo.1,
         })?;
         self.recording = Some(tick);
+        self.recording_limited = false;
         Ok(())
     }
 
     /// Stops the transport and ends the recording; gives its tick.
     pub fn end_recording(&mut self) -> Option<u64> {
         let _ = self.send(Command::Disarm);
+        self.recording_limited = false;
         self.recording.take()
     }
 
@@ -989,6 +995,7 @@ impl Server {
     /// `record.stop`); the `engine.recording` notification to send.
     pub fn recording_limit(&mut self) -> Value {
         let _ = self.send(Command::Disarm);
+        self.recording_limited = true;
         json!({ "jsonrpc": "2.0", "method": "engine.recording", "params": { "state": "limit" } })
     }
 
@@ -1823,7 +1830,14 @@ mod tests {
         let meters = s.meters(Instant::now());
         assert_eq!(meters["params"]["recording"]["tick"], 3_840);
         assert_eq!(meters["params"]["recording"]["started"], false);
+        assert_eq!(meters["params"]["recording"]["limited"], false);
         assert!(meters["params"]["input"].is_object());
+        // A take at its limit says so until record.stop.
+        assert_eq!(s.recording_limit()["params"]["state"], "limit");
+        assert_eq!(
+            s.meters(Instant::now())["params"]["recording"]["limited"],
+            true
+        );
         assert!(matches!(
             s.handle(&line("record.stop", json!({}))),
             Reply::RecordStop(_)

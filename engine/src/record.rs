@@ -267,13 +267,15 @@ impl Recorder {
             writer.file.get_ref().sync_all().map_err(failed)?;
             let start = shared
                 .record_started
-                .load(Ordering::Relaxed)
+                .load(Ordering::Acquire)
                 .then(|| {
                     let at = shared.record_start_ns.load(Ordering::Relaxed);
                     frame_at(&writer.marks, writer.rate, at)
                 })
                 .flatten()
-                .map(|f| f.min(writer.frames));
+                // Nothing after the first beat (stopped right after the
+                // count-in) is no take either.
+                .filter(|&f| f < writer.frames);
             Ok(Take {
                 path: writer.path.clone(),
                 rate: writer.rate,
@@ -354,6 +356,25 @@ mod tests {
         assert_eq!(samples, [0.34, 0.35]);
         let (peak, clipped) = shared.take_input_peak();
         assert!((peak - 0.99).abs() < 1e-6 && !clipped);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_take_stopped_right_after_the_count_in_is_no_take() {
+        let shared = Arc::new(Shared::default());
+        let (mut sink, source) = input_ring(1_000, shared.clone());
+        let path = temp("empty");
+        let recorder = Recorder::start(&path, 1_000, source, shared.clone(), 60, || {}).unwrap();
+        for i in 0..100u64 {
+            sink.packet((0..10).map(|_| 0.1), (i + 1) * 10_000_000);
+        }
+        // The first beat went out when the last frame came in.
+        shared
+            .record_start_ns
+            .store(1_000_000_000, Ordering::Relaxed);
+        shared.record_started.store(true, Ordering::Release);
+        let take = recorder.finish().unwrap();
+        assert_eq!((take.frames, take.start), (1_000, None));
         std::fs::remove_file(path).unwrap();
     }
 

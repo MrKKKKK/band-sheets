@@ -287,6 +287,7 @@ impl Engine {
             i.recent.clear();
             i.crashed_at = None;
             i.stopping = true;
+            i.recording = None;
             if let Some(mut child) = i.child.take() {
                 let _ = child.kill();
                 std::thread::spawn(move || child.wait());
@@ -671,7 +672,10 @@ impl Engine {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let path = dir.join(format!("take-{nanos}-{}.wav", std::process::id()));
+        // The counter keeps names apart even if the clock goes back.
+        static TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("take-{nanos}-{}-{n}.wav", std::process::id()));
         let text = path.to_str().ok_or("the take's path is not UTF-8")?;
         // Opening an input can take a moment.
         let answer = self.request("record.start", json!({ "path": text }), HELLO_TIMEOUT)?;
@@ -1197,6 +1201,25 @@ mod tests {
 
     /// Records from the default input (skipped on a PC without one). The
     /// takes go to the temp folder and are removed.
+    /// Waits for the take just started to count in and start (meters
+    /// from before it, of an earlier take, do not count).
+    fn counted_in(engine: &Engine) {
+        let until = Instant::now() + Duration::from_secs(10);
+        let mut counting = false;
+        loop {
+            let recording = engine.status().meters.map(|m| m["recording"].clone());
+            let started = recording.as_ref().map(|r| r["started"] == true);
+            if started == Some(false) {
+                counting = true;
+            }
+            if counting && started == Some(true) {
+                return;
+            }
+            assert!(Instant::now() < until, "the count-in never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
     fn a_take_counts_in_records_and_becomes_a_blob() {
         let engine = engine();
@@ -1229,15 +1252,7 @@ mod tests {
         // A take past the count-in (one bar at 240 bpm: 1 s).
         engine.record_start().unwrap();
         let path = engine.recording().unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while engine
-            .status()
-            .meters
-            .is_none_or(|m| m["recording"]["started"] != true)
-        {
-            assert!(Instant::now() < until, "the count-in never ended");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        counted_in(&engine);
         std::thread::sleep(Duration::from_millis(500));
         let kept =
             std::env::temp_dir().join(format!("band-sheets-blob-{}.wav", std::process::id()));
@@ -1262,15 +1277,8 @@ mod tests {
 
         // A failed store keeps the take.
         engine.record_start().unwrap();
-        let until = Instant::now() + Duration::from_secs(10);
-        while engine
-            .status()
-            .meters
-            .is_none_or(|m| m["recording"]["started"] != true)
-        {
-            assert!(Instant::now() < until, "the count-in never ended");
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        counted_in(&engine);
+        std::thread::sleep(Duration::from_millis(300));
         let path = engine.recording().unwrap();
         let failed = engine.record_stop(|_| Err("disk full".into())).unwrap_err();
         assert!(

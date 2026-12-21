@@ -94,6 +94,18 @@ describe('addTake', () => {
     ).toBe(true);
   });
 
+  it('mutes an overlapped take in a CRLF song and keeps its line ends', () => {
+    const text =
+      `${BASE}{x_track: rec | 録音 | audio}\n` +
+      `{x_clip: take-1 | rec | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n`;
+    const next = add(text.replace(/\n/g, '\r\n'), take());
+    expect(next).toContain(
+      `{x_clip: take-1 | rec | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000 | mute: 1}\r\n`,
+    );
+    expect(next.replace(/\r\n/g, '')).not.toContain('\n');
+    expect(next.endsWith('rate: 48000}\r\n')).toBe(true);
+  });
+
   it('takes free ids and leaves `at` out past the song’s end', () => {
     const text = `${BASE}{x_track: rec | ボーカル | audio}\n`;
     const next = add(text, take({ tick: 10 * BAR }));

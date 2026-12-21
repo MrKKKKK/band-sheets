@@ -100,7 +100,9 @@ export function addTake(
     ],
   });
 
-  const lines = text.split('\n');
+  // A song saved with CRLF keeps its line ends.
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
   const start = take.tick;
   const end = start + ticksOf(take.len, take.rate, engine.tempo);
   for (const p of resolveClips(song, engine)) {
@@ -118,5 +120,5 @@ export function addTake(
   if (!existing)
     lines.push(trackLine({ id: trackId, name: trackName, kind: 'audio' }));
   lines.push(line, '');
-  return lines.join('\n');
+  return lines.join(eol);
 }

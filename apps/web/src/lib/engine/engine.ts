@@ -98,6 +98,8 @@ export interface EngineMeters {
     countingIn: boolean;
     started: boolean;
     dropped: number;
+    /** The take reached its limit (60 min): the transport stopped. */
+    limited?: boolean;
   } | null;
 }
 
