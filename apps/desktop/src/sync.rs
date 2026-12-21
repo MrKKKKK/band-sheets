@@ -520,6 +520,17 @@ impl Sync {
         ))
     }
 
+    /// Where blob `name` (`<sha256>.wav`, checked) is in the sync root
+    /// (D6-2): `None` while the sync app has not brought it yet.
+    pub fn blob_path(&self, name: &str) -> Result<Option<PathBuf>, String> {
+        let lib = {
+            let inner = self.lock()?;
+            self.library(&inner)?
+        };
+        let path = lib.blob_path(name).map_err(err)?;
+        Ok(path.is_file().then_some(path))
+    }
+
     /// Songs and parent projects in the root.
     pub fn songs(&self) -> Result<Vec<String>, String> {
         let inner = self.lock()?;

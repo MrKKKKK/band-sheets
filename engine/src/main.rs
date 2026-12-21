@@ -10,7 +10,9 @@
 //! The main thread owns the output (a `cpal` stream may not move between
 //! threads): it handles each line, and between lines reopens an output
 //! that went away (the chosen one, else the default) every
-//! [`REOPEN_EVERY`], telling the app with `engine.device`.
+//! [`REOPEN_EVERY`], telling the app with `engine.device`. Clips are read
+//! on the loader thread, one at a time, without the server's lock (the
+//! meters must keep coming).
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -18,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ice_engine::mix::{Controls, Shared};
-use ice_engine::server::{AudioSettings, DeviceInfo, Reply, Server, failure, result};
+use ice_engine::server::{AudioSettings, DeviceInfo, Load, Reply, Server, failure, result};
 
 const RING: usize = 1024;
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
@@ -29,6 +31,32 @@ fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
         // The app is gone.
         std::process::exit(0);
     }
+}
+
+/// Reads clips as they come (`Reply::Load`, and those `attach` gives back),
+/// then hands them to the server, which answers.
+fn spawn_loader(
+    server: Arc<Mutex<Server>>,
+    out: Arc<Mutex<std::io::Stdout>>,
+) -> mpsc::Sender<Load> {
+    let (tx, rx) = mpsc::channel::<Load>();
+    std::thread::spawn(move || {
+        for load in rx {
+            let budget = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .budget(&load);
+            let audio = budget.map(|budget| load.run(budget));
+            let answer = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .loaded(load, audio);
+            if let Some(answer) = answer {
+                write_line(&out, &answer);
+            }
+        }
+    });
+    tx
 }
 
 /// The settings given on the command line (`--audio <json>`); anything
@@ -129,6 +157,13 @@ fn main() {
         });
     }
 
+    let loader = spawn_loader(server.clone(), out.clone());
+    let reload = |loads: Vec<Load>| {
+        for load in loads {
+            let _ = loader.send(load);
+        }
+    };
+
     // Lines from the app; the channel closes with stdin.
     let (lines_tx, lines) = mpsc::channel::<String>();
     std::thread::spawn(move || {
@@ -172,17 +207,19 @@ fn main() {
                     }
                 }
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
+                Reply::Load(load) => reload(vec![load]),
                 Reply::Open(id, wanted) => {
                     settings = wanted;
                     let (tx, info) = output.open(&settings);
                     let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
-                    s.attach(tx, info);
+                    let loads = s.attach(tx, info);
                     let answer = match &s.info().error {
                         None => result(&id, s.hello()),
                         Some(why) => failure(&id, why.clone()),
                     };
                     drop(s);
                     write_line(&out, &answer);
+                    reload(loads);
                 }
             }
         }
@@ -199,10 +236,11 @@ fn main() {
             let (tx, info) = output.open(&settings);
             if info.error.is_none() {
                 let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
-                s.attach(tx, info);
+                let loads = s.attach(tx, info);
                 let notice = s.device_notice();
                 drop(s);
                 write_line(&out, &notice);
+                reload(loads);
             }
         }
     }

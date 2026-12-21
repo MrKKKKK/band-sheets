@@ -82,6 +82,13 @@ export interface FakePart {
 export interface FakeEngine extends EngineCommands {
   /** Each project's parts by id. */
   parts: Record<string, Record<string, FakePart>>;
+  /** Each project's clips by id: the `clip.set` params (D6-2). */
+  clips: Record<string, Record<string, Record<string, unknown>>>;
+  /**
+   * Blobs not in the sync folder yet: `clip.set` answers `{waiting: true}`
+   * for them, like the desktop. Delete one to let it arrive.
+   */
+  missingBlobs: Set<string>;
   /** Every call, in order. */
   calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Sets what `status()` answers next (merged). */
@@ -124,6 +131,8 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   });
   const calls: FakeEngine['calls'] = [];
   const parts: FakeEngine['parts'] = {};
+  const clips: FakeEngine['clips'] = {};
+  const missingBlobs = new Set<string>();
   /** The meters' parts: every part at 0 (the fake makes no sound). */
   const partMeters = () =>
     Object.fromEntries(
@@ -154,6 +163,8 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   };
   return {
     parts,
+    clips,
+    missingBlobs,
     calls,
     set: (o) => {
       state = { ...state, ...o };
@@ -202,6 +213,20 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         };
       }
       if (method === 'part.remove') delete parts[project]?.[String(params?.id)];
+      if (method === 'clip.set') {
+        if (missingBlobs.has(String(params?.blob))) return { waiting: true };
+        clips[project] = {
+          ...clips[project],
+          [String(params?.id)]: { ...params },
+        };
+        return { slot: 0 };
+      }
+      if (method === 'clip.remove') {
+        const removed = Boolean(clips[project]?.[String(params?.id)]);
+        delete clips[project]?.[String(params?.id)];
+        return { removed };
+      }
+      if (method === 'project.remove') delete clips[String(params?.id)];
       if (method === 'part.mix') {
         const missing: string[] = [];
         for (const [id, mix] of Object.entries(

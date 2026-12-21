@@ -15,6 +15,11 @@
  * every load and on each change; forgotten when `songKey` changes) and the
  * practice speed (a percentage of the song's tempo, which the engine gets
  * instead).
+ *
+ * Audio clips (D6-2): each load also sends the song's clips that changed
+ * (`loadClips`); clips whose file has not come into the sync folder yet are
+ * sent again every {@link WAITING_CLIPS_EVERY_MS}. At a practice speed
+ * other than 100 % every clip is muted (they are not stretched).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -31,6 +36,7 @@ import {
   type EngineSong,
 } from '../lib/engine/songParts';
 import type { SongTextSource } from '../lib/engine/songText';
+import { engineClips, loadClips, resolveClips } from '../lib/engine/timeline';
 import {
   clampSessionSpeed,
   mixParams,
@@ -43,6 +49,8 @@ export const IDLE_EVERY_MS = 500;
 export const PLAYING_EVERY_MS = 50;
 /** How long the song's text stays unchanged before the engine gets it. */
 export const LOAD_AFTER_MS = 1000;
+/** How often clips waiting for their file are sent again. */
+export const WAITING_CLIPS_EVERY_MS = 5000;
 /** The engine project the open song plays in (one song at a time). */
 export const SONG_PROJECT = 'workspace';
 
@@ -111,7 +119,14 @@ export function useWorkspaceEngine(
       const text = songText.get();
       let next: EngineSong | null = null;
       try {
-        next = text === null ? null : songToEngine(parseSong(text));
+        if (text !== null) {
+          const parsed = parseSong(text);
+          const engineSong = songToEngine(parsed);
+          next = {
+            ...engineSong,
+            clips: engineClips(resolveClips(parsed, engineSong)),
+          };
+        }
       } catch {
         next = null;
       }
@@ -161,6 +176,40 @@ export function useWorkspaceEngine(
     fresh: boolean;
   }>({ song: null, ids: [], fresh: true });
   const queue = useRef<Promise<void>>(Promise.resolve());
+  // The clips as last sent (by id), and whether some wait for their file.
+  const clipsSent = useRef<Map<string, string>>(new Map());
+  const [clipsWaiting, setClipsWaiting] = useState(false);
+  /** Sends the clips of `of` that changed (inside the queue). */
+  const sendClips = useCallback(
+    async (of: EngineSong) => {
+      if (!engine) return;
+      const result = await loadClips(
+        engine,
+        SONG_PROJECT,
+        of.clips ?? [],
+        clipsSent.current,
+        speedRef.current !== 100,
+      );
+      clipsSent.current = result.sent;
+      setClipsWaiting(result.waiting.length > 0);
+      const failed = result.failed[0];
+      if (failed) {
+        setMessage(
+          t('audio.clipFailed', { clip: failed.id, error: failed.error }),
+        );
+      }
+    },
+    [engine, t],
+  );
+  /** Sends the loaded song's clips again (a speed change, a waiting file). */
+  const resendClips = useCallback(() => {
+    const run = queue.current.then(async () => {
+      const loadedSong = loaded.current.song;
+      if (loadedSong) await sendClips(loadedSong);
+    });
+    queue.current = run.catch(() => {});
+    return run;
+  }, [sendClips]);
   const load = useCallback(
     (next: EngineSong | null): Promise<void> => {
       const run = queue.current.then(async () => {
@@ -168,6 +217,7 @@ export function useWorkspaceEngine(
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
           loaded.current = { ...loaded.current, fresh: false };
+          clipsSent.current = new Map();
         }
         await engine.call('project.set', { id: SONG_PROJECT });
         // `loadSong` sends the song's tempo: at the practice speed.
@@ -184,12 +234,30 @@ export function useWorkspaceEngine(
           project: SONG_PROJECT,
           parts: mixParams(next.parts, mutesRef.current),
         });
+        await sendClips(next);
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine],
+    [engine, sendClips],
   );
+
+  // Clips follow the practice speed (muted unless 100 %), and those whose
+  // file has not come are sent again until it has.
+  useEffect(() => {
+    if (!running) return;
+    resendClips().catch((e: unknown) =>
+      setMessage(t('audio.callFailed', { error: String(e) })),
+    );
+  }, [running, speed, resendClips, t]);
+  useEffect(() => {
+    if (!running || !clipsWaiting) return;
+    const timer = window.setInterval(
+      () => void resendClips().catch(() => {}),
+      WAITING_CLIPS_EVERY_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [running, clipsWaiting, resendClips]);
   useEffect(() => {
     // A stopped engine gets the song again when it runs; the ids stay, so
     // parts the song lost meanwhile are still removed.

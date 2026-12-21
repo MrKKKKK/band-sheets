@@ -8,19 +8,23 @@
 //! (while playing) and one on the master (`TestTone`, also while stopped,
 //! for the audio settings), and the parts of each project's song (D5-2):
 //! note events in ticks ([`TICKS_PER_QUARTER`]) played by [`crate::synth`],
-//! each part with its own mute and gain into its project's bus.
+//! each part with its own mute and gain into its project's bus, and the
+//! project's audio clips (D6-2, [`crate::clip`]): each starts at a tick and
+//! sounds in stereo with its own gain and mute.
 //!
 //! The transport can loop a range of bars: past its end it jumps back to
 //! its start, inside the same buffer.
 //!
-//! A part's notes come in a `Box` built off the audio thread; the box it
-//! replaces goes back through the trash ring ([`Controls::empty_trash`]) so
-//! the audio thread never frees memory either.
+//! A part's notes and a clip's samples come in a `Box` built off the audio
+//! thread; the box it replaces goes back through the trash ring
+//! ([`Controls::empty_trash`]) so the audio thread never frees memory
+//! either.
 
 use std::f64::consts::TAU;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use crate::clip::{ClipAudio, MAX_CLIPS};
 use crate::synth::{Instrument, MAX_PARTS, Synth};
 
 /// Ticks per quarter note of the parts' events.
@@ -69,6 +73,26 @@ impl Default for PartMix {
     }
 }
 
+/// Where and how a clip sounds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipPlace {
+    /// Its first frame's place, in ticks from bar 1.
+    pub tick: u64,
+    /// Linear (the server turns the clip line's dB into this).
+    pub gain: f32,
+    pub mute: bool,
+}
+
+impl Default for ClipPlace {
+    fn default() -> Self {
+        Self {
+            tick: 0,
+            gain: 1.0,
+            mute: false,
+        }
+    }
+}
+
 /// A change for the audio thread.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
@@ -109,6 +133,27 @@ pub enum Command {
         project: usize,
         parts: [Option<PartMix>; MAX_PARTS],
     },
+    /// Put a clip's samples (at the output's rate) in a slot, sounding at
+    /// `place` (None = empty it).
+    Clip {
+        project: usize,
+        clip: usize,
+        audio: Option<Box<ClipAudio>>,
+        place: ClipPlace,
+    },
+    /// Move a clip, or change its gain or mute, keeping its samples.
+    ClipPlace {
+        project: usize,
+        clip: usize,
+        place: ClipPlace,
+    },
+}
+
+/// What the audio thread gives back to free.
+#[derive(Debug)]
+pub enum Trash {
+    Part(Box<PartData>),
+    Clip(Box<ClipAudio>),
 }
 
 /// The ring to the audio thread was full.
@@ -118,7 +163,7 @@ pub struct Full;
 /// The main thread's end of the link to a renderer.
 pub struct Controls {
     commands: rtrb::Producer<Command>,
-    trash: rtrb::Consumer<Box<PartData>>,
+    trash: rtrb::Consumer<Trash>,
 }
 
 impl Controls {
@@ -128,7 +173,7 @@ impl Controls {
         self.commands.push(command).map_err(|_| Full)
     }
 
-    /// Frees the part data the audio thread is done with.
+    /// Frees the parts and clips the audio thread is done with.
     pub fn empty_trash(&mut self) {
         while self.trash.pop().is_ok() {}
     }
@@ -137,7 +182,7 @@ impl Controls {
 /// The audio thread's end.
 pub struct Feed {
     commands: rtrb::Consumer<Command>,
-    trash: rtrb::Producer<Box<PartData>>,
+    trash: rtrb::Producer<Trash>,
 }
 
 /// A link between the main thread and a new renderer.
@@ -274,6 +319,15 @@ impl Part {
     }
 }
 
+/// A clip slot: its samples, where it sounds, and its first frame at the
+/// tempo (found again after a tempo change).
+#[derive(Debug, Default)]
+struct Clip {
+    audio: Option<Box<ClipAudio>>,
+    place: ClipPlace,
+    start: u64,
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
@@ -290,6 +344,10 @@ pub struct Renderer {
     /// Frames the test tone has sounded (it runs while stopped too).
     tone_frame: u64,
     parts: [[Part; MAX_PARTS]; MAX_PROJECTS],
+    clips: [[Clip; MAX_CLIPS]; MAX_PROJECTS],
+    /// Each project's clip slots with samples, one bit each (so a buffer
+    /// looks only at those).
+    clips_in: [u64; MAX_PROJECTS],
     synth: Synth,
     feed: Feed,
     shared: Arc<Shared>,
@@ -311,6 +369,8 @@ impl Renderer {
             test_tone: false,
             tone_frame: 0,
             parts: std::array::from_fn(|_| std::array::from_fn(|_| Part::default())),
+            clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
+            clips_in: [0; MAX_PROJECTS],
             synth: Synth::new(f64::from(sample_rate)),
             feed,
             shared,
@@ -325,18 +385,32 @@ impl Renderer {
     /// Every part's next note from the transport's position, and the
     /// pitched notes let go (after a jump or a tempo change).
     fn resync(&mut self) {
-        let tick = self.frame as f64 / self.tick_frames();
+        let tick_frames = self.tick_frames();
+        let tick = self.frame as f64 / tick_frames;
         for part in self.parts.iter_mut().flatten() {
             part.find(tick);
+        }
+        for clip in self.clips.iter_mut().flatten() {
+            clip.start = (clip.place.tick as f64 * tick_frames).round() as u64;
         }
         self.synth.release_all();
     }
 
     /// Gives a box back to the main thread to free (leaked if the trash is
     /// full, rather than freed here).
-    fn discard(&mut self, data: Box<PartData>) {
-        if let Err(rtrb::PushError::Full(data)) = self.feed.trash.push(data) {
-            std::mem::forget(data);
+    fn discard(&mut self, trash: Trash) {
+        if let Err(rtrb::PushError::Full(trash)) = self.feed.trash.push(trash) {
+            std::mem::forget(trash);
+        }
+    }
+
+    /// Empties a clip slot.
+    fn clear_clip(&mut self, project: usize, clip: usize) {
+        self.clips_in[project] &= !(1 << clip);
+        let slot = &mut self.clips[project][clip];
+        slot.place = ClipPlace::default();
+        if let Some(old) = slot.audio.take() {
+            self.discard(Trash::Clip(old));
         }
     }
 
@@ -375,10 +449,42 @@ impl Renderer {
                         slot.mix = PartMix::default();
                     }
                     if let Some(old) = old {
-                        self.discard(old);
+                        self.discard(Trash::Part(old));
                     }
                 } else if let Some(data) = data {
-                    self.discard(data);
+                    self.discard(Trash::Part(data));
+                }
+            }
+            Command::Clip {
+                project,
+                clip,
+                audio,
+                place,
+            } => {
+                if project < MAX_PROJECTS && clip < MAX_CLIPS {
+                    self.clear_clip(project, clip);
+                    if audio.is_some() {
+                        self.clips_in[project] |= 1 << clip;
+                    }
+                    let tick_frames = self.tick_frames();
+                    let slot = &mut self.clips[project][clip];
+                    slot.audio = audio;
+                    slot.place = place;
+                    slot.start = (place.tick as f64 * tick_frames).round() as u64;
+                } else if let Some(audio) = audio {
+                    self.discard(Trash::Clip(audio));
+                }
+            }
+            Command::ClipPlace {
+                project,
+                clip,
+                place,
+            } => {
+                if project < MAX_PROJECTS && clip < MAX_CLIPS {
+                    let start = (place.tick as f64 * self.tick_frames()).round() as u64;
+                    let slot = &mut self.clips[project][clip];
+                    slot.place = place;
+                    slot.start = start;
                 }
             }
             Command::Mix { project, parts } => {
@@ -406,8 +512,11 @@ impl Renderer {
                         let part = &mut self.parts[slot][i];
                         part.mix = PartMix::default();
                         if let Some(old) = part.data.take() {
-                            self.discard(old);
+                            self.discard(Trash::Part(old));
                         }
+                    }
+                    for clip in 0..MAX_CLIPS {
+                        self.clear_clip(slot, clip);
                     }
                 }
             }
@@ -469,6 +578,30 @@ impl Renderer {
         }
     }
 
+    /// The project's clips at the transport's frame (stereo).
+    fn clips(&self, project: usize) -> [f32; 2] {
+        let mut v = [0.0f32; 2];
+        let mut left = self.clips_in[project];
+        while left != 0 {
+            let i = left.trailing_zeros() as usize;
+            left &= left - 1;
+            let clip = &self.clips[project][i];
+            let Some(audio) = clip.audio.as_ref() else {
+                continue;
+            };
+            if clip.place.mute || self.frame < clip.start {
+                continue;
+            }
+            let at = (self.frame - clip.start) as usize;
+            if at < audio.frames() {
+                let [l, r] = audio.frame(at);
+                v[0] += l * clip.place.gain;
+                v[1] += r * clip.place.gain;
+            }
+        }
+        v
+    }
+
     fn tone(&self, slot: usize, frame: u64) -> f32 {
         let t = frame as f64 / self.sample_rate;
         TONE_LEVEL * (TAU * TONES[slot] * t).sin() as f32
@@ -517,6 +650,11 @@ impl Renderer {
                     if s.tone && self.playing {
                         v += self.tone(slot, self.frame);
                     }
+                    let clips = if self.playing {
+                        self.clips(slot)
+                    } else {
+                        [0.0; 2]
+                    };
                     for (i, part) in self.parts[slot].iter().enumerate() {
                         let p = if part.mix.mute {
                             0.0
@@ -526,12 +664,13 @@ impl Renderer {
                         part_peaks[slot][i] = part_peaks[slot][i].max(p.abs());
                         v += p;
                     }
-                    let v = if s.mute { 0.0 } else { v * s.gain };
+                    let gain = if s.mute { 0.0 } else { s.gain };
                     let p = &mut peaks[slot + 1];
-                    p[0] = p[0].max(v.abs());
-                    p[1] = p[1].max(v.abs());
-                    mix[0] += v;
-                    mix[1] += v;
+                    for c in 0..2 {
+                        let out = (v + clips[c]) * gain;
+                        p[c] = p[c].max(out.abs());
+                        mix[c] += out;
+                    }
                 }
             }
             if self.playing {
@@ -872,5 +1011,113 @@ mod tests {
         }
         assert_eq!(freed, 2, "the replaced part and the removed one");
         assert!(r.parts[0][0].data.is_none());
+    }
+
+    /// A clip of `frames` frames: left = 0.5, right = −0.25.
+    fn clip_of(frames: usize) -> Option<Box<ClipAudio>> {
+        Some(Box::new(ClipAudio {
+            channels: 2,
+            samples: [0.5, -0.25].repeat(frames),
+        }))
+    }
+
+    /// The project's left and right peaks over `frames`.
+    fn bus_peak(r: &mut Renderer, shared: &Shared, frames: usize) -> [f32; 2] {
+        let mut out = vec![0.0; frames * 2];
+        r.render(&mut out);
+        shared.take_peaks()[1]
+    }
+
+    #[test]
+    fn clips_sound_from_their_tick_and_follow_seeks_loops_and_tempo() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        // 120 bpm at 48 kHz: beat 2 (960 ticks) is frame 24 000; the clip
+        // lasts 1 000 frames.
+        let place = ClipPlace {
+            tick: 960,
+            ..ClipPlace::default()
+        };
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 3,
+            audio: clip_of(1_000),
+            place,
+        })
+        .unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0], "stopped");
+        tx.push(Command::Seek(0)).unwrap();
+        tx.push(Command::Play).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 24_000), [0.0, 0.0], "before");
+        assert_eq!(bus_peak(&mut r, &shared, 1_000), [0.5, 0.25], "stereo");
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0], "over");
+
+        // A seek into the clip plays its middle.
+        tx.push(Command::Seek(24_500)).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 500), [0.5, 0.25]);
+        assert_eq!(bus_peak(&mut r, &shared, 10), [0.0, 0.0]);
+
+        // At 60 bpm beat 2 is frame 48 000.
+        tx.push(Command::Tempo {
+            bpm: 60.0,
+            beats_per_bar: 4,
+        })
+        .unwrap();
+        tx.push(Command::Seek(47_000)).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 1_000), [0.0, 0.0]);
+        assert_eq!(bus_peak(&mut r, &shared, 10), [0.5, 0.25]);
+
+        // A loop of bar 1 (4 s) starts it again.
+        tx.push(Command::Loop(Some((1, 2)))).unwrap();
+        tx.push(Command::Seek(192_000 - 10)).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 47_000), [0.0, 0.0]);
+        assert_eq!(bus_peak(&mut r, &shared, 1_100), [0.5, 0.25]);
+
+        // Gain and mute without the samples changing.
+        tx.push(Command::Loop(None)).unwrap();
+        tx.push(Command::ClipPlace {
+            project: 0,
+            clip: 3,
+            place: ClipPlace {
+                tick: 0,
+                gain: 0.5,
+                mute: false,
+            },
+        })
+        .unwrap();
+        tx.push(Command::Seek(0)).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 10), [0.25, 0.125]);
+        tx.push(Command::ClipPlace {
+            project: 0,
+            clip: 3,
+            place: ClipPlace {
+                mute: true,
+                ..ClipPlace::default()
+            },
+        })
+        .unwrap();
+        tx.push(Command::Seek(0)).unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 10), [0.0, 0.0], "muted");
+
+        // A replaced clip and a removed project's go to the trash.
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 3,
+            audio: clip_of(10),
+            place: ClipPlace::default(),
+        })
+        .unwrap();
+        tx.push(Command::Remove(0)).unwrap();
+        bus_peak(&mut r, &shared, 10);
+        let mut freed = 0;
+        while let Ok(Trash::Clip(_)) = tx.trash.pop() {
+            freed += 1;
+        }
+        assert_eq!(freed, 2);
+        assert_eq!(r.clips_in[0], 0);
     }
 }

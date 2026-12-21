@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { parseSong } from '../parseSong';
 import { songToEngine } from './songParts';
+import { createFakeEngine } from './fakeEngine';
 import {
   atOfPlace,
+  engineClips,
   followSection,
   keepPlace,
+  loadClips,
   placeOfAt,
   resolveClips,
   tickOf,
@@ -28,13 +31,15 @@ function song(clips: string[], time = '4/4') {
       '{start_of_verse: A}',
       '[C]a [G]b',
       '{end_of_verse}',
+      '{x_track: t1 | 録音 | audio}',
+      '{x_track: m1 | MIDI | midi}',
       ...clips,
     ].join('\n'),
   );
 }
 
 const clip = (id: string, rest: string, blob = BLOB) =>
-  `{x_clip: ${id} | t1 | ${blob} | ${rest}}`;
+  `{x_clip: ${id} | t1 | ${blob} | ${rest} | in: 0 | len: 48000}`;
 
 describe('places', () => {
   const s = songToEngine(song([]));
@@ -186,5 +191,101 @@ describe('resolveClips', () => {
     expect(keepPlace(gone, engine)).toBe(
       clip('gone', 'at: A#1 2.1 | bar: 2.1'),
     );
+  });
+});
+
+describe('the clips the engine plays (D6-2)', () => {
+  it('leaves out clips without a range or an audio track', () => {
+    const doc = song([
+      clip('ok', 'bar: 2.1 | gain: -3 | mute: 1'),
+      `{x_clip: no-len | t1 | ${BLOB} | bar: 1.1 | in: 0}`,
+      `{x_clip: no-in | t1 | ${BLOB} | bar: 1.1 | len: 10}`,
+      `{x_clip: midi | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
+      `{x_clip: lost | t9 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
+      clip('nowhere', 'gain: 1'),
+    ]);
+    const places = resolveClips(doc, songToEngine(doc));
+    expect(places.map((p) => p.problem)).toEqual([
+      undefined,
+      'noRange',
+      'noRange',
+      'notAudio',
+      'notAudio',
+      'noPlace',
+    ]);
+    expect(engineClips(places)).toEqual([
+      {
+        id: 'ok',
+        blob: BLOB,
+        in: 0,
+        len: 48000,
+        tick: BAR,
+        gain: -3,
+        mute: true,
+      },
+    ]);
+  });
+
+  const a = {
+    id: 'a',
+    blob: BLOB,
+    in: 0,
+    len: 10,
+    tick: 0,
+    gain: 0,
+    mute: false,
+  };
+  const b = { ...a, id: 'b', blob: `${'cd'.repeat(32)}.wav` };
+
+  it('sends only the clips that changed and removes the gone ones', async () => {
+    const engine = createFakeEngine({ state: 'running' });
+    const first = await loadClips(engine, 'p', [a, b], new Map(), false);
+    expect([...first.sent.keys()]).toEqual(['a', 'b']);
+    expect(engine.clips.p.a).toMatchObject({ blob: BLOB, mute: false });
+
+    engine.calls.length = 0;
+    const moved = { ...a, tick: 960 };
+    const second = await loadClips(engine, 'p', [moved], first.sent, false);
+    expect(engine.calls.map((c) => [c.method, c.params?.id])).toEqual([
+      ['clip.remove', 'b'],
+      ['clip.set', 'a'],
+    ]);
+    expect(engine.clips.p.a.tick).toBe(960);
+
+    // The practice speed mutes every clip.
+    const slow = await loadClips(engine, 'p', [moved], second.sent, true);
+    expect(engine.clips.p.a.mute).toBe(true);
+    engine.calls.length = 0;
+    await loadClips(engine, 'p', [moved], slow.sent, true);
+    expect(engine.calls).toHaveLength(0);
+  });
+
+  it('sends a clip again until its file has come', async () => {
+    const engine = createFakeEngine({ state: 'running' });
+    engine.missingBlobs.add(b.blob);
+    const first = await loadClips(engine, 'p', [a, b], new Map(), false);
+    expect(first.waiting).toEqual(['b']);
+    expect([...first.sent.keys()]).toEqual(['a']);
+    engine.missingBlobs.clear();
+    const second = await loadClips(engine, 'p', [a, b], first.sent, false);
+    expect(second.waiting).toEqual([]);
+    expect(Object.keys(engine.clips.p)).toEqual(['a', 'b']);
+  });
+
+  it('says which clips could not be read and does not send them again', async () => {
+    const engine = createFakeEngine({ state: 'running' });
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      if (method === 'clip.set' && params?.id === 'b') {
+        throw new Error('broken.wav: not a WAV file');
+      }
+      return call(method, params);
+    };
+    const first = await loadClips(engine, 'p', [a, b], new Map(), false);
+    expect(first.failed).toEqual([
+      { id: 'b', error: 'Error: broken.wav: not a WAV file' },
+    ]);
+    const second = await loadClips(engine, 'p', [a, b], first.sent, false);
+    expect(second.failed).toEqual([]);
   });
 });

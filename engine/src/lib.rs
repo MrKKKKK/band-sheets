@@ -6,12 +6,15 @@
 //! - [`mix`]: the audio thread (transport, one bus per project summed into
 //!   the master, the parts' notes, meters), lock-free.
 //! - [`synth`]: the built-in sound source the parts play (D5-2).
+//! - [`clip`] / [`wav`]: audio clips read from WAV blobs (D6-2).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
 
+pub mod clip;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod mix;
 pub mod server;
 pub mod synth;
+pub mod wav;
