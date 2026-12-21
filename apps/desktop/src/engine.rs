@@ -37,6 +37,9 @@
 //!   a blob in the sync root (`put_blob_file`), removing the take only once
 //!   that worked. A crash forgets the recording; the restarted engine does
 //!   not record again (the take's file stays in `takes/`).
+//! - Peaks (D6-3, docs/arrange-design.md §2): `engine_peaks(blob)` asks the
+//!   engine for a blob's waveform (`clip.peaks` with its path; not one of
+//!   [`METHODS`]), `{waiting: true}` while the file has not come.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -803,6 +806,13 @@ impl Engine {
         self.request("input.monitor", json!({ "on": on }), HELLO_TIMEOUT)
     }
 
+    /// The peaks of the WAV at `path` (`clip.peaks`; the engine reads the
+    /// whole file the first time, so it waits up to [`CLIP_TIMEOUT`]).
+    pub fn peaks(&self, path: &std::path::Path) -> Result<Value, String> {
+        let path = path.to_str().ok_or("the blob's path is not UTF-8")?;
+        self.request("clip.peaks", json!({ "path": path }), CLIP_TIMEOUT)
+    }
+
     /// The take being recorded, if any.
     #[cfg(test)]
     fn recording(&self) -> Option<PathBuf> {
@@ -927,6 +937,21 @@ pub fn engine_record_stop(
     sync: State<'_, crate::sync::Sync>,
 ) -> Result<Value, String> {
     engine.record_stop(|take| sync.put_blob_file(take))
+}
+
+/// The waveform peaks of a blob for the arrange view (D6-3): `{rate,
+/// frames, every, peaks}` from the engine, or `{waiting: true}` while the
+/// file has not come.
+#[tauri::command(async)]
+pub fn engine_peaks(
+    engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
+    blob: String,
+) -> Result<Value, String> {
+    match sync.blob_path(&blob)? {
+        Some(path) => engine.peaks(&path),
+        None => Ok(json!({ "waiting": true })),
+    }
 }
 
 #[tauri::command(async)]
@@ -1332,6 +1357,24 @@ mod tests {
         }
         std::fs::write(&path, b).unwrap();
         path
+    }
+
+    #[test]
+    fn the_engine_answers_a_blobs_peaks() {
+        // 4800 frames at 48 kHz = 100 ms = 10 peaks of 480 frames, at
+        // 8000 / 32768 → 62.
+        let path = wav_file("peaks", 4_800);
+        let engine = engine();
+        engine.start().unwrap();
+        let answer = engine.peaks(&path).unwrap();
+        assert_eq!(answer["rate"], 48_000);
+        assert_eq!(answer["frames"], 4_800);
+        assert_eq!(answer["every"], 480);
+        assert_eq!(answer["peaks"], "Pj4+Pj4+Pj4+Pg==");
+        assert!(engine.peaks(&path.with_extension("none")).is_err());
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

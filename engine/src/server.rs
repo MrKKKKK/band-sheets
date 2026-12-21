@@ -40,6 +40,13 @@
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
 //!   [`MAX_CLIP_BYTES`] of samples in all. `clip.remove {project, id}`.
+//! - `clip.peaks {path}` (protocol 5, D6-3, docs/arrange-design.md §2): the
+//!   waveform of the whole WAV at `path`, read on the peaks thread (never
+//!   delaying a `clip.set`; [`Reply::Peaks`], answered by
+//!   [`Server::peaks_read`]): `{rate, frames,
+//!   every, peaks}` (`peaks` = base64, one byte per `every` frames, see
+//!   [`crate::peaks`]). The last [`MAX_PEAKS`] files' peaks are kept and
+//!   answered at once; an unreadable file is -32004. Needs no output.
 //! - `record.start {path, offsetMs?}` (D6-2, docs/recording-design.md §4; only while
 //!   stopped): the main loop opens the input ([`Reply::RecordStart`]), a
 //!   take is written to `path` from then on, and the transport counts in
@@ -86,9 +93,12 @@ use crate::mix::{
     BusSettings, ClipPlace, Command, Controls, MAX_PROJECTS, Note, PartData, PartMix, Shared,
     TICKS_PER_QUARTER,
 };
+use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
+/// Files whose peaks are kept (`clip.peaks`).
+pub const MAX_PEAKS: usize = 32;
 /// Notes in one part at most.
 pub const MAX_NOTES: usize = 200_000;
 pub const DEFAULT_METERS_HZ: u32 = 30;
@@ -191,6 +201,10 @@ pub enum Reply {
     /// Open (true) or close the input for its level, then
     /// [`Server::set_monitoring`] and answer.
     Monitor(Value, bool),
+    /// Read the peaks of the file at the path on the peaks thread
+    /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
+    /// asked twice is done once), then [`Server::peaks_read`] answers.
+    Peaks(Value, PathBuf),
 }
 
 /// A clip to read off the main thread.
@@ -269,6 +283,8 @@ pub struct Server {
     measuring: bool,
     /// The input is open for its level (the settings page).
     monitoring: bool,
+    /// The last files' peaks, the latest used last.
+    peaks: VecDeque<(PathBuf, Peaks)>,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -316,6 +332,43 @@ impl Server {
             recording_offset: None,
             measuring: false,
             monitoring: false,
+            peaks: VecDeque::new(),
+        }
+    }
+
+    /// The answer to `clip.peaks` for `path`'s peaks.
+    fn peaks_answer(peaks: &Peaks) -> Value {
+        json!({
+            "rate": peaks.rate,
+            "frames": peaks.frames,
+            "every": peaks.every,
+            "peaks": peaks::base64(&peaks.data),
+        })
+    }
+
+    /// The answer for `path`'s peaks when they are kept (it becomes the
+    /// latest used).
+    pub fn kept_peaks(&mut self, id: &Value, path: &std::path::Path) -> Option<Value> {
+        let at = self.peaks.iter().position(|(p, _)| p == path)?;
+        let kept = self.peaks.remove(at).expect("found");
+        let answer = Self::peaks_answer(&kept.1);
+        self.peaks.push_back(kept);
+        Some(result(id, answer))
+    }
+
+    /// A `clip.peaks` read ended: keeps the peaks and answers.
+    pub fn peaks_read(&mut self, id: &Value, path: PathBuf, read: Result<Peaks, String>) -> Value {
+        match read {
+            Ok(peaks) => {
+                let answer = Self::peaks_answer(&peaks);
+                self.peaks.retain(|(p, _)| *p != path);
+                if self.peaks.len() >= MAX_PEAKS {
+                    self.peaks.pop_front();
+                }
+                self.peaks.push_back((path, peaks));
+                result(id, answer)
+            }
+            Err(why) => error(id, -32004, why),
         }
     }
 
@@ -656,6 +709,20 @@ impl Server {
                 Ok(settings) => Reply::Open(id, settings),
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
             },
+            "clip.peaks" => {
+                let Some(path) = params
+                    .get("path")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                else {
+                    return Reply::Answer(error(&id, -32602, "path is required"));
+                };
+                match self.kept_peaks(&id, &path) {
+                    Some(answer) => Reply::Answer(answer),
+                    None => Reply::Peaks(id, path),
+                }
+            }
             "clip.set" => match self.set_clip(params) {
                 Ok(Ok(value)) => Reply::Answer(result(&id, value)),
                 Ok(Err(mut load)) => {
@@ -2120,6 +2187,67 @@ mod tests {
         assert_eq!(s.end_recording(), Some((0, None)));
         assert!(s.meters(Instant::now())["params"]["input"].is_null());
         match s.handle(&line("input.monitor", json!({}))) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn peaks_are_read_once_and_kept_for_the_latest_files() {
+        let mut s = Server::new(None, Arc::new(Shared::default()), DeviceInfo::default());
+        let ask = |s: &mut Server, path: &str| {
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 3, "method": "clip.peaks", "params": { "path": path } })
+                    .to_string(),
+            )
+        };
+        let path = wav_file("peaks", 1000, 25);
+        let text = path.to_str().unwrap();
+        // Not kept yet: the loader reads it (no output needed).
+        let Reply::Peaks(id, asked) = ask(&mut s, text) else {
+            panic!("expected a read");
+        };
+        assert_eq!(asked, path);
+        let answer = s.peaks_read(&id, asked, crate::peaks::compute(&path));
+        assert_eq!(
+            answer["result"],
+            json!({ "rate": 1000, "frames": 25, "every": 10, "peaks": crate::peaks::base64(&[128, 128, 128]) })
+        );
+        // Kept: answered at once, even with the file gone.
+        std::fs::remove_file(&path).unwrap();
+        match ask(&mut s, text) {
+            Reply::Answer(v) => assert_eq!(v["result"], answer["result"]),
+            other => panic!("{other:?}"),
+        }
+        // An unreadable file is -32004 and is not kept.
+        let read = crate::peaks::compute(&path);
+        assert_eq!(
+            s.peaks_read(&json!(4), path.with_extension("x"), read)["error"]["code"],
+            -32004
+        );
+        assert!(matches!(
+            ask(&mut s, path.with_extension("x").to_str().unwrap()),
+            Reply::Peaks(..)
+        ));
+        // Only the latest MAX_PEAKS files are kept.
+        let fake = |n: usize| PathBuf::from(format!("f{n}.wav"));
+        let one = Peaks {
+            rate: 1,
+            frames: 0,
+            every: 1,
+            data: vec![],
+        };
+        for n in 0..MAX_PEAKS {
+            s.peaks_read(&json!(5), fake(n), Ok(one.clone()));
+        }
+        assert!(matches!(ask(&mut s, text), Reply::Peaks(..)));
+        // Asking keeps a file longest: f0 stays, f1 goes.
+        assert!(matches!(ask(&mut s, "f0.wav"), Reply::Answer(_)));
+        s.peaks_read(&json!(6), fake(MAX_PEAKS), Ok(one.clone()));
+        assert!(matches!(ask(&mut s, "f0.wav"), Reply::Answer(_)));
+        assert!(matches!(ask(&mut s, "f1.wav"), Reply::Peaks(..)));
+        assert!(s.kept_peaks(&json!(7), &fake(2)).is_some());
+        match ask(&mut s, "") {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
             other => panic!("{other:?}"),
         }
