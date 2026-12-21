@@ -8,11 +8,13 @@
 //! - [`synth`]: the built-in sound source the parts play (D5-2).
 //! - [`clip`] / [`wav`]: audio clips read from WAV blobs (D6-2).
 //! - [`record`]: takes from the input, written as they come (D6-2).
+//! - [`detect`]: the loopback measurement's click finder (D6-2).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
 
 pub mod clip;
+pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod mix;

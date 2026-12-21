@@ -33,6 +33,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
 use crate::clip::{ClipAudio, MAX_CLIPS};
+use crate::detect::CLICKS;
 use crate::synth::{Instrument, MAX_PARTS, Synth};
 
 /// Ticks per quarter note of the parts' events.
@@ -163,6 +164,15 @@ pub enum Command {
     },
     /// Recording ends: the transport stops (also during the count-in).
     Disarm,
+    /// The loopback measurement (stopped only): once the input flows,
+    /// [`CLICKS`] clicks on the master, one every `every_frames` (the first
+    /// after one wait), each one's time in `Shared::probe_ns`, then
+    /// `Shared::probe_done`.
+    Probe {
+        every_frames: u64,
+    },
+    /// The measurement ends early.
+    ProbeStop,
 }
 
 /// What the audio thread gives back to free.
@@ -270,6 +280,10 @@ pub struct Shared {
     pub record_started: AtomicBool,
     pub record_start_frame: AtomicU64,
     pub record_start_ns: AtomicU64,
+    /// When each loopback click went to the output (set before
+    /// `probe_done`, Release).
+    pub probe_ns: [AtomicU64; CLICKS],
+    pub probe_done: AtomicBool,
 }
 
 impl Default for Shared {
@@ -292,6 +306,8 @@ impl Default for Shared {
             record_started: AtomicBool::new(false),
             record_start_frame: AtomicU64::new(0),
             record_start_ns: AtomicU64::new(0),
+            probe_ns: std::array::from_fn(|_| AtomicU64::new(0)),
+            probe_done: AtomicBool::new(false),
         }
     }
 }
@@ -344,6 +360,7 @@ impl Shared {
         self.input_dropped.store(0, Ordering::Relaxed);
         self.counting_in.store(false, Ordering::Relaxed);
         self.record_started.store(false, Ordering::Relaxed);
+        self.probe_done.store(false, Ordering::Relaxed);
     }
 
     /// Each project's parts' peaks since the last call, and starts again.
@@ -410,6 +427,24 @@ struct Arm {
     counted: Option<u64>,
 }
 
+/// The loopback measurement's clicks: `None` while the input has not
+/// flowed yet.
+#[derive(Debug, Clone, Copy)]
+struct Probe {
+    every: u64,
+    counted: Option<u64>,
+}
+
+/// The click's sound (peak 1) `t` seconds after its start: a 1 kHz sine
+/// (1.5 kHz on the bar's first beat) dying away in [`CLICK_SECONDS`].
+pub fn click_wave(t: f64, first: bool) -> f32 {
+    if !(0.0..CLICK_SECONDS).contains(&t) {
+        return 0.0;
+    }
+    let freq = if first { 1500.0 } else { 1000.0 };
+    ((-t / 0.008).exp() * (TAU * freq * t).sin()) as f32
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
@@ -432,6 +467,7 @@ pub struct Renderer {
     clips_in: [u64; MAX_PROJECTS],
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
+    probe: Option<Probe>,
     synth: Synth,
     feed: Feed,
     shared: Arc<Shared>,
@@ -456,6 +492,7 @@ impl Renderer {
             clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
             clips_in: [0; MAX_PROJECTS],
             arm: None,
+            probe: None,
             synth: Synth::new(f64::from(sample_rate)),
             feed,
             shared,
@@ -516,6 +553,15 @@ impl Renderer {
                     counted: None,
                 });
             }
+            Command::Probe { every_frames } => {
+                self.playing = false;
+                self.synth.release_all();
+                self.probe = Some(Probe {
+                    every: every_frames.max(1),
+                    counted: None,
+                });
+            }
+            Command::ProbeStop => self.probe = None,
             Command::Disarm => {
                 self.arm = None;
                 self.playing = false;
@@ -643,13 +689,42 @@ impl Renderer {
         let beat_frames = self.sample_rate * 60.0 / self.bpm;
         let beat = (frame as f64 / beat_frames).floor();
         let t = (frame as f64 - beat * beat_frames) / self.sample_rate;
-        if t >= CLICK_SECONDS {
+        let first = (beat as u64).is_multiple_of(u64::from(self.beats_per_bar));
+        CLICK_LEVEL * click_wave(t, first)
+    }
+
+    /// One frame of the loopback measurement (see [`Command::Probe`]).
+    fn probe(&mut self, index: usize) -> f32 {
+        let Some(mut probe) = self.probe else {
+            return 0.0;
+        };
+        let s = &self.shared;
+        let Some(counted) = probe.counted else {
+            if s.input_flowing.load(Ordering::Relaxed) {
+                probe.counted = Some(0);
+                self.probe = Some(probe);
+            }
+            return 0.0;
+        };
+        let every = probe.every;
+        let click = (counted / every) as usize;
+        if click > CLICKS {
+            s.probe_done.store(true, Ordering::Release);
+            self.probe = None;
             return 0.0;
         }
-        let first = (beat as u64).is_multiple_of(u64::from(self.beats_per_bar));
-        let freq = if first { 1500.0 } else { 1000.0 };
-        let env = (-t / 0.008).exp();
-        (CLICK_LEVEL as f64 * env * (TAU * freq * t).sin()) as f32
+        probe.counted = Some(counted + 1);
+        self.probe = Some(probe);
+        // Click k sounds from (k + 1) × every.
+        if click == 0 {
+            return 0.0;
+        }
+        let offset = counted - click as u64 * every;
+        if offset == 0 {
+            let at = s.now_ns() + (index as f64 * 1e9 / self.sample_rate) as u64;
+            s.probe_ns[click - 1].store(at, Ordering::Relaxed);
+        }
+        CLICK_LEVEL * click_wave(offset as f64 / self.sample_rate, false)
     }
 
     /// Starts every note whose tick the transport has reached.
@@ -768,7 +843,13 @@ impl Renderer {
                 mix[0] += v;
                 mix[1] += v;
             }
-            if self.test_tone {
+            if self.probe.is_some() && !self.playing {
+                let v = self.probe(index);
+                mix[0] += v;
+                mix[1] += v;
+            }
+            // The test tone would bury the loopback's clicks.
+            if self.test_tone && self.probe.is_none() {
                 let v = TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
                 mix[0] += v;
                 mix[1] += v;
@@ -1328,5 +1409,39 @@ mod tests {
         assert!(!shared.record_started.load(Ordering::Relaxed));
         assert!(!shared.counting_in.load(Ordering::Relaxed));
         assert_eq!(shared.frame.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn the_loopback_clicks_wait_for_the_input_then_sound_and_say_when() {
+        let (mut r, mut tx, shared) = renderer(1);
+        tx.push(Command::Probe {
+            every_frames: 4_800,
+        })
+        .unwrap();
+        let mut out = vec![0.0; 4_800];
+        r.render(&mut out);
+        assert!(out.iter().all(|&v| v == 0.0), "waits for the input");
+        shared.input_flowing.store(true, Ordering::Relaxed);
+        let before = shared.now_ns();
+        // One wait, CLICKS clicks, then done.
+        let mut out = vec![0.0; 4_800 * (CLICKS + 2)];
+        r.render(&mut out);
+        assert!(shared.probe_done.load(Ordering::Acquire));
+        // The output's first frame here is the input's first frame: click k
+        // starts at (k + 1) × 4 800 (+1 for the frame that saw the input).
+        for (k, sent) in shared.probe_ns.iter().enumerate() {
+            let start = (k + 1) * 4_800 + 1;
+            assert_eq!(out[start - 1], 0.0, "{k}");
+            let loud = out[start..start + 48].iter().any(|v| v.abs() > 0.1);
+            assert!(loud, "click {k}");
+            let ns = sent.load(Ordering::Relaxed);
+            let late = ns - before;
+            let want = start as f64 / 48_000.0 * 1e9;
+            assert!((late as f64) >= want, "{k}: {late} < {want}");
+        }
+        assert!(out[(CLICKS + 1) * 4_800 + 1..].iter().all(|&v| v == 0.0));
+        // The transport never moved.
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 0);
+        assert!(!shared.playing.load(Ordering::Relaxed));
     }
 }

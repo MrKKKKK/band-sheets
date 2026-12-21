@@ -417,7 +417,9 @@ export function useWorkspaceEngine(
           ? t('workspace.record.notWritten', { blob: done.blob })
           : done.dropped > 0
             ? t('workspace.record.dropped', { frames: String(done.dropped) })
-            : '',
+            : done.measured === false
+              ? t('workspace.record.notMeasured')
+              : '',
       );
     } catch (e) {
       setMessage(t('workspace.record.failed', { error: String(e) }));

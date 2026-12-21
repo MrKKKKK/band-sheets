@@ -12,8 +12,10 @@
 //! that went away (the chosen one, else the default) every
 //! [`REOPEN_EVERY`], telling the app with `engine.device`. Clips are read
 //! on the loader thread, one at a time, without the server's lock (the
-//! meters must keep coming). A take's input stream lives here too (also
-//! !Send); its writer is a thread of its own (`record::Recorder`).
+//! meters must keep coming). The input's stream lives here too (also
+//! !Send), for a take (its writer is a thread of its own,
+//! `record::Recorder`), the loopback measurement or the level alone (a
+//! `record::Collector`); one at a time.
 
 use std::io::{BufRead, Write};
 use std::sync::mpsc;
@@ -22,7 +24,7 @@ use std::time::{Duration, Instant};
 
 use ice_engine::mix::{Controls, Shared};
 use ice_engine::server::{
-    AudioSettings, DeviceInfo, Load, Reply, Server, failure, result, take_answer,
+    AudioSettings, DeviceInfo, Load, Reply, Server, failure, measure_answer, result, take_answer,
 };
 
 const RING: usize = 1024;
@@ -88,6 +90,74 @@ struct Recording {
     recorder: ice_engine::record::Recorder,
 }
 
+/// The input open for its level or the loopback measurement.
+struct Listening {
+    #[cfg(feature = "device")]
+    _input: cpal::Stream,
+    collector: ice_engine::record::Collector,
+}
+
+impl Listening {
+    /// Closes the input first, then gives what was kept.
+    fn close(self) -> ice_engine::record::Collected {
+        #[cfg(feature = "device")]
+        drop(self._input);
+        self.collector.finish()
+    }
+}
+
+/// A loopback measurement waiting for its clicks.
+struct Measuring {
+    listening: Listening,
+    id: serde_json::Value,
+    input: serde_json::Value,
+    since: Instant,
+}
+
+/// A measurement gives up when the input gives nothing for this long …
+const MEASURE_NO_INPUT: Duration = Duration::from_secs(5);
+/// … or when its clicks are not done after this long.
+const MEASURE_LIMIT: Duration = Duration::from_secs(15);
+/// What a measurement keeps of the input (it takes ~5 s).
+const MEASURE_KEEP_SECONDS: u64 = 15;
+
+#[cfg(feature = "device")]
+fn input_answer(info: &ice_engine::device::InputInfo) -> serde_json::Value {
+    serde_json::json!({
+        "inputRate": info.sample_rate,
+        "input": info.device,
+        "inputId": info.input_id,
+        "fallback": info.fallback,
+    })
+}
+
+/// Opens the input into a collector keeping `keep_seconds` (0 = the level
+/// only); the input's `{inputRate, input, inputId, fallback}`.
+fn listen(
+    settings: &AudioSettings,
+    shared: &Arc<Shared>,
+    keep_seconds: u64,
+) -> Result<(Listening, serde_json::Value), String> {
+    #[cfg(feature = "device")]
+    {
+        let (input, info, source) = ice_engine::device::open_input(settings, shared.clone())?;
+        let collector =
+            ice_engine::record::Collector::start(source, info.sample_rate, keep_seconds);
+        Ok((
+            Listening {
+                _input: input,
+                collector,
+            },
+            input_answer(&info),
+        ))
+    }
+    #[cfg(not(feature = "device"))]
+    {
+        let _ = (settings, shared, keep_seconds);
+        Err("built without the device feature".into())
+    }
+}
+
 /// Opens the input and starts writing a take at `path`; the input's
 /// `{inputRate, input, fallback}`.
 fn start_take(
@@ -112,12 +182,7 @@ fn start_take(
                 _input: input,
                 recorder,
             },
-            serde_json::json!({
-                "inputRate": info.sample_rate,
-                "input": info.device,
-                "inputId": info.input_id,
-                "fallback": info.fallback,
-            }),
+            input_answer(&info),
         ))
     }
     #[cfg(not(feature = "device"))]
@@ -225,9 +290,12 @@ fn main() {
     });
 
     let mut recording: Option<Recording> = None;
+    let mut level: Option<Listening> = None;
+    let mut measuring: Option<Measuring> = None;
     let mut last_try = Instant::now();
     loop {
-        let line = match lines.recv_timeout(Duration::from_millis(250)) {
+        let wait = if measuring.is_some() { 20 } else { 250 };
+        let line = match lines.recv_timeout(Duration::from_millis(wait)) {
             Ok(line) => Some(line),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -258,7 +326,67 @@ fn main() {
                 }
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
                 Reply::Load(load) => reload(vec![load]),
+                Reply::Monitor(id, on) => {
+                    if let Some(open) = level.take() {
+                        open.close();
+                    }
+                    let answer = if on {
+                        match listen(&settings, &shared, 0) {
+                            Ok((open, info)) => {
+                                level = Some(open);
+                                result(&id, info)
+                            }
+                            Err(why) => failure(&id, why),
+                        }
+                    } else {
+                        result(&id, serde_json::json!({}))
+                    };
+                    server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_monitoring(level.is_some());
+                    write_line(&out, &answer);
+                }
+                Reply::Measure(id) => {
+                    if let Some(open) = level.take() {
+                        open.close();
+                    }
+                    server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_monitoring(false);
+                    match listen(&settings, &shared, MEASURE_KEEP_SECONDS) {
+                        Err(why) => write_line(&out, &failure(&id, why)),
+                        Ok((listening, input)) => {
+                            let begun = server
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .begin_measuring();
+                            match begun {
+                                Ok(()) => {
+                                    measuring = Some(Measuring {
+                                        listening,
+                                        id,
+                                        input,
+                                        since: Instant::now(),
+                                    });
+                                }
+                                Err((_, why)) => {
+                                    listening.close();
+                                    write_line(&out, &failure(&id, why));
+                                }
+                            }
+                        }
+                    }
+                }
                 Reply::RecordStart { id, path, tick } => {
+                    if let Some(open) = level.take() {
+                        open.close();
+                    }
+                    server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .set_monitoring(false);
                     let on_limit = {
                         let (server, out) = (server.clone(), out.clone());
                         move || {
@@ -301,17 +429,19 @@ fn main() {
                         .unwrap_or_else(|e| e.into_inner())
                         .end_recording();
                     let answer = match (recording.take(), tick) {
-                        (Some(take), Some(tick)) => {
+                        (Some(take), Some((tick, offset))) => {
                             let recorder = take.recorder;
                             // The input stops first: nothing more comes.
                             #[cfg(feature = "device")]
                             drop(take._input);
                             match recorder.finish() {
                                 Ok(done) => {
-                                    if done.start.is_none() {
+                                    let answer = take_answer(&done, tick, offset);
+                                    // Also a take the offset leaves empty.
+                                    if answer.get("cancelled").is_some() {
                                         let _ = std::fs::remove_file(&done.path);
                                     }
-                                    result(&id, take_answer(&done, tick))
+                                    result(&id, answer)
                                 }
                                 Err(why) => failure(&id, why),
                             }
@@ -321,7 +451,20 @@ fn main() {
                     write_line(&out, &answer);
                 }
                 Reply::Open(id, wanted) => {
+                    let input_changed = wanted.input != settings.input;
                     settings = wanted;
+                    // The level shows the input chosen now.
+                    if input_changed && let Some(open) = level.take() {
+                        open.close();
+                        match listen(&settings, &shared, 0) {
+                            Ok((open, _)) => level = Some(open),
+                            Err(why) => eprintln!("ice-engine: input: {why}"),
+                        }
+                        server
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .set_monitoring(level.is_some());
+                    }
                     let (tx, info) = output.open(&settings);
                     let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
                     let loads = s.attach(tx, info);
@@ -333,6 +476,34 @@ fn main() {
                     write_line(&out, &answer);
                     reload(loads);
                 }
+            }
+        }
+        // A measurement answers once its clicks are done (or gives up).
+        if let Some(m) = &measuring {
+            use std::sync::atomic::Ordering;
+            let done = shared.probe_done.load(Ordering::Acquire);
+            let silent = !shared.input_flowing.load(Ordering::Relaxed)
+                && m.since.elapsed() >= MEASURE_NO_INPUT;
+            if done || silent || m.since.elapsed() >= MEASURE_LIMIT {
+                let m = measuring.take().expect("measuring");
+                server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .end_measuring();
+                let collected = m.listening.close();
+                let verdict = if done {
+                    let sent: Vec<u64> = shared
+                        .probe_ns
+                        .iter()
+                        .map(|ns| ns.load(Ordering::Relaxed))
+                        .collect();
+                    Some(ice_engine::detect::measure(&collected, &sent))
+                } else if silent {
+                    None
+                } else {
+                    Some(Err(ice_engine::detect::Fault::TooFew))
+                };
+                write_line(&out, &measure_answer(&m.id, verdict, &m.input));
             }
         }
         // An output that went away (or never opened) is tried again.

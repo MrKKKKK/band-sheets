@@ -43,6 +43,8 @@ export interface RecordedTake {
   dropped: number;
   /** It reached 60 minutes and stopped by itself. */
   limited: boolean;
+  /** `in` includes the loopback's offset for this setup (D6-2, §5.2). */
+  measured?: boolean;
 }
 
 export type RecordStopped = RecordedTake | { cancelled: true };

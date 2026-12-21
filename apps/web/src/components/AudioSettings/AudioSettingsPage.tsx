@@ -10,16 +10,31 @@ import {
   rateChoices,
   sampleRateLabel,
 } from '../../lib/engine/audioSettings';
-import type {
-  AudioSettings,
-  EngineCommands,
-  EngineDevices,
-  EngineStatus,
+import {
+  dbLabel,
+  latencyOffsetFor,
+  meterPercent,
+  type AudioSettings,
+  type EngineCommands,
+  type EngineDevices,
+  type EngineStatus,
+  type LatencyFault,
 } from '../../lib/engine/engine';
+import type { MessageKey } from '../../lib/i18n/i18n';
 import styles from './AudioSettings.module.css';
+
+/** What to say when a loopback measurement does not count. */
+const FAULTS: Record<LatencyFault, MessageKey> = {
+  tooFew: 'audio.test.failed.tooFew',
+  unstable: 'audio.test.failed.unstable',
+  outOfRange: 'audio.test.failed.outOfRange',
+  noInput: 'audio.test.failed.noInput',
+};
 
 /** How often the page reads the engine's state while shown. */
 export const STATUS_EVERY_MS = 500;
+/** … and while the input's level shows (it moves quickly). */
+export const LEVEL_EVERY_MS = 50;
 
 export type AudioSettingsPageProps = {
   engine: EngineCommands;
@@ -29,7 +44,9 @@ export type AudioSettingsPageProps = {
  * 設定 › オーディオ (#231, D5-1b; canvas 「ICE デスクトップUI案」 › SetAudio):
  * the engine's output and input, sample rate and buffer (with the latency
  * they give), glitches of the last 10 minutes, the engine's state with
- * 「エンジンを再起動」, and the test tone. Every choice is applied at once
+ * 「エンジンを再起動」, the test tone, and (D6-2) the input's level and the
+ * loopback measurement of the recording latency, kept per output / input /
+ * buffer (`latencyOffsets`). Every choice is applied at once
  * (`engine_set_audio` saves it and reopens the output). WASAPI shared only:
  * exclusive mode and ASIO are shown but cannot be chosen yet. Replaces the
  * D4 trial page in the desktop settings' `audio` slot.
@@ -45,6 +62,11 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const [busy, setBusy] = useState(false);
   const [tone, setTone] = useState(false);
   const toneRef = useRef(false);
+  // The input open for its level; a loopback measurement running.
+  const [level, setLevel] = useState(false);
+  const levelRef = useRef(false);
+  const [measuring, setMeasuring] = useState(false);
+  const [measured, setMeasured] = useState('');
   const lastState = useRef<EngineStatus['state'] | null>(null);
 
   const say = (text: string) =>
@@ -92,6 +114,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     };
   }, [engine, needDevices, t]);
 
+  const every = level || measuring ? LEVEL_EVERY_MS : STATUS_EVERY_MS;
   useEffect(() => {
     let cancelled = false;
     const timer = window.setInterval(() => {
@@ -110,23 +133,28 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
             if (s.state !== 'running') {
               toneRef.current = false;
               setTone(false);
+              levelRef.current = false;
+              setLevel(false);
             }
           }
           setStatus(s);
         })
         .catch(() => {});
-    }, STATUS_EVERY_MS);
+    }, every);
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [engine, t]);
+  }, [engine, t, every]);
 
-  // Leaving the page silences the test tone.
+  // Leaving the page silences the test tone and closes the input.
   useEffect(
     () => () => {
       if (toneRef.current) {
         void engine.call('test.tone', { on: false }).catch(() => {});
+      }
+      if (levelRef.current) {
+        void engine.monitorInput(false).catch(() => {});
       }
     },
     [engine],
@@ -137,6 +165,8 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     const before = settings;
     const next = { ...settings, ...over };
     setSettings(next);
+    // A result shown was for the setup before.
+    setMeasured('');
     setBusy(true);
     try {
       const s = await engine.setAudio(next);
@@ -159,6 +189,9 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
       setStatus(s);
       toneRef.current = false;
       setTone(false);
+      // A new engine has no input open.
+      levelRef.current = false;
+      setLevel(false);
       setError(null);
       say(t('audio.restarted'));
     } catch (e) {
@@ -180,8 +213,58 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     }
   };
 
+  const toggleLevel = async () => {
+    const on = !level;
+    try {
+      await engine.monitorInput(on);
+      levelRef.current = on;
+      setLevel(on);
+      say(t(on ? 'audio.test.inputOn' : 'audio.test.inputOff'));
+    } catch (e) {
+      say(t('audio.callFailed', { error: String(e) }));
+    }
+  };
+
+  const measure = async () => {
+    setMeasuring(true);
+    setMeasured('');
+    // The test tone would bury the clicks.
+    if (toneRef.current) {
+      await engine.call('test.tone', { on: false }).catch(() => {});
+      toneRef.current = false;
+      setTone(false);
+    }
+    // The measurement takes the input over.
+    levelRef.current = false;
+    setLevel(false);
+    say(t('audio.test.measuring'));
+    try {
+      const answer = await engine.measureLatency();
+      const text =
+        'failed' in answer
+          ? t(FAULTS[answer.failed])
+          : t('audio.test.measured', {
+              ms: answer.offsetMs.toFixed(1),
+              spread: answer.spreadMs.toFixed(1),
+              found: answer.found,
+              clicks: answer.clicks,
+            });
+      if (!('failed' in answer)) setSettings(await engine.audioSettings());
+      setMeasured(text);
+      say(text);
+    } catch (e) {
+      const text = t('audio.callFailed', { error: String(e) });
+      setMeasured(text);
+      say(text);
+    } finally {
+      setMeasuring(false);
+    }
+  };
+
   const hello = status?.hello ?? null;
   const meters = status?.meters ?? null;
+  const inputPeak = meters?.input?.peak ?? 0;
+  const offset = settings ? latencyOffsetFor(settings) : null;
   const output = devices
     ? chosenDevice(devices.outputs, settings?.output ?? null)
     : undefined;
@@ -248,7 +331,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               id={`${id}-output`}
               className={styles.select}
               value={settings?.output ?? ''}
-              disabled={!ready || busy}
+              disabled={!ready || busy || measuring}
               onChange={(e) =>
                 void change({
                   output: e.target.value || null,
@@ -292,7 +375,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 id={`${id}-input`}
                 className={styles.select}
                 value={settings?.input ?? ''}
-                disabled={!ready || busy}
+                disabled={!ready || busy || measuring}
                 onChange={(e) => void change({ input: e.target.value || null })}
               >
                 <option value="">
@@ -315,7 +398,6 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 </span>
               ) : null}
             </div>
-            <p className={styles.hint}>{t('audio.inputLater')}</p>
           </div>
         </div>
         {meters?.outputLost ? (
@@ -342,7 +424,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               id={`${id}-rate`}
               className={styles.select}
               value={settings?.sampleRate ?? ''}
-              disabled={!ready || busy}
+              disabled={!ready || busy || measuring}
               onChange={(e) =>
                 void change({
                   sampleRate: e.target.value ? Number(e.target.value) : null,
@@ -371,7 +453,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 id={`${id}-buffer`}
                 className={styles.select}
                 value={settings?.bufferFrames ?? ''}
-                disabled={!ready || busy}
+                disabled={!ready || busy || measuring}
                 onChange={(e) =>
                   void change({
                     bufferFrames: e.target.value
@@ -416,7 +498,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
             </span>
             <Button
               variant="secondary"
-              disabled={busy}
+              disabled={busy || measuring}
               onClick={() => void restart()}
             >
               {t('audio.restart')}
@@ -433,20 +515,52 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
         <div className={styles.inline}>
           <Button
             variant="secondary"
-            disabled={!running || Boolean(hello?.error)}
+            disabled={!running || measuring || Boolean(hello?.error)}
             aria-pressed={tone}
             onClick={() => void toggleTone()}
           >
             {t(tone ? 'audio.test.toneStop' : 'audio.test.tone')}
           </Button>
-          <Button variant="secondary" disabled>
-            {t('audio.test.inputLevel')}
+          <Button
+            variant="secondary"
+            disabled={!running || measuring}
+            aria-pressed={level}
+            onClick={() => void toggleLevel()}
+          >
+            {t(level ? 'audio.test.inputLevelStop' : 'audio.test.inputLevel')}
           </Button>
-          <Button variant="secondary" disabled>
+          <Button
+            variant="secondary"
+            disabled={!running || measuring || Boolean(hello?.error)}
+            onClick={() => void measure()}
+          >
             {t('audio.test.loopback')}
           </Button>
         </div>
-        <p className={styles.hint}>{t('audio.test.later')}</p>
+        {level || measuring ? (
+          <div className={styles.inline} data-testid="audio-input-level">
+            <span className={styles.muted}>{t('audio.test.levelLabel')}</span>
+            <span className={styles.level} aria-hidden="true">
+              <span
+                className={styles.levelFill}
+                style={{ width: `${meterPercent(inputPeak)}%` }}
+              />
+            </span>
+            <span className={styles.latency}>{dbLabel(inputPeak)}</span>
+            {meters?.input?.clipped ? (
+              <span className={styles.wait}>{t('audio.test.clipped')}</span>
+            ) : null}
+          </div>
+        ) : null}
+        <p className={styles.hint} data-testid="audio-offset">
+          {measuring
+            ? t('audio.test.measuring')
+            : measured ||
+              (offset === null
+                ? t('audio.test.offsetNone')
+                : t('audio.test.offsetNow', { ms: offset.toFixed(1) }))}
+        </p>
+        <p className={styles.hint}>{t('audio.test.howTo')}</p>
       </section>
     </>
   );

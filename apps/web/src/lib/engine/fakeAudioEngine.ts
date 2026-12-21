@@ -6,11 +6,13 @@
 import { FAKE_HELLO, fakeMeters } from './fakeEngine';
 import {
   DEFAULT_AUDIO_SETTINGS,
+  latencyOffsetFor,
   type AudioSettings,
   type EngineCommands,
   type EngineDevices,
   type EngineMethod,
   type EngineStatus,
+  type LatencyMeasured,
 } from './engine';
 import type { RecordStopped } from './takes';
 
@@ -75,6 +77,13 @@ export interface FakeAudioEngine extends EngineCommands {
   countInDone(): void;
   /** The take reaches its limit: the transport stops, the take waits. */
   reachLimit(): void;
+  /**
+   * What the next `measureLatency` answers (else 12.3 ms found 8 / 8); a
+   * result that counts is kept for the setup chosen then, like the desktop.
+   */
+  nextMeasure(answer: LatencyMeasured | Error): void;
+  /** `monitorInput` calls, in order. */
+  monitors: boolean[];
 }
 
 export function createFakeAudioEngine(
@@ -130,6 +139,8 @@ export function createFakeAudioEngine(
   const records: FakeAudioEngine['records'] = [];
   let bpm = 120;
   let stopAnswer: RecordStopped | Error | null = null;
+  let measureAnswer: LatencyMeasured | Error | null = null;
+  const monitors: boolean[] = [];
   let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = { ...state, meters: { ...meters(), ...over } };
@@ -149,6 +160,52 @@ export function createFakeAudioEngine(
         playing: true,
         recording: { ...r, countingIn: false, started: true },
       });
+    },
+    monitors,
+    nextMeasure: (answer) => {
+      measureAnswer = answer;
+    },
+    measureLatency: async () => {
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      const answer: LatencyMeasured | Error = measureAnswer ?? {
+        offsetMs: 12.3,
+        spreadMs: 0.8,
+        found: 8,
+        clicks: 8,
+        input: 'マイク配列 (内蔵)',
+        inputId: 'in-array',
+      };
+      measureAnswer = null;
+      if (answer instanceof Error) throw answer;
+      if ('offsetMs' in answer) {
+        const kept = (settings.latencyOffsets ?? []).filter(
+          (o) =>
+            o.output !== settings.output ||
+            o.input !== settings.input ||
+            o.bufferFrames !== settings.bufferFrames,
+        );
+        settings = {
+          ...settings,
+          latencyOffsets: [
+            ...kept,
+            {
+              output: settings.output,
+              input: settings.input,
+              bufferFrames: settings.bufferFrames,
+              ms: answer.offsetMs,
+            },
+          ],
+        };
+      }
+      return answer;
+    },
+    monitorInput: async (on) => {
+      monitors.push(on);
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      setMeters({ input: on ? { peak: 0.25, clipped: false } : null });
+      return on ? { inputRate: 48000, input: 'マイク配列 (内蔵)' } : {};
     },
     reachLimit: () => {
       const r = meters().recording;
@@ -199,6 +256,7 @@ export function createFakeAudioEngine(
         tick: m.recording.tick,
         dropped: 0,
         limited: false,
+        measured: latencyOffsetFor(settings) !== null,
       };
     },
     set: (o) => {
@@ -237,7 +295,8 @@ export function createFakeAudioEngine(
         failSet = null;
         throw new Error(message);
       }
-      settings = next;
+      // Only the measurement changes the offsets.
+      settings = { ...next, latencyOffsets: settings.latencyOffsets };
       saved.push(next);
       const m = meters();
       state = {

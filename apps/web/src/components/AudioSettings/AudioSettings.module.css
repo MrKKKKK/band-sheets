@@ -151,3 +151,19 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* The input's level (D6-2): linear in dB from −60. */
+.level {
+  position: relative;
+  width: 12em;
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--border);
+}
+
+.levelFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: var(--success);
+}
