@@ -141,6 +141,8 @@ type Drag = {
 /** A deleted clip line, until the next edit or another change of the text. */
 type Undo = {
   id: string;
+  /** It was in 「その他」 (focus goes back there). */
+  other: boolean;
   line: string;
   index: number;
   /** The text before and after (any other text = changed elsewhere). */
@@ -202,21 +204,29 @@ function Arrange({
   }
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
-  // Where focus goes after an edit: the clip (a move may put it in another
-  // row), or 「元に戻す」 when the focused clip went.
-  const focusClip = useRef<string | null>(null);
+  // Where focus goes after an edit, so it never falls to the page: the clip
+  // (a move may put it in another row; a clip of 「その他」 by its id
+  // there), or 「元に戻す」 when the clip went.
+  const focusAfter = useRef<{ clip: string; other?: boolean } | 'undo' | null>(
+    null,
+  );
   const root = useRef<HTMLElement>(null);
   useEffect(() => {
-    const id = focusClip.current;
-    if (id === null) return;
-    focusClip.current = null;
-    root.current
-      ?.querySelector<HTMLElement>(
-        id === ''
-          ? '[data-testid="arrange-undo"] button'
-          : `[data-testid="clip-${id}"]`,
-      )
-      ?.focus();
+    const want = focusAfter.current;
+    if (want === null) return;
+    focusAfter.current = null;
+    const find = (selector: string) =>
+      root.current?.querySelector<HTMLElement>(selector);
+    if (want === 'undo') {
+      find('[data-testid="arrange-undo"] button')?.focus();
+      return;
+    }
+    const playing = `[data-testid="clip-${want.clip}"]`;
+    const other = `[data-other-id="${want.clip}"]`;
+    (want.other
+      ? (find(other) ?? find(playing))
+      : (find(playing) ?? find(other))
+    )?.focus();
   });
   // Only the clips that play have their waveform asked for.
   const blobs = useMemo(
@@ -322,7 +332,7 @@ function Arrange({
     const line = shapeLine(c, read.engine, shape);
     if (!line) return;
     const clip = c.place.clip.id;
-    focusClip.current = clip;
+    focusAfter.current = { clip };
     writeClip(
       c.place.clip,
       line,
@@ -359,7 +369,7 @@ function Arrange({
       t('arrange.edit.gain', { clip: clip.id, db: value ?? '0' }),
     );
   };
-  const deleteClip = (clip: TimelineClip) => {
+  const deleteClip = (clip: TimelineClip, other = false) => {
     const removed: { index?: number } = {};
     const before = read.text;
     const after = edit((text) => {
@@ -374,24 +384,28 @@ function Arrange({
     const name = clip.id || t('arrange.others.noId');
     setUndo({
       id: clip.id,
+      other,
       line: clip.line,
       index: removed.index,
       before,
       after,
     });
     setSelected(null);
-    focusClip.current = '';
+    focusAfter.current = 'undo';
     say(t('arrange.edit.deleted', { clip: name }));
   };
   const restore = () => {
     if (!undo) return;
-    const done = edit((text) => insertLine(text, undo.index, undo.line));
+    // Only onto the text the delete left: anything else changed meanwhile.
+    const done = edit((text) =>
+      text === undo.after ? insertLine(text, undo.index, undo.line) : null,
+    );
     setUndo(null);
     if (done === null) {
       say(t('arrange.edit.failed'));
       return;
     }
-    focusClip.current = undo.id;
+    focusAfter.current = { clip: undo.id, other: undo.other };
     say(
       t('arrange.edit.restored', {
         clip: undo.id || t('arrange.others.noId'),
@@ -402,6 +416,8 @@ function Arrange({
     const line =
       how === 'follow' ? followSection(place) : keepPlace(place, read.engine);
     if (!line) return;
+    // The buttons go with the mark: focus goes to the clip.
+    focusAfter.current = { clip: place.clip.id };
     writeClip(
       place.clip,
       line,
@@ -469,10 +485,14 @@ function Arrange({
     const ticks = (dx / zoom) * TICKS_PER_QUARTER;
     let { shape, dy } = d;
     if (d.mode === 'move') {
+      // The row under the pointer, not the dragged clip itself (drawn
+      // over that row once it is there).
+      const self = e.currentTarget;
       const lane = document
-        .elementFromPoint?.(e.clientX, e.clientY)
+        .elementsFromPoint?.(e.clientX, e.clientY)
+        .find((el) => !self.contains(el))
         ?.closest<HTMLElement>('[data-track-id]');
-      const own = e.currentTarget.parentElement;
+      const own = self.parentElement;
       const track = lane?.dataset.trackId ?? shape.track;
       if (lane && own) {
         dy = lane.getBoundingClientRect().top - own.getBoundingClientRect().top;
@@ -899,6 +919,7 @@ function Arrange({
                       key={`${i}-${p.clip.id}`}
                       type="button"
                       className={styles.other}
+                      data-other-id={p.clip.id}
                       aria-pressed={
                         selected?.kind === 'other' && selected.index === i
                       }
@@ -933,7 +954,7 @@ function Arrange({
 type ClipActions = {
   toggleMute(clip: TimelineClip): void;
   setGain(clip: TimelineClip, db: number): void;
-  deleteClip(clip: TimelineClip): void;
+  deleteClip(clip: TimelineClip, other: boolean): void;
   settle(place: ClipPlace, how: 'follow' | 'keep'): void;
 };
 
@@ -1087,25 +1108,11 @@ function Inspector({
                 </div>
               ) : null}
               <div className={styles.controls}>
-                <label className={styles.gain}>
-                  {t('arrange.clip.gain')}
-                  <input
-                    key={`${clip.id}:${clip.gain ?? 0}`}
-                    type="number"
-                    min={-60}
-                    max={24}
-                    step={0.5}
-                    defaultValue={clip.gain ?? 0}
-                    onBlur={(e) =>
-                      actions.setGain(clip, e.currentTarget.valueAsNumber)
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        actions.setGain(clip, e.currentTarget.valueAsNumber);
-                      }
-                    }}
-                  />
-                </label>
+                <GainField
+                  key={clip.id}
+                  gain={clip.gain ?? 0}
+                  onCommit={(db) => actions.setGain(clip, db)}
+                />
                 <button
                   type="button"
                   aria-pressed={clip.mute}
@@ -1120,7 +1127,7 @@ function Inspector({
           <button
             type="button"
             className={styles.danger}
-            onClick={() => actions.deleteClip(clip)}
+            onClick={() => actions.deleteClip(clip, selected.kind === 'other')}
           >
             {t('arrange.clip.delete')}
           </button>
@@ -1133,5 +1140,49 @@ function Inspector({
       <h2 className={styles.inspectorTitle}>{t('arrange.inspector.title')}</h2>
       {body ?? <p className={styles.hint}>{t('arrange.inspector.empty')}</p>}
     </div>
+  );
+}
+
+/**
+ * A clip's gain in dB: written on Enter or when focus leaves. The field
+ * stays (focus with it) and shows the clip's value again after each commit,
+ * so an empty or out-of-range entry shows what the line holds.
+ */
+function GainField({
+  gain,
+  onCommit,
+}: {
+  gain: number;
+  onCommit(db: number): void;
+}) {
+  const t = useT();
+  const [text, setText] = useState(String(gain));
+  const [shown, setShown] = useState(gain);
+  if (shown !== gain) {
+    setShown(gain);
+    setText(String(gain));
+  }
+  const commit = () => {
+    const db = Number(text);
+    const ok = text.trim() !== '' && Number.isFinite(db);
+    if (ok) onCommit(db);
+    setText(ok ? (gainValue(db) ?? '0') : String(gain));
+  };
+  return (
+    <label className={styles.gain}>
+      {t('arrange.clip.gain')}
+      <input
+        type="number"
+        min={-60}
+        max={24}
+        step={0.5}
+        value={text}
+        onChange={(e) => setText(e.currentTarget.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') commit();
+        }}
+      />
+    </label>
   );
 }

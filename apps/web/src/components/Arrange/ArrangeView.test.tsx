@@ -405,12 +405,21 @@ describe('ArrangeView', () => {
       await user.type(gain, '-6{Enter}');
       expect(lineOf(store.get()!, 'c2')).toMatch(/\| gain: -6}$/);
       expect(live()).toHaveTextContent('c2 の音量を -6 dB にしました');
+      expect(gain).toHaveFocus();
+      await user.clear(gain);
+      await user.type(gain, '30{Enter}');
+      expect(lineOf(store.get()!, 'c2')).toMatch(/\| gain: 24}$/);
+      expect(gain).toHaveValue(24);
+      await user.clear(gain);
+      await user.type(gain, '{Enter}');
+      expect(gain).toHaveValue(24);
       await user.click(
         within(inspector).getByRole('button', {
           name: 'セクションに合わせてずらす',
         }),
       );
       expect(lineOf(store.get()!, 'c2')).toContain('bar: 6.1');
+      expect(screen.getByTestId('clip-c2')).toHaveFocus();
       expect(
         within(inspector).queryByRole('button', {
           name: 'この位置のままにする',
@@ -456,6 +465,27 @@ describe('ArrangeView', () => {
       );
       await user.click(screen.getByRole('button', { name: 'クリップを消す' }));
       expect(lineOf(store.get()!, 'c3')).toBeUndefined();
+      await user.click(screen.getByRole('button', { name: '元に戻す' }));
+      expect(lineOf(store.get()!, 'c3')).toBeDefined();
+      expect(
+        within(screen.getByTestId('arrange-others')).getByRole('button'),
+      ).toHaveFocus();
+    });
+
+    it('changes nothing and says so when the line is no longer in the text', async () => {
+      const { user, store } = setup();
+      // Another change lands first: the editor's text lacks c1's line.
+      store.setEditor((change) => {
+        const current = store.get()!.replace(/^\{x_clip: c1 .*$/m, '');
+        const next = change(current);
+        if (next !== current) store.set(next);
+        return true;
+      });
+      const before = store.get();
+      screen.getByTestId('clip-c1').focus();
+      await user.keyboard('m');
+      expect(store.get()).toBe(before);
+      expect(live()).toHaveTextContent('曲が変わったため、直せませんでした');
     });
   });
 });

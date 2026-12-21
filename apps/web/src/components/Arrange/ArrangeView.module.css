@@ -347,7 +347,8 @@
   position: absolute;
   top: 0;
   bottom: 0;
-  width: 6px;
+  /* At most a quarter each: a short clip keeps a middle to drag. */
+  width: min(6px, 25%);
   cursor: ew-resize;
 }
 

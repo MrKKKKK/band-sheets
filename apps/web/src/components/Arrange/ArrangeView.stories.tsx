@@ -124,6 +124,11 @@ export const DragToAnotherTrack: Story = {
       },
       {
         target: clip,
+        coords: { clientX: x + 40, clientY: to.top + to.height / 2 },
+      },
+      // Once more over that row, where the clip itself is now drawn.
+      {
+        target: clip,
         coords: { clientX: x + 48, clientY: to.top + to.height / 2 },
       },
       {

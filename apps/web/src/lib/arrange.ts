@@ -325,6 +325,9 @@ export function followScroll(
 
 // --- Editing clips (D6-3b, docs/arrange-design.md §3) ---------------------
 
+/** Frames of rounding a trim allows (a beat is rarely whole frames). */
+const SLACK = 2;
+
 /** The start of the beat after the one `tick` is in. */
 function nextBeat(song: EngineSong, tick: number): number {
   const p = placeOfTick(song, tick);
@@ -420,7 +423,6 @@ export function trimmedShape(
   const { rate } = c;
   const toTicks = (frames: number) => framesToTicks(frames, rate, song.tempo);
   const toFrames = (ticks: number) => ticksToFrames(ticks, rate, song.tempo);
-  const end = c.tick + c.ticks;
   if (edge === 'end') {
     const most =
       blobFrames === undefined
@@ -437,12 +439,19 @@ export function trimmedShape(
     return { ...shape, len, ticks: toTicks(len) };
   }
   // The start: on a beat, within the blob, a beat before the end at least.
+  // Checked in whole frames (as the line keeps them), a frame or two of
+  // rounding allowed: a beat is rarely a whole number of frames.
+  const fits = (start: number) => {
+    const moved = toFrames(start - c.tick);
+    const beat = toFrames(nextBeat(song, start) - start);
+    return (
+      shape.in + moved >= -SLACK &&
+      shape.len - moved >= Math.min(shape.len, beat) - SLACK
+    );
+  };
   let start = snapTick(song, tick);
-  const earliest = Math.max(0, c.tick - toTicks(shape.in));
-  while (start < earliest) start = nextBeat(song, start);
-  while (start > c.tick && nextBeat(song, start) > end) {
-    start = stepTick(song, start, -1);
-  }
+  while (start < c.tick && !fits(start)) start = nextBeat(song, start);
+  while (start > c.tick && !fits(start)) start = stepTick(song, start, -1);
   if (start === c.tick) return shape;
   const inFrames = Math.max(0, shape.in + toFrames(start - c.tick));
   const len = shape.len - (inFrames - shape.in);

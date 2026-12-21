@@ -335,6 +335,37 @@ describe('editing clips (D6-3b)', () => {
     ).toMatchObject({ tick: clip.tick + 3 * Q, len: 24000 });
   });
 
+  it('trims the start back and down to a beat at a tempo whose beat is no whole number of frames', () => {
+    const text = [
+      '{tempo: 140}',
+      '{start_of_verse: A}',
+      '[C]a [G]b [F]c [C]d',
+      '{end_of_verse}',
+      TRACK,
+      // Three beats at ♩140 (a beat = 20571.43 frames), from the blob's start.
+      `{x_clip: c1 | t1 | ${BLOB} | bar: 2.1 | in: 0 | len: 61714 | rate: 48000}`,
+    ].join('\n');
+    const parsed = parseSong(text);
+    const engine = songToEngine(parsed);
+    const clip = arrangeModel(parsed, engine).tracks[0].clips[0];
+    const shorter = trimmedShape(clip, engine, 'start', clip.tick + 2 * Q);
+    expect(shorter).toMatchObject({
+      tick: clip.tick + 2 * Q,
+      in: 41143,
+      len: 20571,
+    });
+    const later = parseSong(
+      text.replace(
+        'bar: 2.1 | in: 0 | len: 61714',
+        'bar: 2.2 | in: 20571 | len: 41143',
+      ),
+    );
+    const moved = arrangeModel(later, songToEngine(later)).tracks[0].clips[0];
+    expect(
+      trimmedShape(moved, songToEngine(later), 'start', moved.tick - Q),
+    ).toMatchObject({ tick: moved.tick - Q, in: 0, len: 61714 });
+  });
+
   it('keeps a gain within −60…+24 dB in tenths, 0 unwritten', () => {
     expect(gainValue(-3.26)).toBe('-3.3');
     expect(gainValue(-100)).toBe('-60');

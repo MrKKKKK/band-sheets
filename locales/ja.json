@@ -316,7 +316,7 @@
   "arrange.edit.movedTrack": "{clip} を {track} の {bar} 小節 {beat} 拍目へ動かしました",
   "arrange.edit.trimmed": "{clip} を {bar} 小節 {beat} 拍目から {seconds} 秒にしました",
   "arrange.edit.muted": "{clip} を消音しました",
-  "arrange.edit.unmuted": "{clip} の消音を戻しました",
+  "arrange.edit.unmuted": "{clip} の消音を外しました",
   "arrange.edit.gain": "{clip} の音量を {db} dB にしました",
   "arrange.edit.followed": "{clip} をセクションに合わせてずらしました",
   "arrange.edit.kept": "{clip} をこの位置のままにしました",
