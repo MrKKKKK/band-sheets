@@ -16,4 +16,6 @@ device = ["dep:cpal"]
 [dependencies]
 cpal = { version = "0.17", optional = true }
 rtrb = "0.4"
+# Clips at another sample rate are converted when they are read (D6-2).
+rubato = "5.1"
 serde_json = "1.0"

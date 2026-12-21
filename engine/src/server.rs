@@ -8,7 +8,7 @@
 //!   `outputId`, `sampleRate`, `channels`, `format`, `bufferFrames` /
 //!   `requestedBufferFrames`, `fallback` when the chosen output was missing,
 //!   `error` when no output could be opened), `protocol`, `maxProjects`,
-//!   `maxParts`, `ticksPerQuarter`, `instruments`.
+//!   `maxParts`, `maxClips`, `ticksPerQuarter`, `instruments`.
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
 //! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
 //!   owns the sound card: [`Reply::Devices`]).
@@ -22,7 +22,7 @@
 //!   endBar?}` (1-based bars, end not included) / `transport.click {on,
 //!   gain?}` (the metronome on the master).
 //! - `project.set {id, gain?, mute?, tone?}` (adds the project's bus the
-//!   first time) / `project.remove {id}` (and its parts) / `master.gain
+//!   first time) / `project.remove {id}` (and its parts and clips) / `master.gain
 //!   {gain}`.
 //! - `part.set {project, id, instrument, notes, mute?, gain?}`: a part of a
 //!   project's song, played by the built-in synth (`instrument` = `drums`,
@@ -32,6 +32,14 @@
 //!   `part.remove {project, id}`; `part.mix {project, parts: {<id>: {mute?,
 //!   gain?}}}` changes several parts at once (a scene) and answers the ids it
 //!   does not know (`missing`).
+//! - `clip.set {project, id, path, in, len, tick, gain?, mute?}` (D6-2,
+//!   docs/recording-design.md §2): frames `in..in + len` of the WAV at
+//!   `path` (what the file has of them), sounding from `tick`, `gain` in dB
+//!   (−60…+24, 0 at first). It is read on the loader thread
+//!   ([`Reply::Load`], answered by [`Server::loaded`] with `{slot, frames}`);
+//!   setting an id again with the same `path`, `in` and `len` only moves it
+//!   and answers at once with `{slot}`. At most `maxClips` a project and
+//!   [`MAX_CLIP_BYTES`] of samples in all. `clip.remove {project, id}`.
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -43,19 +51,21 @@
 //! output by itself).
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
+use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::mix::{
-    BusSettings, Command, Controls, MAX_PROJECTS, Note, PartData, PartMix, Shared,
+    BusSettings, ClipPlace, Command, Controls, MAX_PROJECTS, Note, PartData, PartMix, Shared,
     TICKS_PER_QUARTER,
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// Notes in one part at most.
 pub const MAX_NOTES: usize = 200_000;
 pub const DEFAULT_METERS_HZ: u32 = 30;
@@ -144,6 +154,46 @@ pub enum Reply {
     /// Reopen the output with these settings, `attach` it and answer with
     /// the new `engine.hello`.
     Open(Value, AudioSettings),
+    /// Read a clip on the loader thread ([`Load::run`]), then hand it to
+    /// [`Server::loaded`], which answers.
+    Load(Load),
+}
+
+/// A clip to read off the main thread.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Load {
+    /// The request to answer (none for a reload after `attach`).
+    pub id: Option<Value>,
+    project: usize,
+    clip: usize,
+    serial: u64,
+    path: PathBuf,
+    start: u64,
+    len: u64,
+    rate: u32,
+}
+
+impl Load {
+    /// Reads the clip (slow: hold no lock). `budget` from
+    /// [`Server::budget`].
+    pub fn run(&self, budget: u64) -> Result<ClipAudio, String> {
+        crate::clip::load(&self.path, self.start, self.len, self.rate, budget)
+    }
+}
+
+/// A clip as sent, so a new output gets it back. The server keeps no
+/// samples: a new output reads the file again.
+#[derive(Debug, Clone)]
+struct StoredClip {
+    id: String,
+    path: PathBuf,
+    start: u64,
+    len: u64,
+    place: ClipPlace,
+    /// Counts reads, so an older read that ends later is dropped.
+    serial: u64,
+    /// The bytes its samples take once read (None while reading).
+    bytes: Option<u64>,
 }
 
 /// A part as sent, so a new output gets it back.
@@ -173,6 +223,8 @@ pub struct Server {
     /// The position while there is no output (no rate to count frames in).
     held_seconds: f64,
     parts: [[Option<StoredPart>; MAX_PARTS]; MAX_PROJECTS],
+    clips: [[Option<StoredClip>; MAX_CLIPS]; MAX_PROJECTS],
+    serial: u64,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -213,6 +265,8 @@ impl Server {
             underruns_seen: 0,
             held_seconds: 0.0,
             parts: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            clips: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            serial: 0,
         }
     }
 
@@ -221,8 +275,9 @@ impl Server {
     }
 
     /// A new output (or none, with `info.error`): it gets everything sent so
-    /// far, stopped at the same time. Call with the old output gone.
-    pub fn attach(&mut self, commands: Option<Controls>, info: DeviceInfo) {
+    /// far, stopped at the same time, and the clips to read again at its rate
+    /// (run each like a [`Reply::Load`]). Call with the old output gone.
+    pub fn attach(&mut self, commands: Option<Controls>, info: DeviceInfo) -> Vec<Load> {
         let seconds = self.seconds();
         self.held_seconds = seconds;
         self.commands = commands;
@@ -274,6 +329,138 @@ impl Server {
                 let _ = tx.push(command);
             }
         }
+        let mut loads = Vec::new();
+        let rate = self.info.sample_rate;
+        let has_output = self.commands.is_some();
+        for project in 0..MAX_PROJECTS {
+            for clip in 0..MAX_CLIPS {
+                if let Some(c) = self.clips[project][clip].as_mut() {
+                    // A read for the old output is dropped when it ends.
+                    self.serial += 1;
+                    c.serial = self.serial;
+                    c.bytes = None;
+                    if has_output {
+                        loads.push(Load {
+                            id: None,
+                            project,
+                            clip,
+                            serial: c.serial,
+                            path: c.path.clone(),
+                            start: c.start,
+                            len: c.len,
+                            rate,
+                        });
+                    }
+                }
+            }
+        }
+        loads
+    }
+
+    /// A clip whose read failed: gone from the server (so the next
+    /// clip.set reads it again) and from the audio thread (the samples of
+    /// its earlier range must not keep sounding).
+    fn forget_clip(&mut self, load: &Load) {
+        self.clips[load.project][load.clip] = None;
+        let _ = self.send(Command::Clip {
+            project: load.project,
+            clip: load.clip,
+            audio: None,
+            place: ClipPlace::default(),
+        });
+    }
+
+    fn clip_slot(&self, project: usize, id: &str) -> Option<usize> {
+        self.clips[project]
+            .iter()
+            .position(|c| c.as_ref().is_some_and(|c| c.id == id))
+    }
+
+    /// The bytes `load`'s clip may take: what the other clips leave. None
+    /// when the read is no longer wanted (its clip was set again, removed,
+    /// or the output changed).
+    pub fn budget(&self, load: &Load) -> Option<u64> {
+        let current = self.clips[load.project][load.clip]
+            .as_ref()
+            .is_some_and(|c| c.serial == load.serial);
+        if !current {
+            return None;
+        }
+        let used: u64 = self
+            .clips
+            .iter()
+            .flatten()
+            .flatten()
+            .filter(|c| c.serial != load.serial)
+            .filter_map(|c| c.bytes)
+            .sum();
+        Some(MAX_CLIP_BYTES.saturating_sub(used))
+    }
+
+    /// A read ended: hands the samples to the audio thread when the clip
+    /// still wants them, and the answer to write (none for a reload).
+    /// `audio` = None means the read was not wanted any more when it began.
+    pub fn loaded(
+        &mut self,
+        load: Load,
+        audio: Option<Result<ClipAudio, String>>,
+    ) -> Option<Value> {
+        let answer = self.finish_load(&load, audio);
+        if load.id.is_none()
+            && let Err((code, why)) = &answer
+            && *code != -32003
+        {
+            eprintln!("ice-engine: a clip could not be read again: {why}");
+        }
+        let id = load.id?;
+        Some(match answer {
+            Ok(value) => result(&id, value),
+            Err((code, why)) => error(&id, code, why),
+        })
+    }
+
+    fn finish_load(
+        &mut self,
+        load: &Load,
+        audio: Option<Result<ClipAudio, String>>,
+    ) -> Result<Value, (i64, String)> {
+        let replaced = || (-32003, "replaced by a later clip.set".to_string());
+        let budget = self.budget(load).ok_or_else(replaced)?;
+        let audio = match audio.ok_or_else(replaced)? {
+            Ok(audio) => audio,
+            Err(why) => {
+                self.forget_clip(load);
+                return Err((-32004, why));
+            }
+        };
+        if audio.bytes() > budget {
+            self.forget_clip(load);
+            return Err((
+                -32004,
+                format!(
+                    "{}: too long to keep in memory (clips take {} MB at most)",
+                    load.path.display(),
+                    MAX_CLIP_BYTES / (1024 * 1024)
+                ),
+            ));
+        }
+        let bytes = audio.bytes();
+        let frames = audio.frames();
+        let place = self.clips[load.project][load.clip]
+            .as_ref()
+            .map(|c| c.place)
+            .unwrap_or_default();
+        self.send(Command::Clip {
+            project: load.project,
+            clip: load.clip,
+            audio: Some(Box::new(audio)),
+            place,
+        })
+        .inspect_err(|_| self.clips[load.project][load.clip] = None)?;
+        if let Some(c) = self.clips[load.project][load.clip].as_mut() {
+            c.bytes = Some(bytes);
+        }
+        Ok(json!({ "slot": load.clip, "frames": frames }))
     }
 
     /// The output in use.
@@ -343,6 +530,7 @@ impl Server {
             "error": i.error,
             "maxProjects": MAX_PROJECTS,
             "maxParts": MAX_PARTS,
+            "maxClips": MAX_CLIPS,
             "ticksPerQuarter": TICKS_PER_QUARTER,
             "instruments": ["drums", "bass", "chords", "lead"],
         })
@@ -372,6 +560,14 @@ impl Server {
             "audio.open" => match AudioSettings::from_json(params) {
                 Ok(settings) => Reply::Open(id, settings),
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
+            },
+            "clip.set" => match self.set_clip(params) {
+                Ok(Ok(value)) => Reply::Answer(result(&id, value)),
+                Ok(Err(mut load)) => {
+                    load.id = Some(id);
+                    Reply::Load(load)
+                }
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             _ => Reply::Answer(match self.call(method, params) {
                 Ok(value) => result(&id, value),
@@ -513,6 +709,7 @@ impl Server {
                 self.send(Command::Remove(slot))?;
                 self.slots[slot] = None;
                 self.parts[slot].fill(None);
+                self.clips[slot].fill(None);
                 Ok(json!({ "removed": true }))
             }
             "part.set" => {
@@ -599,6 +796,21 @@ impl Server {
                     }
                 }
                 Ok(json!({ "missing": missing }))
+            }
+            "clip.remove" => {
+                let project = self.project(p)?;
+                let id = p.get("id").and_then(Value::as_str).unwrap_or_default();
+                let Some(slot) = self.clip_slot(project, id) else {
+                    return Ok(json!({ "removed": false }));
+                };
+                self.send(Command::Clip {
+                    project,
+                    clip: slot,
+                    audio: None,
+                    place: ClipPlace::default(),
+                })?;
+                self.clips[project][slot] = None;
+                Ok(json!({ "removed": true }))
             }
             "master.gain" => {
                 let gain = number("gain")
@@ -692,6 +904,101 @@ impl Server {
     }
 }
 
+impl Server {
+    /// `clip.set`: `Ok(Err(load))` = read it first, `Ok(Ok(answer))` =
+    /// moved only.
+    fn set_clip(&mut self, p: &Map<String, Value>) -> Result<Result<Value, Load>, (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let project = self.project(p)?;
+        let id = p
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 100)
+            .ok_or_else(|| invalid("id is required (at most 100 bytes)"))?;
+        let path = p
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| invalid("path is required"))?;
+        let frames = |key: &str| {
+            p.get(key)
+                .and_then(Value::as_u64)
+                .filter(|n| *n <= 1 << 40)
+                .ok_or_else(|| invalid(&format!("{key} is a frame count")))
+        };
+        let (start, len) = (frames("in")?, frames("len")?);
+        if len == 0 {
+            return Err(invalid("len must be 1 or more"));
+        }
+        let tick = p
+            .get("tick")
+            .and_then(Value::as_u64)
+            .filter(|t| *t <= 1 << 40)
+            .ok_or_else(|| invalid("tick is a tick count"))?;
+        let slot = self.clip_slot(project, id);
+        let mut place = slot
+            .and_then(|s| self.clips[project][s].as_ref())
+            .map_or_else(ClipPlace::default, |c| c.place);
+        place.tick = tick;
+        if let Some(db) = p.get("gain") {
+            let db = db.as_f64().ok_or_else(|| invalid("gain is in dB"))?;
+            place.gain = 10f64.powf(db.clamp(-60.0, 24.0) / 20.0) as f32;
+        }
+        if let Some(m) = p.get("mute") {
+            place.mute = m
+                .as_bool()
+                .ok_or_else(|| invalid("mute is true or false"))?;
+        }
+        if self.commands.is_none() {
+            let why = self.info.error.clone().unwrap_or_default();
+            return Err((-32001, format!("no audio output: {why}")));
+        }
+        if let Some(slot) = slot {
+            let c = self.clips[project][slot].as_ref().expect("found");
+            if c.path == path && c.start == start && c.len == len {
+                self.send(Command::ClipPlace {
+                    project,
+                    clip: slot,
+                    place,
+                })?;
+                self.clips[project][slot].as_mut().expect("found").place = place;
+                return Ok(Ok(json!({ "slot": slot })));
+            }
+        }
+        let slot = match slot {
+            Some(slot) => slot,
+            None => self.clips[project]
+                .iter()
+                .position(Option::is_none)
+                .ok_or_else(|| invalid("too many clips"))?,
+        };
+        self.serial += 1;
+        // Until the new samples come, the old ones (if any) keep playing at
+        // their old place.
+        let bytes = self.clips[project][slot].as_ref().and_then(|c| c.bytes);
+        self.clips[project][slot] = Some(StoredClip {
+            id: id.to_string(),
+            path: path.clone(),
+            start,
+            len,
+            place,
+            serial: self.serial,
+            bytes,
+        });
+        Ok(Err(Load {
+            id: None,
+            project,
+            clip: slot,
+            serial: self.serial,
+            path,
+            start,
+            len,
+            rate: self.info.sample_rate,
+        }))
+    }
+}
+
 /// `[[tick, ticks, key, velocity], …]` → notes sorted by tick.
 fn read_notes(v: Option<&Value>) -> Result<Vec<Note>, String> {
     let list = v
@@ -779,6 +1086,7 @@ mod tests {
         assert_eq!(v["result"]["sampleRate"], 48_000);
         assert_eq!(v["result"]["protocol"], PROTOCOL);
         assert_eq!(v["result"]["maxProjects"], MAX_PROJECTS);
+        assert_eq!(v["result"]["maxClips"], MAX_CLIPS);
     }
 
     #[test]
@@ -1174,5 +1482,197 @@ mod tests {
         );
         assert_eq!(r["error"]["code"], -32602);
         assert_eq!(s.hello()["ticksPerQuarter"], 960);
+    }
+
+    /// A WAV of `frames` frames at 0.5 (mono), in the temp folder.
+    fn wav_file(name: &str, rate: u32, frames: usize) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "ice-engine-server-{name}-{}.wav",
+            std::process::id()
+        ));
+        let mut bytes = Vec::new();
+        crate::wav::write_f32(&mut bytes, rate, 1, &vec![0.5; frames]).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    fn set_clip(s: &mut Server, p: Value) -> Reply {
+        s.handle(
+            &json!({ "jsonrpc": "2.0", "id": 7, "method": "clip.set", "params": p }).to_string(),
+        )
+    }
+
+    /// Runs a load the way the loader thread does.
+    fn run(s: &mut Server, reply: Reply) -> Option<Value> {
+        let Reply::Load(load) = reply else {
+            panic!("{reply:?}")
+        };
+        let audio = s.budget(&load).map(|b| load.run(b));
+        s.loaded(load, audio)
+    }
+
+    fn set_and_run(s: &mut Server, p: Value) -> Option<Value> {
+        let reply = set_clip(s, p);
+        run(s, reply)
+    }
+
+    fn peak(r: &mut Renderer, s: &Server, frames: usize) -> [f32; 2] {
+        let mut out = vec![0.0; frames * 2];
+        r.render(&mut out);
+        s.shared.take_peaks()[1]
+    }
+
+    #[test]
+    fn clips_are_read_off_the_main_thread_and_moved_without_reading_again() {
+        let (mut s, mut r) = engine();
+        let path = wav_file("set", 48_000, 4_800);
+        let path_text = path.to_str().unwrap();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let clip = json!({
+            "project": "song", "id": "c1", "path": path_text,
+            "in": 0, "len": 4_800, "tick": 960,
+        });
+        let v = set_and_run(&mut s, clip.clone()).unwrap();
+        assert_eq!(v["id"], 7);
+        assert_eq!(v["result"], json!({ "slot": 0, "frames": 4_800 }));
+        call(&mut s, "transport.play", json!({}));
+        assert_eq!(peak(&mut r, &s, 24_000), [0.0, 0.0]);
+        assert_eq!(peak(&mut r, &s, 100), [0.5, 0.5]);
+
+        // The same file and range: moved and turned down at once (−6 dB).
+        let mut moved = clip.clone();
+        moved["tick"] = json!(0);
+        moved["gain"] = json!(-6.0206);
+        match set_clip(&mut s, moved.clone()) {
+            Reply::Answer(v) => assert_eq!(v["result"], json!({ "slot": 0 })),
+            other => panic!("{other:?}"),
+        }
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        let p = peak(&mut r, &s, 100);
+        assert!((p[0] - 0.25).abs() < 1e-4, "{p:?}");
+        // A gain past +24 dB is +24 dB.
+        moved["gain"] = json!(100);
+        set_clip(&mut s, moved.clone());
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        let p = peak(&mut r, &s, 100);
+        assert!((p[0] - 0.5 * 15.8489).abs() < 1e-2, "{p:?}");
+
+        // Another range is read again; a read overtaken by a later set is
+        // dropped with an error.
+        moved["len"] = json!(100);
+        let first = set_clip(&mut s, moved.clone());
+        moved["len"] = json!(200);
+        let second = set_clip(&mut s, moved.clone());
+        assert_eq!(run(&mut s, first).unwrap()["error"]["code"], -32003);
+        assert_eq!(run(&mut s, second).unwrap()["result"]["frames"], 200);
+
+        // A new output reads every clip again at its rate.
+        let (tx, mut r2) = {
+            let (tx, rx) = crate::mix::channel(256);
+            (tx, Renderer::new(44_100, 2, rx, s.shared.clone()))
+        };
+        let loads = s.attach(
+            Some(tx),
+            DeviceInfo {
+                sample_rate: 44_100,
+                ..info()
+            },
+        );
+        assert_eq!(loads.len(), 1);
+        for load in loads {
+            assert_eq!(
+                run(&mut s, Reply::Load(load)),
+                None,
+                "a reload answers nobody"
+            );
+        }
+        call(&mut s, "transport.play", json!({}));
+        let p = peak(&mut r2, &s, 100);
+        assert!(p[0] > 1.0, "the gain stays: {p:?}");
+
+        assert_eq!(
+            call(
+                &mut s,
+                "clip.remove",
+                json!({ "project": "song", "id": "c1" })
+            )["result"],
+            json!({ "removed": true })
+        );
+        assert_eq!(peak(&mut r2, &s, 100), [0.0, 0.0]);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn clip_set_checks_its_params_and_what_it_reads() {
+        let (mut s, _) = engine();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let path = wav_file("check", 48_000, 100);
+        let good = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 100, "tick": 0,
+        });
+        for (key, bad) in [
+            ("project", json!("other")),
+            ("id", json!("")),
+            ("path", json!(null)),
+            ("in", json!(-1)),
+            ("len", json!(0)),
+            ("tick", json!(1.5)),
+            ("gain", json!("loud")),
+            ("mute", json!(1)),
+        ] {
+            let mut p = good.clone();
+            p[key] = bad;
+            match set_clip(&mut s, p) {
+                Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602, "{key}"),
+                other => panic!("{key}: {other:?}"),
+            }
+        }
+        // A range past the file's end, or a file that is not there, fails
+        // when read, and the next set reads again.
+        let mut past = good.clone();
+        past["in"] = json!(100);
+        assert_eq!(set_and_run(&mut s, past).unwrap()["error"]["code"], -32004);
+        let mut missing = good.clone();
+        missing["path"] = json!(path.with_extension("none").to_str().unwrap());
+        assert_eq!(
+            set_and_run(&mut s, missing).unwrap()["error"]["code"],
+            -32004
+        );
+        assert!(matches!(set_clip(&mut s, good.clone()), Reply::Load(_)));
+
+        // Without an output nothing is read.
+        let mut s = Server::new(
+            None,
+            Arc::new(Shared::default()),
+            DeviceInfo {
+                error: Some("no device".into()),
+                ..DeviceInfo::default()
+            },
+        );
+        s.slots[0] = Some("song".into());
+        match set_clip(&mut s, good) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32001),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_failed_read_again_silences_the_old_range() {
+        let (mut s, mut r) = engine();
+        let path = wav_file("again", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0,
+        });
+        assert!(set_and_run(&mut s, clip.clone()).unwrap()["result"].is_object());
+        call(&mut s, "transport.play", json!({}));
+        assert_eq!(peak(&mut r, &s, 100), [0.5, 0.5]);
+        clip["in"] = json!(10_000);
+        assert_eq!(set_and_run(&mut s, clip).unwrap()["error"]["code"], -32004);
+        assert_eq!(peak(&mut r, &s, 100), [0.0, 0.0], "the old range is gone");
+        std::fs::remove_file(path).unwrap();
     }
 }

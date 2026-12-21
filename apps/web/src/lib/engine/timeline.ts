@@ -23,6 +23,7 @@ import {
   type TimelineClip,
 } from '../timeline';
 import type { BarInfo } from '../viewerSections';
+import type { EngineCommands } from './engine';
 import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
 
 /** Why a clip does not play. */
@@ -32,7 +33,11 @@ export type ClipProblem =
   /** Its blob's name is not a hash name (never opened). */
   | 'blobName'
   /** Neither `bar` nor `at` gives a place. */
-  | 'noPlace';
+  | 'noPlace'
+  /** No `in` or no `len`: which frames to play is not known (D6-2). */
+  | 'noRange'
+  /** Its track is missing or not an `audio` track (D6-2). */
+  | 'notAudio';
 
 export interface ClipPlace {
   clip: TimelineClip;
@@ -110,6 +115,9 @@ function same(a: BarBeat, b: BarBeat): boolean {
 
 /** Every clip of the song with where it is now. */
 export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
+  const tracks = song.timeline?.tracks ?? [];
+  const audioTrack = (id: string) =>
+    tracks.find((t) => t.id === id && !t.duplicate)?.kind === 'audio';
   return (song.timeline?.clips ?? []).map((clip) => {
     const atBar = clip.at && placeOfAt(engine, clip.at);
     const place = clip.bar ?? atBar;
@@ -123,7 +131,11 @@ export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
         ? 'blobName'
         : place === undefined
           ? 'noPlace'
-          : undefined;
+          : clip.in === undefined || clip.len === undefined || clip.len < 1
+            ? 'noRange'
+            : !audioTrack(clip.track)
+              ? 'notAudio'
+              : undefined;
     return {
       clip,
       ...(place ? { tick: tickOf(engine, place) } : {}),
@@ -153,4 +165,114 @@ export function keepPlace(
   if (!bar) return undefined;
   const at = atOfPlace(engine, bar);
   return setClipField(place.clip, 'at', at && formatAt(at));
+}
+
+/** A clip as the engine plays it (`clip.set`, D6-2; docs/recording-design.md §2). */
+export interface EngineClip {
+  id: string;
+  /** The blob's name: the desktop turns it into the file's path. */
+  blob: string;
+  /** Frames of the file: the first one played, and how many. */
+  in: number;
+  len: number;
+  tick: number;
+  /** dB (the clip line's; 0 when it has none). */
+  gain: number;
+  mute: boolean;
+}
+
+/** The clips that play (no `problem`), as the engine takes them. */
+export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
+  const out: EngineClip[] = [];
+  for (const p of places) {
+    const { clip, tick } = p;
+    if (p.problem || tick === undefined) continue;
+    if (clip.in === undefined || clip.len === undefined) continue;
+    out.push({
+      id: clip.id,
+      blob: clip.blob,
+      in: clip.in,
+      len: clip.len,
+      tick,
+      gain: clip.gain ?? 0,
+      mute: clip.mute,
+    });
+  }
+  return out;
+}
+
+/** What the engine was sent of each clip, by id (`clipParams` as JSON). */
+export type SentClips = ReadonlyMap<string, string>;
+
+export interface ClipsLoaded {
+  sent: Map<string, string>;
+  /** Clips whose blob has not come into the sync folder yet. */
+  waiting: string[];
+  /** Clips the engine could not read, with why. */
+  failed: { id: string; error: string }[];
+}
+
+/**
+ * `clip.set`'s params. `silent` mutes every clip (the practice speed: clips
+ * are not stretched, recording-design.md §9 3).
+ */
+export function clipParams(
+  project: string,
+  clip: EngineClip,
+  silent: boolean,
+): Record<string, unknown> {
+  return {
+    project,
+    id: clip.id,
+    blob: clip.blob,
+    in: clip.in,
+    len: clip.len,
+    tick: clip.tick,
+    gain: clip.gain,
+    mute: clip.mute || silent,
+  };
+}
+
+/**
+ * Sends the clips that changed since `sent` (`clip.set`) and removes the
+ * ones gone (`clip.remove`). A clip the desktop answers `{waiting: true}`
+ * for is not counted as sent, so the next call sends it again; a clip the
+ * engine could not read is (it is sent again once its line changes).
+ */
+export async function loadClips(
+  engine: Pick<EngineCommands, 'call'>,
+  project: string,
+  clips: readonly EngineClip[],
+  sent: SentClips,
+  silent: boolean,
+): Promise<ClipsLoaded> {
+  const next = new Map<string, string>();
+  const waiting: string[] = [];
+  const failed: ClipsLoaded['failed'] = [];
+  const ids = new Set(clips.map((c) => c.id));
+  for (const id of sent.keys()) {
+    if (!ids.has(id)) await engine.call('clip.remove', { project, id });
+  }
+  for (const clip of clips) {
+    const params = clipParams(project, clip, silent);
+    const key = JSON.stringify(params);
+    if (sent.get(clip.id) === key) {
+      next.set(clip.id, key);
+      continue;
+    }
+    try {
+      const answer = await engine.call('clip.set', params);
+      if ((answer as { waiting?: boolean } | null)?.waiting) {
+        waiting.push(clip.id);
+        // Still in the engine as it was before, if it was.
+        const was = sent.get(clip.id);
+        if (was !== undefined) next.set(clip.id, was);
+        continue;
+      }
+    } catch (e) {
+      failed.push({ id: clip.id, error: String(e) });
+    }
+    next.set(clip.id, key);
+  }
+  return { sent: next, waiting, failed };
 }

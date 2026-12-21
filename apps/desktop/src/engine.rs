@@ -25,6 +25,12 @@
 //!   this installation's, in `audio.json` in the app config folder (written
 //!   through a temp name). The engine starts with them (`--audio`), and
 //!   `engine_set_audio` saves them and reopens the output (`audio.open`).
+//! - Clips (D6-2, docs/recording-design.md §2): the page sends `clip.set`
+//!   with `blob` (the blob's name); [`clip_path`] turns it into the file's
+//!   path in the sync root, or answers `{waiting: true}` while the file has
+//!   not come (the page sends it again later). The engine reads the file
+//!   before it answers, so `clip.set` waits up to [`CLIP_TIMEOUT`], also
+//!   when a restarted engine gets its clips back.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -42,6 +48,8 @@ use tauri::State;
 pub const RESTARTS_PER_MINUTE: usize = 3;
 const RESTART_DELAY: Duration = Duration::from_millis(300);
 const CALL_TIMEOUT: Duration = Duration::from_secs(3);
+/// `clip.set` answers once the engine has read the file.
+pub const CLIP_TIMEOUT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// No line from a running engine for this long = it hangs or is dying.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(1);
@@ -50,7 +58,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 16] = [
+const METHODS: [&str; 18] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -66,6 +74,8 @@ const METHODS: [&str; 16] = [
     "part.set",
     "part.remove",
     "part.mix",
+    "clip.set",
+    "clip.remove",
     "debug.crash",
 ];
 
@@ -140,6 +150,8 @@ struct Wanted {
     /// `part.set` params by (project, part id), with the mix of later
     /// `part.mix` calls folded in.
     parts: BTreeMap<(String, String), Map<String, Value>>,
+    /// `clip.set` params (with the path) by (project, clip id).
+    clips: BTreeMap<(String, String), Map<String, Value>>,
     master: Option<Map<String, Value>>,
 }
 
@@ -328,6 +340,13 @@ impl Engine {
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
             self.request(method, Value::Object(params), CALL_TIMEOUT)?;
+        }
+        // A clip that cannot be read now (its file gone) must not keep the
+        // engine down: the page hears of it when it sends the clip again.
+        for params in wanted.clips.into_values() {
+            if let Err(e) = self.request("clip.set", Value::Object(params), CLIP_TIMEOUT) {
+                log::warn!("ice-engine: a clip was not given back: {e}");
+            }
         }
         let mut i = self.lock();
         if i.generation == generation {
@@ -522,9 +541,35 @@ impl Engine {
             Value::Object(m) => m,
             _ => return Err("params must be an object".into()),
         };
-        let answer = self.request(method, Value::Object(params.clone()), CALL_TIMEOUT)?;
-        let mut i = self.lock();
+        let timeout = if method == "clip.set" {
+            CLIP_TIMEOUT
+        } else {
+            CALL_TIMEOUT
+        };
         let id = params.get("id").and_then(Value::as_str).map(str::to_string);
+        let answer = self.request(method, Value::Object(params.clone()), timeout);
+        let mut i = self.lock();
+        let clip_key = || {
+            let project = params.get("project").and_then(Value::as_str);
+            Some((project?.to_string(), id.clone()?))
+        };
+        if method == "clip.set"
+            && let Some(key) = clip_key()
+        {
+            // A clip that failed is gone from the engine too.
+            match &answer {
+                Ok(_) => i
+                    .wanted
+                    .clips
+                    .entry(key)
+                    .or_default()
+                    .extend(params.clone()),
+                Err(_) => {
+                    i.wanted.clips.remove(&key);
+                }
+            }
+        }
+        let answer = answer?;
         match (method, id.clone()) {
             ("transport.tempo", _) => i.wanted.tempo = Some(params),
             ("transport.click", _) => i.wanted.click = Some(params),
@@ -537,6 +582,12 @@ impl Engine {
             ("project.remove", Some(id)) => {
                 i.wanted.projects.remove(&id);
                 i.wanted.parts.retain(|(project, _), _| *project != id);
+                i.wanted.clips.retain(|(project, _), _| *project != id);
+            }
+            ("clip.remove", _) => {
+                if let Some(key) = clip_key() {
+                    i.wanted.clips.remove(&key);
+                }
             }
             ("part.set" | "part.remove" | "part.mix", _) => {
                 let project = params
@@ -658,13 +709,47 @@ pub fn engine_set_audio(
     Ok(engine.status())
 }
 
+/// `clip.set`'s params from the page (`blob` = the blob's name) as the
+/// engine takes them (`path`), through `resolve` (the blob's path, `None`
+/// while it has not come). `Err(answer)` = answer the page with this
+/// (`{waiting: true}`) without calling the engine.
+pub fn clip_path(
+    mut params: Map<String, Value>,
+    resolve: impl FnOnce(&str) -> Result<Option<PathBuf>, String>,
+) -> Result<Result<Map<String, Value>, Value>, String> {
+    if params.contains_key("path") {
+        return Err("clip.set takes blob, not path".into());
+    }
+    let blob = params
+        .remove("blob")
+        .and_then(|b| b.as_str().map(str::to_string))
+        .ok_or("blob is required")?;
+    let Some(path) = resolve(&blob)? else {
+        return Ok(Err(json!({ "waiting": true })));
+    };
+    let path = path.to_str().ok_or("the blob's path is not UTF-8")?;
+    params.insert("path".into(), Value::String(path.to_string()));
+    Ok(Ok(params))
+}
+
 #[tauri::command(async)]
 pub fn engine_call(
     engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
-    engine.call(&method, params.unwrap_or(Value::Null))
+    let params = params.unwrap_or(Value::Null);
+    if method == "clip.set" {
+        let Value::Object(params) = params else {
+            return Err("params must be an object".into());
+        };
+        return match clip_path(params, |blob| sync.blob_path(blob))? {
+            Ok(params) => engine.call(&method, Value::Object(params)),
+            Err(waiting) => Ok(waiting),
+        };
+    }
+    engine.call(&method, params)
 }
 
 #[cfg(test)]
@@ -918,5 +1003,100 @@ mod tests {
         assert_eq!(status.state, EngineState::Down);
         assert!(status.last_exit.unwrap().contains("no-such-ice-engine"));
         assert!(engine.call("engine.ping", Value::Null).is_err());
+    }
+
+    #[test]
+    fn clip_set_takes_a_blob_and_waits_for_it() {
+        let blob = format!("{}.wav", "a".repeat(64));
+        let params = |v: Value| v.as_object().unwrap().clone();
+        let here = PathBuf::from("C:/sync/blobs").join(&blob);
+        let sent = clip_path(params(json!({ "id": "c1", "blob": blob })), |name| {
+            assert_eq!(name, blob);
+            Ok(Some(here.clone()))
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(sent["path"], here.to_str().unwrap());
+        assert!(!sent.contains_key("blob"));
+        assert_eq!(
+            clip_path(params(json!({ "blob": blob })), |_| Ok(None)).unwrap(),
+            Err(json!({ "waiting": true })),
+            "not here yet"
+        );
+        assert!(clip_path(params(json!({ "path": "C:/x.wav" })), |_| Ok(None)).is_err());
+        assert!(clip_path(params(json!({})), |_| Ok(None)).is_err());
+        assert!(clip_path(params(json!({ "blob": "x" })), |_| Err("bad name".into())).is_err());
+    }
+
+    /// A 16-bit mono WAV of `frames` frames at 48 kHz.
+    fn wav_file(name: &str, frames: u32) -> PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "band-sheets-engine-{name}-{}.wav",
+            std::process::id()
+        ));
+        let data = frames * 2;
+        let mut b = Vec::new();
+        b.extend_from_slice(b"RIFF");
+        b.extend_from_slice(&(36 + data).to_le_bytes());
+        b.extend_from_slice(b"WAVEfmt ");
+        b.extend_from_slice(&16u32.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes());
+        b.extend_from_slice(&48_000u32.to_le_bytes());
+        b.extend_from_slice(&96_000u32.to_le_bytes());
+        b.extend_from_slice(&2u16.to_le_bytes());
+        b.extend_from_slice(&16u16.to_le_bytes());
+        b.extend_from_slice(b"data");
+        b.extend_from_slice(&data.to_le_bytes());
+        for _ in 0..frames {
+            b.extend_from_slice(&8_000i16.to_le_bytes());
+        }
+        std::fs::write(&path, b).unwrap();
+        path
+    }
+
+    #[test]
+    fn clips_come_back_after_a_crash() {
+        let path = wav_file("crash", 4_800);
+        let engine = engine();
+        engine.start().unwrap();
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
+        let clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0, "gain": -6,
+        });
+        let first = engine.call("clip.set", clip.clone()).unwrap();
+        // 0.1 s at the output's rate (the default output's, whatever it is).
+        let rate = engine.status().hello.unwrap()["sampleRate"]
+            .as_f64()
+            .unwrap();
+        assert_eq!(first["slot"], 0);
+        let frames = first["frames"].as_f64().unwrap();
+        assert!((frames - rate / 10.0).abs() <= 1.0, "{first} at {rate} Hz");
+        let missing = json!({
+            "project": "song", "id": "c2", "path": path.with_extension("none").to_str().unwrap(),
+            "in": 0, "len": 10, "tick": 0,
+        });
+        assert!(engine.call("clip.set", missing).is_err());
+        let key = |id: &str| ("song".to_string(), id.to_string());
+        assert!(engine.lock().wanted.clips.contains_key(&key("c1")));
+        assert!(
+            !engine.lock().wanted.clips.contains_key(&key("c2")),
+            "failed"
+        );
+
+        engine.call("debug.crash", Value::Null).unwrap();
+        wait_until(&engine, |s| {
+            s.crashes == 1 && s.state == EngineState::Running
+        });
+        // The new engine has read it already: the same clip only moves.
+        assert_eq!(engine.call("clip.set", clip).unwrap(), json!({ "slot": 0 }));
+        engine
+            .call("clip.remove", json!({ "project": "song", "id": "c1" }))
+            .unwrap();
+        assert!(engine.lock().wanted.clips.is_empty());
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
+        std::fs::remove_file(path).unwrap();
     }
 }

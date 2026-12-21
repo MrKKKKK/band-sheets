@@ -151,6 +151,7 @@
   "audio.toneOn": "テスト音を鳴らしています",
   "audio.toneOff": "テスト音を止めました",
   "audio.callFailed": "エンジンに伝えられませんでした（{error}）",
+  "audio.clipFailed": "音声クリップ {clip} を読めませんでした（{error}）",
   "audio.engineCrashed": "エンジンが落ちました。再起動しています",
   "audio.engineDown": "エンジンが何度も落ちたため、止めました",
   "audio.engineBack": "エンジンが戻りました",

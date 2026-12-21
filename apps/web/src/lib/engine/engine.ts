@@ -124,6 +124,8 @@ export type EngineMethod =
   | 'part.set'
   | 'part.remove'
   | 'part.mix'
+  | 'clip.set'
+  | 'clip.remove'
   | 'debug.crash';
 
 export interface EngineCommands {

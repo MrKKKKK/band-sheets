@@ -48,6 +48,7 @@ import {
 } from '../viewerSections';
 import { bassKey, chordKeys, chordTones } from './chordTones';
 import type { EngineCommands } from './engine';
+import type { EngineClip } from './timeline';
 
 export const TICKS_PER_QUARTER = 960;
 /** Engine ticks per app tick (whole = 64 there). */
@@ -90,6 +91,11 @@ export interface EngineSong {
   sections: EngineSection[];
   /** Sections a part could not be read in (silent there). */
   skipped: { part: string; section: string; reason: string }[];
+  /**
+   * The audio clips that play (D6-2; `lib/engine/timeline.ts`
+   * `engineClips`), added by the reader that has the song; none = no clips.
+   */
+  clips?: EngineClip[];
 }
 
 export interface EngineSection {

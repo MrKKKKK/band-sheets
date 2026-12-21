@@ -15,7 +15,11 @@ import {
   createSongTextStore,
   type SongTextSource,
 } from '../../lib/engine/songText';
-import { LOAD_AFTER_MS, SONG_PROJECT } from '../../hooks/useWorkspaceEngine';
+import {
+  LOAD_AFTER_MS,
+  SONG_PROJECT,
+  WAITING_CLIPS_EVERY_MS,
+} from '../../hooks/useWorkspaceEngine';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { MidiProvider } from '../MidiProvider/MidiProvider';
 import { useState } from 'react';
@@ -170,6 +174,132 @@ const SONG = `{title: 帰り道}
 :1 C4 | D4 |
 {end_of_part}
 `;
+
+const HERE = `${'ab'.repeat(32)}.wav`;
+const COMING = `${'cd'.repeat(32)}.wav`;
+const WITH_CLIPS = `${SONG}{x_track: t1 | 録音 | audio}
+{x_clip: c1 | t1 | ${HERE} | bar: 2.1 | in: 0 | len: 48000 | gain: -3}
+{x_clip: c2 | t1 | ${COMING} | bar: 1.1 | in: 0 | len: 100}
+{x_clip: c3 | t1 | ${HERE} | bar: 1.1}
+`;
+
+/** `engine` whose `clip.set` waits for the blobs in `missing`, like the desktop. */
+function withMissingBlobs(
+  engine: ReturnType<typeof createFakeAudioEngine>,
+  missing: Set<string>,
+) {
+  const call = engine.call;
+  engine.call = async (method, params) => {
+    if (method === 'clip.set' && missing.has(String(params?.blob))) {
+      engine.calls.push({ method, params });
+      return { waiting: true };
+    }
+    return call(method, params);
+  };
+  return engine;
+}
+
+const clipSets = (engine: { calls: { method: string; params?: unknown }[] }) =>
+  engine.calls
+    .filter((c) => c.method === 'clip.set')
+    .map((c) => c.params as Record<string, unknown>);
+
+describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
+  it('sends the clips that play, and a waiting one again until its file comes', async () => {
+    const missing = new Set([COMING]);
+    const engine = withMissingBlobs(createFakeAudioEngine(), missing);
+    const text = createSongTextStore();
+    text.set(WITH_CLIPS);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(frame(engine, text));
+      fireEvent.click(screen.getByRole('button', { name: '再生' }));
+      await waitFor(() =>
+        expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+      );
+      const methods = engine.calls.map((c) => c.method);
+      expect(methods.indexOf('clip.set')).toBeGreaterThan(
+        methods.indexOf('part.mix'),
+      );
+      // c3 has no range: not sent. The text is 4/4: bar 2 = 3840.
+      expect(clipSets(engine)).toEqual([
+        {
+          project: SONG_PROJECT,
+          id: 'c1',
+          blob: HERE,
+          in: 0,
+          len: 48000,
+          tick: 3840,
+          gain: -3,
+          mute: false,
+        },
+        expect.objectContaining({ id: 'c2', blob: COMING }),
+      ]);
+
+      engine.calls.length = 0;
+      missing.clear();
+      await act(async () => {
+        vi.advanceTimersByTime(WAITING_CLIPS_EVERY_MS + 100);
+      });
+      await waitFor(() =>
+        expect(clipSets(engine).map((p) => p.id)).toEqual(['c2']),
+      );
+      // Nothing waits any more: nothing is sent again.
+      engine.calls.length = 0;
+      await act(async () => {
+        vi.advanceTimersByTime(WAITING_CLIPS_EVERY_MS * 2);
+      });
+      expect(clipSets(engine)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('WorkspaceFrame and audio clips that cannot play (#242 D6-2)', () => {
+  const ONLY_CLIPS = `{title: 帰り道}
+{x_track: t1 | 録音 | audio}
+{x_clip: c1 | t1 | ${HERE} | bar: 1.1 | in: 0 | len: 10}
+`;
+
+  it('keeps saying a clip could not be read after ▶', async () => {
+    const engine = createFakeAudioEngine();
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      if (method === 'clip.set') {
+        engine.calls.push({ method, params });
+        throw new Error('not a WAV file');
+      }
+      return call(method, params);
+    };
+    const text = createSongTextStore();
+    text.set(ONLY_CLIPS);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    expect(
+      await screen.findByText(/音声クリップ c1 を読めませんでした/),
+    ).toBeInTheDocument();
+  });
+
+  it('takes a song of clips only out when the frame goes', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(ONLY_CLIPS);
+    const { unmount } = render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    expect(clipSets(engine).map((p) => p.id)).toEqual(['c1']);
+    engine.calls.length = 0;
+    unmount();
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toEqual([
+        'transport.stop',
+        'project.remove',
+      ]),
+    );
+  });
+});
 
 describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
   it('sends the song before the first ▶, and again after a change', async () => {
@@ -428,6 +558,12 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
     fireEvent.change(screen.getByLabelText('練習の速さ'), {
       target: { value: '90' },
     });
+    // Audio clips are not stretched: silent at another speed (D6-2).
+    act(() =>
+      text.set(`${text.get()}{x_track: t1 | 録音 | audio}
+{x_clip: c1 | t1 | ${HERE} | bar: 1.1 | in: 0 | len: 10}
+`),
+    );
     // Played at that speed: the song's load does not put 120 back.
     fireEvent.click(screen.getByRole('button', { name: '再生' }));
     await screen.findByRole('button', { name: '停止' });
@@ -438,6 +574,13 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
         method: 'transport.tempo',
         params: { bpm: 108, beatsPerBar: 4 },
       }),
+    );
+    expect(clipSets(engine).at(-1)).toMatchObject({ id: 'c1', mute: true });
+    fireEvent.change(screen.getByLabelText('練習の速さ'), {
+      target: { value: '100' },
+    });
+    await waitFor(() =>
+      expect(clipSets(engine).at(-1)).toMatchObject({ id: 'c1', mute: false }),
     );
   });
 
