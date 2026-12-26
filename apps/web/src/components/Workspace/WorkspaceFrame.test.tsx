@@ -505,6 +505,85 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     expect(text.get()).toBe(SONG);
   });
 
+  it('records onto the track R chose, with its channel (D6-3c)', async () => {
+    const engine = createFakeAudioEngine();
+    await engine.setTrackInput('s1', 'g1', 2);
+    const text = editable(
+      `${SONG}{x_track: rec | 録音 | audio}\n{x_track: g1 | ギター | audio}\n`,
+    );
+    const arrange = (songId: string) => (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="arrange"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId={songId}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const view = render(arrange('s1'));
+    const r = screen.getByRole('button', { name: 'ギターに録音する' });
+    fireEvent.click(r);
+    expect(r).toHaveAttribute('aria-pressed', 'true');
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await waitFor(() => expect(engine.recordChannels).toEqual([2]));
+    await screen.findByRole('button', { name: '録音を止める' });
+    // While a take runs, nothing in the arrange view changes.
+    expect(r).toBeDisabled();
+    expect(screen.getByTestId('arrange-add-track')).toBeDisabled();
+    engine.countInDone();
+    await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    engine.advance(1);
+    fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+    await waitFor(() => expect(text.get()).toContain('take-1 | g1 |'));
+    expect(text.get()).not.toContain('take-1 | rec |');
+
+    // R is this song's: another song starts without it, on channel 1.
+    view.rerender(arrange('s2'));
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'ギターに録音する' }),
+      ).toHaveAttribute('aria-pressed', 'false'),
+    );
+    fireEvent.click(await screen.findByRole('button', { name: '録音' }));
+    await waitFor(() => expect(engine.recordChannels).toEqual([2, 1]));
+  });
+
+  it('says when the input lacks the channel chosen for the track', async () => {
+    const engine = createFakeAudioEngine();
+    await engine.setTrackInput('s1', 'g1', 5);
+    const text = editable(`${SONG}{x_track: g1 | ギター | audio}\n`);
+    render(
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="arrange"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+      >
+        <p>view</p>
+      </WorkspaceFrame>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'ギターに録音する' }));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    expect(
+      await screen.findByText(
+        '録音：カウントイン · マイク配列 (内蔵) には 5 チャンネル目がないので、1 チャンネル目を録っています',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('says why a take could not start', async () => {
     const engine = createFakeAudioEngine();
     engine.recordStart = async () => {

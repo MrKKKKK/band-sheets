@@ -56,6 +56,7 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
   const [mutes, setMutes] = useState<PartMutes>({});
   const [trackMutes, setTrackMutes] = useState<PartMutes>({});
   const [solo, setSolo] = useState<readonly RowKey[]>([]);
+  const [armed, setArmed] = useState<string | null>(null);
   return (
     <div style={{ height: 560, width: props.isSet ? 600 : undefined }}>
       <ArrangeView
@@ -65,6 +66,10 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
         tick={4 * 4 * 960 + 960}
         playing={false}
         locked={false}
+        recording={false}
+        armed={armed}
+        onArm={setArmed}
+        songId="song-1"
         onSeek={() => {}}
         mutes={mutes}
         onMutes={setMutes}
@@ -212,4 +217,34 @@ export const NoTracks: Story = {
 /** A setlist is open. */
 export const Setlist: Story = {
   args: { isSet: true },
+};
+
+/** R on Vo, then its input channel in the inspector (D6-3c). */
+export const ArmAndInput: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const r = c.getByRole('button', { name: 'Voに録音する' });
+    await userEvent.click(r);
+    await expect(r).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(c.getByRole('button', { name: /^Vo\s*音声$/ }));
+    const select = await c.findByTestId('arrange-track-input');
+    await userEvent.selectOptions(select, '2');
+    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
+      'Voは入力の 2 チャンネル目を録ります',
+    );
+  },
+};
+
+/** A take is being recorded onto Gt: nothing can be changed. */
+export const Recording: Story = {
+  args: { recording: true, locked: true, armed: 'gt' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(
+      c.getByRole('button', { name: 'Gtに録音する' }),
+    ).toBeDisabled();
+    await userEvent.click(c.getByRole('button', { name: /^Gt\s*音声$/ }));
+    await expect(c.getByText('録音中は直せません')).toBeInTheDocument();
+    await expect(await c.findByTestId('arrange-track-input')).toBeDisabled();
+  },
 };

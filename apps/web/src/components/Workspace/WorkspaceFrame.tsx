@@ -276,9 +276,9 @@ export function WorkspaceFrame({
     off ||
     recording === 'busy' ||
     (!recording && (audio.playing || audio.speed !== 100));
+  // A take's own line, with what its start had to say (another channel).
   const statusLine =
-    recordLine ||
-    audio.message ||
+    [recordLine, audio.message].filter(Boolean).join(' · ') ||
     (audio.status && audio.status.state !== 'stopped'
       ? [
           t('workspace.engine', {
@@ -568,6 +568,10 @@ export function WorkspaceFrame({
             tick={tick}
             playing={audio.playing}
             locked={off || recording !== null}
+            recording={recording !== null}
+            armed={audio.armed}
+            onArm={audio.setArmed}
+            songId={songId}
             onSeek={(at) => {
               if (!off) audio.seek(secondsAt(at, audio.bpm));
             }}

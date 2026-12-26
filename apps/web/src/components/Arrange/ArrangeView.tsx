@@ -21,6 +21,7 @@
  */
 import {
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -53,7 +54,8 @@ import {
   type ClipShape,
   type RowKey,
 } from '../../lib/arrange';
-import type { EngineCommands } from '../../lib/engine/engine';
+import type { AudioDevice, EngineCommands } from '../../lib/engine/engine';
+import { useTrackInputs } from '../../hooks/useTrackInputs';
 import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import { partLabel, type PartMutes } from '../../lib/engine/session';
@@ -94,8 +96,16 @@ const WAVE_H = 30;
 export type ArrangeViewProps = {
   /** The open song's text; clip edits go back through `edit`. */
   songText: SongTextSource | null;
-  /** The engine, for the clips' waveforms; none = the desktop has none. */
-  engine: Pick<EngineCommands, 'peaks'> | null;
+  /**
+   * The engine, for the clips' waveforms and the tracks' input channels;
+   * none = the desktop has none.
+   */
+  engine: Pick<
+    EngineCommands,
+    'peaks' | 'audioSettings' | 'devices' | 'setTrackInput'
+  > | null;
+  /** The open song's id (the tracks' input channels are kept per song). */
+  songId?: string | null;
   /** The engine runs (peaks are only asked then). */
   running: boolean;
   /** The playhead, in the song's ticks. */
@@ -103,6 +113,14 @@ export type ArrangeViewProps = {
   playing: boolean;
   /** No seeking: a take is being recorded, or there is no engine. */
   locked: boolean;
+  /**
+   * A take is being recorded (D6-3c): no clip or track edits, no R, no
+   * input change.
+   */
+  recording: boolean;
+  /** The audio track ● records onto (R); none = the 「録音」 track. */
+  armed: string | null;
+  onArm(id: string | null): void;
   onSeek(tick: number): void;
   /** The parts' M (shared with the session mode). */
   mutes: PartMutes;
@@ -201,6 +219,10 @@ function Arrange({
   tick,
   playing,
   locked,
+  recording,
+  armed,
+  onArm,
+  songId = null,
   onSeek,
   mutes,
   onMutes,
@@ -272,10 +294,21 @@ function Arrange({
     [read],
   );
   const peaks = useBlobPeaks(engine, running, blobs);
+  const inputs = useTrackInputs(
+    engine,
+    running,
+    songId,
+    selected?.kind === 'track' ? selected.id : null,
+  );
   const model: ArrangeModel = arrangeModel(read.song, read.engine, (blob) => {
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
+  // R goes with its track (deleted here or in the editor).
+  const armedGone = armed !== null && !model.tracks.some((x) => x.id === armed);
+  useEffect(() => {
+    if (armedGone && !recording) onArm(null);
+  }, [armedGone, recording, onArm]);
   const width = Math.ceil(xOfTick(model.endTick, zoom)) + TAIL_PX;
   const playheadX = xOfTick(tick, zoom);
 
@@ -331,14 +364,42 @@ function Arrange({
   const seekX = (x: number) => {
     if (!locked) onSeek(beatStart(read.engine, tickOfX(x, zoom)));
   };
+  /** R: ● records onto `id` (again: onto the 「録音」 track). */
+  const arm = (id: string, name: string) => {
+    if (recording) return;
+    if (armed === id) {
+      onArm(null);
+      say(t('arrange.edit.disarmed', { track: name }));
+    } else {
+      onArm(id);
+      say(t('arrange.edit.armed', { track: name }));
+    }
+  };
+  const setInput = (id: string, channel: number) => {
+    if (recording) return;
+    inputs.set(id, channel).then(
+      () =>
+        say(
+          t('arrange.edit.input', {
+            track: trackName(id),
+            channel: String(channel),
+          }),
+        ),
+      (e: unknown) =>
+        say(t('arrange.inspector.inputFailed', { error: String(e) })),
+    );
+  };
   const toggleSolo = (key: RowKey) =>
     onSolo(solo.includes(key) ? solo.filter((k) => k !== key) : [...solo, key]);
 
   // --- Edits: each one line edit of the song's text ------------------------
 
+  /** An edit did not go in (none while a take is being recorded). */
+  const failed = () =>
+    say(t(recording ? 'arrange.edit.recording' : 'arrange.edit.failed'));
   /** Applies `change` to the editor's text; the new text, or null when nothing took it. */
   const edit = (change: (text: string) => string | null): string | null => {
-    if (!songText) return null;
+    if (!songText || recording) return null;
     let next: string | null = null;
     const taken = songText.edit((text) => {
       next = change(text);
@@ -349,7 +410,7 @@ function Arrange({
   /** The clip's line replaced by `line`, then `message` said. */
   const writeClip = (clip: TimelineClip, line: string, message: string) => {
     if (edit((text) => replaceLines(text, [[clip.line, line]])) === null) {
-      say(t('arrange.edit.failed'));
+      failed();
       return;
     }
     setUndo(null);
@@ -413,7 +474,7 @@ function Arrange({
       return r?.text ?? null;
     });
     if (after === null || removed.index === undefined) {
-      say(t('arrange.edit.failed'));
+      failed();
       return;
     }
     const name = clip.id || t('arrange.others.noId');
@@ -437,7 +498,7 @@ function Arrange({
     );
     setUndo(null);
     if (done === null) {
-      say(t('arrange.edit.failed'));
+      failed();
       return;
     }
     focusAfter.current = { clip: undo.id, other: undo.other };
@@ -475,7 +536,7 @@ function Arrange({
     message: string | (() => string),
   ): boolean => {
     if (edit(change) === null) {
-      say(t('arrange.edit.failed'));
+      failed();
       return false;
     }
     setUndo(null);
@@ -584,7 +645,8 @@ function Arrange({
       return next;
     });
     if (done === null) {
-      say(t(blocked ? 'arrange.edit.trackNotMoved' : 'arrange.edit.failed'));
+      if (blocked) say(t('arrange.edit.trackNotMoved'));
+      else failed();
       return false;
     }
     setUndo(null);
@@ -631,7 +693,7 @@ function Arrange({
     e: PointerEvent<HTMLButtonElement>,
     id: string,
   ) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || recording) return;
     rowDragRef.current = { id, y0: e.clientY, moved: false, before: id };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
@@ -670,6 +732,7 @@ function Arrange({
   };
 
   const onClipKey = (e: KeyboardEvent<HTMLButtonElement>, c: ArrangeClip) => {
+    if (recording) return;
     if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
@@ -695,7 +758,7 @@ function Arrange({
     e: PointerEvent<HTMLButtonElement>,
     c: ArrangeClip,
   ) => {
-    if (e.button !== 0) return;
+    if (e.button !== 0 || recording) return;
     const edge = (e.target as Element)
       .closest('[data-edge]')
       ?.getAttribute('data-edge');
@@ -819,7 +882,9 @@ function Arrange({
           onClick={onSelect}
           {...(trackId !== undefined
             ? {
-                onDoubleClick: () => setRenaming(trackId),
+                onDoubleClick: () => {
+                  if (!recording) setRenaming(trackId);
+                },
                 onPointerDown: (e: PointerEvent<HTMLButtonElement>) =>
                   onHeadPointerDown(e, trackId),
                 onPointerMove: onHeadPointerMove,
@@ -850,6 +915,21 @@ function Arrange({
       >
         S
       </button>
+      {trackId !== undefined ? (
+        <button
+          type="button"
+          className={styles.r}
+          aria-pressed={armed === trackId}
+          aria-label={t('arrange.arm', { name })}
+          disabled={recording}
+          onClick={() => arm(trackId, name)}
+          data-testid={`arrange-arm-${trackId}`}
+        >
+          R
+        </button>
+      ) : (
+        <span className={styles.rSpace} aria-hidden="true" />
+      )}
     </div>
   );
 
@@ -980,6 +1060,12 @@ function Arrange({
       selected={selected}
       peaks={peaks}
       read={read}
+      recording={recording}
+      input={{
+        device: inputs.device,
+        channelOf: inputs.channelOf,
+        set: setInput,
+      }}
       actions={{
         toggleMute,
         setGain,
@@ -1023,6 +1109,7 @@ function Arrange({
         <button
           type="button"
           onClick={addTrack}
+          disabled={recording}
           data-testid="arrange-add-track"
         >
           {t('arrange.track.add')}
@@ -1051,7 +1138,12 @@ function Arrange({
                 clip: undo.id || t('arrange.others.noId'),
               })}
             </span>
-            <button type="button" className={styles.toggle} onClick={restore}>
+            <button
+              type="button"
+              className={styles.toggle}
+              onClick={restore}
+              disabled={recording}
+            >
               {t('arrange.undo')}
             </button>
           </div>
@@ -1313,12 +1405,20 @@ function Inspector({
   peaks,
   read,
   actions,
+  recording,
+  input,
 }: {
   model: ArrangeModel;
   selected: Selection;
   peaks: ReadonlyMap<string, PeaksEntry>;
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
   actions: ClipActions;
+  recording: boolean;
+  input: {
+    device: AudioDevice | null;
+    channelOf(track: string): number;
+    set(track: string, channel: number): void;
+  };
 }) {
   const t = useT();
   const rows = (pairs: [string, string][]) => (
@@ -1373,7 +1473,13 @@ function Inspector({
                 count: String(track.clips.length),
               }),
             ],
-            [t('arrange.inspector.input'), t('arrange.inspector.inputFirst')],
+          ])}
+          <InputField
+            channel={input.channelOf(track.id)}
+            device={input.device}
+            onChange={(channel) => input.set(track.id, channel)}
+          />
+          {rows([
             [
               t('arrange.inspector.monitor'),
               t('arrange.inspector.monitorDirect'),
@@ -1544,7 +1650,68 @@ function Inspector({
   return (
     <div className={styles.inspectorBody}>
       <h2 className={styles.inspectorTitle}>{t('arrange.inspector.title')}</h2>
-      {body ?? <p className={styles.hint}>{t('arrange.inspector.empty')}</p>}
+      {recording && body ? (
+        <p className={styles.hint}>{t('arrange.edit.recording')}</p>
+      ) : null}
+      {/* A take being recorded: nothing here can change. */}
+      <fieldset className={styles.lockable} disabled={recording}>
+        {body ?? <p className={styles.hint}>{t('arrange.inspector.empty')}</p>}
+      </fieldset>
+    </div>
+  );
+}
+
+/**
+ * The channel an audio track records (D6-3c): one of the chosen input's
+ * channels (listed while the engine runs), 1 by default; a kept channel the
+ * input lacks still shows (the engine records channel 1 then).
+ */
+function InputField({
+  channel,
+  device,
+  onChange,
+}: {
+  channel: number;
+  device: AudioDevice | null;
+  onChange(channel: number): void;
+}) {
+  const t = useT();
+  const baseId = useId();
+  if (!device) {
+    return (
+      <dl className={styles.fields}>
+        <div>
+          <dt>{t('arrange.inspector.input')}</dt>
+          <dd>
+            {t('arrange.inspector.inputChannel', { channel: String(channel) })}
+            <span className={styles.inputNote}>
+              {t('arrange.inspector.inputNoEngine')}
+            </span>
+          </dd>
+        </div>
+      </dl>
+    );
+  }
+  const count = Math.max(1, device.channels ?? 1, channel);
+  const id = `${baseId}-input`;
+  return (
+    <div className={styles.inputField}>
+      <label htmlFor={id}>{t('arrange.inspector.input')}</label>
+      <select
+        id={id}
+        value={channel}
+        onChange={(e) => onChange(Number(e.currentTarget.value))}
+        data-testid="arrange-track-input"
+      >
+        {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+          <option key={n} value={n}>
+            {t('arrange.inspector.inputChannel', { channel: String(n) })}
+          </option>
+        ))}
+      </select>
+      <span className={styles.inputNote}>
+        {t('arrange.inspector.inputDevice', { name: device.name })}
+      </span>
     </div>
   );
 }
