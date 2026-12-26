@@ -8,7 +8,8 @@
 //!   `outputId`, `sampleRate`, `channels`, `format`, `bufferFrames` /
 //!   `requestedBufferFrames`, `fallback` when the chosen output was missing,
 //!   `error` when no output could be opened), `protocol`, `maxProjects`,
-//!   `maxParts`, `maxClips`, `maxTracks`, `maxReturns`, `ticksPerQuarter`,
+//!   `maxParts`, `maxClips`, `maxTracks`, `maxReturns`, `maxInserts`,
+//!   `ticksPerQuarter`,
 //!   `instruments`.
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
 //! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
@@ -45,6 +46,29 @@
 //!   `maxReturns` slots. Answers `{slot}` (the track's or return's, or the
 //!   part's when it is set). `channel.remove {project, kind, id}` puts it
 //!   back as at first (and frees a track's slot once no clip is on it).
+//! - `insert.set {project, kind, id?, inserts: [{id, path, plugin?,
+//!   bypass?, state?}]}` (protocol 8, D7-3, docs/mix-design.md §7): the
+//!   whole chain of a channel's inserts (at most `maxInserts`), in the
+//!   order they run, before its fader; `kind` = `part`, `track`, `return`
+//!   or `master` (the project's bus, no `id`). `path` = the plugin's file
+//!   (a `.vst3` bundle or a `.clap`), `plugin` = its id in the file (none
+//!   = the first), `state` = a state file for a new instance. An insert
+//!   whose id, path and plugin stay keeps its running instance (only its
+//!   bypass changes); the others are loaded on the main thread
+//!   ([`Reply::Insert`]: [`Server::take_jobs`], then
+//!   [`Server::chain_ready`]), holding no lock. Kept for a part not set yet
+//!   (`{inserts: [], waiting: true}`); a track or a return takes its slot.
+//!   Answers `{inserts: [{id, state: running | bypassed | stopped |
+//!   failed, error?, stateError?}]}`; a failed insert is not loaded again
+//!   until its line changes. A new output loads every insert again from
+//!   the state of the instance it replaces. An insert that gives NaN or
+//!   infinity is passed by (`stopped`). The meters carry `inserts:
+//!   {project: {"track:a1" | "master" | …: {<insert>: failed | stopped}}}`.
+//! - `insert.editor {project, kind, id?, insert, open, title?}`: opens or
+//!   closes a running insert's editor in a window of the engine's own
+//!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
+//!   with its plugin, an `engine.editor {project, kind, id?, insert, open:
+//!   false}` notification says so.
 //! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
@@ -93,9 +117,9 @@
 //!   process at once: how a crashed plugin looks to the app) and
 //!   `debug.hang` (stops answering and sending meters, a hung plugin).
 //!
-//! Notifications: `engine.meters` (see [`Server::meters`]) and
+//! Notifications: `engine.meters` (see [`Server::meters`]),
 //! `engine.device` (the new `engine.hello` after the engine reopened a lost
-//! output by itself).
+//! output by itself) and `engine.editor` (an insert's editor closed).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
@@ -107,14 +131,14 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::mix::{
-    BusSettings, ChannelSettings, ClipPlace, Command, Controls, FIRST_RETURN, FIRST_TRACK,
-    MAX_CHANNELS, MAX_PROJECTS, Note, PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared,
-    TICKS_PER_QUARTER, TRACK_CHANNELS,
+    BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Effect,
+    FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note, PART_CHANNELS,
+    PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 7;
+pub const PROTOCOL: u32 = 8;
 /// The loudest a channel's fader goes (dB); −60 or less is silence.
 pub const MAX_CHANNEL_DB: f64 = 12.0;
 /// The highest input channel `record.start` takes (D6-3c).
@@ -229,6 +253,24 @@ pub enum Reply {
     /// Open (true) or close the input for its level, then
     /// [`Server::set_monitoring`] and answer.
     Monitor(Value, bool),
+    /// `insert.set`: run [`Server::take_jobs`] (as after every line), then
+    /// answer with [`Server::insert_answer`] for this channel.
+    Insert {
+        id: Value,
+        project: String,
+        kind: &'static str,
+        name: String,
+    },
+    /// Open (`open`) or close the editor of the plugin with this serial,
+    /// titled `title`; `who` names the insert for the `engine.editor`
+    /// notification when it closes ([`editor_notice`]).
+    Editor {
+        id: Value,
+        serial: u64,
+        open: bool,
+        title: String,
+        who: Value,
+    },
     /// Read the peaks of the file at the path on the peaks thread
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
     /// asked twice is done once), then [`Server::peaks_read`] answers.
@@ -272,12 +314,14 @@ struct StoredClip {
     bytes: Option<u64>,
 }
 
-/// What `channel.set` names (D7-1).
+/// What `channel.set` names (D7-1); `insert.set` also names the
+/// project's bus, `master` (D7-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum ChannelKind {
     Part,
     Track,
     Return,
+    Master,
 }
 
 impl ChannelKind {
@@ -289,6 +333,87 @@ impl ChannelKind {
             _ => None,
         }
     }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Part => "part",
+            Self::Track => "track",
+            Self::Return => "return",
+            Self::Master => "master",
+        }
+    }
+}
+
+/// An insert as `insert.set` gave it (D7-3).
+#[derive(Debug, Clone, PartialEq)]
+struct InsertWant {
+    id: String,
+    path: PathBuf,
+    plugin: Option<String>,
+    bypass: bool,
+    /// A state file to load into a new instance.
+    state: Option<PathBuf>,
+}
+
+impl InsertWant {
+    /// The same plugin: a running instance of `other` can stay for it.
+    fn same_plugin(&self, other: &InsertWant) -> bool {
+        self.id == other.id && self.path == other.path && self.plugin == other.plugin
+    }
+}
+
+/// An insert as the audio thread has it (or could not get it).
+#[derive(Debug, Clone, PartialEq)]
+struct InsertSent {
+    want: InsertWant,
+    serial: u64,
+    /// It could not be loaded (nothing runs for it).
+    failed: Option<String>,
+    /// It gave NaN or infinity and is passed by.
+    stopped: bool,
+    /// Its state could not be given to it (it runs with its defaults).
+    state_error: Option<String>,
+}
+
+/// Where a new instance's state comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StateFrom {
+    /// The plugin's own defaults.
+    Nothing,
+    /// A state file (`insert.set`'s `state`).
+    File(PathBuf),
+    /// The instance with this serial (a reload for a new output).
+    Instance(u64),
+}
+
+/// A plugin to load on the main thread for a [`ChainJob`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct PluginLoad {
+    pub serial: u64,
+    pub path: PathBuf,
+    /// The plugin's id in the file (none = its first).
+    pub plugin: Option<String>,
+    pub state: StateFrom,
+}
+
+/// A channel's inserts to put in place once their plugins are loaded
+/// ([`Server::take_jobs`], then [`Server::chain_ready`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChainJob {
+    project: usize,
+    chain: usize,
+    /// The output's rate to load at.
+    pub rate: u32,
+    /// The inserts in order: a serial in `loads` is new, else kept.
+    plan: Vec<InsertSent>,
+    pub loads: Vec<PluginLoad>,
+}
+
+/// A plugin loaded for a [`ChainJob`]: its effect, and why its state could
+/// not be given to it (it runs with its defaults then).
+pub struct Loaded {
+    pub effect: Box<dyn Effect>,
+    pub state_error: Option<String>,
 }
 
 /// A channel's fader as sent: linear gain, sends by return id.
@@ -369,6 +494,12 @@ pub struct Server {
     monitoring: bool,
     /// The last files' peaks, the latest used last.
     peaks: VecDeque<(PathBuf, Peaks)>,
+    /// `insert.set` by project and (kind, id) (the bus = master, "").
+    insert_wants: [BTreeMap<(ChannelKind, String), Vec<InsertWant>>; MAX_PROJECTS],
+    /// What each chain runs (`project * (MAX_CHANNELS + 1) + chain`).
+    chains_sent: Vec<Vec<InsertSent>>,
+    /// Chains waiting for plugins to load.
+    jobs: Vec<ChainJob>,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -421,6 +552,9 @@ impl Server {
             measuring: false,
             monitoring: false,
             peaks: VecDeque::new(),
+            insert_wants: std::array::from_fn(|_| BTreeMap::new()),
+            chains_sent: vec![Vec::new(); MAX_PROJECTS * (MAX_CHANNELS + 1)],
+            jobs: Vec::new(),
         }
     }
 
@@ -528,6 +662,21 @@ impl Server {
             for command in replay {
                 // A fresh ring holds far more than this.
                 let _ = tx.push(command);
+            }
+        }
+        // Every insert is loaded again at the new rate, from the state of
+        // the instance it replaces. Without an output the old instances
+        // stay (live) until one comes.
+        self.jobs.clear();
+        if self.commands.is_some() {
+            for project in 0..MAX_PROJECTS {
+                if self.slots[project].is_some() {
+                    for chain in 0..=MAX_CHANNELS {
+                        if let Err((_, why)) = self.plan_chain(project, chain, true) {
+                            eprintln!("ice-engine: inserts not put back: {why}");
+                        }
+                    }
+                }
             }
         }
         let mut loads = Vec::new();
@@ -680,9 +829,12 @@ impl Server {
         };
         // Also here, not only in `meters`: with `meters.rate` 0 nothing else
         // would take replaced parts back from the audio thread.
-        tx.empty_trash();
-        tx.push(command)
-            .map_err(|_| (-32002, "the engine is busy: try again".to_string()))
+        let stopped = tx.empty_trash();
+        let pushed = tx
+            .push(command)
+            .map_err(|_| (-32002, "the engine is busy: try again".to_string()));
+        self.mark_stopped(&stopped);
+        pushed
     }
 
     /// The slot of project `id`.
@@ -738,6 +890,7 @@ impl Server {
             "maxClips": MAX_CLIPS,
             "maxTracks": TRACK_CHANNELS,
             "maxReturns": RETURN_CHANNELS,
+            "maxInserts": MAX_INSERTS,
             "ticksPerQuarter": TICKS_PER_QUARTER,
             "instruments": ["drums", "bass", "chords", "lead"],
         })
@@ -833,6 +986,25 @@ impl Server {
                     None => Reply::Peaks(id, path),
                 }
             }
+            "insert.set" => match self.set_inserts(params) {
+                Ok((kind, name)) => Reply::Insert {
+                    id,
+                    project: params["project"].as_str().unwrap_or_default().to_string(),
+                    kind: kind.name(),
+                    name,
+                },
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
+            "insert.editor" => match self.editor(params) {
+                Ok((serial, open, title, who)) => Reply::Editor {
+                    id,
+                    serial,
+                    open,
+                    title,
+                    who,
+                },
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
             "clip.set" => match self.set_clip(params) {
                 Ok(Ok(value)) => Reply::Answer(result(&id, value)),
                 Ok(Err(mut load)) => {
@@ -986,6 +1158,12 @@ impl Server {
                 self.tracks[slot].fill(None);
                 self.returns[slot].fill(None);
                 self.channels_sent[slot] = [ChannelSettings::default(); MAX_CHANNELS];
+                // The audio thread trashed its inserts.
+                self.insert_wants[slot].clear();
+                for chain in 0..=MAX_CHANNELS {
+                    self.chains_sent[Self::chain_at(slot, chain)].clear();
+                }
+                self.jobs.retain(|j| j.project != slot);
                 Ok(json!({ "removed": true }))
             }
             "part.set" => {
@@ -1027,6 +1205,7 @@ impl Server {
                     mix,
                 });
                 self.sync_channels(project)?;
+                self.sync_chains(project)?;
                 Ok(json!({ "slot": slot }))
             }
             "part.remove" => {
@@ -1043,6 +1222,7 @@ impl Server {
                 self.parts[project][slot] = None;
                 // The audio thread put the emptied slot's channel back.
                 self.channels_sent[project][slot] = ChannelSettings::default();
+                self.sync_chains(project)?;
                 Ok(json!({ "removed": true }))
             }
             "part.mix" => {
@@ -1107,6 +1287,7 @@ impl Server {
                 }
                 self.free_tracks(project);
                 self.sync_channels(project)?;
+                self.sync_chains(project)?;
                 Ok(json!({ "removed": removed }))
             }
             "master.gain" => {
@@ -1152,9 +1333,7 @@ impl Server {
     /// The `engine.meters` notification: peaks since the last one (0 … 1)
     /// of the master and each project, the transport, and glitches.
     pub fn meters(&mut self, now: Instant) -> Value {
-        if let Some(c) = self.commands.as_mut() {
-            c.empty_trash();
-        }
+        self.empty_trash();
         let peaks = self.shared.take_peaks();
         let channel_peaks = self.shared.take_channel_peaks();
         let cpu = self.shared.take_cpu();
@@ -1162,6 +1341,7 @@ impl Server {
         let mut projects = Map::new();
         let mut parts = Map::new();
         let mut channels = Map::new();
+        let mut inserts = Map::new();
         for (slot, id) in self.slots.iter().enumerate() {
             if let Some(id) = id {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
@@ -1197,6 +1377,10 @@ impl Server {
                 if !kinds.is_empty() {
                     channels.insert(id.clone(), Value::Object(kinds));
                 }
+                let troubled = self.troubled_inserts(slot);
+                if !troubled.is_empty() {
+                    inserts.insert(id.clone(), Value::Object(troubled));
+                }
             }
         }
         let underruns10m = self.underruns_in_window(now);
@@ -1230,6 +1414,7 @@ impl Server {
                 "parts": parts,
                 "channels": channels,
                 "cpu": round(cpu),
+                "inserts": inserts,
                 "input": input,
                 "recording": recording,
             }
@@ -1474,7 +1659,20 @@ impl Server {
         Ok(t)
     }
 
-    /// Frees the track slots no channel.set and no clip names (a track
+    /// The slot of return `id`, taking a free one the first time.
+    fn take_return(&mut self, project: usize, id: &str) -> Result<usize, (i64, String)> {
+        if let Some(r) = self.return_slot(project, id) {
+            return Ok(r);
+        }
+        let r = self.returns[project]
+            .iter()
+            .position(Option::is_none)
+            .ok_or_else(|| (-32602, "too many returns".to_string()))?;
+        self.returns[project][r] = Some(id.to_string());
+        Ok(r)
+    }
+
+    /// Frees the track slots no channel.set, insert.set or clip names (a track
     /// without a channel.set has the default channel, so nothing changes
     /// in the audio thread; `channel.remove` syncs after this).
     fn free_tracks(&mut self, project: usize) {
@@ -1482,7 +1680,9 @@ impl Server {
             let Some(id) = self.tracks[project][t].clone() else {
                 continue;
             };
-            let wanted = self.channel_wants[project].contains_key(&(ChannelKind::Track, id));
+            let key = (ChannelKind::Track, id);
+            let wanted = self.channel_wants[project].contains_key(&key)
+                || self.insert_wants[project].contains_key(&key);
             let used = self.clips[project]
                 .iter()
                 .flatten()
@@ -1592,22 +1792,445 @@ impl Server {
         let slot = match kind {
             ChannelKind::Part => self.part_slot(project, id),
             ChannelKind::Track => Some(self.take_track(project, id)?),
-            ChannelKind::Return => match self.return_slot(project, id) {
-                Some(r) => Some(r),
-                None => {
-                    let r = self.returns[project]
-                        .iter()
-                        .position(Option::is_none)
-                        .ok_or_else(|| invalid("too many returns"))?;
-                    self.returns[project][r] = Some(id.to_string());
-                    Some(r)
-                }
-            },
+            ChannelKind::Return => Some(self.take_return(project, id)?),
+            ChannelKind::Master => None,
         };
         self.channel_wants[project].insert(key, want);
         self.sync_channels(project)?;
+        self.sync_chains(project)?;
         Ok(json!({ "slot": slot }))
     }
+}
+
+/// Inserts (D7-3).
+impl Server {
+    fn chain_at(project: usize, chain: usize) -> usize {
+        project * (MAX_CHANNELS + 1) + chain
+    }
+
+    /// What is on chain `chain` of `project` now.
+    fn target_of(&self, project: usize, chain: usize) -> Option<(ChannelKind, String)> {
+        if chain == BUS_CHAIN {
+            Some((ChannelKind::Master, String::new()))
+        } else if chain < PART_CHANNELS {
+            let part = self.parts[project][chain].as_ref()?;
+            Some((ChannelKind::Part, part.id.clone()))
+        } else if chain < FIRST_RETURN {
+            let id = self.tracks[project][chain - FIRST_TRACK].clone()?;
+            Some((ChannelKind::Track, id))
+        } else {
+            let id = self.returns[project][chain - FIRST_RETURN].clone()?;
+            Some((ChannelKind::Return, id))
+        }
+    }
+
+    /// The chain of `kind` `id` (none while it has no slot).
+    fn chain_of(&self, project: usize, kind: ChannelKind, id: &str) -> Option<usize> {
+        match kind {
+            ChannelKind::Master => Some(BUS_CHAIN),
+            ChannelKind::Part => self.part_slot(project, id),
+            ChannelKind::Track => self.tracks[project]
+                .iter()
+                .position(|t| t.as_deref() == Some(id))
+                .map(|t| FIRST_TRACK + t),
+            ChannelKind::Return => self.return_slot(project, id).map(|r| FIRST_RETURN + r),
+        }
+    }
+
+    /// Brings every chain of `project` in line with what is wanted on it.
+    fn sync_chains(&mut self, project: usize) -> Result<(), (i64, String)> {
+        if self.commands.is_none() {
+            return Ok(());
+        }
+        for chain in 0..=MAX_CHANNELS {
+            self.plan_chain(project, chain, false)?;
+        }
+        Ok(())
+    }
+
+    /// Plans chain `chain` of `project` from what is wanted on it: a
+    /// running instance of the same plugin stays (also with another state
+    /// file: the state given is only for a new instance), others are
+    /// loaded ([`ChainJob`]); a chain that loads nothing is sent at once.
+    /// `reload` (a new output) loads every one again, from the state of
+    /// the instance it replaces.
+    fn plan_chain(
+        &mut self,
+        project: usize,
+        chain: usize,
+        reload: bool,
+    ) -> Result<(), (i64, String)> {
+        let wanted = self
+            .target_of(project, chain)
+            .and_then(|key| self.insert_wants[project].get(&key))
+            .cloned()
+            .unwrap_or_default();
+        let at = Self::chain_at(project, chain);
+        let sent = self.chains_sent[at].clone();
+        self.jobs
+            .retain(|j| !(j.project == project && j.chain == chain));
+        let unchanged =
+            sent.len() == wanted.len() && sent.iter().zip(&wanted).all(|(s, w)| s.want == *w);
+        if unchanged && !(reload && !sent.is_empty()) {
+            return Ok(());
+        }
+        let mut used = vec![false; sent.len()];
+        let mut plan = Vec::new();
+        let mut loads = Vec::new();
+        for want in wanted {
+            let old = (0..sent.len())
+                .find(|&i| !used[i] && sent[i].failed.is_none() && sent[i].want.same_plugin(&want));
+            if let Some(i) = old {
+                used[i] = true;
+            }
+            match old {
+                Some(i) if !reload => plan.push(InsertSent {
+                    want,
+                    serial: sent[i].serial,
+                    failed: None,
+                    stopped: sent[i].stopped,
+                    state_error: sent[i].state_error.clone(),
+                }),
+                _ => {
+                    self.serial += 1;
+                    let state = match (old, &want.state) {
+                        (Some(i), _) => StateFrom::Instance(sent[i].serial),
+                        (None, Some(file)) => StateFrom::File(file.clone()),
+                        (None, None) => StateFrom::Nothing,
+                    };
+                    loads.push(PluginLoad {
+                        serial: self.serial,
+                        path: want.path.clone(),
+                        plugin: want.plugin.clone(),
+                        state,
+                    });
+                    plan.push(InsertSent {
+                        want,
+                        serial: self.serial,
+                        failed: None,
+                        stopped: false,
+                        state_error: None,
+                    });
+                }
+            }
+        }
+        if loads.is_empty() {
+            self.put_chain(project, chain, plan, Vec::new())
+        } else {
+            self.jobs.push(ChainJob {
+                project,
+                chain,
+                rate: self.info.sample_rate,
+                plan,
+                loads,
+            });
+            Ok(())
+        }
+    }
+
+    /// Sends a planned chain with the plugins loaded for it.
+    fn put_chain(
+        &mut self,
+        project: usize,
+        chain: usize,
+        mut plan: Vec<InsertSent>,
+        mut loaded: Vec<(u64, Result<Loaded, String>)>,
+    ) -> Result<(), (i64, String)> {
+        let mut slots: [Option<ChainSlot>; MAX_INSERTS] = std::array::from_fn(|_| None);
+        let mut n = 0;
+        for item in &mut plan {
+            let effect = match loaded.iter().position(|(serial, _)| *serial == item.serial) {
+                None => None,
+                Some(i) => match loaded.swap_remove(i).1 {
+                    Ok(l) => {
+                        item.state_error = l.state_error;
+                        Some(l.effect)
+                    }
+                    Err(why) => {
+                        item.failed = Some(why);
+                        continue;
+                    }
+                },
+            };
+            slots[n] = Some(ChainSlot {
+                serial: item.serial,
+                bypass: item.want.bypass,
+                effect,
+            });
+            n += 1;
+        }
+        self.send(Command::Chain {
+            project,
+            chain,
+            slots,
+        })?;
+        self.chains_sent[Self::chain_at(project, chain)] = plan;
+        Ok(())
+    }
+
+    /// The chains waiting for their plugins: load each [`PluginLoad`] on
+    /// the main thread (holding no lock), then [`Server::chain_ready`].
+    /// Call after every line and every [`Server::attach`].
+    pub fn take_jobs(&mut self) -> Vec<ChainJob> {
+        std::mem::take(&mut self.jobs)
+    }
+
+    /// A job's plugins are loaded (or failed, with why): its chain goes to
+    /// the audio thread.
+    pub fn chain_ready(&mut self, job: ChainJob, loaded: Vec<(u64, Result<Loaded, String>)>) {
+        if self.slots[job.project].is_none() {
+            return;
+        }
+        if let Err((_, why)) = self.put_chain(job.project, job.chain, job.plan, loaded) {
+            eprintln!("ice-engine: inserts not put in place: {why}");
+        }
+    }
+
+    /// A serial whose instance must stay open (it runs, or a reload is to
+    /// take its state).
+    pub fn is_live(&self, serial: u64) -> bool {
+        self.chains_sent
+            .iter()
+            .flatten()
+            .any(|s| s.serial == serial && s.failed.is_none())
+    }
+
+    /// Takes back what the audio thread is done with (the inserts it took
+    /// out go, so their plugins can close) and notes the inserts it
+    /// stopped. The meters do it too; the main loop also, for when they
+    /// are off.
+    pub fn empty_trash(&mut self) {
+        if let Some(c) = self.commands.as_mut() {
+            let stopped = c.empty_trash();
+            self.mark_stopped(&stopped);
+        }
+    }
+
+    /// Every serial [`Server::is_live`] holds.
+    pub fn live_serials(&self) -> std::collections::BTreeSet<u64> {
+        self.chains_sent
+            .iter()
+            .flatten()
+            .filter(|s| s.failed.is_none())
+            .map(|s| s.serial)
+            .collect()
+    }
+
+    fn mark_stopped(&mut self, serials: &[u64]) {
+        if serials.is_empty() {
+            return;
+        }
+        for sent in self.chains_sent.iter_mut().flatten() {
+            if serials.contains(&sent.serial) {
+                sent.stopped = true;
+            }
+        }
+    }
+
+    /// The meters' `inserts` of `project`: `{"track:a1": {"fx1": "failed"
+    /// | "stopped"}}` (only those).
+    fn troubled_inserts(&self, project: usize) -> Map<String, Value> {
+        let mut out = Map::new();
+        for chain in 0..=MAX_CHANNELS {
+            let sent = &self.chains_sent[Self::chain_at(project, chain)];
+            let mut mine = Map::new();
+            for s in sent {
+                if s.failed.is_some() {
+                    mine.insert(s.want.id.clone(), json!("failed"));
+                } else if s.stopped {
+                    mine.insert(s.want.id.clone(), json!("stopped"));
+                }
+            }
+            if mine.is_empty() {
+                continue;
+            }
+            if let Some((kind, id)) = self.target_of(project, chain) {
+                out.insert(channel_label(kind, &id), Value::Object(mine));
+            }
+        }
+        out
+    }
+
+    /// `insert.set`: keeps the channel's inserts and plans its chain.
+    fn set_inserts(
+        &mut self,
+        p: &Map<String, Value>,
+    ) -> Result<(ChannelKind, String), (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let project = self.project(p)?;
+        let (kind, id) = insert_target(p)?;
+        let list = p
+            .get("inserts")
+            .and_then(Value::as_array)
+            .ok_or_else(|| invalid("inserts is [{id, path, plugin?, bypass?, state?}]"))?;
+        if list.len() > MAX_INSERTS {
+            return Err(invalid(&format!("at most {MAX_INSERTS} inserts")));
+        }
+        let mut wants: Vec<InsertWant> = Vec::new();
+        for item in list {
+            let item = item
+                .as_object()
+                .ok_or_else(|| invalid("each insert is {id, path, plugin?, bypass?, state?}"))?;
+            let text = |key: &str| -> Result<Option<String>, (i64, String)> {
+                match item.get(key) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(s)) if !s.is_empty() && s.len() <= 4096 => {
+                        Ok(Some(s.clone()))
+                    }
+                    _ => Err(invalid(&format!("{key} is a text or null"))),
+                }
+            };
+            let insert = text("id")?
+                .filter(|s| s.len() <= 100)
+                .ok_or_else(|| invalid("each insert's id is required (at most 100 bytes)"))?;
+            if wants.iter().any(|w| w.id == insert) {
+                return Err(invalid(&format!("insert {insert} is there twice")));
+            }
+            let path = text("path")?.ok_or_else(|| invalid("each insert's path is required"))?;
+            let bypass = match item.get("bypass") {
+                None | Some(Value::Null) => false,
+                Some(b) => b
+                    .as_bool()
+                    .ok_or_else(|| invalid("bypass is true or false"))?,
+            };
+            wants.push(InsertWant {
+                id: insert,
+                path: PathBuf::from(path),
+                plugin: text("plugin")?,
+                bypass,
+                state: text("state")?.map(PathBuf::from),
+            });
+        }
+        self.has_output()?;
+        match kind {
+            ChannelKind::Track if !wants.is_empty() => {
+                self.take_track(project, &id)?;
+            }
+            ChannelKind::Return if !wants.is_empty() => {
+                self.take_return(project, &id)?;
+            }
+            _ => {}
+        }
+        let key = (kind, id.clone());
+        if wants.is_empty() {
+            self.insert_wants[project].remove(&key);
+        } else {
+            self.insert_wants[project].insert(key, wants);
+        }
+        self.free_tracks(project);
+        self.sync_chains(project)?;
+        Ok((kind, id))
+    }
+
+    /// `insert.set`'s answer once its plugins are loaded: each insert of
+    /// the channel as it runs now (`running`, `bypassed`, `stopped` or
+    /// `failed` with `error`; `stateError` when its state could not be
+    /// given), or `waiting: true` for a part not set yet.
+    pub fn insert_answer(&self, id: &Value, project: &str, kind: &str, name: &str) -> Value {
+        let slot = self
+            .slots
+            .iter()
+            .position(|s| s.as_deref() == Some(project));
+        let kind = match kind {
+            "master" => ChannelKind::Master,
+            other => ChannelKind::parse(other).unwrap_or(ChannelKind::Part),
+        };
+        let Some(chain) = slot.and_then(|p| self.chain_of(p, kind, name).map(|c| (p, c))) else {
+            return result(id, json!({ "inserts": [], "waiting": true }));
+        };
+        let inserts: Vec<Value> = self.chains_sent[Self::chain_at(chain.0, chain.1)]
+            .iter()
+            .map(|s| {
+                let state = if s.failed.is_some() {
+                    "failed"
+                } else if s.stopped {
+                    "stopped"
+                } else if s.want.bypass {
+                    "bypassed"
+                } else {
+                    "running"
+                };
+                let mut v = json!({ "id": s.want.id, "state": state });
+                if let Some(why) = &s.failed {
+                    v["error"] = json!(why);
+                }
+                if let Some(why) = &s.state_error {
+                    v["stateError"] = json!(why);
+                }
+                v
+            })
+            .collect();
+        result(id, json!({ "inserts": inserts }))
+    }
+
+    /// `insert.editor`: the serial of the running insert named, and the
+    /// `who` of its `engine.editor` notification.
+    fn editor(&self, p: &Map<String, Value>) -> Result<(u64, bool, String, Value), (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let project = self.project(p)?;
+        let (kind, id) = insert_target(p)?;
+        let insert = p
+            .get("insert")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid("insert is required"))?;
+        let open = p
+            .get("open")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| invalid("open is true or false"))?;
+        let title = match p.get("title") {
+            None | Some(Value::Null) => insert.to_string(),
+            Some(Value::String(t)) => t.chars().take(200).collect(),
+            Some(_) => return Err(invalid("title is a text")),
+        };
+        let serial = self
+            .chain_of(project, kind, &id)
+            .and_then(|chain| {
+                self.chains_sent[Self::chain_at(project, chain)]
+                    .iter()
+                    .find(|s| s.want.id == insert && s.failed.is_none())
+            })
+            .map(|s| s.serial)
+            .ok_or_else(|| invalid(&format!("no insert {insert} runs there")))?;
+        let mut who = json!({
+            "project": p["project"],
+            "kind": kind.name(),
+            "insert": insert,
+        });
+        if kind != ChannelKind::Master {
+            who["id"] = json!(id);
+        }
+        Ok((serial, open, title, who))
+    }
+}
+
+/// The `engine.editor` notification: the editor of the insert `who` names
+/// closed (by its × or with its plugin).
+pub fn editor_notice(who: &Value) -> Value {
+    let mut params = who.clone();
+    params["open"] = json!(false);
+    json!({ "jsonrpc": "2.0", "method": "engine.editor", "params": params })
+}
+
+/// A channel as the meters' `inserts` name it.
+fn channel_label(kind: ChannelKind, id: &str) -> String {
+    match kind {
+        ChannelKind::Master => "master".to_string(),
+        _ => format!("{}:{id}", kind.name()),
+    }
+}
+
+/// `insert.set` / `insert.editor`'s `kind` and `id` (none for `master`).
+fn insert_target(p: &Map<String, Value>) -> Result<(ChannelKind, String), (i64, String)> {
+    if p.get("kind").and_then(Value::as_str) == Some("master") {
+        return Ok((ChannelKind::Master, String::new()));
+    }
+    let (kind, id) = channel_name(p).map_err(|_| {
+        (
+            -32602,
+            "kind is part, track, return or master, with an id".to_string(),
+        )
+    })?;
+    Ok((kind, id.to_string()))
 }
 
 /// `channel.set` / `channel.remove`'s `kind` and `id`.
@@ -2652,7 +3275,7 @@ mod tests {
     fn channels_are_set_by_id_sent_to_returns_and_given_back_to_a_new_output() {
         let (mut s, mut r) = engine();
         let hello = call(&mut s, "engine.hello", json!({}));
-        assert_eq!(hello["result"]["protocol"], 7);
+        assert!(hello["result"]["protocol"].as_u64().unwrap() >= 7);
         assert_eq!(hello["result"]["maxTracks"], TRACK_CHANNELS);
         assert_eq!(hello["result"]["maxReturns"], RETURN_CHANNELS);
         call(&mut s, "project.set", json!({ "id": "song-a" }));
@@ -2814,6 +3437,354 @@ mod tests {
         assert_eq!(s.tracks[0][1], None);
         match clip(&mut s, "c3", json!(7)) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// A test insert: times `gain` (NaN when `nan`); `closed` turns true
+    /// when it is dropped.
+    struct Times {
+        gain: f32,
+        nan: bool,
+        dropped: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl Effect for Times {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
+            for (i, o) in input.iter().zip(output) {
+                for (a, b) in i.iter().zip(o.iter_mut()) {
+                    *b = if self.nan { f32::NAN } else { a * self.gain };
+                }
+            }
+        }
+    }
+
+    impl Drop for Times {
+        fn drop(&mut self) {
+            self.dropped.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn times(gain: f32) -> (Result<Loaded, String>, Arc<std::sync::atomic::AtomicBool>) {
+        let dropped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let effect = Times {
+            gain,
+            nan: gain.is_nan(),
+            dropped: dropped.clone(),
+        };
+        let loaded = Loaded {
+            effect: Box::new(effect),
+            state_error: None,
+        };
+        (Ok(loaded), dropped)
+    }
+
+    /// `insert.set` as the main loop runs it: the jobs loaded with
+    /// `load` (by plugin path), then the answer.
+    fn set_inserts(
+        s: &mut Server,
+        p: Value,
+        load: &mut dyn FnMut(&PluginLoad) -> Result<Loaded, String>,
+    ) -> Value {
+        let line = json!({ "jsonrpc": "2.0", "id": 3, "method": "insert.set", "params": p });
+        let reply = s.handle(&line.to_string());
+        let Reply::Insert {
+            id,
+            project,
+            kind,
+            name,
+        } = reply
+        else {
+            panic!("{reply:?}")
+        };
+        run_jobs(s, load);
+        s.insert_answer(&id, &project, kind, &name)
+    }
+
+    fn run_jobs(s: &mut Server, load: &mut dyn FnMut(&PluginLoad) -> Result<Loaded, String>) {
+        for job in s.take_jobs() {
+            let loaded = job.loads.iter().map(|l| (l.serial, load(l))).collect();
+            s.chain_ready(job, loaded);
+        }
+    }
+
+    fn insert(id: &str, path: &str) -> Value {
+        json!({ "id": id, "path": path })
+    }
+
+    #[test]
+    fn inserts_load_on_the_main_thread_and_running_ones_stay() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song", "tone": true }));
+        call(&mut s, "transport.play", json!({}));
+        let full = peak(&mut r, &s, 4_800)[0];
+        assert!(full > 0.05, "{full}");
+
+        let loads = std::cell::RefCell::new(Vec::new());
+        let mut dropped = Vec::new();
+        let mut load = |l: &PluginLoad| {
+            loads.borrow_mut().push(l.clone());
+            if l.path.ends_with("broken.vst3") {
+                return Err("it does not load".to_string());
+            }
+            let (loaded, flag) = times(0.5);
+            dropped.push(flag);
+            loaded
+        };
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("fx1", "C:/a.vst3")] }),
+            &mut load,
+        );
+        assert_eq!(
+            v["result"],
+            json!({ "inserts": [{ "id": "fx1", "state": "running" }] })
+        );
+        let half = peak(&mut r, &s, 4_800)[0];
+        assert!((half - full / 2.0).abs() < 0.01, "{half} of {full}");
+
+        // fx1 stays as it runs; fx2 is loaded, bypassed; the state file is
+        // for a new instance only.
+        let mut fx1 = insert("fx1", "C:/a.vst3");
+        fx1["state"] = json!("C:/blobs/x.state");
+        let mut fx2 = insert("fx2", "C:/b.clap");
+        fx2["plugin"] = json!("org.example.b");
+        fx2["bypass"] = json!(true);
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master", "inserts": [fx1, fx2] }),
+            &mut load,
+        );
+        assert_eq!(v["result"]["inserts"][1]["state"], "bypassed");
+        let half2 = peak(&mut r, &s, 4_800)[0];
+        assert!((half2 - half).abs() < 0.01, "{half2}");
+
+        // Another plugin for fx1 replaces it; a plugin that fails is said.
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("fx1", "C:/c.vst3"), insert("fx3", "C:/broken.vst3")] }),
+            &mut load,
+        );
+        assert_eq!(v["result"]["inserts"][0]["state"], "running");
+        assert_eq!(v["result"]["inserts"][1]["state"], "failed");
+        assert_eq!(v["result"]["inserts"][1]["error"], "it does not load");
+        let m = s.meters(Instant::now());
+        assert_eq!(
+            m["params"]["inserts"],
+            json!({ "song": { "master": { "fx3": "failed" } } })
+        );
+        // The same again changes nothing (the failed one is not retried).
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("fx1", "C:/c.vst3"), insert("fx3", "C:/broken.vst3")] }),
+            &mut load,
+        );
+        assert_eq!(v["result"]["inserts"][1]["state"], "failed");
+
+        let loads = loads.borrow().clone();
+        let paths: Vec<_> = loads.iter().map(|l| l.path.clone()).collect();
+        assert_eq!(
+            paths,
+            ["C:/a.vst3", "C:/b.clap", "C:/c.vst3", "C:/broken.vst3"].map(PathBuf::from)
+        );
+        assert_eq!(loads[0].state, StateFrom::Nothing);
+        assert_eq!(loads[1].plugin.as_deref(), Some("org.example.b"));
+        let live = s.live_serials();
+        assert_eq!(live.len(), 1, "only the new fx1 runs: {live:?}");
+        assert!(live.contains(&loads[2].serial));
+
+        // Taken out: the audio thread gives the replaced ones back.
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master", "inserts": [] }),
+            &mut load,
+        );
+        let back = peak(&mut r, &s, 4_800)[0];
+        assert!((back - full).abs() < 0.01, "{back}");
+        s.meters(Instant::now());
+        assert!(dropped.iter().all(|d| d.load(Ordering::Relaxed)));
+        assert!(s.live_serials().is_empty());
+    }
+
+    #[test]
+    fn a_part_gets_its_inserts_when_it_is_set_and_a_new_output_reloads_them() {
+        let (mut s, _r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let loads = std::cell::RefCell::new(Vec::new());
+        let mut load = |l: &PluginLoad| {
+            loads.borrow_mut().push(l.clone());
+            times(1.0).0
+        };
+        let mut fx = insert("eq", "C:/eq.vst3");
+        fx["state"] = json!("C:/blobs/eq.state");
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "part", "id": "bass", "inserts": [fx] }),
+            &mut load,
+        );
+        assert_eq!(v["result"], json!({ "inserts": [], "waiting": true }));
+        call(
+            &mut s,
+            "part.set",
+            json!({ "project": "song", "id": "bass", "instrument": "bass", "notes": [] }),
+        );
+        run_jobs(&mut s, &mut load);
+        assert_eq!(loads.borrow().len(), 1);
+        assert_eq!(
+            loads.borrow()[0].state,
+            StateFrom::File(PathBuf::from("C:/blobs/eq.state"))
+        );
+        let first = loads.borrow()[0].serial;
+        // A track's and a return's inserts take their slots.
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "track", "id": "a1",
+                    "inserts": [insert("comp", "C:/comp.clap")] }),
+            &mut load,
+        );
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "return", "id": "rv",
+                    "inserts": [insert("verb", "C:/verb.clap")] }),
+            &mut load,
+        );
+        assert_eq!(s.tracks[0][0].as_deref(), Some("a1"));
+        assert_eq!(s.returns[0][0].as_deref(), Some("rv"));
+        assert_eq!(s.live_serials().len(), 3);
+
+        // No output: the instances stay (live) until one comes.
+        let held = s.live_serials();
+        assert!(s.attach(None, DeviceInfo::default()).is_empty());
+        assert!(s.take_jobs().is_empty());
+        assert_eq!(s.live_serials(), held);
+        let (tx, _rx) = crate::mix::channel(256);
+        s.attach(Some(tx), info());
+        loads.borrow_mut().clear();
+        run_jobs(&mut s, &mut load);
+        let again = loads.borrow().clone();
+        assert_eq!(again.len(), 3, "every insert again");
+        assert!(again.contains(&PluginLoad {
+            serial: again[0].serial,
+            path: PathBuf::from("C:/eq.vst3"),
+            plugin: None,
+            state: StateFrom::Instance(first),
+        }));
+        assert!(s.live_serials().is_disjoint(&held));
+
+        // The part goes: its chain goes too; set again, it comes back.
+        call(
+            &mut s,
+            "part.remove",
+            json!({ "project": "song", "id": "bass" }),
+        );
+        assert_eq!(s.live_serials().len(), 2);
+        // The track's slot stays while inserts name it.
+        call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "song", "kind": "track", "id": "a1" }),
+        );
+        assert_eq!(s.tracks[0][0].as_deref(), Some("a1"));
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "track", "id": "a1", "inserts": [] }),
+            &mut load,
+        );
+        assert_eq!(s.tracks[0][0], None);
+        call(&mut s, "project.remove", json!({ "id": "song" }));
+        assert!(s.live_serials().is_empty());
+    }
+
+    #[test]
+    fn an_insert_that_gives_nan_is_stopped_and_said() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song", "tone": true }));
+        call(&mut s, "transport.play", json!({}));
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("bad", "C:/bad.vst3")] }),
+            &mut |_| times(f32::NAN).0,
+        );
+        assert_eq!(v["result"]["inserts"][0]["state"], "running");
+        assert_eq!(peak(&mut r, &s, 512), [0.0, 0.0]);
+        let m = s.meters(Instant::now());
+        assert_eq!(
+            m["params"]["inserts"],
+            json!({ "song": { "master": { "bad": "stopped" } } })
+        );
+        assert_eq!(
+            s.insert_answer(&json!(1), "song", "master", "")["result"]["inserts"][0]["state"],
+            "stopped"
+        );
+        // Passed by from then on.
+        assert!(peak(&mut r, &s, 4_800)[0] > 0.05);
+    }
+
+    #[test]
+    fn insert_set_and_insert_editor_check_their_params() {
+        let (mut s, _r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let good = json!({ "project": "song", "kind": "track", "id": "a1",
+                           "inserts": [insert("fx", "C:/a.vst3")] });
+        let nine: Vec<Value> = (0..9)
+            .map(|i| insert(&format!("f{i}"), "C:/a.vst3"))
+            .collect();
+        for bad in [
+            json!({ "project": "other", "kind": "master", "inserts": [] }),
+            json!({ "project": "song", "kind": "bus", "id": "x", "inserts": [] }),
+            json!({ "project": "song", "kind": "track", "inserts": [] }),
+            json!({ "project": "song", "kind": "master" }),
+            json!({ "project": "song", "kind": "master", "inserts": nine }),
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("fx", "a"), insert("fx", "b")] }),
+            json!({ "project": "song", "kind": "master", "inserts": [{ "id": "fx" }] }),
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [{ "id": "fx", "path": "a", "bypass": 1 }] }),
+        ] {
+            let line = json!({ "jsonrpc": "2.0", "id": 3, "method": "insert.set", "params": bad });
+            match s.handle(&line.to_string()) {
+                Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602, "{bad}"),
+                other => panic!("{bad}: {other:?}"),
+            }
+        }
+        set_inserts(&mut s, good, &mut |_| times(1.0).0);
+        let serial = *s.live_serials().first().unwrap();
+        let line = json!({ "jsonrpc": "2.0", "id": 4, "method": "insert.editor",
+            "params": { "project": "song", "kind": "track", "id": "a1", "insert": "fx",
+                        "open": true, "title": "Gain — a1" } });
+        assert_eq!(
+            s.handle(&line.to_string()),
+            Reply::Editor {
+                id: json!(4),
+                serial,
+                open: true,
+                title: "Gain — a1".into(),
+                who: json!({ "project": "song", "kind": "track", "id": "a1", "insert": "fx" }),
+            }
+        );
+        assert_eq!(
+            editor_notice(&json!({ "project": "song", "kind": "master", "insert": "fx" }))["params"],
+            json!({ "project": "song", "kind": "master", "insert": "fx", "open": false })
+        );
+        let line = json!({ "jsonrpc": "2.0", "id": 5, "method": "insert.editor",
+            "params": { "project": "song", "kind": "track", "id": "a1", "insert": "nope",
+                        "open": true } });
+        match s.handle(&line.to_string()) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+        // Without an output nothing is kept.
+        let (mut s, _) = engine();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        s.attach(None, DeviceInfo::default());
+        let line = json!({ "jsonrpc": "2.0", "id": 3, "method": "insert.set",
+            "params": { "project": "song", "kind": "master", "inserts": [] } });
+        match s.handle(&line.to_string()) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32001),
             other => panic!("{other:?}"),
         }
     }
