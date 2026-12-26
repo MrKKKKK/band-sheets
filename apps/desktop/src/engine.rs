@@ -70,7 +70,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 18] = [
+const METHODS: [&str; 20] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -88,6 +88,8 @@ const METHODS: [&str; 18] = [
     "part.mix",
     "clip.set",
     "clip.remove",
+    "channel.set",
+    "channel.remove",
     "debug.crash",
 ];
 
@@ -255,6 +257,9 @@ struct Wanted {
     parts: BTreeMap<(String, String), Map<String, Value>>,
     /// `clip.set` params (with the path) by (project, clip id).
     clips: BTreeMap<(String, String), Map<String, Value>>,
+    /// `channel.set` params by (project, kind, id), later calls folded in
+    /// (their `sends` replace the earlier ones, as in the engine).
+    channels: BTreeMap<(String, String, String), Map<String, Value>>,
     master: Option<Map<String, Value>>,
 }
 
@@ -451,6 +456,7 @@ impl Engine {
             .chain(wanted.loop_bars.map(|p| ("transport.loop", p)))
             .chain(wanted.projects.into_values().map(|p| ("project.set", p)))
             .chain(wanted.parts.into_values().map(|p| ("part.set", p)))
+            .chain(wanted.channels.into_values().map(|p| ("channel.set", p)))
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
             self.request(method, Value::Object(params), CALL_TIMEOUT)?;
@@ -698,6 +704,24 @@ impl Engine {
                 i.wanted.projects.remove(&id);
                 i.wanted.parts.retain(|(project, _), _| *project != id);
                 i.wanted.clips.retain(|(project, _), _| *project != id);
+                i.wanted
+                    .channels
+                    .retain(|(project, _, _), _| *project != id);
+            }
+            ("channel.set" | "channel.remove", Some(id)) => {
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let key = (text("project"), text("kind"), id);
+                if method == "channel.set" {
+                    i.wanted.channels.entry(key).or_default().extend(params);
+                } else {
+                    i.wanted.channels.remove(&key);
+                }
             }
             ("clip.remove", _) => {
                 if let Some(key) = clip_key() {
@@ -1126,6 +1150,27 @@ mod tests {
                 json!({ "project": "song-a", "parts": { "ドラム": { "mute": true } } }),
             )
             .unwrap();
+        let channel = |change: Value| {
+            let mut p = json!({ "project": "song-a", "kind": "return", "id": "rev" });
+            p.as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            engine.call("channel.set", p).unwrap();
+        };
+        channel(json!({ "gain": -6 }));
+        channel(json!({ "pan": 0.5 }));
+        engine
+            .call(
+                "channel.set",
+                json!({ "project": "song-a", "kind": "track", "id": "gt", "mute": true }),
+            )
+            .unwrap();
+        engine
+            .call(
+                "channel.remove",
+                json!({ "project": "song-a", "kind": "track", "id": "gt" }),
+            )
+            .unwrap();
         assert!(
             engine.call("engine.shutdown", Value::Null).is_err(),
             "not for the page"
@@ -1158,6 +1203,29 @@ mod tests {
             engine.lock().wanted.parts[&("song-a".to_string(), "ドラム".to_string())].clone();
         assert_eq!(part["mute"], true, "the scene's mute is kept");
         assert_eq!(part["instrument"], "drums");
+        {
+            let i = engine.lock();
+            let key =
+                |kind: &str, id: &str| ("song-a".to_string(), kind.to_string(), id.to_string());
+            let rev = &i.wanted.channels[&key("return", "rev")];
+            assert_eq!(
+                (rev["gain"].clone(), rev["pan"].clone()),
+                (json!(-6), json!(0.5))
+            );
+            assert!(
+                !i.wanted.channels.contains_key(&key("track", "gt")),
+                "removed"
+            );
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while !engine
+            .status()
+            .meters
+            .is_some_and(|m| m["channels"]["song-a"]["return"].get("rev").is_some())
+        {
+            assert!(Instant::now() < until, "the return is back after the crash");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let until = Instant::now() + Duration::from_secs(5);
         while !engine
             .status()
