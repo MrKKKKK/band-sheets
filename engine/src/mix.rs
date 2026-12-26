@@ -161,7 +161,8 @@ impl ChannelSettings {
             return [0.0; 2];
         }
         let pan = self.pan.clamp(-1.0, 1.0);
-        let fall = |p: f32| (p * std::f32::consts::FRAC_PI_2).cos();
+        // cos(π/2) is −4e-8 in f32: never below silence.
+        let fall = |p: f32| (p * std::f32::consts::FRAC_PI_2).cos().max(0.0);
         let (l, r) = if pan < 0.0 {
             (1.0, fall(-pan))
         } else {

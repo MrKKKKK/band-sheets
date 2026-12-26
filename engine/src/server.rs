@@ -48,8 +48,9 @@
 //! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
-//!   dB (−60…+24, 0 at first), on the channel of `track` (protocol 7; none
-//!   = straight into the project's bus). It is read on the loader thread
+//!   dB (−60…+24, 0 at first), on the channel of `track` (protocol 7; at
+//!   first none = straight into the project's bus; like `gain` and `mute`
+//!   it stays when not given, null takes it off). It is read on the loader thread
 //!   ([`Reply::Load`], answered by [`Server::loaded`] with `{slot, frames}`);
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
@@ -657,7 +658,10 @@ impl Server {
             audio: Some(Box::new(audio)),
             place,
         })
-        .inspect_err(|_| self.clips[load.project][load.clip] = None)?;
+        .inspect_err(|_| {
+            self.clips[load.project][load.clip] = None;
+            self.free_tracks(load.project);
+        })?;
         if let Some(c) = self.clips[load.project][load.clip].as_mut() {
             c.bytes = Some(bytes);
         }
@@ -1092,6 +1096,7 @@ impl Server {
             "channel.remove" => {
                 let project = self.project(p)?;
                 let (kind, id) = channel_name(p)?;
+                self.has_output()?;
                 let removed = self.channel_wants[project]
                     .remove(&(kind, id.to_string()))
                     .is_some();
@@ -1367,31 +1372,36 @@ impl Server {
                 .as_bool()
                 .ok_or_else(|| invalid("mute is true or false"))?;
         }
+        // Like gain and mute, a track not given stays; null takes it off.
         let track = match p.get("track") {
-            None | Some(Value::Null) => None,
-            Some(t) => Some(
+            None => None,
+            Some(Value::Null) => Some(None),
+            Some(t) => Some(Some(
                 t.as_str()
                     .filter(|s| !s.is_empty() && s.len() <= 100)
                     .ok_or_else(|| invalid("track is an id (at most 100 bytes)"))?
                     .to_string(),
-            ),
+            )),
         };
         if self.commands.is_none() {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
         }
-        place.channel = match &track {
-            Some(track) => Some(self.take_track(project, track)? as u8),
-            None => None,
-        };
+        match &track {
+            Some(Some(track)) => place.channel = Some(self.take_track(project, track)? as u8),
+            Some(None) => place.channel = None,
+            None => {}
+        }
         if let Some(slot) = slot {
             let c = self.clips[project][slot].as_ref().expect("found");
             if c.path == path && c.start == start && c.len == len {
+                // A track taken for it is given back if this fails.
                 self.send(Command::ClipPlace {
                     project,
                     clip: slot,
                     place,
-                })?;
+                })
+                .inspect_err(|_| self.free_tracks(project))?;
                 self.clips[project][slot].as_mut().expect("found").place = place;
                 self.free_tracks(project);
                 return Ok(Ok(json!({ "slot": slot })));
@@ -1435,6 +1445,15 @@ impl Server {
 }
 
 impl Server {
+    /// -32001 without an output (checked before anything changes).
+    fn has_output(&self) -> Result<(), (i64, String)> {
+        if self.commands.is_none() {
+            let why = self.info.error.clone().unwrap_or_default();
+            return Err((-32001, format!("no audio output: {why}")));
+        }
+        Ok(())
+    }
+
     fn return_slot(&self, project: usize, id: &str) -> Option<usize> {
         self.returns[project]
             .iter()
@@ -1569,10 +1588,7 @@ impl Server {
                 })
                 .collect::<Result<_, (i64, String)>>()?;
         }
-        if self.commands.is_none() {
-            let why = self.info.error.clone().unwrap_or_default();
-            return Err((-32001, format!("no audio output: {why}")));
-        }
+        self.has_output()?;
         let slot = match kind {
             ChannelKind::Part => self.part_slot(project, id),
             ChannelKind::Track => Some(self.take_track(project, id)?),
@@ -2720,6 +2736,16 @@ mod tests {
         assert!(rev[0].as_f64().unwrap() > 0.005 && rev[1] == 0.0, "{rev}");
 
         // Removed: back as at first, the return no longer sounds.
+        // Without an output it is refused and nothing changes.
+        let commands = s.commands.take();
+        let refused = call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "song-a", "kind": "return", "id": "rev" }),
+        );
+        assert_eq!(refused["error"]["code"], -32001);
+        assert_eq!(s.returns[0][0].as_deref(), Some("rev"));
+        s.commands = commands;
         let removed = call(
             &mut s,
             "channel.remove",
@@ -2767,6 +2793,12 @@ mod tests {
         assert!(matches!(clip(&mut s, "c1", json!("gt")), Reply::Answer(_)));
         assert_eq!(s.clips[0][0].as_ref().unwrap().place.channel, Some(1));
         assert_eq!(s.tracks[0][0].as_deref(), Some("vox"));
+        // Not given: it stays on its track.
+        let p =
+            json!({ "project": "p", "id": "c2", "path": "x.wav", "in": 0, "len": 10, "tick": 5 });
+        let line = json!({ "jsonrpc": "2.0", "id": 2, "method": "clip.set", "params": p });
+        assert!(matches!(s.handle(&line.to_string()), Reply::Answer(_)));
+        assert_eq!(s.clips[0][1].as_ref().unwrap().place.channel, Some(0));
         // c2 to no track: vox is free again.
         assert!(matches!(clip(&mut s, "c2", Value::Null), Reply::Answer(_)));
         assert_eq!(s.tracks[0][0], None);
