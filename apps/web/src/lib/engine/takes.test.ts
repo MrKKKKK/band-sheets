@@ -115,6 +115,29 @@ describe('addTake', () => {
     );
   });
 
+  it('records into the armed track, else the 録音 track as before', () => {
+    const text =
+      `${BASE}{x_track: rec | 録音 | audio}\n` +
+      `{x_track: g1 | ギター | audio}\n` +
+      `{x_clip: take-1 | g1 | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n` +
+      `{x_clip: take-2 | rec | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n`;
+    const song = parseSong(text);
+    const engine = songToEngine(song);
+    const at = placeOfTick(engine, BAR);
+    const armed = addTake(text, song, engine, take(), at, '録音', 'g1');
+    expect(armed).toContain(
+      `{x_clip: take-1 | g1 | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000 | mute: 1}`,
+    );
+    expect(armed).toContain(
+      `{x_clip: take-2 | rec | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n`,
+    );
+    expect(armed).toContain(`{x_clip: take-3 | g1 | ${NEW} |`);
+    expect(armed.match(/x_track/g)).toHaveLength(2);
+    // A track gone (or not audio) since R was pressed: the 録音 track.
+    const gone = addTake(text, song, engine, take(), at, '録音', 'gone');
+    expect(gone).toContain(`{x_clip: take-3 | rec | ${NEW} |`);
+  });
+
   it('tells a cancelled take apart', () => {
     expect(isCancelled({ cancelled: true })).toBe(true);
     expect(isCancelled(take())).toBe(false);

@@ -130,6 +130,8 @@
   --arrange-drums-text: #e2d4fa;
   --arrange-solo-bg: #f0b450;
   --arrange-solo-text: #1a1300;
+  --arrange-arm-bg: #c9302c; /* R (D6-3c): white on it ~5.3:1 */
+  --arrange-arm-text: #ffffff;
   --frame-top-h: 48px;
   --frame-status-h: 26px;
 }

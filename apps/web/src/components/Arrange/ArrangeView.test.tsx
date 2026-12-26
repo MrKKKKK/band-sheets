@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
@@ -43,6 +50,9 @@ function setup(over: Partial<ArrangeViewProps> = {}, text = TEXT) {
     tick: 0,
     playing: false,
     locked: false,
+    recording: false,
+    armed: null,
+    onArm: vi.fn(),
     onSeek: vi.fn(),
     mutes: {},
     onMutes: vi.fn(),
@@ -198,6 +208,9 @@ describe('ArrangeView', () => {
           tick={0}
           playing={false}
           locked={false}
+          recording={false}
+          armed={null}
+          onArm={() => {}}
           onSeek={() => {}}
           mutes={{}}
           onMutes={() => {}}
@@ -490,8 +503,8 @@ describe('ArrangeView', () => {
   });
 
   describe('tracks (D6-3b)', () => {
-    function editable(text = TEXT) {
-      const result = setup({}, text);
+    function editable(text = TEXT, over: Partial<ArrangeViewProps> = {}) {
+      const result = setup(over, text);
       result.store.setEditor((change) => {
         result.store.set(change(result.store.get()!));
         return true;
@@ -649,6 +662,120 @@ describe('ArrangeView', () => {
       );
       expect(screen.queryByRole('dialog')).toBeNull();
       expect(store.get()).not.toContain('m1 |');
+    });
+
+    describe('recording (D6-3c)', () => {
+      it('arms one audio track with R, and again takes it off', async () => {
+        const onArm = vi.fn();
+        const { user, props, view } = editable(TEXT, { onArm });
+        const r1 = screen.getByRole('button', { name: '歌に録音する' });
+        expect(r1).toHaveAttribute('aria-pressed', 'false');
+        // Parts have no R.
+        expect(
+          screen.queryByRole('button', { name: /Leadに録音する/ }),
+        ).toBeNull();
+        await user.click(r1);
+        expect(onArm).toHaveBeenLastCalledWith('a1');
+        expect(live()).toHaveTextContent('歌に録音します');
+        view.rerender(<ArrangeView {...props} armed="a1" />);
+        expect(r1).toHaveAttribute('aria-pressed', 'true');
+        await user.click(
+          screen.getByRole('button', { name: 'ギターに録音する' }),
+        );
+        expect(onArm).toHaveBeenLastCalledWith('a2');
+        await user.click(r1);
+        expect(onArm).toHaveBeenLastCalledWith(null);
+        expect(live()).toHaveTextContent('歌の録音を外しました');
+      });
+
+      it('takes R off when its track goes', async () => {
+        const onArm = vi.fn();
+        const { user } = editable(TEXT, { armed: 'a2', onArm });
+        await user.click(
+          screen.getByRole('button', { name: /^ギター\s*音声$/ }),
+        );
+        await user.click(
+          within(inspector()).getByRole('button', { name: 'トラックを消す' }),
+        );
+        await user.click(
+          within(screen.getByRole('dialog')).getByRole('button', {
+            name: '消す',
+          }),
+        );
+        await waitFor(() => expect(onArm).toHaveBeenCalledWith(null));
+      });
+
+      it('chooses the input channel a track records, kept per song', async () => {
+        const { user, engine } = editable(TEXT, { songId: 'song-1' });
+        await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+        const select = await within(inspector()).findByTestId(
+          'arrange-track-input',
+        );
+        expect(
+          within(select)
+            .getAllByRole('option')
+            .map((o) => o.textContent),
+        ).toEqual(['1 チャンネル目', '2 チャンネル目']);
+        expect(inspector()).toHaveTextContent(
+          '入力の機器：マイク (Realtek(R) Audio)',
+        );
+        await user.selectOptions(select, '2');
+        await waitFor(() =>
+          expect(live()).toHaveTextContent(
+            '歌は入力の 2 チャンネル目を録ります',
+          ),
+        );
+        expect((await engine.audioSettings()).trackInputs).toEqual([
+          { song: 'song-1', track: 'a1', channel: 2 },
+        ]);
+        expect(select).toHaveValue('2');
+      });
+
+      it('lists no channels while the engine is not running', async () => {
+        const { user } = editable(TEXT, { running: false, songId: 'song-1' });
+        await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+        expect(
+          within(inspector()).queryByTestId('arrange-track-input'),
+        ).toBeNull();
+        expect(inspector()).toHaveTextContent(
+          '1 チャンネル目エンジンが動いていると',
+        );
+      });
+
+      it('changes nothing while a take is being recorded', async () => {
+        const onArm = vi.fn();
+        const { user, store } = editable(TEXT, {
+          recording: true,
+          locked: true,
+          armed: 'a1',
+          onArm,
+          songId: 'song-1',
+        });
+        const before = store.get();
+        expect(
+          screen.getByRole('button', { name: '歌に録音する' }),
+        ).toBeDisabled();
+        expect(screen.getByTestId('arrange-add-track')).toBeDisabled();
+        screen.getByTestId('clip-c1').focus();
+        await user.keyboard('{ArrowRight}m{Delete}');
+        await user.dblClick(
+          screen.getByRole('button', { name: /^歌\s*音声$/ }),
+        );
+        expect(
+          screen.queryByRole('textbox', { name: /名前を変える/ }),
+        ).toBeNull();
+        expect(
+          within(inspector()).getByText('録音中は直せません'),
+        ).toBeInTheDocument();
+        expect(
+          await within(inspector()).findByTestId('arrange-track-input'),
+        ).toBeDisabled();
+        expect(
+          within(inspector()).getByRole('button', { name: 'トラックを消す' }),
+        ).toBeDisabled();
+        expect(store.get()).toBe(before);
+        expect(onArm).not.toHaveBeenCalled();
+      });
     });
   });
 });

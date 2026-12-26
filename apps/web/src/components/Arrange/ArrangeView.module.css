@@ -294,6 +294,31 @@
   font-weight: 700;
 }
 
+.r {
+  flex: 0 0 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+/* R: the track ● records onto (D6-3c; canvas Arrange, red). */
+.r[aria-pressed='true'] {
+  background: var(--arrange-arm-bg);
+  color: var(--arrange-arm-text);
+  font-weight: 700;
+}
+
+.r:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
 .s[aria-pressed='true'] {
   background: var(--arrange-solo-bg);
   color: var(--arrange-solo-text);
@@ -548,6 +573,42 @@
   box-shadow: inset 0 -3px 0 var(--frame-accent);
 }
 
+/* The inspector's body, disabled as one while a take is recorded. */
+.lockable {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+/* Lined up with the rows of .fields (72px of label, then the value). */
+.inputField {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  align-items: center;
+  gap: 4px 8px;
+  margin: 6px 0;
+}
+
+.inputField label {
+  color: var(--frame-text-muted);
+}
+
+.inputField .inputNote {
+  grid-column: 2;
+}
+
+/* Where a part's row would have R: its M / S line up with the tracks'. */
+.rSpace {
+  flex: 0 0 24px;
+}
+
+.inputNote {
+  display: block;
+  color: var(--frame-text-muted);
+  font-size: 12px;
+}
+
 .trackName {
   display: flex;
   flex-direction: column;
@@ -583,7 +644,8 @@
 }
 
 .inspector button,
-.inspector input {
+.inspector input,
+.inspector select {
   min-height: 28px;
   padding: 0 10px;
   border: 1px solid var(--frame-border);
@@ -608,7 +670,12 @@
   color: var(--frame-muted-text);
 }
 
-.inspector input:focus-visible {
+.inspector select:disabled {
+  color: var(--frame-text-muted);
+}
+
+.inspector input:focus-visible,
+.inspector select:focus-visible {
   outline: 2px solid var(--frame-focus);
   outline-offset: 1px;
 }

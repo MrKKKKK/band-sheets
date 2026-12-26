@@ -208,7 +208,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     },
     audioSettings: async () => audio,
     setAudio: async (settings) => {
-      audio = { ...settings };
+      audio = { ...settings, trackInputs: audio.trackInputs };
       if (state.state === 'running')
         state = { ...state, hello: helloFor(audio) };
       return state;
@@ -216,7 +216,19 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     recordStart: async () => {
       throw new Error('the fake engine does not record (fakeAudioEngine does)');
     },
-    setTrackInput: async () => audio,
+    setTrackInput: async (song, track, channel) => {
+      const kept = (audio.trackInputs ?? []).filter(
+        (x) => x.song !== song || x.track !== track,
+      );
+      audio = {
+        ...audio,
+        trackInputs:
+          channel !== null && channel > 1
+            ? [...kept, { song, track, channel }]
+            : kept,
+      };
+      return audio;
+    },
     recordStop: async () => ({ cancelled: true }),
     measureLatency: async () => ({ failed: 'noInput' }),
     monitorInput: async () => {

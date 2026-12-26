@@ -32,14 +32,21 @@
  * (the engine counts in one bar); ● again stops it and the take goes into
  * the open song as one edit (`addTake` through `songText.edit`). A take
  * that stopped by itself (60 minutes) is stored the same way.
+ *
+ * The arrange view's R (D6-3c, docs/arrange-design.md §6) chooses the audio
+ * track a take goes on (`armed`, one at most, this device's; forgotten when
+ * `songKey` changes) and the input channel kept for it in the audio
+ * settings (`trackInputs`); without one a take goes on the 「録音」 track and
+ * records channel 1, as before.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
 import { beatsPerBar, loopRange } from '../lib/engine/audioSettings';
-import type {
-  EngineCommands,
-  EngineMethod,
-  EngineStatus,
+import {
+  trackInputFor,
+  type EngineCommands,
+  type EngineMethod,
+  type EngineStatus,
 } from '../lib/engine/engine';
 import { parseSong } from '../lib/parseSong';
 import { addTake, isCancelled } from '../lib/engine/takes';
@@ -120,6 +127,10 @@ export type WorkspaceEngine = {
   recordedSeconds: number;
   /** ● starts a take, or stops the one being recorded. */
   record(): void;
+  /** The audio track a take goes on (the arrange view's R); none = 「録音」. */
+  armed: string | null;
+  /** Arms a track, or none (not while a take is being recorded). */
+  setArmed(id: string | null): void;
 };
 
 export function useWorkspaceEngine(
@@ -196,12 +207,30 @@ export function useWorkspaceEngine(
   const trackMutesRef = useRef<PartMutes>({});
   const [solo, setSoloState] = useState<readonly RowKey[]>([]);
   const soloRef = useRef<readonly RowKey[]>([]);
+  const [armed, setArmedState] = useState<string | null>(null);
+  const armedRef = useRef<string | null>(null);
   const [mutesFor, setMutesFor] = useState(songKey);
   if (mutesFor !== songKey) {
     setMutesFor(songKey);
     setMutesState({});
     setTrackMutesState({});
     setSoloState([]);
+    setArmedState(null);
+  }
+  useEffect(() => {
+    armedRef.current = armed;
+  }, [armed]);
+  // R goes with its track, also when it is taken out away from the
+  // arrange view: once a read of the song no longer has it.
+  const [idsFor, setIdsFor] = useState(engineSong?.trackIds);
+  if (idsFor !== engineSong?.trackIds) {
+    setIdsFor(engineSong?.trackIds);
+    if (
+      armed !== null &&
+      idsFor?.includes(armed) &&
+      !engineSong?.trackIds?.includes(armed)
+    )
+      setArmedState(null);
   }
   useEffect(() => {
     mutesRef.current = mutes;
@@ -434,6 +463,8 @@ export function useWorkspaceEngine(
   // The song the take was started in: a take stopped after a song switch
   // is not written into the other song.
   const takeSong = useRef<string | null>(null);
+  // The armed track the take goes on (null = the 「録音」 track).
+  const takeTrack = useRef<string | null>(null);
   const songKeyRef = useRef(songKey);
   useEffect(() => {
     songKeyRef.current = songKey;
@@ -464,6 +495,7 @@ export function useWorkspaceEngine(
             done,
             place,
             t('workspace.record.trackName'),
+            takeTrack.current,
           );
         });
       setMessage(
@@ -480,6 +512,7 @@ export function useWorkspaceEngine(
     } finally {
       takePlace.current = null;
       takeSong.current = null;
+      takeTrack.current = null;
       setRecordBusy(false);
     }
   }, [engine, songText, t]);
@@ -497,11 +530,38 @@ export function useWorkspaceEngine(
       await engine.call('transport.seek', {
         seconds: secondsAt(tickOf(song, place), bpm),
       });
-      await engine.recordStart();
+      // The armed track, if the song still has it, records its channel.
+      const track =
+        armedRef.current !== null &&
+        (song.trackIds ?? []).includes(armedRef.current)
+          ? armedRef.current
+          : null;
+      // R on a track the song no longer has: off.
+      if (track === null && armedRef.current !== null) {
+        armedRef.current = null;
+        setArmedState(null);
+      }
+      const channel =
+        track !== null && songKeyRef.current !== null
+          ? trackInputFor(
+              await engine.audioSettings(),
+              songKeyRef.current,
+              track,
+            )
+          : 1;
+      const started = await engine.recordStart(channel);
       takePlace.current = place;
       takeSong.current = songKeyRef.current;
+      takeTrack.current = track;
       setStatus(await engine.status());
-      setMessage('');
+      setMessage(
+        started.channelFallback
+          ? t('workspace.record.channelFallback', {
+              channel: String(channel),
+              input: started.input,
+            })
+          : '',
+      );
     } catch (e) {
       setMessage(t('workspace.record.failed', { error: String(e) }));
     } finally {
@@ -593,6 +653,15 @@ export function useWorkspaceEngine(
     },
     [remix],
   );
+  const takingRef = useRef(false);
+  useEffect(() => {
+    takingRef.current = taking;
+  }, [taking]);
+  const setArmed = useCallback((id: string | null) => {
+    if (takingRef.current || id === armedRef.current) return;
+    armedRef.current = id;
+    setArmedState(id);
+  }, []);
   const setSolo = useCallback(
     (next: readonly RowKey[]) => {
       if (next.length === 0 && soloRef.current.length === 0) return;
@@ -655,5 +724,7 @@ export function useWorkspaceEngine(
       if (recordingMeters) void stopTake();
       else if (speed === 100 && !playing) void startTake();
     },
+    armed,
+    setArmed,
   };
 }

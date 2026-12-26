@@ -69,9 +69,10 @@ function freeId(base: string, taken: ReadonlySet<string>): string {
 }
 
 /**
- * `text` with the take as a clip at `place`: on the audio track named
- * `trackName` (added as `rec` when the song has none), earlier clips of that
- * track it overlaps muted. One edit; everything else as written.
+ * `text` with the take as a clip at `place`: on the audio track `armed` (the
+ * arrange view's R, D6-3c) while the song still has it, else on the one
+ * named `trackName` (added as `rec` when the song has none); earlier clips
+ * of that track it overlaps muted. One edit; everything else as written.
  */
 export function addTake(
   text: string,
@@ -80,12 +81,14 @@ export function addTake(
   take: RecordedTake,
   place: BarBeat,
   trackName: string,
+  armed: string | null = null,
 ): string {
   const tracks = song.timeline?.tracks ?? [];
   const clips = song.timeline?.clips ?? [];
-  const existing = tracks.find(
-    (t) => !t.duplicate && t.kind === 'audio' && t.name === trackName,
-  );
+  const audio = tracks.filter((t) => !t.duplicate && t.kind === 'audio');
+  const existing =
+    (armed !== null && audio.find((t) => t.id === armed)) ||
+    audio.find((t) => t.name === trackName);
   const trackId =
     existing?.id ?? freeId('rec', new Set(tracks.map((t) => t.id)));
   const clipIds = new Set(clips.map((c) => c.id));
