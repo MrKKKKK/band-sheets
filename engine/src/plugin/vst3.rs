@@ -133,6 +133,10 @@ fn parse_class_id(text: &str) -> Option<TUID> {
 /// The effects and instruments a module offers.
 pub fn scan(path: &Path) -> Result<Vec<Info>, String> {
     let module = load_module(path)?;
+    Ok(classes(&module))
+}
+
+fn classes(module: &Module) -> Vec<Info> {
     let mut vendor = String::new();
     unsafe {
         let mut info: vst3::Steinberg::PFactoryInfo = std::mem::zeroed();
@@ -158,7 +162,7 @@ pub fn scan(path: &Path) -> Result<Vec<Info>, String> {
             vendor: vendor.clone(),
         });
     }
-    Ok(found)
+    found
 }
 
 // --- What the host gives the plugin -------------------------------------
@@ -406,6 +410,8 @@ pub struct Processor {
     events: ComWrapper<NoEvents>,
     context: ProcessContext,
     rate: f64,
+    /// The input copied here: the plugin may write into its input buffers.
+    scratch: [Vec<f32>; 2],
     _module: Arc<Module>,
 }
 
@@ -424,7 +430,7 @@ pub fn load(
     let cid = match id {
         Some(id) => parse_class_id(id).ok_or_else(|| format!("{id} is not a class id"))?,
         None => {
-            let first = scan(path)?
+            let first = classes(&module)
                 .into_iter()
                 .next()
                 .ok_or("the module has no effect")?;
@@ -441,6 +447,14 @@ pub fn load(
         if component.initialize(context) != kResultOk {
             return Err("the component did not initialize".into());
         }
+        // From here a failure terminates what was started (`Partial`).
+        let mut partial = Partial {
+            component: component.clone(),
+            separate: None,
+            connections: None,
+            active: false,
+            done: false,
+        };
         let processor = component
             .cast::<IAudioProcessor>()
             .ok_or("the component is not an audio processor")?;
@@ -455,6 +469,7 @@ pub fn load(
                     match create::<IEditController>(&module.factory, &controller_id) {
                         Ok(c) if c.initialize(context) == kResultOk => {
                             separate = Some(c.clone());
+                            partial.separate = Some(c.clone());
                             Some(c)
                         }
                         _ => None,
@@ -478,6 +493,7 @@ pub fn load(
             {
                 a.connect(b.as_ptr());
                 b.connect(a.as_ptr());
+                partial.connections = Some((a.clone(), b.clone()));
                 connections = Some((a, b));
             }
             // The controller learns the component's state.
@@ -514,8 +530,10 @@ pub fn load(
         if component.setActive(1) != kResultOk {
             return Err("the plugin did not activate".into());
         }
+        partial.active = true;
         // Some plugins answer false here and still process: not a failure.
         processor.setProcessing(1);
+        partial.done = true;
 
         let plugin = Vst3 {
             editor: None,
@@ -534,9 +552,40 @@ pub fn load(
             events: ComWrapper::new(NoEvents),
             context: std::mem::zeroed(),
             rate,
+            scratch: [vec![0.0; max_block], vec![0.0; max_block]],
             _module: module,
         };
         Ok((plugin, processor))
+    }
+}
+
+/// What `load` started, undone when it fails halfway.
+struct Partial {
+    component: ComPtr<IComponent>,
+    separate: Option<ComPtr<IEditController>>,
+    connections: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
+    active: bool,
+    done: bool,
+}
+
+impl Drop for Partial {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        unsafe {
+            if self.active {
+                self.component.setActive(0);
+            }
+            if let Some((a, b)) = self.connections.take() {
+                a.disconnect(b.as_ptr());
+                b.disconnect(a.as_ptr());
+            }
+            if let Some(separate) = self.separate.take() {
+                separate.terminate();
+            }
+            self.component.terminate();
+        }
     }
 }
 
@@ -640,6 +689,7 @@ impl Vst3 {
                 view.setFrame(f.as_ptr());
             }
             if view.attached(window.hwnd(), kPlatformTypeHWND) != kResultOk {
+                view.setFrame(std::ptr::null_mut());
                 return Err("the editor did not open".into());
             }
             window.show();
@@ -663,8 +713,8 @@ impl Vst3 {
             .is_some_and(|e| e.window.close_requested())
     }
 
-    /// Puts a resize the editor asked for into effect.
-    pub fn follow_editor(&self) {
+    /// Between messages on the main thread: a resize the editor asked for.
+    pub fn idle(&self) {
         if let Some(editor) = &self.editor
             && let Some((w, h)) = editor
                 .frame
@@ -726,11 +776,22 @@ fn split_state(state: &[u8]) -> Option<(&[u8], &[u8])> {
 }
 
 impl Processor {
-    /// Processes one stereo block in place of `output` (the same length as
-    /// `input`, at most the `max_block` given to `load`).
+    /// Processes one stereo block into `output`: as many frames as the
+    /// shortest of the four buffers, at most the `max_block` given to `load`.
     pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
-        let frames = input[0].len().min(output[0].len());
-        let mut ins = [input[0].as_ptr() as *mut f32, input[1].as_ptr() as *mut f32];
+        let frames = input[0]
+            .len()
+            .min(input[1].len())
+            .min(output[0].len())
+            .min(output[1].len())
+            .min(self.scratch[0].len());
+        if frames == 0 {
+            return;
+        }
+        let [a, b] = &mut self.scratch;
+        a[..frames].copy_from_slice(&input[0][..frames]);
+        b[..frames].copy_from_slice(&input[1][..frames]);
+        let mut ins = [a.as_mut_ptr(), b.as_mut_ptr()];
         let [o0, o1] = output;
         let mut outs = [o0.as_mut_ptr(), o1.as_mut_ptr()];
         let mut in_bus = vst3::Steinberg::Vst::AudioBusBuffers {

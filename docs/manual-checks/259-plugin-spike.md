@@ -40,19 +40,19 @@
 
 ## 手順
 
-プラグインごとに、PowerShell で次を実行する（パスは入れたプラグインのものに変える）:
+プラグインごとに、PowerShell で次を実行する（パスは入れたプラグインのものに変える。Tab で補うと末尾に `\` が付くことがあるので、`"…\<プラグイン>.vst3"` のように `\` を消して閉じる）:
 
 ```
 .\target\debug\examples\plugin_spike.exe try "C:\Program Files\Common Files\VST3\<プラグイン>.vst3"
 ```
 
 1. **見つかる**: `found: <名前> by <作り手> (vst3, id …)` が出ることを確かめる。
-2. **読み込める**: `main thread: main STA` と `latency: N frames` が出ることを確かめる。
+2. **読み込める**: `main thread: main STA`（または `STA`）と `latency: N frames` が出ることを確かめる。
 3. **画面が開く**: プラグインの画面が「plugin_spike」という題の窓に出ることを確かめる。
    - 画面の大きさが合っているか（切れたり、余白が大きすぎたりしないか）。
    - つまみやボタンが動くか。
 4. **設定が保存される**: 画面で設定を 1 つ変えてから、窓の × で閉じる。
-   - `processing: N callbacks …` が出る。「最大」が 10,000 µs（10 ms）よりずっと小さいことを確かめる。
+   - `processing: N callbacks … a block … µs on average, … µs at most` が出る。`at most` の値が 10,000 µs（10 ms）よりずっと小さいことを確かめる。
    - `state: N bytes` が出ることを確かめる。
    - `a second instance took the state; it gives back the same bytes: true` が出ることを確かめる。`false` のときは、そのまま結果に書く（同じ設定でもバイト列が変わるプラグインがある）。
 5. **（あれば）CLAP**: `.clap` のファイルで 1〜4 を繰り返す。

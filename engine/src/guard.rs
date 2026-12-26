@@ -62,16 +62,14 @@ pub struct Crumb {
 }
 
 fn encode(crumb: Crumb) -> u64 {
-    // insert + 1 so that 0 stays "empty".
-    ((crumb.doing as u64) << 32) | (u64::from(crumb.insert) + 1)
+    // `doing` is never 0, so 0 stays "empty".
+    ((crumb.doing as u64) << 32) | u64::from(crumb.insert)
 }
 
 fn decode(value: u64) -> Option<Crumb> {
-    let insert = (value & 0xFFFF_FFFF) as u32;
-    let doing = Doing::from_u8((value >> 32) as u8)?;
-    (insert != 0).then(|| Crumb {
-        insert: insert - 1,
-        doing,
+    Some(Crumb {
+        insert: (value & 0xFFFF_FFFF) as u32,
+        doing: Doing::from_u8((value >> 32) as u8)?,
     })
 }
 
@@ -173,13 +171,14 @@ mod tests {
     #[test]
     fn a_crumb_survives_its_encoding() {
         for doing in [Doing::Load, Doing::Process, Doing::Editor, Doing::State] {
-            for insert in [0, 1, 63, u32::MAX - 1] {
+            for insert in [0, 1, 63, u32::MAX] {
                 let crumb = Crumb { insert, doing };
                 assert_eq!(decode(encode(crumb)), Some(crumb));
             }
         }
         assert_eq!(decode(0), None);
         assert_eq!(decode(5 << 32 | 1), None);
+        assert_eq!(decode(1), None);
     }
 
     #[test]

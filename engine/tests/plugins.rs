@@ -150,6 +150,23 @@ fn a_plugin_passes_the_sound_through_its_gain() {
 }
 
 #[test]
+fn only_the_frames_every_buffer_has_are_processed() {
+    for format in BOTH {
+        let (p, mut q) = open(format);
+        let input = tone();
+        let mut left = vec![9.0; BLOCK];
+        let mut right = vec![9.0; 100];
+        q.process([&input[0], &input[1][..200]], [&mut left, &mut right], true);
+        assert_eq!(&left[..100], &input[0][..100], "{format:?}");
+        assert!(left[100..].iter().all(|&s| s == 9.0), "{format:?}");
+        assert_eq!(&right[..], &input[1][..100]);
+        // Nothing to do: nothing happens.
+        q.process([&[], &[]], [&mut [], &mut []], true);
+        p.close(q);
+    }
+}
+
+#[test]
 fn a_state_goes_to_another_instance() {
     for format in BOTH {
         let (mut a, qa) = open(format);
@@ -317,6 +334,9 @@ fn child_runs_a_fault() {
         let _mark = crumbs.mark(Thread::Main, 3, Doing::Editor);
         let _ = p.open_editor("crash");
     } else {
+        // The main thread stays marked too (before the audio thread starts,
+        // so the crash always finds it): the slots are apart.
+        let _mark = crumbs.mark(Thread::Main, 1, Doing::Editor);
         let input = tone();
         let name = parts[2].to_string();
         let audio = std::thread::spawn(move || {
@@ -324,11 +344,19 @@ fn child_runs_a_fault() {
             let _mark = shared.crumbs().mark(Thread::Audio, 3, Doing::Process);
             run(&mut q, &input);
         });
-        // The main thread stays marked too: the slots are apart.
-        let _mark = crumbs.mark(Thread::Main, 1, Doing::Editor);
         let _ = audio.join();
     }
     std::process::exit(0);
+}
+
+/// Ends a child that hangs, also when an assert fails first.
+struct Killed(std::process::Child);
+
+impl Drop for Killed {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }
 
 fn crumbs_name(what: &str) -> String {
@@ -397,7 +425,7 @@ fn a_hang_in_processing_shows_while_the_process_lives() {
     for format in BOTH {
         let name = crumbs_name(&format!("hang-{}", format.name()));
         let shared = SharedCrumbs::create(&name).unwrap();
-        let mut running = child(format, 2, &name);
+        let mut running = Killed(child(format, 2, &name));
         let start = Instant::now();
         let mut seen = None;
         while start.elapsed() < Duration::from_secs(20) {
@@ -415,8 +443,6 @@ fn a_hang_in_processing_shows_while_the_process_lives() {
             "{format:?}"
         );
         assert!(seen.is_some());
-        assert!(running.try_wait().unwrap().is_none());
-        running.kill().unwrap();
-        running.wait().unwrap();
+        assert!(running.0.try_wait().unwrap().is_none());
     }
 }

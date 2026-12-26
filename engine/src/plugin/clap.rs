@@ -98,7 +98,10 @@ fn text(s: Option<&CStr>) -> String {
 
 /// The plugins a `.clap` file offers.
 pub fn scan(path: &Path) -> Result<Vec<Info>, String> {
-    let entry = load_entry(path)?;
+    infos(&load_entry(path)?)
+}
+
+fn infos(entry: &PluginEntry) -> Result<Vec<Info>, String> {
     let factory = entry
         .get_plugin_factory()
         .ok_or("the file has no plugin factory")?;
@@ -148,7 +151,7 @@ pub fn load(
     let id = match id {
         Some(id) => CString::new(id).map_err(|_| "bad plugin id")?,
         None => {
-            let first = scan(path)?
+            let first = infos(&entry)?
                 .into_iter()
                 .next()
                 .ok_or("the file has no plugin")?;
@@ -181,9 +184,13 @@ pub fn load(
     let stopped = instance
         .activate(|_, _| (), config)
         .map_err(|e| format!("the plugin did not activate: {e}"))?;
-    let processor = stopped
-        .start_processing()
-        .map_err(|e| format!("the plugin did not start processing: {e}"))?;
+    let processor = match stopped.start_processing() {
+        Ok(p) => p,
+        Err(e) => {
+            instance.deactivate(e.into_stopped_processor());
+            return Err("the plugin did not start processing".into());
+        }
+    };
     let plugin = Clap {
         editor: None,
         gui,
@@ -282,7 +289,15 @@ impl Clap {
         self.editor.as_ref().is_some_and(|w| w.close_requested())
     }
 
-    pub fn follow_editor(&mut self) {
+    /// Between messages on the main thread: the callback the plugin asked
+    /// for, and a resize its editor asked for.
+    pub fn idle(&mut self) {
+        if self
+            .instance
+            .access_shared_handler(|h| h.callback.swap(false, Ordering::Relaxed))
+        {
+            self.instance.call_on_main_thread_callback();
+        }
         let asked = self
             .instance
             .access_shared_handler(|h| h.resize.lock().unwrap_or_else(|e| e.into_inner()).take());
@@ -325,8 +340,13 @@ impl Processor {
     pub fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
         let frames = input[0]
             .len()
+            .min(input[1].len())
             .min(output[0].len())
+            .min(output[1].len())
             .min(self.scratch[0].len());
+        if frames == 0 {
+            return;
+        }
         let [a, b] = &mut self.scratch;
         a[..frames].copy_from_slice(&input[0][..frames]);
         b[..frames].copy_from_slice(&input[1][..frames]);

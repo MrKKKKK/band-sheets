@@ -146,11 +146,12 @@ impl Plugin {
         }
     }
 
-    /// Applies a size the editor asked for.
-    pub fn follow_editor(&mut self) {
+    /// What the main thread does between messages: callbacks the plugin
+    /// asked for, a size its editor asked for.
+    pub fn idle(&mut self) {
         match self {
-            Plugin::Vst3(p) => p.follow_editor(),
-            Plugin::Clap(p) => p.follow_editor(),
+            Plugin::Vst3(p) => p.idle(),
+            Plugin::Clap(p) => p.idle(),
         }
     }
 

@@ -188,7 +188,7 @@ mod spike {
                     let start = Instant::now();
                     while start.elapsed() < Duration::from_secs(3) && !p.editor_close_requested() {
                         plugin::window::pump();
-                        p.follow_editor();
+                        p.idle();
                         std::thread::sleep(Duration::from_millis(10));
                     }
                     p.close_editor();
@@ -243,7 +243,7 @@ mod spike {
                 println!("the editor is open: change something, then close its window");
                 while !p.editor_close_requested() {
                     plugin::window::pump();
-                    p.follow_editor();
+                    p.idle();
                     std::thread::sleep(Duration::from_millis(10));
                 }
                 p.close_editor();
