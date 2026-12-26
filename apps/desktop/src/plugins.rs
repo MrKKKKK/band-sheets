@@ -11,10 +11,10 @@
 //! its modified time or size changes, or when asked (「もう一度試す」).
 
 use std::collections::BTreeMap;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -25,6 +25,10 @@ use tauri::{AppHandle, State};
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long listing the folders may take (it reads no plugin).
 const LIST_TIMEOUT: Duration = Duration::from_secs(60);
+/// The most of a run's output that is read (a list of 5000 files fits).
+const MAX_OUTPUT: u64 = 4 << 20;
+/// How long the output may still come after the process ended.
+const OUTPUT_GRACE: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Paths {
@@ -133,7 +137,20 @@ pub struct PluginsStatus {
 struct Inner {
     saved: Saved,
     scanning: Option<Progress>,
+    /// A file 「もう一度試す」 is loading.
+    retrying: bool,
     error: Option<String>,
+}
+
+impl Inner {
+    /// A search or a retry runs: nothing else may change the results.
+    fn busy(&self) -> Result<(), String> {
+        if self.scanning.is_some() || self.retrying {
+            Err("探している途中です".into())
+        } else {
+            Ok(())
+        }
+    }
 }
 
 pub struct Plugins {
@@ -141,6 +158,8 @@ pub struct Plugins {
     file: Option<PathBuf>,
     defaults: Paths,
     inner: Arc<Mutex<Inner>>,
+    /// One write of `plugins.json` at a time, each of the latest results.
+    saving: Mutex<()>,
 }
 
 /// The standard folders (VST3 and CLAP specs): the shared ones under
@@ -184,23 +203,19 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// The modified time and size that tell a changed file: a `.vst3` bundle's
-/// binary for Windows (`Contents/x86_64-win/*.vst3`) when there is one, as
-/// a folder's own time does not move when a file inside it is replaced.
+/// The modified time and size that tell a changed file: for a `.vst3`
+/// bundle, the binary the engine loads (`X.vst3/Contents/x86_64-win/X.vst3`,
+/// as `vst3.rs` `library_path`) when it is there, as a folder's own time
+/// does not move when a file inside it is replaced.
 fn stamp(path: &Path) -> (u64, u64) {
     let mut target = path.to_path_buf();
     if path.is_dir() {
-        let inner = path.join("Contents").join("x86_64-win");
-        if let Some(file) = std::fs::read_dir(&inner).ok().and_then(|entries| {
-            let mut files: Vec<PathBuf> = entries
-                .filter_map(Result::ok)
-                .map(|e| e.path())
-                .filter(|p| p.is_file())
-                .collect();
-            files.sort();
-            files.into_iter().next()
-        }) {
-            target = file;
+        let inner = path
+            .join("Contents")
+            .join("x86_64-win")
+            .join(path.file_name().unwrap_or_default());
+        if inner.is_file() {
+            target = inner;
         }
     }
     match std::fs::metadata(&target) {
@@ -243,11 +258,19 @@ fn run(program: &Path, args: &[&str], limit: Duration) -> Result<Run, String> {
     let mut child = command
         .spawn()
         .map_err(|e| format!("エンジン（{}）を起動できません: {e}", program.display()))?;
-    let mut stdout = child.stdout.take().expect("piped");
-    let reader = std::thread::spawn(move || {
-        let mut out = String::new();
-        let _ = stdout.read_to_string(&mut out);
-        out
+    // Lines go through a channel, so a pipe a plugin's own child keeps
+    // open never holds this up (the reader thread is then left to end
+    // whenever the pipe does); at most `MAX_OUTPUT` bytes are read.
+    let stdout = child.stdout.take().expect("piped");
+    let (tx, rx) = mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let reader = BufReader::new(stdout.take(MAX_OUTPUT));
+        for line in reader.lines() {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
     });
     let until = Instant::now() + limit;
     let status = loop {
@@ -265,11 +288,15 @@ fn run(program: &Path, args: &[&str], limit: Duration) -> Result<Run, String> {
     let Some(status) = status else {
         let _ = child.kill();
         let _ = child.wait();
-        // The pipe closes with the process; the reader ends with it.
-        let _ = reader.join();
         return Ok(Run::TimedOut);
     };
-    let out = reader.join().unwrap_or_default();
+    // What it printed: until the pipe closes, or `OUTPUT_GRACE` after the
+    // last line.
+    let mut out = String::new();
+    while let Ok(line) = rx.recv_timeout(OUTPUT_GRACE) {
+        out.push_str(&line);
+        out.push('\n');
+    }
     Ok(Run::Exited {
         code: status.code(),
         out,
@@ -379,6 +406,7 @@ impl Plugins {
                 saved,
                 ..Inner::default()
             })),
+            saving: Mutex::new(()),
         }
     }
 
@@ -434,15 +462,19 @@ impl Plugins {
         }
     }
 
-    fn save(&self, saved: &Saved) -> Result<(), String> {
+    /// Writes the latest results (read under the write's own lock, so a
+    /// slower earlier write never lands after a later one).
+    fn save(&self) -> Result<(), String> {
         let Some(file) = &self.file else {
             return Ok(());
         };
+        let _one = self.saving.lock().unwrap();
+        let saved = self.inner.lock().unwrap().saved.clone();
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         }
         let tmp = file.with_extension("json.tmp");
-        let text = serde_json::to_string_pretty(saved).map_err(|e| e.to_string())?;
+        let text = serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?;
         std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, file).map_err(|e| e.to_string())
     }
@@ -452,7 +484,7 @@ impl Plugins {
     pub fn scan(self: &Arc<Self>, force: bool) -> PluginsStatus {
         {
             let mut inner = self.inner.lock().unwrap();
-            if inner.scanning.is_none() {
+            if inner.busy().is_ok() {
                 inner.scanning = Some(Progress::default());
                 inner.error = None;
                 let this = self.clone();
@@ -502,13 +534,12 @@ impl Plugins {
                 total: files.len(),
             });
         }
-        let saved = {
+        {
             let mut inner = self.inner.lock().unwrap();
             inner.saved.v = 1;
             inner.saved.scanned_at = Some(now_ms());
-            inner.saved.clone()
-        };
-        let saved_ok = self.save(&saved);
+        }
+        let saved_ok = self.save();
         let mut inner = self.inner.lock().unwrap();
         inner.scanning = None;
         if let Err(e) = saved_ok {
@@ -520,32 +551,33 @@ impl Plugins {
     /// Loads one known file again (「もう一度試す」) and waits for it.
     pub fn retry(&self, path: &str) -> Result<PluginsStatus, String> {
         let format = {
-            let inner = self.inner.lock().unwrap();
-            if inner.scanning.is_some() {
-                return Err("探している途中です".into());
-            }
-            inner
+            let mut inner = self.inner.lock().unwrap();
+            inner.busy()?;
+            let format = inner
                 .saved
                 .files
                 .get(path)
                 .map(|e| e.format.clone())
-                .ok_or_else(|| format!("見つかっていないファイルです: {path}"))?
+                .ok_or_else(|| format!("見つかっていないファイルです: {path}"))?;
+            inner.retrying = true;
+            format
         };
         let entry = try_file(&self.program, path, &format);
-        let saved = {
+        {
             let mut inner = self.inner.lock().unwrap();
             inner.saved.files.insert(path.into(), entry);
-            inner.saved.clone()
-        };
-        self.save(&saved)?;
+            inner.retrying = false;
+        }
+        self.save()?;
         Ok(self.status())
     }
 
     /// Adds a folder to search for `format` (`vst3` / `clap`); one already
     /// there changes nothing.
     pub fn add_path(&self, format: &str, path: &str) -> Result<PluginsStatus, String> {
-        let saved = {
+        {
             let mut inner = self.inner.lock().unwrap();
+            inner.busy()?;
             let known = self.roots(&inner.saved);
             let list = match format {
                 "vst3" => &mut inner.saved.paths.vst3,
@@ -555,25 +587,24 @@ impl Plugins {
             if !known.iter().any(|r| r.eq_ignore_ascii_case(path)) {
                 list.push(path.into());
             }
-            inner.saved.clone()
-        };
-        self.save(&saved)?;
+        }
+        self.save()?;
         Ok(self.status())
     }
 
     /// Takes a folder added by hand off (the standard ones stay).
     pub fn remove_path(&self, format: &str, path: &str) -> Result<PluginsStatus, String> {
-        let saved = {
+        {
             let mut inner = self.inner.lock().unwrap();
+            inner.busy()?;
             let list = match format {
                 "vst3" => &mut inner.saved.paths.vst3,
                 "clap" => &mut inner.saved.paths.clap,
                 _ => return Err(format!("unknown format: {format}")),
             };
             list.retain(|p| p != path);
-            inner.saved.clone()
-        };
-        self.save(&saved)?;
+        }
+        self.save()?;
         Ok(self.status())
     }
 }
@@ -848,6 +879,10 @@ mod tests {
             },
         ));
         plugins.scan(false);
+        // While it runs, nothing else changes the results.
+        assert!(plugins.add_path("clap", r"D:\elsewhere").is_err());
+        assert!(plugins.remove_path("vst3", r"D:\elsewhere").is_err());
+        assert!(plugins.retry(r"D:\elsewhere\x.clap").is_err());
         let until = Instant::now() + Duration::from_secs(60);
         let status = loop {
             let status = plugins.status();

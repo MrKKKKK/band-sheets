@@ -57,13 +57,12 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
 
   const take = useCallback(
     (next: PluginsStatus) => {
-      if (wasScanning.current && !next.scanning) {
+      // A search that ended is said (its error is the alert's to say).
+      if (wasScanning.current && !next.scanning && !next.error) {
         say(
-          next.error
-            ? next.error
-            : t('plugins.live.scanned', {
-                count: String(pluginRows(next.files).length),
-              }),
+          t('plugins.live.scanned', {
+            count: String(pluginRows(next.files).length),
+          }),
         );
       }
       wasScanning.current = next.scanning !== null;
@@ -87,6 +86,12 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
     [take],
   );
 
+  const scan = useCallback(() => {
+    // Said when it ends, also when it ended before the answer came.
+    wasScanning.current = true;
+    return run(() => plugins.scan());
+  }, [plugins, run]);
+
   // The first read; a device that never searched searches now.
   useEffect(() => {
     let cancelled = false;
@@ -97,7 +102,7 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
         take(s);
         if (s.scannedAt === null && !s.scanning && !started.current) {
           started.current = true;
-          void run(() => plugins.scan());
+          void scan();
         }
       })
       .catch((e: unknown) => {
@@ -106,20 +111,29 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
     return () => {
       cancelled = true;
     };
-  }, [plugins, take, run]);
+  }, [plugins, take, scan]);
 
   // While a search runs, its progress.
   const scanning = status?.scanning ?? null;
+  const isScanning = scanning !== null;
   useEffect(() => {
-    if (!scanning) return;
+    if (!isScanning) return;
+    let cancelled = false;
     const timer = window.setInterval(() => {
       void plugins
         .status()
-        .then(take)
+        .then((s) => {
+          if (!cancelled) take(s);
+        })
         .catch(() => {});
     }, SCANNING_EVERY_MS);
-    return () => window.clearInterval(timer);
-  }, [plugins, scanning, take]);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [plugins, isScanning, take]);
+  // A search or a retry runs: the folders and the other buttons wait.
+  const busy = isScanning || retrying !== null;
 
   const rows = status ? pluginRows(status.files) : [];
   const shown = filterRows(rows, query);
@@ -176,7 +190,7 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
                         aria-label={t('plugins.removePlace', {
                           path: place.path,
                         })}
-                        disabled={scanning !== null}
+                        disabled={busy}
                         onClick={() => void removePath(format, place.path)}
                       >
                         ×
@@ -189,7 +203,7 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
                   aria-label={t('plugins.addPlaceFor', {
                     format: FORMAT_LABELS[format],
                   })}
-                  disabled={status === null || scanning !== null}
+                  disabled={status === null || busy}
                   onClick={() => void addPath(format)}
                 >
                   {t('plugins.addPlace')}
@@ -201,8 +215,8 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
           <div className={styles.inline}>
             <Button
               variant="primary"
-              disabled={status === null || scanning !== null}
-              onClick={() => void run(() => plugins.scan())}
+              disabled={status === null || busy}
+              onClick={() => void scan()}
             >
               {t('plugins.scanAgain')}
             </Button>
@@ -308,7 +322,7 @@ export function PluginSettingsPage({ plugins }: PluginSettingsPageProps) {
                               aria-label={t('plugins.retryOf', {
                                 name: row.name,
                               })}
-                              disabled={retrying !== null || scanning !== null}
+                              disabled={busy}
                               onClick={() => void retry(row)}
                             >
                               {retrying === row.file.path

@@ -36,6 +36,49 @@ describe('PluginSettingsPage', () => {
     expect(plugins.scans).toBe(0);
   });
 
+  it('says a search that ended before its answer came', async () => {
+    const user = userEvent.setup();
+    const plugins = createFakePlugins({ files: SAMPLE_FILES });
+    render(<PluginSettingsPage plugins={plugins} />);
+    await screen.findByTestId('plugins-table');
+    await user.click(screen.getByRole('button', { name: 'もう一度探す' }));
+    await waitFor(() =>
+      expect(screen.getByTestId('plugins-live')).toHaveTextContent(
+        '探し終わりました。見つかったプラグイン 4',
+      ),
+    );
+    expect(plugins.scans).toBe(1);
+  });
+
+  it('keeps every other button waiting while a file is tried again', async () => {
+    const user = userEvent.setup();
+    const plugins = createFakePlugins({ files: SAMPLE_FILES });
+    let finish = () => {};
+    const retry = plugins.retry;
+    plugins.retry = (path) =>
+      new Promise((resolve) => {
+        finish = () => void retry(path).then(resolve);
+      });
+    render(<PluginSettingsPage plugins={plugins} />);
+    const table = await screen.findByTestId('plugins-table');
+    await user.click(
+      within(table).getByRole('button', { name: '「OldComp」をもう一度試す' }),
+    );
+    expect(screen.getByRole('button', { name: 'もう一度探す' })).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'VST3 の探す場所を足す' }),
+    ).toBeDisabled();
+    expect(
+      within(table).getByRole('button', { name: '「OldComp」をもう一度試す' }),
+    ).toHaveTextContent('試しています…');
+    act(() => finish());
+    await waitFor(() =>
+      expect(
+        screen.getByRole('button', { name: 'もう一度探す' }),
+      ).toBeEnabled(),
+    );
+  });
+
   it('shows the details of a plugin and retries a file that failed', async () => {
     const user = userEvent.setup();
     const plugins = createFakePlugins({ files: SAMPLE_FILES });

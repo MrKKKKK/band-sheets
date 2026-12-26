@@ -172,7 +172,7 @@ pub fn export_names(f: &mut (impl Read + Seek)) -> Option<Vec<String>> {
             let va = u32_at(s, 12)?;
             let size = u32_at(s, 8)?.max(u32_at(s, 16)?);
             let raw = u32_at(s, 20)?;
-            (rva >= va && rva < va.checked_add(size)?).then(|| (raw + (rva - va)) as u64)
+            (rva >= va && rva < va.checked_add(size)?).then(|| u64::from(raw) + u64::from(rva - va))
         })
     };
     let dir = read_at(f, offset(export_rva)?, 40)?;
@@ -181,12 +181,13 @@ pub fn export_names(f: &mut (impl Read + Seek)) -> Option<Vec<String>> {
     let names = read_at(f, offset(names_rva)?, count as usize * 4)?;
     let mut out = Vec::with_capacity(count as usize);
     for i in 0..count as usize {
+        // One read of at most 256 bytes per name (no byte-by-byte reads).
         let at = offset(u32_at(&names, i * 4)?)?;
         f.seek(SeekFrom::Start(at)).ok()?;
-        let mut name = Vec::new();
-        let mut byte = [0u8];
-        while name.len() < 256 && f.read_exact(&mut byte).is_ok() && byte[0] != 0 {
-            name.push(byte[0]);
+        let mut name = Vec::with_capacity(256);
+        f.by_ref().take(256).read_to_end(&mut name).ok()?;
+        if let Some(end) = name.iter().position(|&b| b == 0) {
+            name.truncate(end);
         }
         out.push(String::from_utf8_lossy(&name).into_owned());
     }
@@ -245,6 +246,19 @@ mod tests {
         let mut cut = pe_with_exports(&["VSTPluginMain"]);
         cut.truncate(0x210);
         assert_eq!(export_names(&mut Cursor::new(cut)), None);
+        // A section whose raw data starts near the u32 limit: no overflow.
+        let mut far = pe_with_exports(&["VSTPluginMain"]);
+        let raw = 0x98 + 240 + 20;
+        far[raw..raw + 4].copy_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        assert_eq!(export_names(&mut Cursor::new(far)), None);
+        // A name with no end is cut at 256 bytes.
+        let long = "x".repeat(300);
+        let mut pe = pe_with_exports(&[&long]);
+        pe.truncate(0x280 + 256);
+        assert_eq!(
+            export_names(&mut Cursor::new(pe)),
+            Some(vec!["x".repeat(256)])
+        );
     }
 
     fn temp_dir(name: &str) -> PathBuf {
