@@ -411,6 +411,75 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     );
   });
 
+  it("sends the song's inserts after the channels and opens a plugin's window from the MIX view (D7-3)", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | track:t1 | clap:a.eq | EQ}
+{x_insert: fx2 | master | clap:a.lim | Limiter | bypass: 1}
+`);
+    function Host() {
+      return (
+        <WorkspaceFrame
+          title="帰り道"
+          transport={{ tempo: 120 }}
+          place="同期フォルダに保存"
+          view="mix"
+          onView={() => {}}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId="s1"
+        >
+          <p>view</p>
+        </WorkspaceFrame>
+      );
+    }
+    render(<Host />);
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    const sets = engine.calls
+      .filter((c) => c.method === 'insert.set')
+      .map((c) => c.params);
+    expect(sets).toEqual([
+      {
+        project: SONG_PROJECT,
+        kind: 'track',
+        id: 't1',
+        inserts: [{ id: 'fx1', plugin: 'clap:a.eq' }],
+      },
+      {
+        project: SONG_PROJECT,
+        kind: 'master',
+        inserts: [{ id: 'fx2', plugin: 'clap:a.lim', bypass: true }],
+      },
+    ]);
+    const methods = engine.calls.map((c) => c.method);
+    expect(methods.indexOf('insert.set')).toBeLessThan(
+      methods.indexOf('clip.set'),
+    );
+
+    const chip = await screen.findByRole('button', {
+      name: 'EQ（動作中）の画面を開く（録音）',
+    });
+    await user().click(chip);
+    await waitFor(() =>
+      expect(engine.calls.at(-1)).toEqual({
+        method: 'insert.editor',
+        params: {
+          project: SONG_PROJECT,
+          kind: 'track',
+          id: 't1',
+          insert: 'fx1',
+          open: true,
+          title: 'EQ — 録音',
+        },
+      }),
+    );
+  });
+
   it('sends the clips that play, and a waiting one again until its file comes', async () => {
     const missing = new Set([COMING]);
     const engine = withMissingBlobs(createFakeAudioEngine(), missing);

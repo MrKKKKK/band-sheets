@@ -1283,6 +1283,7 @@ export function Root({
           setWsMode(next);
         }}
         inboxCount={inboxWaiting}
+        plugins={plugins}
         onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
         engine={engine}
         popout={popout}

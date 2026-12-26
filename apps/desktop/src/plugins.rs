@@ -427,6 +427,33 @@ impl Plugins {
         roots
     }
 
+    /// The file and the plugin id of `plugin` as an insert line names it
+    /// (`vst3:<class id>`, any case, or `clap:<plugin id>`), among the files
+    /// that loaded; none when this device does not have it.
+    pub fn find(&self, plugin: &str) -> Option<(String, String)> {
+        let (format, id) = plugin.split_once(':')?;
+        if !matches!(format, "vst3" | "clap") || id.is_empty() {
+            return None;
+        }
+        let inner = self.inner.lock().unwrap();
+        inner.saved.files.iter().find_map(|(path, entry)| {
+            let Outcome::Ok { plugins } = &entry.outcome else {
+                return None;
+            };
+            plugins
+                .iter()
+                .find(|p| {
+                    p.format == format
+                        && if format == "vst3" {
+                            p.id.eq_ignore_ascii_case(id)
+                        } else {
+                            p.id == id
+                        }
+                })
+                .map(|p| (path.clone(), p.id.clone()))
+        })
+    }
+
     pub fn status(&self) -> PluginsStatus {
         let inner = self.inner.lock().unwrap();
         let places = |defaults: &[String], extra: &[String]| -> Vec<Place> {
@@ -911,6 +938,28 @@ mod tests {
             assert_eq!(plugins[0].vendor, "ICE tests");
             assert_eq!(plugins[0].kind, "effect");
         }
+        // An insert line's plugin is found by format and id (a VST3 class id
+        // in any case), only in a file that loaded.
+        let Outcome::Ok { plugins: vst3 } = outcome("ICE Test Gain.vst3") else {
+            unreachable!()
+        };
+        let Outcome::Ok { plugins: clap } = outcome("good.clap") else {
+            unreachable!()
+        };
+        let lower = format!("vst3:{}", vst3[0].id.to_lowercase());
+        let (path, id) = plugins.find(&lower).expect("the VST3 is found");
+        assert!(path.ends_with("ICE Test Gain.vst3"), "{path}");
+        assert_eq!(id, vst3[0].id);
+        let (path, _) = plugins
+            .find(&format!("clap:{}", clap[0].id))
+            .expect("the CLAP is found");
+        assert!(path.ends_with("good.clap"), "{path}");
+        assert_eq!(plugins.find(&format!("vst3:{}", "0".repeat(32))), None);
+        assert_eq!(
+            plugins.find(&format!("clap:{}", clap[0].id.to_uppercase())),
+            None
+        );
+        assert_eq!(plugins.find("vst2:x"), None);
         assert!(
             matches!(outcome("crash-on-scan.clap"), Outcome::Failed { reason, .. } if reason == "crash"),
             "{:?}",

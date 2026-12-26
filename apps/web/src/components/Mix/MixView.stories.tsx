@@ -6,6 +6,7 @@ import { createSongTextStore } from '../../lib/engine/songText';
 import type { RowKey } from '../../lib/arrange';
 import type { EngineMeters } from '../../lib/engine/engine';
 import type { PartMutes } from '../../lib/engine/session';
+import { SAMPLE_FILES, createFakePlugins } from '../../lib/plugins/fakePlugins';
 
 /** Two audio tracks, a bass and drums from the score, two returns. */
 const SONG = `{title: スラーの確認}
@@ -141,5 +142,83 @@ export const Recording: Story = {
     fireEvent.keyDown(fader, { key: 'ArrowUp' });
     fireEvent.keyUp(fader, { key: 'ArrowUp' });
     await expect(fader).toHaveAttribute('aria-valuetext', '−3.5 dB');
+  },
+};
+
+const WITH_INSERTS = `${SONG}{x_insert: fx1 | track:vo | clap:com.example.eq | EQ}
+{x_insert: fx2 | track:vo | clap:com.example.comp | Comp | bypass: 1}
+{x_insert: fx3 | track:vo | clap:com.example.gone | De-ess}
+{x_insert: fx4 | track:rv | clap:com.example.plate | Plate}
+{x_insert: fx5 | master | clap:com.example.lim | Limiter}
+`;
+
+const INSERT_STATES = {
+  'track:vo': [
+    { id: 'fx1', state: 'running' as const },
+    { id: 'fx2', state: 'bypassed' as const },
+    { id: 'fx3', state: 'missing' as const },
+  ],
+  'return:rv': [{ id: 'fx4', state: 'running' as const }],
+  master: [{ id: 'fx5', state: 'running' as const }],
+};
+
+/**
+ * Inserts (D7-3): chips per strip (bypassed struck through, one this PC
+ * lacks flagged), the chosen strip's list on the right, ＋ = the picker.
+ */
+export const Inserts: Story = {
+  args: {
+    text: WITH_INSERTS,
+    plugins: createFakePlugins({ files: SAMPLE_FILES }),
+    insertStates: INSERT_STATES,
+    onOpenEditor: async () => {},
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(c.getByTestId('insert-track:vo-fx3')).toHaveTextContent(
+      '⚠ De-ess',
+    );
+    await expect(c.getByTestId('insert-item-fx3')).toHaveTextContent(
+      'この PC にないプラグインです',
+    );
+    await userEvent.click(
+      c.getByRole('button', { name: 'Gt Lにインサートを足す' }),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    const dialog = await body.findByRole('dialog', {
+      name: 'インサートを足す · Gt L',
+    });
+    await userEvent.click(
+      await within(dialog).findByRole('button', { name: /SYNCROOM VST/ }),
+    );
+    await expect(c.getByTestId('insert-track:gt-fx6')).toHaveTextContent(
+      'SYNCROOM VST',
+    );
+  },
+};
+
+/** The picker over the view (the effects found, narrowed by name). */
+export const Picker: Story = {
+  args: Inserts.args,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(
+      c.getByRole('button', { name: 'Voにインサートを足す' }),
+    );
+    const body = within(canvasElement.ownerDocument.body);
+    await expect(
+      await body.findByRole('button', { name: /SYNCROOM VST/ }),
+    ).toBeVisible();
+  },
+};
+
+/** A move remakes the insert under a new id (so the mainline takes it). */
+export const MovingAnInsert: Story = {
+  args: Inserts.args,
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: 'EQを下へ' }));
+    await expect(c.getByTestId('insert-item-fx6')).toHaveTextContent('EQ');
+    await expect(c.queryByTestId('insert-item-fx1')).toBeNull();
   },
 };

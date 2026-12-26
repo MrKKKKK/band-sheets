@@ -76,6 +76,7 @@ import {
   type TransportInfo,
   type WorkspaceView,
 } from '../../lib/workspace';
+import type { PluginCommands } from '../../lib/plugins/plugins';
 import styles from './WorkspaceFrame.module.css';
 
 export type WorkspaceFrameProps = {
@@ -88,6 +89,8 @@ export type WorkspaceFrameProps = {
   onView(view: WorkspaceView): void;
   /** Proposals waiting in this song's inbox (badge on 受信箱). */
   inboxCount: number;
+  /** The plugins found on this PC (the MIX view's insert picker). */
+  plugins?: PluginCommands | null;
   /** The project list as a side view. */
   side: ReactNode;
   /**
@@ -125,6 +128,7 @@ export function WorkspaceFrame({
   view,
   onView,
   inboxCount,
+  plugins = null,
   side,
   onOpenSettings,
   engine = null,
@@ -628,6 +632,9 @@ export function WorkspaceFrame({
             selected={mixStrip}
             onSelect={setMixStrip}
             isSet={songId !== null && isSetId(songId)}
+            plugins={plugins}
+            insertStates={audio.insertStates}
+            onOpenEditor={running ? audio.openEditor : undefined}
           />
         ) : null}
         {children}

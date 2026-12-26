@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { MixView, type MixViewProps } from './MixView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import type { EngineMeters } from '../../lib/engine/engine';
+import { SAMPLE_FILES, createFakePlugins } from '../../lib/plugins/fakePlugins';
 
 const TEXT = [
   '{title: テスト}',
@@ -228,7 +229,7 @@ describe('MixView', () => {
     ).toBeInTheDocument();
     expect(detail).toHaveTextContent('フェーダー−3.5 dB');
     expect(detail).toHaveTextContent('センド（リバーブ）−12.0 dB');
-    expect(detail).toHaveTextContent('D7-3 から');
+    expect(detail).toHaveTextContent('インサートはまだありません');
   });
 
   it('sends at most +12 dB, whatever the line says', () => {
@@ -282,6 +283,121 @@ describe('MixView', () => {
     expect(
       screen.getByRole('button', { name: 'リバーブをミュート' }),
     ).toHaveAttribute('aria-pressed', 'false');
+  });
+
+  it('adds an insert from the plugins found', async () => {
+    const plugins = createFakePlugins({ files: SAMPLE_FILES });
+    const { user, store } = setup({ plugins });
+    await user.click(
+      screen.getByRole('button', { name: '歌にインサートを足す' }),
+    );
+    const dialog = await screen.findByRole('dialog', {
+      name: 'インサートを足す · 歌',
+    });
+    const choice = await within(dialog).findByRole('button', {
+      name: /SYNCROOM VST/,
+    });
+    expect(within(dialog).queryByText('Surge XT')).toBeNull();
+    await user.click(choice);
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(store.get()).toContain(
+      '{x_insert: fx1 | track:a1 | vst3:0123456789ABCDEF0123456789ABCDEF | SYNCROOM VST}',
+    );
+    expect(screen.getByTestId('mix-live')).toHaveTextContent(
+      '歌にSYNCROOM VSTを足しました',
+    );
+  });
+
+  it('keeps ＋ off without plugins, while recording and when the chain is full', () => {
+    const full = Array.from(
+      { length: 8 },
+      (_, n) => `{x_insert: f${n} | track:a1 | clap:x.${n} | F${n}}`,
+    ).join('\n');
+    setup({ plugins: createFakePlugins() }, `${TEXT}${full}\n`);
+    expect(
+      screen.getByRole('button', { name: '歌にインサートを足す' }),
+    ).toBeDisabled();
+    expect(
+      screen.getByRole('button', { name: 'Bassにインサートを足す' }),
+    ).toBeEnabled();
+    expect(screen.getAllByTestId(/^insert-track:a1-/)).toHaveLength(8);
+  });
+
+  const WITH_INSERTS = `${TEXT}{x_insert: fx1 | track:a1 | clap:a.eq | EQ}
+{x_insert: fx2 | track:a1 | clap:a.comp | Comp | bypass: 1}
+`;
+  const insertLines = (text: string | null) =>
+    (text ?? '').split('\n').filter((l) => l.startsWith('{x_insert'));
+
+  it('lists the chosen strip’s inserts with their state and opens a plugin’s window', async () => {
+    const onOpenEditor = vi.fn(async () => {});
+    const meters = {
+      projects: { workspace: [0, 0] },
+      inserts: { workspace: { 'track:a1': { fx2: 'stopped' } } },
+    } as unknown as EngineMeters;
+    const { user } = setup(
+      {
+        selected: 'track:a1',
+        onOpenEditor,
+        meters,
+        insertStates: {
+          'track:a1': [
+            { id: 'fx1', state: 'running' },
+            { id: 'fx2', state: 'bypassed' },
+          ],
+        },
+      },
+      WITH_INSERTS,
+    );
+    const eq = screen.getByTestId('insert-item-fx1');
+    expect(eq).toHaveTextContent('EQ動作中');
+    expect(screen.getByTestId('insert-item-fx2')).toHaveTextContent(
+      '止まりました',
+    );
+    expect(screen.getByTestId('insert-track:a1-fx2')).toHaveTextContent(
+      '⚠ Comp',
+    );
+    expect(
+      screen.getByRole('button', { name: 'Compの画面を開く（歌）' }),
+    ).toBeDisabled();
+    await user.click(
+      within(eq).getByRole('button', { name: 'EQの画面を開く（歌）' }),
+    );
+    expect(onOpenEditor).toHaveBeenCalledWith('track', 'a1', 'fx1', 'EQ — 歌');
+    await user.click(screen.getByTestId('insert-track:a1-fx1'));
+    expect(onOpenEditor).toHaveBeenCalledTimes(2);
+  });
+
+  it('bypasses, moves and removes inserts, each as one edit', async () => {
+    const { user, store } = setup({ selected: 'track:a1' }, WITH_INSERTS);
+    await user.click(
+      screen.getByRole('button', { name: 'EQをバイパス', pressed: false }),
+    );
+    expect(insertLines(store.get())[0]).toBe(
+      '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
+    );
+    expect(screen.getByTestId('mix-detail')).toHaveTextContent(
+      '新しい行に作り直されます',
+    );
+    // A move remakes the insert under a new id (an add and a remove).
+    await user.click(screen.getByRole('button', { name: 'Compを上へ' }));
+    expect(insertLines(store.get())).toEqual([
+      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
+      '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
+    ]);
+    expect(screen.getByTestId('mix-live')).toHaveTextContent(
+      'Compを 1 番目にしました',
+    );
+    await user.click(screen.getByRole('button', { name: 'EQを外す' }));
+    expect(insertLines(store.get())).toEqual([
+      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
+    ]);
+  });
+
+  it('changes no insert while a take is being recorded', () => {
+    setup({ selected: 'track:a1', recording: true }, WITH_INSERTS);
+    expect(screen.getByRole('button', { name: 'EQを外す' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'EQをバイパス' })).toBeDisabled();
   });
 
   it('says a setlist has no mix', () => {
