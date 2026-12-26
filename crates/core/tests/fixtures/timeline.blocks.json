@@ -69,7 +69,7 @@
   },
   {
     "kind": "track \"t2\"",
-    "text": "{x_track: t2 | ギター | audio}\n"
+    "text": "{x_track: t2 | ギター | audio | role: lead}\n"
   },
   {
     "kind": "track \"t9\"",

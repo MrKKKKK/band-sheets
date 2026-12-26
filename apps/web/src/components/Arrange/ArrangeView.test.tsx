@@ -292,6 +292,13 @@ describe('ArrangeView', () => {
     expect(inspector).not.toHaveTextContent('D7 から');
     // 「MIX で開く」 opens the track's channel (D7-1).
     expect(screen.queryByTestId('arrange-open-mix')).toBeNull();
+    // A part's role comes from its instrument (D7-4).
+    await user.click(
+      within(
+        screen.getByRole('group', { name: 'コード（コード譜から）' }),
+      ).getAllByRole('button')[0],
+    );
+    expect(inspector).toHaveTextContent('役割コード（楽器から）');
   });
 
   it('opens a track or part channel in the MIX view (D7-1)', async () => {
@@ -569,6 +576,25 @@ describe('ArrangeView', () => {
       await user.keyboard('Gt{Enter}');
       expect(trackLines(store.get()!)[1]).toBe('{x_track: a2 | Gt | audio}');
       expect(screen.getByRole('button', { name: /^Gt\s*音声$/ })).toHaveFocus();
+    });
+
+    it('guesses a track’s role from its name and writes the one chosen (D7-4)', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: /^ギター\s*音声$/ }));
+      const role = within(inspector()).getByLabelText('役割');
+      expect(role).toHaveDisplayValue('名前から（コード）');
+      await user.selectOptions(role, 'リード');
+      expect(trackLines(store.get()!)[1]).toBe(
+        '{x_track: a2 | ギター | audio | role: lead}',
+      );
+      expect(live()).toHaveTextContent('ギターの役割をリードにしました');
+      await user.selectOptions(
+        within(inspector()).getByLabelText('役割'),
+        '名前から（コード）',
+      );
+      expect(trackLines(store.get()!)[1]).toBe(
+        '{x_track: a2 | ギター | audio}',
+      );
     });
 
     it('moves a track with 上へ / 下へ, keeping focus on a button that works', async () => {
