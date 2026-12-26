@@ -54,8 +54,11 @@ import {
   type ClipShape,
   type RowKey,
 } from '../../lib/arrange';
-import type { AudioDevice, EngineCommands } from '../../lib/engine/engine';
-import { useTrackInputs } from '../../hooks/useTrackInputs';
+import type { EngineCommands } from '../../lib/engine/engine';
+import {
+  useTrackInputs,
+  type TrackInputDevice,
+} from '../../hooks/useTrackInputs';
 import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import { partLabel, type PartMutes } from '../../lib/engine/session';
@@ -563,6 +566,8 @@ function Arrange({
     }
   };
   const [renaming, setRenaming] = useState<string | null>(null);
+  // A take starting closes a rename (nothing is written while it runs).
+  if (recording && renaming !== null) setRenaming(null);
   /** Renames audio track `id` (nothing when the name, cleaned, is empty or the same). */
   const renameTrack = (id: string, name: string) => {
     const clean = cleanTrackName(name);
@@ -1062,9 +1067,10 @@ function Arrange({
       read={read}
       recording={recording}
       input={{
-        device: inputs.device,
+        input: inputs.input,
         channelOf: inputs.channelOf,
         set: setInput,
+        refresh: inputs.refresh,
       }}
       actions={{
         toggleMute,
@@ -1415,9 +1421,10 @@ function Inspector({
   actions: ClipActions;
   recording: boolean;
   input: {
-    device: AudioDevice | null;
+    input: TrackInputDevice;
     channelOf(track: string): number;
     set(track: string, channel: number): void;
+    refresh(): void;
   };
 }) {
   const t = useT();
@@ -1476,8 +1483,9 @@ function Inspector({
           ])}
           <InputField
             channel={input.channelOf(track.id)}
-            device={input.device}
+            input={input.input}
             onChange={(channel) => input.set(track.id, channel)}
+            onFocus={input.refresh}
           />
           {rows([
             [
@@ -1650,7 +1658,8 @@ function Inspector({
   return (
     <div className={styles.inspectorBody}>
       <h2 className={styles.inspectorTitle}>{t('arrange.inspector.title')}</h2>
-      {recording && body ? (
+      {/* Only where something could be changed (not a part of the score). */}
+      {recording && body && selected?.kind !== 'part' ? (
         <p className={styles.hint}>{t('arrange.edit.recording')}</p>
       ) : null}
       {/* A take being recorded: nothing here can change. */}
@@ -1668,31 +1677,44 @@ function Inspector({
  */
 function InputField({
   channel,
-  device,
+  input,
   onChange,
+  onFocus,
 }: {
   channel: number;
-  device: AudioDevice | null;
+  input: TrackInputDevice;
   onChange(channel: number): void;
+  /** The select is focused: the input is read again. */
+  onFocus(): void;
 }) {
   const t = useT();
   const baseId = useId();
-  if (!device) {
+  if (input.state !== 'ready') {
+    const note =
+      input.state === 'stopped'
+        ? t('arrange.inspector.inputNoEngine')
+        : input.state === 'none'
+          ? t('arrange.inspector.inputNone')
+          : null;
     return (
       <dl className={styles.fields}>
         <div>
           <dt>{t('arrange.inspector.input')}</dt>
           <dd>
             {t('arrange.inspector.inputChannel', { channel: String(channel) })}
-            <span className={styles.inputNote}>
-              {t('arrange.inspector.inputNoEngine')}
-            </span>
+            {note ? <span className={styles.inputNote}>{note}</span> : null}
           </dd>
         </div>
       </dl>
     );
   }
-  const count = Math.max(1, device.channels ?? 1, channel);
+  const { device } = input;
+  // The input's channels, and the one kept if the input lacks it.
+  const channels = Array.from(
+    { length: Math.max(1, device.channels ?? 1) },
+    (_, i) => i + 1,
+  );
+  if (!channels.includes(channel)) channels.push(channel);
   const id = `${baseId}-input`;
   return (
     <div className={styles.inputField}>
@@ -1701,9 +1723,10 @@ function InputField({
         id={id}
         value={channel}
         onChange={(e) => onChange(Number(e.currentTarget.value))}
+        onFocus={onFocus}
         data-testid="arrange-track-input"
       >
-        {Array.from({ length: count }, (_, i) => i + 1).map((n) => (
+        {channels.map((n) => (
           <option key={n} value={n}>
             {t('arrange.inspector.inputChannel', { channel: String(n) })}
           </option>

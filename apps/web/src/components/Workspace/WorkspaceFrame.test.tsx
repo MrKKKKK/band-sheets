@@ -555,6 +555,42 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     await waitFor(() => expect(engine.recordChannels).toEqual([2, 1]));
   });
 
+  it('takes R off when its track leaves the song away from the arrange view', async () => {
+    const engine = createFakeAudioEngine();
+    const with2 = `${SONG}{x_track: g1 | ギター | audio}\n`;
+    const text = editable(with2);
+    const frameOn = (view: 'arrange' | 'score') => (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view={view}
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const view = render(frameOn('arrange'));
+    // The song as read once (with its track) before R goes on.
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    fireEvent.click(screen.getByRole('button', { name: '停止' }));
+    fireEvent.click(screen.getByRole('button', { name: 'ギターに録音する' }));
+    view.rerender(frameOn('score'));
+    act(() => text.set(SONG));
+    await new Promise((r) => setTimeout(r, 1300));
+    text.set(with2);
+    view.rerender(frameOn('arrange'));
+    expect(
+      screen.getByRole('button', { name: 'ギターに録音する' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('says when the input lacks the channel chosen for the track', async () => {
     const engine = createFakeAudioEngine();
     await engine.setTrackInput('s1', 'g1', 5);

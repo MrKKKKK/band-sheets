@@ -293,6 +293,7 @@
   "arrange.inspector.inputChannel": "{channel} チャンネル目",
   "arrange.inspector.inputDevice": "入力の機器：{name}",
   "arrange.inspector.inputNoEngine": "エンジンが動いていると、入力の機器のチャンネルから選べます",
+  "arrange.inspector.inputNone": "入力の機器が見つかりません（設定 › オーディオで選べます）",
   "arrange.inspector.inputFailed": "入力を変えられませんでした（{error}）",
   "arrange.inspector.monitor": "モニター",
   "arrange.inspector.monitorDirect": "オーディオインターフェースのダイレクトモニターで聞いてください",

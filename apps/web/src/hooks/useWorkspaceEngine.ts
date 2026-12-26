@@ -220,6 +220,18 @@ export function useWorkspaceEngine(
   useEffect(() => {
     armedRef.current = armed;
   }, [armed]);
+  // R goes with its track, also when it is taken out away from the
+  // arrange view: once a read of the song no longer has it.
+  const [idsFor, setIdsFor] = useState(engineSong?.trackIds);
+  if (idsFor !== engineSong?.trackIds) {
+    setIdsFor(engineSong?.trackIds);
+    if (
+      armed !== null &&
+      idsFor?.includes(armed) &&
+      !engineSong?.trackIds?.includes(armed)
+    )
+      setArmedState(null);
+  }
   useEffect(() => {
     mutesRef.current = mutes;
     trackMutesRef.current = trackMutes;
@@ -524,11 +536,16 @@ export function useWorkspaceEngine(
         (song.trackIds ?? []).includes(armedRef.current)
           ? armedRef.current
           : null;
+      // R on a track the song no longer has: off.
+      if (track === null && armedRef.current !== null) {
+        armedRef.current = null;
+        setArmedState(null);
+      }
       const channel =
-        track !== null
+        track !== null && songKeyRef.current !== null
           ? trackInputFor(
               await engine.audioSettings(),
-              songKeyRef.current ?? '',
+              songKeyRef.current,
               track,
             )
           : 1;
@@ -636,6 +653,15 @@ export function useWorkspaceEngine(
     },
     [remix],
   );
+  const takingRef = useRef(false);
+  useEffect(() => {
+    takingRef.current = taking;
+  }, [taking]);
+  const setArmed = useCallback((id: string | null) => {
+    if (takingRef.current || id === armedRef.current) return;
+    armedRef.current = id;
+    setArmedState(id);
+  }, []);
   const setSolo = useCallback(
     (next: readonly RowKey[]) => {
       if (next.length === 0 && soloRef.current.length === 0) return;
@@ -699,10 +725,6 @@ export function useWorkspaceEngine(
       else if (speed === 100 && !playing) void startTake();
     },
     armed,
-    setArmed: (id) => {
-      if (taking || id === armedRef.current) return;
-      armedRef.current = id;
-      setArmedState(id);
-    },
+    setArmed,
   };
 }
