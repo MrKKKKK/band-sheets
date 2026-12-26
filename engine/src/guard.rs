@@ -11,7 +11,26 @@
 //! - **Silence for bad numbers**: a plugin's output with NaN or infinity
 //!   becomes silence, and the insert is treated as stopped.
 
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
+
+/// The slots marked when no shared ones were given (`--crumbs`).
+static LOCAL: [AtomicU64; SLOTS] = [AtomicU64::new(0), AtomicU64::new(0)];
+static SHARED: OnceLock<&'static [AtomicU64; SLOTS]> = OnceLock::new();
+
+/// Makes `slots` the ones [`crumbs`] marks (once; false after that).
+pub fn share(slots: &'static [AtomicU64; SLOTS]) -> bool {
+    SHARED.set(slots).is_ok()
+}
+
+/// The engine's crumbs: the shared slots, else slots of its own.
+pub fn crumbs() -> Crumbs<'static> {
+    Crumbs::new(SHARED.get().copied().unwrap_or(&LOCAL))
+}
+
+/// The insert a crumb names when the plugin is not known (the editors'
+/// windows' messages, with several open).
+pub const SOME_PLUGIN: u32 = 0;
 
 /// The threads that call plugins, one slot each.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,6 +50,9 @@ pub enum Doing {
     Process = 2,
     Editor = 3,
     State = 4,
+    /// Its idle time: callbacks it asked for, its editor's window messages.
+    Idle = 5,
+    Close = 6,
 }
 
 impl Doing {
@@ -40,6 +62,8 @@ impl Doing {
             2 => Some(Doing::Process),
             3 => Some(Doing::Editor),
             4 => Some(Doing::State),
+            5 => Some(Doing::Idle),
+            6 => Some(Doing::Close),
             _ => None,
         }
     }
@@ -50,6 +74,8 @@ impl Doing {
             Doing::Process => "process",
             Doing::Editor => "editor",
             Doing::State => "state",
+            Doing::Idle => "idle",
+            Doing::Close => "close",
         }
     }
 }
@@ -93,6 +119,13 @@ impl<'a> Crumbs<'a> {
 
     pub fn read(&self, thread: Thread) -> Option<Crumb> {
         decode(self.slots[thread as usize].load(Ordering::Acquire))
+    }
+
+    /// Empties every slot (the desktop, before it starts an engine).
+    pub fn clear(&self) {
+        for slot in self.slots {
+            slot.store(0, Ordering::Release);
+        }
     }
 
     /// Every slot's reading (what the desktop reads after a crash).
@@ -169,15 +202,44 @@ mod tests {
     }
 
     #[test]
+    fn the_engine_marks_its_own_slots_until_shared_ones_come_and_clear_empties_them() {
+        let slots: &'static [AtomicU64; SLOTS] =
+            Box::leak(Box::new([AtomicU64::new(0), AtomicU64::new(0)]));
+        let before = crumbs().mark(Thread::Main, 5, Doing::Idle);
+        assert_eq!(slots[1].load(Ordering::Acquire), 0);
+        drop(before);
+        assert!(share(slots));
+        assert!(!share(slots));
+        let _mark = crumbs().mark(Thread::Main, 5, Doing::Idle);
+        let shared = Crumbs::new(slots);
+        assert_eq!(
+            shared.read(Thread::Main),
+            Some(Crumb {
+                insert: 5,
+                doing: Doing::Idle
+            })
+        );
+        shared.clear();
+        assert_eq!(shared.read_all(), [None, None]);
+    }
+
+    #[test]
     fn a_crumb_survives_its_encoding() {
-        for doing in [Doing::Load, Doing::Process, Doing::Editor, Doing::State] {
+        for doing in [
+            Doing::Load,
+            Doing::Process,
+            Doing::Editor,
+            Doing::State,
+            Doing::Idle,
+            Doing::Close,
+        ] {
             for insert in [0, 1, 63, u32::MAX] {
                 let crumb = Crumb { insert, doing };
                 assert_eq!(decode(encode(crumb)), Some(crumb));
             }
         }
         assert_eq!(decode(0), None);
-        assert_eq!(decode(5 << 32 | 1), None);
+        assert_eq!(decode(7 << 32 | 1), None);
         assert_eq!(decode(1), None);
     }
 

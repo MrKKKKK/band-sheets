@@ -70,8 +70,19 @@ impl SharedCrumbs {
     }
 
     pub fn crumbs(&self) -> Crumbs<'_> {
+        Crumbs::new(self.slots())
+    }
+
+    pub fn slots(&self) -> &[AtomicU64; SLOTS] {
         // A new mapping is zeroed (all slots empty) and page-aligned.
-        Crumbs::new(unsafe { &*(self.view.Value as *const [AtomicU64; SLOTS]) })
+        unsafe { &*(self.view.Value as *const [AtomicU64; SLOTS]) }
+    }
+
+    /// Makes these the slots [`crate::guard::crumbs`] marks, for the rest
+    /// of the process (the engine's side; the mapping is never closed).
+    pub fn share(self) -> bool {
+        let kept: &'static SharedCrumbs = Box::leak(Box::new(self));
+        crate::guard::share(kept.slots())
     }
 }
 

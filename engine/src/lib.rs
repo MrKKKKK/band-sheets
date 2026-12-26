@@ -33,5 +33,7 @@ pub mod plugin;
 pub mod plugin_files;
 pub mod record;
 pub mod server;
+#[cfg(all(feature = "crumbs", windows))]
+pub mod shared;
 pub mod synth;
 pub mod wav;

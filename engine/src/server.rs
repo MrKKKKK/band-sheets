@@ -52,7 +52,9 @@
 //!   order they run, before its fader; `kind` = `part`, `track`, `return`
 //!   or `master` (the project's bus, no `id`). `path` = the plugin's file
 //!   (a `.vst3` bundle or a `.clap`), `plugin` = its id in the file (none
-//!   = the first), `state` = a state file for a new instance. An insert
+//!   = the first), `state` = a state file for a new instance, `crumb`
+//!   (protocol 10, D7-3b) = the number the crumbs name it by (the
+//!   desktop's, kept through reloads; none = 0). An insert
 //!   whose id, path and plugin stay keeps its running instance (only its
 //!   bypass changes); the others are loaded on the main thread
 //!   ([`Reply::Insert`]: [`Server::take_jobs`], then
@@ -144,7 +146,7 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -370,6 +372,8 @@ struct InsertWant {
     bypass: bool,
     /// A state file to load into a new instance.
     state: Option<PathBuf>,
+    /// What the crumbs name it by (the desktop's number, D7-3b; 0 = none).
+    crumb: u32,
 }
 
 impl InsertWant {
@@ -407,6 +411,8 @@ pub enum StateFrom {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PluginLoad {
     pub serial: u64,
+    /// The insert's number in the crumbs ([`crate::guard`]).
+    pub crumb: u32,
     pub path: PathBuf,
     /// The plugin's id in the file (none = its first).
     pub plugin: Option<String>,
@@ -1940,6 +1946,7 @@ impl Server {
                     };
                     loads.push(PluginLoad {
                         serial: self.serial,
+                        crumb: want.crumb,
                         path: want.path.clone(),
                         plugin: want.plugin.clone(),
                         state,
@@ -2159,6 +2166,13 @@ impl Server {
                 plugin: text("plugin")?,
                 bypass,
                 state: text("state")?.map(PathBuf::from),
+                crumb: match item.get("crumb") {
+                    None | Some(Value::Null) => 0,
+                    Some(c) => c
+                        .as_u64()
+                        .and_then(|c| u32::try_from(c).ok())
+                        .ok_or_else(|| invalid("crumb is a number"))?,
+                },
             });
         }
         self.has_output()?;
@@ -3740,6 +3754,7 @@ mod tests {
         };
         let mut fx = insert("eq", "C:/eq.vst3");
         fx["state"] = json!("C:/blobs/eq.state");
+        fx["crumb"] = json!(7);
         let v = set_inserts(
             &mut s,
             json!({ "project": "song", "kind": "part", "id": "bass", "inserts": [fx] }),
@@ -3757,6 +3772,8 @@ mod tests {
             loads.borrow()[0].state,
             StateFrom::File(PathBuf::from("C:/blobs/eq.state"))
         );
+        // The crumbs name it by the desktop's number.
+        assert_eq!(loads.borrow()[0].crumb, 7);
         let first = loads.borrow()[0].serial;
         // A track's and a return's inserts take their slots.
         set_inserts(
@@ -3786,8 +3803,10 @@ mod tests {
         run_jobs(&mut s, &mut load);
         let again = loads.borrow().clone();
         assert_eq!(again.len(), 3, "every insert again");
+        // Reloaded for the new output, it keeps its number.
         assert!(again.contains(&PluginLoad {
             serial: again[0].serial,
+            crumb: 7,
             path: PathBuf::from("C:/eq.vst3"),
             plugin: None,
             state: StateFrom::Instance(first),

@@ -29,3 +29,6 @@ midir = "0.10"
 # The config folder for `band-sheets.exe mcp`, which runs without Tauri (#218);
 # the same crate and version Tauri's `app_config_dir` uses.
 dirs = "7"
+# The crumbs' shared memory the engine marks its plugin calls in (D7-3b):
+# made here before the engine starts, read after it crashes or hangs.
+ice-engine = { path = "../../engine", default-features = false, features = ["crumbs"] }

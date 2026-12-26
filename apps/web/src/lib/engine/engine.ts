@@ -202,6 +202,16 @@ export interface EngineStatus {
   restartMs: number | null;
   /** The inserts whose plugin window is open (D7-3b; none from older apps). */
   editors?: InsertEditor[];
+  /**
+   * The insert the last crash (or stuck audio thread) came from, as the
+   * crumbs said, with what it was doing; none when no plugin was named.
+   * Until 「エンジンを再起動」.
+   */
+  crashedIn?: (InsertEditor & { doing: string }) | null;
+  /** Inserts stopped for taking the engine down twice in a minute. */
+  stopped?: InsertEditor[];
+  /** The engine died while given everything back: it runs without plugins. */
+  withoutPlugins?: boolean;
 }
 
 /** An insert whose plugin window is open: its channel and id. */

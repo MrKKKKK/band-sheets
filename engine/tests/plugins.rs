@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use ice_engine::guard::{Crumb, Doing, Thread, finite_or_silence};
 use ice_engine::host::Host;
 use ice_engine::mix::Effect;
-use ice_engine::plugin::shared::SharedCrumbs;
 use ice_engine::plugin::{self, Format, Plugin, Processor};
 use ice_engine::server::{Loaded, PluginLoad, StateFrom};
+use ice_engine::shared::SharedCrumbs;
 use serde_json::json;
 
 const RATE: f64 = 48_000.0;
@@ -304,6 +304,7 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
         std::fs::write(&file, host_state(format, &test_state(0.25, 0))).unwrap();
         let load = |serial, state| PluginLoad {
             serial,
+            crumb: 0,
             path: path_of(format).to_path_buf(),
             plugin: None,
             state,
