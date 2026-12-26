@@ -9,6 +9,7 @@ import {
   keepPlace,
   loadClips,
   placeOfAt,
+  removeGoneClips,
   resolveClips,
   tickOf,
 } from './timeline';
@@ -309,5 +310,26 @@ describe('the clips the engine plays (D6-2)', () => {
     ]);
     const second = await loadClips(engine, 'p', [a, b], first.sent, false);
     expect(second.failed).toEqual([]);
+  });
+});
+
+describe('removeGoneClips (D7-1)', () => {
+  it('removes only the clips the song lost, keeping what was sent of the rest', async () => {
+    const engine = createFakeEngine();
+    await engine.start();
+    const sent = new Map([
+      ['c1', 'one'],
+      ['gone', 'two'],
+    ]);
+    const kept = await removeGoneClips(
+      engine,
+      'p',
+      [{ id: 'c1' } as Parameters<typeof removeGoneClips>[2][number]],
+      sent,
+    );
+    expect([...kept]).toEqual([['c1', 'one']]);
+    expect(engine.calls).toEqual([
+      { method: 'clip.remove', params: { project: 'p', id: 'gone' } },
+    ]);
   });
 });

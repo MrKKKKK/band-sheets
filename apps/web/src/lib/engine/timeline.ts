@@ -262,6 +262,26 @@ export function clipParams(
  * for is not counted as sent, so the next call sends it again; a clip the
  * engine could not read is (it is sent again once its line changes).
  */
+/**
+ * Removes the clips the song no longer has (`clip.remove`) and answers
+ * `sent` without them. Done before the channels are sent (D7-1): a clip
+ * gone from a track frees the track's slot for a new one.
+ */
+export async function removeGoneClips(
+  engine: Pick<EngineCommands, 'call'>,
+  project: string,
+  clips: readonly EngineClip[],
+  sent: SentClips,
+): Promise<Map<string, string>> {
+  const ids = new Set(clips.map((c) => c.id));
+  const kept = new Map<string, string>();
+  for (const [id, key] of sent) {
+    if (ids.has(id)) kept.set(id, key);
+    else await engine.call('clip.remove', { project, id });
+  }
+  return kept;
+}
+
 export async function loadClips(
   engine: Pick<EngineCommands, 'call'>,
   project: string,
@@ -273,10 +293,7 @@ export async function loadClips(
   const next = new Map<string, string>();
   const waiting: string[] = [];
   const failed: ClipsLoaded['failed'] = [];
-  const ids = new Set(clips.map((c) => c.id));
-  for (const id of sent.keys()) {
-    if (!ids.has(id)) await engine.call('clip.remove', { project, id });
-  }
+  sent = await removeGoneClips(engine, project, clips, sent);
   for (const clip of clips) {
     const params = clipParams(
       project,

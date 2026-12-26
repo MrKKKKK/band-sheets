@@ -48,6 +48,17 @@ describe('engineMix', () => {
     ]);
   });
 
+  it('takes the first line of a part spelt two ways, and of the master', () => {
+    const song = parseSong(
+      `${SONG}\n{x_mix: part:B%61ss | gain: -9}\n{x_mix: master | gain: -7}\n` +
+        '{x_track: toString | 名前 | return}\n{x_mix: part:Bass | send: toString -3}',
+    );
+    const mix = engineMix(song, songToEngine(song));
+    expect(mix.masterDb).toBe(-2);
+    expect(mix.channels.filter((c) => c.id === 'Bass')).toHaveLength(1);
+    expect(mix.channels.find((c) => c.id === 'Bass')?.gain).toBe(0);
+  });
+
   it('has no channels and a 0 dB master without lines', () => {
     const song = parseSong('{title: S}\n');
     expect(engineMix(song, songToEngine(song))).toEqual({
@@ -98,7 +109,7 @@ describe('loadChannels', () => {
     expect(engine.calls).toEqual([]);
   });
 
-  it('says the first refusal and does not send it again', async () => {
+  it('says the first refusal and tries it again on the next load', async () => {
     const engine = createFakeEngine();
     await engine.start();
     const call = engine.call;
@@ -109,7 +120,10 @@ describe('loadChannels', () => {
     const a = { kind: 'track' as const, id: 'a1', gain: 0, pan: 0, sends: {} };
     const result = await loadChannels(engine, 'p', [a], new Map());
     expect(result.failed).toContain('too many tracks');
+    expect(result.sent.size).toBe(0);
+    engine.call = call;
     const again = await loadChannels(engine, 'p', [a], result.sent);
     expect(again.failed).toBeUndefined();
+    expect(engine.channels.p['track:a1']).toMatchObject({ gain: 0 });
   });
 });

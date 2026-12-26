@@ -404,6 +404,10 @@ describe('mix lines (D7-1)', () => {
     expect(parsePan('C')).toBe(0);
     expect(parsePan('0')).toBe(0);
     expect(parsePan('L101')).toBeUndefined();
+    // L1…L100 / R1…R100 only: no "L0" (−0).
+    expect(parsePan('L0')).toBeUndefined();
+    expect(parsePan('R7')).toBe(0.07);
+    expect(parsePan('R007')).toBeUndefined();
     expect(parsePan('20')).toBeUndefined();
     expect(formatPan(-0.2)).toBe('L20');
     expect(formatPan(0.004)).toBe('C');

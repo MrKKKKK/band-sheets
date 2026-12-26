@@ -49,7 +49,7 @@ export interface ClipAt extends BarBeat {
 export interface TimelineTrack {
   id: string;
   name: string;
-  /** `audio`, or a kind this version does not know (kept, not played). */
+  /** `audio`, `return` (D7-1), or a kind this version does not know (kept, not played). */
   kind: string;
   /** The line as written, without its line terminator. */
   line: string;
@@ -293,7 +293,7 @@ export function readClip(
 /** "L20" → −0.2, "R100" → 1, "C" (or "0") → 0. */
 export function parsePan(text: string): number | undefined {
   if (/^(?:C|0)$/i.test(text)) return 0;
-  const m = /^([LR])(\d{1,3})$/i.exec(text);
+  const m = /^([LR])([1-9]\d{0,2})$/i.exec(text);
   if (!m || Number(m[2]) > 100) return undefined;
   const v = Number(m[2]) / 100;
   return m[1].toUpperCase() === 'L' ? -v : v;

@@ -61,7 +61,7 @@ export function engineMix(song: Song, engineSong: EngineSong): EngineMix {
     const sends: Record<string, number> = {};
     if (kind !== 'return') {
       for (const s of mix?.sends ?? []) {
-        if (returnSet.has(s.track) && !(s.track in sends))
+        if (returnSet.has(s.track) && !Object.hasOwn(sends, s.track))
           sends[s.track] = clampDb(s.gain);
       }
     }
@@ -77,13 +77,22 @@ export function engineMix(song: Song, engineSong: EngineSong): EngineMix {
   let masterDb = 0;
   const channels: EngineChannel[] = [];
   const byTrack = new Map<string, TimelineMix>();
+  // Two spellings of one part (`part:a%7Cb` / `part:a%7cb`) are one channel:
+  // the first line wins, as with a repeated channel.
+  const seenParts = new Set<string>();
+  let seenMaster = false;
   for (const mix of lines) {
     const target = channelTarget(mix.channel);
     if (!target) continue;
-    if (target.kind === 'master') masterDb = mix.gain ?? 0;
-    else if (target.kind === 'track') byTrack.set(target.id, mix);
-    else if (parts.has(target.id))
+    if (target.kind === 'master') {
+      if (!seenMaster) masterDb = mix.gain ?? 0;
+      seenMaster = true;
+    } else if (target.kind === 'track') {
+      if (!byTrack.has(target.id)) byTrack.set(target.id, mix);
+    } else if (parts.has(target.id) && !seenParts.has(target.id)) {
+      seenParts.add(target.id);
       channels.push(channelOf('part', target.id, mix));
+    }
   }
   for (const [id, mix] of byTrack) {
     if (audio.has(id)) channels.push(channelOf('track', id, mix));
@@ -105,10 +114,10 @@ export type SentChannels = ReadonlyMap<string, string>;
 const keyOf = (c: Pick<EngineChannel, 'kind' | 'id'>) => `${c.kind}:${c.id}`;
 
 /**
- * Sends the channels that changed since `sent` (`channel.set`) and puts
- * back the ones the song no longer has (`channel.remove`). A channel the
- * engine refused (too many tracks) counts as sent: it is tried again once
- * its line changes. Answers what was sent and the first refusal.
+ * Puts back the channels the song no longer has (`channel.remove`), then
+ * sends the ones that changed since `sent` (`channel.set`). A channel the
+ * engine refused (too many tracks) is not counted as sent, so the next load
+ * tries it again. Answers what was sent and the first refusal.
  */
 export async function loadChannels(
   engine: Pick<EngineCommands, 'call'>,
@@ -146,6 +155,7 @@ export async function loadChannels(
         await engine.call('channel.set', params);
       } catch (e) {
         failed ??= String(e);
+        continue;
       }
     }
     next.set(key, json);
