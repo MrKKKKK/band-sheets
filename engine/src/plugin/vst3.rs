@@ -14,7 +14,7 @@ use vst3::Steinberg::Vst::{
     IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
     IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParameterChanges,
     IParameterChangesTrait, MediaTypes_, ParamID, ParamValue, ProcessContext, ProcessData,
-    ProcessModes_, ProcessSetup, SpeakerArr, String128, SymbolicSampleSizes_,
+    ProcessModes_, ProcessSetup, RestartFlags_, SpeakerArr, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait,
@@ -218,6 +218,8 @@ impl IHostApplicationTrait for Host {
 /// parameters and automation).
 struct Handler {
     dirty: Arc<AtomicBool>,
+    /// `restartComponent` with `kLatencyChanged` (D7-3c).
+    latency: Arc<AtomicBool>,
 }
 
 impl Class for Handler {
@@ -235,8 +237,11 @@ impl IComponentHandlerTrait for Handler {
     unsafe fn endEdit(&self, _id: ParamID) -> tresult {
         kResultOk
     }
-    unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+    unsafe fn restartComponent(&self, flags: int32) -> tresult {
         self.dirty.store(true, Ordering::Relaxed);
+        if flags & RestartFlags_::kLatencyChanged != 0 {
+            self.latency.store(true, Ordering::Relaxed);
+        }
         kResultOk
     }
 }
@@ -432,6 +437,7 @@ pub struct Vst3 {
     _handler: ComWrapper<Handler>,
     /// The controller said the state changed since it was last saved.
     dirty: Arc<AtomicBool>,
+    latency_changed: Arc<AtomicBool>,
     module: Arc<Module>,
 }
 
@@ -518,8 +524,10 @@ pub fn load(
             }
         };
         let dirty = Arc::new(AtomicBool::new(false));
+        let latency_changed = Arc::new(AtomicBool::new(false));
         let handler = ComWrapper::new(Handler {
             dirty: dirty.clone(),
+            latency: latency_changed.clone(),
         });
         let mut connections = None;
         if let Some(controller) = &controller {
@@ -588,6 +596,7 @@ pub fn load(
             _host: host,
             _handler: handler,
             dirty,
+            latency_changed,
             module: module.clone(),
         };
         let processor = Processor {
@@ -655,6 +664,11 @@ unsafe fn create<I: Interface>(
 impl Vst3 {
     pub fn latency(&self) -> u32 {
         unsafe { self.processor.getLatencySamples() }
+    }
+
+    /// The controller said the latency changed since this was last asked.
+    pub fn take_latency_change(&self) -> bool {
+        self.latency_changed.swap(false, Ordering::Relaxed)
     }
 
     /// The state: the component's and the controller's, each with its

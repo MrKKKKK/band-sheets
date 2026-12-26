@@ -21,6 +21,7 @@
 //!   without loading them (`--list`, D7-2).
 
 pub mod clip;
+pub mod compensate;
 pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;

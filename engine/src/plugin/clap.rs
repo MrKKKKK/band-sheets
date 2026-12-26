@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window,
 };
-use clack_extensions::latency::PluginLatency;
+use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_host::prelude::*;
 
@@ -57,6 +57,8 @@ impl HostGuiImpl for Shared {
 pub struct MainThread {
     /// The state changed since it was last saved (the plugin said so).
     dirty: AtomicBool,
+    /// The plugin said its latency changed (D7-3c).
+    latency: AtomicBool,
 }
 
 impl<'a> MainThreadHandler<'a> for MainThread {}
@@ -67,13 +69,22 @@ impl HostStateImpl for MainThread {
     }
 }
 
+impl HostLatencyImpl for MainThread {
+    fn changed(&self) {
+        self.latency.store(true, Ordering::Relaxed);
+    }
+}
+
 impl HostHandlers for Host {
     type Shared<'a> = Shared;
     type MainThread<'a> = MainThread;
     type AudioProcessor<'a> = ();
 
     fn declare_extensions(builder: &mut HostExtensions<Self>, _shared: &Shared) {
-        builder.register::<HostGui>().register::<HostState>();
+        builder
+            .register::<HostGui>()
+            .register::<HostState>()
+            .register::<HostLatency>();
     }
 }
 
@@ -167,6 +178,7 @@ pub fn load(
         },
         |_| MainThread {
             dirty: AtomicBool::new(false),
+            latency: AtomicBool::new(false),
         },
         &entry,
         &id,
@@ -249,6 +261,12 @@ impl Clap {
         self.instance
             .access_handler(|h| h.dirty.store(false, Ordering::Relaxed));
         Ok(())
+    }
+
+    /// The plugin said its latency changed since this was last asked.
+    pub fn take_latency_change(&mut self) -> bool {
+        self.instance
+            .access_handler(|h| h.latency.swap(false, Ordering::Relaxed))
     }
 
     /// The plugin said its state changed since it was last saved.

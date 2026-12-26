@@ -141,15 +141,16 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
+use crate::compensate::{self, ProjectLatency};
 use crate::mix::{
-    BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Effect,
-    FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note, PART_CHANNELS,
-    PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
+    BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Delay,
+    DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note,
+    PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -397,6 +398,8 @@ struct InsertSent {
     stopped: bool,
     /// Its state could not be given to it (it runs with its defaults).
     state_error: Option<String>,
+    /// Its latency in frames, as its plugin says (D7-3c).
+    latency: u64,
 }
 
 /// Where a new instance's state comes from.
@@ -440,6 +443,8 @@ pub struct ChainJob {
 pub struct Loaded {
     pub effect: Box<dyn Effect>,
     pub state_error: Option<String>,
+    /// Its latency in frames at the rate it was loaded at (D7-3c).
+    pub latency: u32,
 }
 
 /// A channel's fader as sent: linear gain, sends by return id.
@@ -528,6 +533,10 @@ pub struct Server {
     chains_sent: Vec<Vec<InsertSent>>,
     /// Chains waiting for plugins to load.
     jobs: Vec<ChainJob>,
+    /// The delay lines the audio thread has (frames by place), and how
+    /// late the song is (D7-3c).
+    delays_sent: BTreeMap<DelayAt, u64>,
+    latency: u64,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -584,6 +593,8 @@ impl Server {
             insert_wants: std::array::from_fn(|_| BTreeMap::new()),
             chains_sent: vec![Vec::new(); MAX_PROJECTS * (MAX_CHANNELS + 1)],
             jobs: Vec::new(),
+            delays_sent: BTreeMap::new(),
+            latency: 0,
         }
     }
 
@@ -639,6 +650,8 @@ impl Server {
         self.shared.playing.store(false, Ordering::Relaxed);
         let frame = (seconds * f64::from(self.info.sample_rate)).round() as u64;
         self.shared.frame.store(frame, Ordering::Relaxed);
+        // A new renderer has no delay lines: they go again below.
+        self.delays_sent.clear();
         let mut replay = vec![
             Command::Tempo {
                 bpm: self.tempo.0,
@@ -733,6 +746,7 @@ impl Server {
                 }
             }
         }
+        self.sync_latency();
         loads
     }
 
@@ -927,6 +941,13 @@ impl Server {
 
     /// Answers one line.
     pub fn handle(&mut self, line: &str) -> Reply {
+        let reply = self.handle_line(line);
+        // Whatever changed what plays, the paths stay in time (D7-3c).
+        self.sync_latency();
+        reply
+    }
+
+    fn handle_line(&mut self, line: &str) -> Reply {
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Reply::Answer(error(&Value::Null, -32700, "parse error"));
         };
@@ -1363,6 +1384,8 @@ impl Server {
     /// of the master and each project, the transport, and glitches.
     pub fn meters(&mut self, now: Instant) -> Value {
         self.empty_trash();
+        // An insert stopped since (or a busy ring before) moves the delays.
+        self.sync_latency();
         let peaks = self.shared.take_peaks();
         let channel_peaks = self.shared.take_channel_peaks();
         let cpu = self.shared.take_cpu();
@@ -1448,6 +1471,7 @@ impl Server {
                 "parts": parts,
                 "channels": channels,
                 "cpu": round(cpu),
+                "latency": self.latency,
                 "inserts": inserts,
                 "unsaved": unsaved,
                 "input": input,
@@ -1948,6 +1972,7 @@ impl Server {
                     failed: None,
                     stopped: sent[i].stopped,
                     state_error: sent[i].state_error.clone(),
+                    latency: sent[i].latency,
                 }),
                 _ => {
                     self.serial += 1;
@@ -1969,6 +1994,7 @@ impl Server {
                         failed: None,
                         stopped: false,
                         state_error: None,
+                        latency: 0,
                     });
                 }
             }
@@ -2006,6 +2032,7 @@ impl Server {
                 Some(i) => match loaded.swap_remove(i).1 {
                     Ok(l) => {
                         item.state_error = l.state_error;
+                        item.latency = u64::from(l.latency);
                         Some(l.effect)
                     }
                     Err(why) => {
@@ -2056,6 +2083,96 @@ impl Server {
         }
         if let Err((_, why)) = self.put_chain(job.project, job.chain, job.plan, loaded) {
             eprintln!("ice-engine: inserts not put in place: {why}");
+        }
+        self.sync_latency();
+    }
+
+    /// A plugin's latency changed (the host noticed it on the main thread).
+    pub fn set_latencies(&mut self, changed: &[(u64, u32)]) {
+        if changed.is_empty() {
+            return;
+        }
+        for sent in self.chains_sent.iter_mut().flatten() {
+            if let Some((_, latency)) = changed.iter().find(|(s, _)| *s == sent.serial) {
+                sent.latency = u64::from(*latency);
+            }
+        }
+        self.sync_latency();
+    }
+
+    /// How late the song sounds, in frames (D7-3c).
+    pub fn latency(&self) -> u64 {
+        self.latency
+    }
+
+    /// What each project's chains hold for the latency plan.
+    fn latency_of(&self, project: usize) -> ProjectLatency {
+        let mut out = ProjectLatency::default();
+        for (chain, c) in out.chains.iter_mut().enumerate() {
+            for s in &self.chains_sent[Self::chain_at(project, chain)] {
+                if s.failed.is_some() {
+                    continue;
+                }
+                c.full += s.latency;
+                if !(s.want.bypass || s.stopped) {
+                    c.active += s.latency;
+                }
+            }
+        }
+        for (i, part) in self.parts[project].iter().enumerate() {
+            if part.is_some() {
+                out.present |= 1 << i;
+            }
+        }
+        for (t, track) in self.tracks[project].iter().enumerate() {
+            if track.is_some() {
+                out.present |= 1 << (FIRST_TRACK + t);
+            }
+        }
+        for (r, ret) in self.returns[project].iter().enumerate() {
+            if ret.is_some() {
+                out.present |= 1 << (FIRST_RETURN + r);
+            }
+        }
+        out
+    }
+
+    /// Sends the delay lines that changed, so every path is as late as the
+    /// latest one ([`compensate::plan`]); none is longer than
+    /// [`MAX_DELAY_SECONDS`].
+    fn sync_latency(&mut self) {
+        if self.commands.is_none() {
+            // Nothing sounds: nothing is late (the next output gets them all).
+            self.latency = 0;
+            return;
+        }
+        let projects: [Option<ProjectLatency>; MAX_PROJECTS] =
+            std::array::from_fn(|p| self.slots[p].is_some().then(|| self.latency_of(p)));
+        let cap = (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64;
+        let (wanted, latency) = compensate::plan(&projects, cap);
+        self.latency = latency;
+        if wanted == self.delays_sent {
+            return;
+        }
+        let places: std::collections::BTreeSet<DelayAt> = wanted
+            .keys()
+            .chain(self.delays_sent.keys())
+            .copied()
+            .collect();
+        for at in places {
+            let frames = wanted.get(&at).copied();
+            if frames == self.delays_sent.get(&at).copied() {
+                continue;
+            }
+            let delay = frames.map(|f| Delay::new(f as usize));
+            if self.send(Command::Delay { at, delay }).is_err() {
+                // Busy: the next sync tries again.
+                return;
+            }
+            match frames {
+                Some(f) => self.delays_sent.insert(at, f),
+                None => self.delays_sent.remove(&at),
+            };
         }
     }
 
@@ -2278,6 +2395,9 @@ impl Server {
                 if let Some(why) = &s.state_error {
                     v["stateError"] = json!(why);
                 }
+                if s.latency > 0 {
+                    v["latency"] = json!(s.latency);
+                }
                 v
             })
             .collect();
@@ -2431,6 +2551,9 @@ pub fn take_answer(take: &crate::record::Take, tick: u64, offset_ms: Option<f64>
         "limited": take.limited,
     })
 }
+
+/// The longest delay line (D7-3c): a plugin saying more is cut to this.
+pub const MAX_DELAY_SECONDS: f64 = 2.0;
 
 /// The start of `latency.measure`'s error message; the reason follows.
 pub const MEASURE_FAILED: &str = "the latency could not be measured: ";
@@ -3633,6 +3756,7 @@ mod tests {
         let loaded = Loaded {
             effect: Box::new(effect),
             state_error: None,
+            latency: 0,
         };
         (Ok(loaded), dropped)
     }
@@ -3668,6 +3792,82 @@ mod tests {
 
     fn insert(id: &str, path: &str) -> Value {
         json!({ "id": id, "path": path })
+    }
+
+    #[test]
+    fn the_paths_wait_for_the_latest_insert_and_the_song_is_as_late_as_it() {
+        let (mut s, _r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        call(
+            &mut s,
+            "part.set",
+            json!({ "project": "song", "id": "bass", "instrument": "bass", "notes": [] }),
+        );
+        // A plugin's latency from its file name: `C:/la<frames>.clap`.
+        let mut load = |l: &PluginLoad| {
+            let name = l.path.file_stem().unwrap().to_str().unwrap();
+            let mut loaded = times(1.0).0;
+            if let Ok(loaded) = loaded.as_mut() {
+                loaded.latency = name.trim_start_matches("la").parse().unwrap_or(0);
+            }
+            loaded
+        };
+        let chains = [
+            ("part", Some("bass"), "C:/la64.clap"),
+            ("track", Some("a1"), "C:/la100.clap"),
+            ("return", Some("rv"), "C:/la50.clap"),
+            ("master", None, "C:/la10.clap"),
+        ];
+        for (kind, id, path) in chains {
+            let mut p = json!({ "project": "song", "kind": kind, "inserts": [insert("fx", path)] });
+            if let Some(id) = id {
+                p["id"] = json!(id);
+            }
+            set_inserts(&mut s, p, &mut load);
+        }
+        let at = |chain| DelayAt::Chain { project: 0, chain };
+        let track = FIRST_TRACK;
+        let expected = BTreeMap::from([
+            (at(0), 36),
+            (DelayAt::Direct(0), 100),
+            (DelayAt::Dry(0), 50),
+            (DelayAt::Click, 160),
+        ]);
+        assert_eq!(s.delays_sent, expected);
+        assert_eq!(s.latency(), 160);
+        assert_eq!(s.meters(Instant::now())["params"]["latency"], 160);
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "track", "id": "a1",
+                    "inserts": [{ "id": "fx", "path": "C:/la100.clap", "bypass": true }] }),
+            &mut load,
+        );
+        // Bypassed: its latency is made up, nothing else moves.
+        assert_eq!(v["result"]["inserts"][0]["latency"], 100);
+        let mut bypassed = expected.clone();
+        bypassed.insert(at(track), 100);
+        assert_eq!(s.delays_sent, bypassed);
+
+        // A plugin says its latency changed.
+        let serial = s.chains_sent[Server::chain_at(0, BUS_CHAIN)][0].serial;
+        s.set_latencies(&[(serial, 40)]);
+        assert_eq!(s.latency(), 190);
+        assert_eq!(s.delays_sent.get(&DelayAt::Click), Some(&190));
+
+        // Without an output nothing is late; one coming gets them again,
+        // as the reloaded plugins say (the bus's 10 again here).
+        s.attach(None, DeviceInfo::default());
+        assert_eq!(s.latency(), 0);
+        let (tx, _rx) = crate::mix::channel(256);
+        s.attach(Some(tx), info());
+        run_jobs(&mut s, &mut load);
+        assert_eq!(s.latency(), 160);
+        assert_eq!(s.delays_sent, bypassed);
+
+        // The project goes: no delay is left.
+        call(&mut s, "project.remove", json!({ "id": "song" }));
+        assert!(s.delays_sent.is_empty());
+        assert_eq!(s.latency(), 0);
     }
 
     #[test]
@@ -3991,6 +4191,7 @@ mod tests {
                 Ok(Loaded {
                     effect: Box::new(Lazy),
                     state_error: None,
+                    latency: 0,
                 })
             },
         );

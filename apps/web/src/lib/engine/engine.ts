@@ -166,6 +166,12 @@ export interface EngineMeters {
   /** The last callback's render time ÷ its length (D7-1). */
   cpu?: number;
   /**
+   * How late the song sounds, in frames at the output's rate: the latest
+   * path through the plugins, which every other one waits for (D7-3c,
+   * protocol 12).
+   */
+  latency?: number;
+  /**
    * Each project's inserts that failed to load or were stopped (NaN), by
    * chain (`track:a1`, `master`, …) and insert id (D7-3, protocol 8).
    */

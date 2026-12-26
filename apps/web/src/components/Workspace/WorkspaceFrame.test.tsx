@@ -748,6 +748,44 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     }
   });
 
+  it('says how late the plugins make the song in the MIX view (D7-3c)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | master | clap:a.lim | Limiter}
+`);
+    render(
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="mix"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+      >
+        <p>view</p>
+      </WorkspaceFrame>,
+    );
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    const status = await engine.status();
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    expect(
+      screen.queryByTestId('workspace-cpu')?.textContent ?? '',
+    ).not.toContain('遅れ');
+    // 480 frames at 48 kHz.
+    engine.set({ meters: { ...status.meters!, latency: 480 } });
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-cpu')).toHaveTextContent(
+        'プラグインの遅れ 10.0 ms',
+      ),
+    );
+  });
+
   it('shows an insert the desktop stopped, says so and sends the chains again (D7-3b)', async () => {
     const engine = createFakeAudioEngine();
     const text = createSongTextStore();

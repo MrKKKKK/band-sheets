@@ -319,10 +319,14 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
         let Loaded {
             effect: mut first,
             state_error,
+            latency,
         } = host
             .load(&load(1, StateFrom::File(file.clone())), 48_000)
             .unwrap();
         assert_eq!(state_error, None);
+        // The test plugins add no latency, and never say it changed.
+        assert_eq!(latency, 0);
+        assert!(host.latencies().is_empty());
         assert!((effect_gain(&mut first) - 0.25).abs() < 1e-6, "{format:?}");
         // A loaded state is a saved one (D7-3b).
         assert!(host.unsaved().is_empty(), "{format:?}");

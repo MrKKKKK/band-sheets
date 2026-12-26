@@ -60,6 +60,8 @@ export interface InsertState {
   state: InsertRunState;
   error?: string;
   stateError?: string;
+  /** Its plugin's latency in frames, when it has one (D7-3c). */
+  latency?: number;
 }
 
 /** The most inserts on one channel (the engine's `MAX_INSERTS`). */

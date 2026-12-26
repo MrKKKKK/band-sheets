@@ -422,6 +422,7 @@
   "arrange.inspector.openMix": "Arrange view inspector: button that opens this track's / part's channel in the MIX view.",
   "arrange.inspector.noInserts": "Arrange inspector: the track / part has no insert effects (shown after 「インサート」).",
   "workspace.cpu": "Workspace status line: the audio engine's load. Keep 「CPU」.",
+  "workspace.latency": "Workspace status line in the MIX view, after the CPU load: how late the song sounds because of its plugins (inserts) that delay their sound; every other channel is delayed as much so they stay together ({ms} = milliseconds, one decimal).",
   "plugins.places": "Settings › Plugins: heading of the folders searched for plugins.",
   "plugins.addPlace": "Settings › Plugins: button that opens a folder picker to add a folder to search. Keep the leading ＋.",
   "plugins.addPlaceFor": "Settings › Plugins: accessible name of the add-folder button of one format row. {format} = VST3 or CLAP, keep it.",
