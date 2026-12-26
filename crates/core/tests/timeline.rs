@@ -258,3 +258,77 @@ fn a_new_mix_line_never_takes_a_removed_ones_id() {
     assert!(after.last().unwrap().starts_with("mix \"part:ドラム\""));
     assert!(!after.contains(&t1));
 }
+
+fn insert(id: &str, channel: &str, rest: &str) -> String {
+    format!("{{x_insert: {id} | {channel} | vst3:0123456789ABCDEF0123456789ABCDEF | Comp{rest}}}\n")
+}
+
+#[test]
+fn insert_lines_merge_by_id_and_one_insert_gives_alternatives() {
+    // D7-3: each `{x_insert:}` line is its own block, its id the block's.
+    let (_f, mut a, mut b) = shared("insert", true);
+    let base = format!(
+        "{SONG}{}{}",
+        insert("i1", "track:t1", ""),
+        insert("i2", "track:t1", "")
+    );
+    set_text(&mut a, &base);
+    adopt_all(&mut a, "pc-a");
+    exchange(&mut a, &mut b);
+
+    // A bypasses i1 while B adds i3 to the master: both stay.
+    set_text(
+        &mut a,
+        &base.replace(
+            &insert("i1", "track:t1", ""),
+            &insert("i1", "track:t1", " | bypass: 1"),
+        ),
+    );
+    adopt_all(&mut a, "pc-a");
+    set_text(&mut b, &format!("{base}{}", insert("i3", "master", "")));
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+    let text = a.mainline().text();
+    assert!(
+        text.contains(&insert("i1", "track:t1", " | bypass: 1")),
+        "{text}"
+    );
+    assert!(text.contains(&insert("i3", "master", "")), "{text}");
+    assert!(a.mainline().conflicts().is_empty());
+
+    // The same insert at once: 案A / 案B on that insert.
+    let text = a.view().text();
+    set_text(
+        &mut a,
+        &text.replace("Comp | bypass: 1", "Comp | bypass: 0"),
+    );
+    adopt_all(&mut a, "pc-a");
+    let text = b.view().text();
+    set_text(
+        &mut b,
+        &text.replace("Comp | bypass: 1", "Comp | bypass: 1 | x: 2"),
+    );
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+    let conflicts = a.mainline().conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(
+        conflicts[0].id.starts_with("insert \"i1\""),
+        "{}",
+        conflicts[0].id
+    );
+}
+
+#[test]
+fn a_new_insert_never_takes_a_removed_ones_id() {
+    let mut song = SongDoc::new("song-1").unwrap();
+    song.import_text(&format!("{SONG}{}", insert("i1", "master", "")))
+        .unwrap();
+    let i1 = song.block_ids().last().unwrap().clone();
+    assert!(i1.starts_with("insert \"i1\""), "{i1}");
+    song.import_text(&format!("{SONG}{}", insert("i2", "master", "")))
+        .unwrap();
+    let after = song.block_ids();
+    assert!(after.last().unwrap().starts_with("insert \"i2\""));
+    assert!(!after.contains(&i1));
+}

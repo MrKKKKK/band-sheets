@@ -73,6 +73,8 @@ struct Summary {
     clips: Vec<TimelineLine>,
     #[serde(default)]
     mixes: Vec<MixLine>,
+    #[serde(default)]
+    inserts: Vec<TimelineLine>,
 }
 
 /// A `{x_mix:}` line (D7-1) and its channel.
@@ -115,6 +117,7 @@ fn summarize(text: &str) -> Summary {
         tracks: Vec::new(),
         clips: Vec::new(),
         mixes: Vec::new(),
+        inserts: Vec::new(),
     };
     // parseSong keeps an implicit section going across meta (and track /
     // clip) lines.
@@ -182,6 +185,10 @@ fn summarize(text: &str) -> Summary {
             }),
             BlockKind::Mix { channel } => summary.mixes.push(MixLine {
                 channel: channel.clone(),
+                line: ls[0].to_string(),
+            }),
+            BlockKind::Insert { id } => summary.inserts.push(TimelineLine {
+                id: id.clone(),
                 line: ls[0].to_string(),
             }),
             BlockKind::SetMeta { .. } | BlockKind::SetSong { .. } | BlockKind::SetLine => {

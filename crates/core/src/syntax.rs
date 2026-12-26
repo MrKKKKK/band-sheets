@@ -100,12 +100,13 @@ pub fn section_header_label(line: &str) -> Option<String> {
 }
 
 /// A timeline line's kind (`{x_track:}` / `{x_clip:}`, #242; `{x_mix:}`,
-/// D7-1).
+/// D7-1; `{x_insert:}`, D7-3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineKind {
     Track,
     Clip,
     Mix,
+    Insert,
 }
 
 /// TS `TIMELINE_ID` (apps/web/src/lib/timeline.ts): `^[A-Za-z0-9_-]{1,32}$`.
@@ -135,15 +136,17 @@ pub fn is_mix_channel(channel: &str) -> bool {
         .is_some_and(|name| !name.is_empty() && js_trim(name) == name)
 }
 
-/// The kind and id of a track, clip or mix line (`timelineLine` in
+/// The kind and id of a track, clip, mix or insert line (`timelineLine` in
 /// apps/web/src/lib/timeline.ts): `{x_track: <id> | …}` / `{x_clip: <id> |
-/// …}` whose first `|` field, trimmed, is a valid id; `{x_mix: <channel> |
-/// …}` whose first field, trimmed, is a channel (the id).
+/// …}` / `{x_insert: <id> | …}` whose first `|` field, trimmed, is a valid
+/// id; `{x_mix: <channel> | …}` whose first field, trimmed, is a channel
+/// (the id).
 pub fn timeline_line(d: &Directive) -> Option<(TimelineKind, String)> {
     let kind = match d.name.as_str() {
         "x_track" => TimelineKind::Track,
         "x_clip" => TimelineKind::Clip,
         "x_mix" => TimelineKind::Mix,
+        "x_insert" => TimelineKind::Insert,
         _ => return None,
     };
     let id = js_trim(d.value.as_deref()?.split('|').next().unwrap_or(""));
@@ -241,6 +244,20 @@ mod tests {
         assert!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(32))).is_some());
         assert_eq!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(33))), None);
         assert_eq!(t("{x_tracks: t1}"), None);
+    }
+
+    #[test]
+    fn insert_lines() {
+        let t = |s: &str| parse_directive(s).as_ref().and_then(timeline_line);
+        let insert = |id: &str| Some((TimelineKind::Insert, id.to_string()));
+        assert_eq!(
+            t("{x_insert: i1 | track:a1 | vst3:0123 | Comp | bypass: 1}"),
+            insert("i1")
+        );
+        assert_eq!(t("{x_insert:  ins_2 }"), insert("ins_2"));
+        for no in ["{x_insert: i.1 | master}", "{x_insert:}", "{x_insert}"] {
+            assert_eq!(t(no), None, "{no}");
+        }
     }
 
     #[test]

@@ -36,6 +36,12 @@ describe('conflictPlace', () => {
     );
   });
 
+  it('names an insert line by its id (D7-3)', () => {
+    expect(conflictPlace(c({ place: 'insert', label: 'i1' }))).toBe(
+      'インサート i1',
+    );
+  });
+
   it("names a mix line's channel (D7-1)", () => {
     const mix = (label: string) => conflictPlace(c({ place: 'mix', label }));
     expect(mix('master')).toBe('MIX（マスター）');

@@ -33,6 +33,12 @@ import {
   readMix,
   setMixFields,
   trackChannel,
+  formatPluginRef,
+  parsePluginRef,
+  pluginInsertLine,
+  readInsert,
+  setInsertFields,
+  STATE_NAME,
 } from './timeline';
 
 const BLOB = `${'2f'.repeat(32)}.wav`;
@@ -468,5 +474,109 @@ describe('mix lines (D7-1)', () => {
       ),
     ).toBe(true);
     expect(parseSong('{x_mix: master}\n').timeline?.mixes).toHaveLength(1);
+  });
+});
+
+describe('insert lines (D7-3)', () => {
+  const CID = '0123456789ABCDEF0123456789ABCDEF';
+  const STATE = `${'3f'.repeat(32)}.state`;
+
+  it('reads its id, channel, plugin, name, state and bypass', () => {
+    const line = `{x_insert: i1 | track:a1 | vst3:${CID} | Pro-Q 3 | state: ${STATE} | bypass: 1 | color: blue}`;
+    expect(timelineLine('x_insert', line.slice(11, -1))).toEqual({
+      kind: 'insert',
+      id: 'i1',
+    });
+    expect(readInsert(line.slice(11, -1), line)).toEqual({
+      id: 'i1',
+      channel: 'track:a1',
+      plugin: `vst3:${CID}`,
+      name: 'Pro-Q 3',
+      state: STATE,
+      bypass: true,
+      fields: [
+        ['state', STATE],
+        ['bypass', '1'],
+        ['color', 'blue'],
+      ],
+      line,
+    });
+    const bare = readInsert(' i2 ', '{x_insert: i2 }')!;
+    expect(bare).toMatchObject({ channel: '', plugin: '', name: '' });
+    expect(bare.bypass).toBe(false);
+    expect(bare.state).toBeUndefined();
+    expect(
+      readInsert('i3 | master | clap:a | A | state: ../x.state', '')!.state,
+    ).toBeUndefined();
+    expect(readInsert('i.1 | master', '')).toBeUndefined();
+    expect(timelineLine('x_insert', 'i.1 | master')).toBeUndefined();
+    expect(STATE_NAME.test(STATE)).toBe(true);
+    expect(STATE_NAME.test(`${'3f'.repeat(32)}.wav`)).toBe(false);
+  });
+
+  it('reads a VST3 class id (32 hex digits) or a CLAP id', () => {
+    expect(parsePluginRef(`vst3:${CID.toLowerCase()}`)).toEqual({
+      format: 'vst3',
+      id: CID,
+    });
+    expect(parsePluginRef('CLAP:com.u-he.satin')).toEqual({
+      format: 'clap',
+      id: 'com.u-he.satin',
+    });
+    for (const no of ['vst3:0123', 'vst2:abc', 'clap:', 'clap:a b', ''])
+      expect(parsePluginRef(no)).toBeUndefined();
+    expect(formatPluginRef({ format: 'clap', id: 'a.b' })).toBe('clap:a.b');
+  });
+
+  it('writes a line and changes settings in place', () => {
+    const line = pluginInsertLine({
+      id: 'i3',
+      channel: 'master',
+      plugin: 'clap:a.b',
+      name: 'Lim|it{er}',
+      fields: [['bypass', '1']],
+    });
+    expect(line).toBe(
+      '{x_insert: i3 | master | clap:a.b | Limiter | bypass: 1}',
+    );
+    const insert = readInsert(line.slice(11, -1), line)!;
+    expect(setInsertFields(insert, { bypass: undefined, state: STATE })).toBe(
+      `{x_insert: i3 | master | clap:a.b | Limiter | state: ${STATE}}`,
+    );
+    expect(setInsertFields(insert, {}, 'track:rv')).toBe(
+      '{x_insert: i3 | track:rv | clap:a.b | Limiter | bypass: 1}',
+    );
+  });
+
+  it('keeps them in the song, after the mixes, in their order, marking repeats', () => {
+    const text = [
+      '{title: x}',
+      '',
+      `{x_insert: i2 | track:a1 | vst3:${CID} | B}`,
+      '{x_track: a1 | 歌 | audio}',
+      `{x_insert: i1 | track:a1 | vst3:${CID} | A}`,
+      '{x_mix: track:a1 | gain: -3}',
+      `{x_insert: i2 | master | vst3:${CID} | again}`,
+      '',
+    ].join('\n');
+    const song = parseSong(text);
+    expect(song.timeline!.inserts.map((i) => [i.id, i.duplicate])).toEqual([
+      ['i2', undefined],
+      ['i1', undefined],
+      ['i2', true],
+    ]);
+    expect(song.chart).toEqual([]);
+    expect(serializeSong(song)).toBe(
+      [
+        '{title: x}',
+        '',
+        '{x_track: a1 | 歌 | audio}',
+        '{x_mix: track:a1 | gain: -3}',
+        `{x_insert: i2 | track:a1 | vst3:${CID} | B}`,
+        `{x_insert: i1 | track:a1 | vst3:${CID} | A}`,
+        `{x_insert: i2 | master | vst3:${CID} | again}`,
+        '',
+      ].join('\n'),
+    );
   });
 });

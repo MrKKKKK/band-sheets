@@ -1,0 +1,90 @@
+[
+  {
+    "kind": "meta Title",
+    "text": "{title: インサート}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"verse\" \"A\"",
+    "text": "{start_of_verse: A}\n[C]la la [G]la\n{x_insert: i0 | track:a1 | vst3:0123456789ABCDEF0123456789ABCDEF | Comp}\n{end_of_verse}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "loose line\n"
+  },
+  {
+    "kind": "insert \"i9\"",
+    "text": "{x_insert: i9 | master | clap:org.example.limiter | Limiter}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "another loose line\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"ドラム\"",
+    "text": "{start_of_part: ドラム}\n"
+  },
+  {
+    "kind": "section \"ドラム\" \"A\"",
+    "text": "\\section \"A\"\n:4 BD SD BD SD\n{x_insert: i8 | part:ドラム | vst3:00000000000000000000000000000000 | Inside}\n"
+  },
+  {
+    "kind": "end \"ドラム\"",
+    "text": "{end_of_part}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "track \"a1\"",
+    "text": "{x_track: a1 | 歌 | audio}\n"
+  },
+  {
+    "kind": "track \"rv\"",
+    "text": "{x_track: rv | リバーブ | return}\n"
+  },
+  {
+    "kind": "mix \"track:a1\"",
+    "text": "{x_mix: track:a1 | gain: -3}\n"
+  },
+  {
+    "kind": "insert \"i1\"",
+    "text": "{x_insert: i1 | track:a1 | vst3:0123456789abcdef0123456789abcdef | Pro-Q 3 | state: 3f6c0000000000000000000000000000000000000000000000000000000000e1.state}\n"
+  },
+  {
+    "kind": "insert \"i2\"",
+    "text": "{x_insert: i2 | track:a1 | clap:com.u-he.satin | Satin | bypass: 1 | color: blue}\n"
+  },
+  {
+    "kind": "insert \"ins_3\"",
+    "text": "{X_INSERT:  ins_3  |  track:rv  | vst3:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF | Valhalla Room | BYPASS: 0 | state: bad.state}\n"
+  },
+  {
+    "kind": "insert \"i1\"",
+    "text": "{x_insert: i1 | master | vst3:0123 | Repeated id}\n"
+  },
+  {
+    "kind": "insert \"i4\"",
+    "text": "{x_insert: i4 | track:nowhere | vst2:abc | Old}\n"
+  },
+  {
+    "kind": "insert \"i5\"",
+    "text": "{x_insert: i5}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{x_insert: i.6 | master | clap:a | Bad id}\n{x_insert:}\n{x_insert}\n{x_insert: | master | clap:a | No id}\n"
+  }
+]

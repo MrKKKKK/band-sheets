@@ -1,0 +1,93 @@
+{
+  "meta": {
+    "title": "インサート"
+  },
+  "chart": [
+    {
+      "kind": "verse",
+      "label": "A",
+      "lines": [
+        "[C]la la [G]la",
+        "{x_insert: i0 | track:a1 | vst3:0123456789ABCDEF0123456789ABCDEF | Comp}"
+      ]
+    },
+    {
+      "kind": "",
+      "label": "",
+      "lines": [
+        "loose line",
+        "another loose line"
+      ]
+    },
+    {
+      "kind": "",
+      "label": "",
+      "lines": [
+        "{x_insert: i.6 | master | clap:a | Bad id}",
+        "{x_insert:}",
+        "{x_insert}",
+        "{x_insert: | master | clap:a | No id}"
+      ]
+    }
+  ],
+  "parts": [
+    {
+      "name": "ドラム",
+      "preamble": "",
+      "sections": [
+        {
+          "label": "A",
+          "header": "\\section \"A\"",
+          "body": ":4 BD SD BD SD\n{x_insert: i8 | part:ドラム | vst3:00000000000000000000000000000000 | Inside}"
+        }
+      ]
+    }
+  ],
+  "tracks": [
+    {
+      "id": "a1",
+      "line": "{x_track: a1 | 歌 | audio}"
+    },
+    {
+      "id": "rv",
+      "line": "{x_track: rv | リバーブ | return}"
+    }
+  ],
+  "clips": [],
+  "mixes": [
+    {
+      "channel": "track:a1",
+      "line": "{x_mix: track:a1 | gain: -3}"
+    }
+  ],
+  "inserts": [
+    {
+      "id": "i9",
+      "line": "{x_insert: i9 | master | clap:org.example.limiter | Limiter}"
+    },
+    {
+      "id": "i1",
+      "line": "{x_insert: i1 | track:a1 | vst3:0123456789abcdef0123456789abcdef | Pro-Q 3 | state: 3f6c0000000000000000000000000000000000000000000000000000000000e1.state}"
+    },
+    {
+      "id": "i2",
+      "line": "{x_insert: i2 | track:a1 | clap:com.u-he.satin | Satin | bypass: 1 | color: blue}"
+    },
+    {
+      "id": "ins_3",
+      "line": "{X_INSERT:  ins_3  |  track:rv  | vst3:FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF | Valhalla Room | BYPASS: 0 | state: bad.state}"
+    },
+    {
+      "id": "i1",
+      "line": "{x_insert: i1 | master | vst3:0123 | Repeated id}"
+    },
+    {
+      "id": "i4",
+      "line": "{x_insert: i4 | track:nowhere | vst2:abc | Old}"
+    },
+    {
+      "id": "i5",
+      "line": "{x_insert: i5}"
+    }
+  ]
+}

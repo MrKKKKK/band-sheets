@@ -33,6 +33,8 @@ export function conflictPlace(c: SyncConflict): string {
       return `音声クリップ ${c.label ?? ''}`;
     case 'mix':
       return `MIX（${mixChannel(c.label ?? '')}）`;
+    case 'insert':
+      return `インサート ${c.label ?? ''}`;
     case 'trivia':
     case 'line':
       return 'その他の行';

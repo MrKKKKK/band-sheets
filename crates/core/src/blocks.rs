@@ -110,6 +110,10 @@ pub enum BlockKind {
     Mix {
         channel: String,
     },
+    /// A plugin inserted on a channel (`{x_insert: <id> | …}`, D7-3).
+    Insert {
+        id: String,
+    },
     /// `.bandset`: the first directive of its name (lowercased).
     SetMeta {
         name: String,
@@ -282,6 +286,7 @@ pub fn split(text: &str) -> Vec<Block> {
                 TimelineKind::Track => BlockKind::Track { id },
                 TimelineKind::Clip => BlockKind::Clip { id },
                 TimelineKind::Mix => BlockKind::Mix { channel: id },
+                TimelineKind::Insert => BlockKind::Insert { id },
             };
             b.start(kind, line);
             continue;
@@ -383,6 +388,7 @@ mod tests {
                 BlockKind::Track { id } => format!("track:{id}"),
                 BlockKind::Clip { id } => format!("clip:{id}"),
                 BlockKind::Mix { channel } => format!("mix:{channel}"),
+                BlockKind::Insert { id } => format!("insert:{id}"),
                 BlockKind::SetMeta { name } => format!("smeta:{name}"),
                 BlockKind::SetSong { song } => format!("song:{song}"),
                 BlockKind::SetLine => "line".into(),
