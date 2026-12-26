@@ -571,6 +571,25 @@ describe('ArrangeView', () => {
       expect(screen.getByRole('button', { name: /^Gt\s*音声$/ })).toHaveFocus();
     });
 
+    it('guesses a track’s role from its name and writes the one chosen (D7-4)', async () => {
+      const { user, store } = editable();
+      await user.click(screen.getByRole('button', { name: /^ギター\s*音声$/ }));
+      const role = within(inspector()).getByLabelText('役割');
+      expect(role).toHaveDisplayValue('名前から（コード）');
+      await user.selectOptions(role, 'リード');
+      expect(trackLines(store.get()!)[1]).toBe(
+        '{x_track: a2 | ギター | audio | role: lead}',
+      );
+      expect(live()).toHaveTextContent('ギターの役割をリードにしました');
+      await user.selectOptions(
+        within(inspector()).getByLabelText('役割'),
+        '名前から（コード）',
+      );
+      expect(trackLines(store.get()!)[1]).toBe(
+        '{x_track: a2 | ギター | audio}',
+      );
+    });
+
     it('moves a track with 上へ / 下へ, keeping focus on a button that works', async () => {
       const { user, store } = editable();
       await user.click(screen.getByRole('button', { name: /^ギター\s*音声$/ }));

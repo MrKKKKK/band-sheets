@@ -1,0 +1,49 @@
+import { describe, expect, it } from 'vitest';
+import { guessRole, partRole, trackRole } from './roles';
+
+describe('guessRole', () => {
+  it.each([
+    ['Vo', 'vocal'],
+    ['Lead Vo', 'vocal'],
+    ['歌（録音）', 'vocal'],
+    ['Cho 2', 'vocal'],
+    ['ハモ', 'vocal'],
+    ['Kick', 'drums'],
+    ['OH L', 'drums'],
+    ['バスドラ', 'drums'],
+    ['ドラム', 'drums'],
+    ['Ba', 'bass'],
+    ['Bass DI', 'bass'],
+    ['ベース', 'bass'],
+    ['Gt L', 'chords'],
+    ['GtR', 'chords'],
+    ['ギター', 'chords'],
+    ['Ａｇ', 'chords'],
+    ['Keys', 'chords'],
+    ['Organ', 'chords'],
+    ['Gt Solo', 'lead'],
+    ['Sax', 'lead'],
+    ['音声 1', 'other'],
+    ['FX', 'other'],
+    ['Board', 'other'],
+  ])('%s → %s', (name, role) => {
+    expect(guessRole(name)).toBe(role);
+  });
+});
+
+describe('trackRole', () => {
+  it('takes the written role over the name', () => {
+    expect(trackRole({ name: 'Gt', role: 'lead' })).toEqual({
+      role: 'lead',
+      guessed: false,
+    });
+    expect(trackRole({ name: 'Gt' })).toEqual({
+      role: 'chords',
+      guessed: true,
+    });
+  });
+
+  it('gives a part its instrument', () => {
+    expect(partRole('drums')).toBe('drums');
+  });
+});

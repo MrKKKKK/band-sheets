@@ -15,6 +15,7 @@ import {
   newTrackNumber,
   removeTrackLines,
   renameTrackLine,
+  setTrackRoleLine,
   removeLine,
   replaceLines,
   setClipField,
@@ -315,6 +316,36 @@ describe('editing tracks (D6-3b)', () => {
     expect(renameTrackLine(vo, '  ')).toBeUndefined();
     const bare = parseSong('{x_track: t9}\n').timeline!.tracks[0];
     expect(renameTrackLine(bare, '新')).toBe('{x_track: t9 | 新}');
+  });
+
+  it('reads a track’s role and writes it, keeping its other fields', () => {
+    const read = (line: string) => parseSong(`${line}\n`).timeline!.tracks[0];
+    expect(read('{x_track: a1 | Gt | audio | role: Lead}').role).toBe('lead');
+    expect(
+      read('{x_track: a1 | Gt | audio | role: tuba}').role,
+    ).toBeUndefined();
+    expect(read('{x_track: a1 | Gt | audio}').role).toBeUndefined();
+
+    const vo = timeline().tracks[0];
+    expect(setTrackRoleLine(vo, 'vocal')).toBe(
+      '{x_track: vo | 歌 | audio | color: red | role: vocal}',
+    );
+    const roled = read(
+      '{x_track: a1 | Gt | audio | role: lead | x: 1 | role: bass}',
+    );
+    expect(setTrackRoleLine(roled, 'chords')).toBe(
+      '{x_track: a1 | Gt | audio | role: chords | x: 1}',
+    );
+    expect(setTrackRoleLine(roled, undefined)).toBe(
+      '{x_track: a1 | Gt | audio | x: 1}',
+    );
+    const last = read('{x_track: a1 | Gt | audio | role: lead}');
+    expect(setTrackRoleLine(last, undefined)).toBe(
+      '{x_track: a1 | Gt | audio}',
+    );
+    expect(setTrackRoleLine(read('{x_track: t9 | 新}'), 'bass')).toBe(
+      '{x_track: t9 | 新 | | role: bass}',
+    );
   });
 
   it('removes a track with its clips in one edit', () => {

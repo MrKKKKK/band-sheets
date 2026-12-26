@@ -51,11 +51,31 @@ export interface ClipAt extends BarBeat {
   n: number;
 }
 
+/**
+ * What a channel plays, for the initial balance (D7-4, docs/mix-design.md
+ * §9 の 7): a track's `role:` setting, a part's from its instrument.
+ */
+export const TRACK_ROLES = [
+  'drums',
+  'bass',
+  'chords',
+  'lead',
+  'vocal',
+  'other',
+] as const;
+export type TrackRole = (typeof TRACK_ROLES)[number];
+
+export function isTrackRole(text: string): text is TrackRole {
+  return (TRACK_ROLES as readonly string[]).includes(text);
+}
+
 export interface TimelineTrack {
   id: string;
   name: string;
   /** `audio`, `return` (D7-1), or a kind this version does not know (kept, not played). */
   kind: string;
+  /** `role: <role>` when written and known (D7-4); else guessed from the name. */
+  role?: TrackRole;
   /** The line as written, without its line terminator. */
   line: string;
   /** Not the first track with this id. */
@@ -282,12 +302,16 @@ export function readTrack(
 ): TimelineTrack | undefined {
   const fields = value.split('|').map((f) => f.trim());
   if (!TIMELINE_ID.test(fields[0])) return undefined;
-  return {
+  const track: TimelineTrack = {
     id: fields[0],
     name: fields[1] ?? '',
     kind: (fields[2] ?? '').toLowerCase(),
     line,
   };
+  const role = settings(fields.slice(3)).find(([k]) => k === 'role')?.[1];
+  const known = role?.toLowerCase();
+  if (known !== undefined && isTrackRole(known)) track.role = known;
+  return track;
 }
 
 /** A clip from its directive's value (`line` = the whole line). */
@@ -656,6 +680,42 @@ export function renameTrackLine(
   if (fields.length === 2) fields[0] = `${fields[0].trimEnd()} `;
   fields[1] = fields.length > 2 ? ` ${clean} ` : ` ${clean}`;
   return `${m[1]}${fields.join('|')}${m[3]}`;
+}
+
+/**
+ * The track's line with `role: <role>` (undefined takes it off): the first
+ * `role:` setting changes in place, repeats go, a new one goes at the end;
+ * every other field as written (D7-4).
+ */
+export function setTrackRoleLine(
+  track: TimelineTrack,
+  role: TrackRole | undefined,
+): string | undefined {
+  const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
+  if (!m) return undefined;
+  const fields = m[2].split('|');
+  while (fields.length < 3) {
+    fields[fields.length - 1] = `${fields[fields.length - 1].trimEnd()} `;
+    fields.push(' ');
+  }
+  const isRole = (f: string) => /^\s*role\s*:/i.test(f);
+  let placed = false;
+  const kept = fields.filter((f, i) => {
+    if (i < 3 || !isRole(f)) return true;
+    if (placed || role === undefined) return false;
+    placed = true;
+    return true;
+  });
+  const out = kept.map((f, i) =>
+    i >= 3 && isRole(f) && role !== undefined ? ` role: ${role} ` : f,
+  );
+  if (!placed && role !== undefined) {
+    out[out.length - 1] = `${out[out.length - 1].trimEnd()} `;
+    out.push(` role: ${role}`);
+  }
+  const last = out.length - 1;
+  out[last] = out[last].trimEnd();
+  return `${m[1]}${out.join('|')}${m[3]}`;
 }
 
 /**

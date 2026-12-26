@@ -82,10 +82,18 @@ import {
   renameTrackLine,
   replaceLines,
   setClipField,
+  setTrackRoleLine,
   trackLine,
   type TimelineClip,
   type TimelineTrack,
+  type TrackRole,
 } from '../../lib/timeline';
+import {
+  ROLE_LABEL,
+  TRACK_ROLES,
+  guessRole,
+  partRole,
+} from '../../lib/engine/roles';
 import { parseSong } from '../../lib/parseSong';
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
 import type { MessageKey } from '../../lib/i18n/i18n';
@@ -588,6 +596,24 @@ function Arrange({
       t('arrange.edit.trackRenamed', { name: clean }),
     );
   };
+  /** Writes the track's role (undefined = guessed from its name again). */
+  const setTrackRole = (id: string, role: TrackRole | undefined) => {
+    const found = trackIn(read.text, id);
+    if (!found || found.track.role === role) return;
+    writeText(
+      (text) => {
+        const now = trackIn(text, id);
+        const line = now && setTrackRoleLine(now.track, role);
+        return now && line
+          ? replaceLines(text, [[now.track.line, line]])
+          : null;
+      },
+      t('arrange.edit.trackRole', {
+        name: found.track.name || id,
+        role: t(ROLE_LABEL[role ?? guessRole(found.track.name)]),
+      }),
+    );
+  };
   const [confirmTrack, setConfirmTrack] = useState<{
     track: TimelineTrack;
     clips: number;
@@ -1083,6 +1109,7 @@ function Arrange({
         deleteClip,
         settle,
         renameTrack,
+        setTrackRole,
         stepTrack,
         deleteTrack,
       }}
@@ -1406,6 +1433,7 @@ type ClipActions = {
   deleteClip(clip: TimelineClip, other: boolean): void;
   settle(place: ClipPlace, how: 'follow' | 'keep'): void;
   renameTrack(id: string, name: string): void;
+  setTrackRole(id: string, role: TrackRole | undefined): void;
   stepTrack(id: string, dir: -1 | 1): void;
   deleteTrack(track: TimelineTrack): void;
 };
@@ -1509,6 +1537,11 @@ function Inspector({
               }),
             ],
           ])}
+          <RoleField
+            name={track.name}
+            role={line.role}
+            onChange={(role) => actions.setTrackRole(track.id, role)}
+          />
           <InputField
             channel={input.channelOf(track.id)}
             input={input.input}
@@ -1568,6 +1601,12 @@ function Inspector({
               t('arrange.inspector.notes'),
               t('arrange.inspector.count', {
                 count: String(part.notes.length),
+              }),
+            ],
+            [
+              t('arrange.inspector.role'),
+              t('arrange.inspector.roleFromInstrument', {
+                role: t(ROLE_LABEL[partRole(part.instrument)]),
               }),
             ],
           ])}
@@ -1705,6 +1744,48 @@ function Inspector({
  * channels (listed while the engine runs), 1 by default; a kept channel the
  * input lacks still shows (the engine records channel 1 then).
  */
+/**
+ * The track's role for the initial balance (D7-4): 「名前から（歌）」 =
+ * no `role:` (guessed from the name), else the role written on its line.
+ */
+function RoleField({
+  name,
+  role,
+  onChange,
+}: {
+  name: string;
+  role: TrackRole | undefined;
+  onChange(role: TrackRole | undefined): void;
+}) {
+  const t = useT();
+  const id = `${useId()}-role`;
+  return (
+    <div className={styles.inputField}>
+      <label htmlFor={id}>{t('arrange.inspector.role')}</label>
+      <select
+        id={id}
+        value={role ?? ''}
+        onChange={(e) => {
+          const v = e.currentTarget.value;
+          onChange(v === '' ? undefined : (v as TrackRole));
+        }}
+        data-testid="arrange-track-role"
+      >
+        <option value="">
+          {t('arrange.inspector.roleGuessed', {
+            role: t(ROLE_LABEL[guessRole(name)]),
+          })}
+        </option>
+        {TRACK_ROLES.map((r) => (
+          <option key={r} value={r}>
+            {t(ROLE_LABEL[r])}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 function InputField({
   channel,
   input,
