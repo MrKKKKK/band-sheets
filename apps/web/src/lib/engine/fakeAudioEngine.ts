@@ -229,8 +229,11 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       if (m.playing || m.recording) throw new Error('playing: stop first');
       const tick = Math.round(m.seconds * (bpm / 60) * 960);
-      const channels =
-        devices.inputs.find((d) => d.id === 'in-array')?.channels ?? 2;
+      const input =
+        devices.inputs.find((d) => d.id === settings.input) ??
+        devices.inputs.find((d) => d.isDefault) ??
+        devices.inputs[0];
+      const channels = input?.channels ?? 2;
       const chosen = channel ?? 1;
       const has = Number.isInteger(chosen) && chosen >= 1 && chosen <= channels;
       setMeters({
@@ -245,9 +248,9 @@ export function createFakeAudioEngine(
       return {
         tick,
         inputRate: 48000,
-        input: 'マイク配列 (内蔵)',
-        inputId: 'in-array',
-        fallback: false,
+        input: input?.name ?? 'マイク配列 (内蔵)',
+        inputId: input?.id ?? null,
+        fallback: settings.input !== null && input?.id !== settings.input,
         channel: has ? chosen : 1,
         channelFallback: !has && chosen !== 1,
       };

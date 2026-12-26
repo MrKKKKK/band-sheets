@@ -60,6 +60,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// `clip.set` answers once the engine has read the file.
 pub const CLIP_TIMEOUT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The highest input channel a track may record (the engine's
+/// `MAX_INPUT_CHANNEL`).
+pub const MAX_INPUT_CHANNEL: u16 = 64;
 /// No line from a running engine for this long = it hangs or is dying.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(1);
 const WATCH_EVERY: Duration = Duration::from_millis(100);
@@ -761,15 +764,16 @@ impl Engine {
     }
 
     /// Keeps the input channel `song`'s `track` records (`None` / 1 = the
-    /// default) in `audio.json`; the settings as saved.
+    /// first; at most `MAX_INPUT_CHANNEL`, as the engine's `record.start`)
+    /// in `audio.json`; the settings as saved.
     pub fn set_track_input(
         &self,
         song: &str,
         track: &str,
         channel: Option<u16>,
     ) -> Result<AudioSettings, String> {
-        if channel == Some(0) {
-            return Err("a channel counts from 1".into());
+        if channel.is_some_and(|c| c == 0 || c > MAX_INPUT_CHANNEL) {
+            return Err(format!("a channel is 1…{MAX_INPUT_CHANNEL}"));
         }
         let mut settings = self.audio_settings();
         settings.keep_track_input(song, track, channel);
@@ -1348,6 +1352,34 @@ mod tests {
                 .contains("\"trackInputs\""),
             "camelCase like the rest of audio.json"
         );
+    }
+
+    #[test]
+    fn a_track_input_is_saved_and_outlives_other_audio_choices() {
+        let dir = std::env::temp_dir().join(format!("ice-track-input-{}", std::process::id()));
+        let file = dir.join("audio.json");
+        let _ = std::fs::remove_file(&file);
+        let mut engine = engine();
+        engine.settings_file = Some(file.clone());
+        for bad in [0, MAX_INPUT_CHANNEL + 1] {
+            assert!(engine.set_track_input("song-1", "a1", Some(bad)).is_err());
+        }
+        assert!(!file.exists(), "nothing saved");
+        let saved = engine.set_track_input("song-1", "a1", Some(2)).unwrap();
+        assert_eq!(saved.track_input("song-1", "a1"), 2);
+        // Stopped: set_audio only saves, and keeps the track's channel.
+        engine
+            .set_audio(AudioSettings {
+                buffer_frames: Some(256),
+                ..AudioSettings::default()
+            })
+            .unwrap();
+        let read = engine.audio_settings();
+        assert_eq!(read.buffer_frames, Some(256));
+        assert_eq!(read.track_input("song-1", "a1"), 2);
+        engine.set_track_input("song-1", "a1", None).unwrap();
+        assert!(engine.audio_settings().track_inputs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
