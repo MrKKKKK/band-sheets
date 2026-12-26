@@ -614,9 +614,22 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     );
     const saved = engine.stateCalls.length;
     const before = text.get();
+    // A change not written yet is not said in the next song, nor written.
+    engine.changeInsert(eq);
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-status')).toHaveTextContent(
+        'EQ の変更はまだ曲に入っていません',
+      ),
+    );
     engine.calls.length = 0;
     rerender(frameOf('s2'));
     engine.closeEditor(eq);
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-status')).not.toHaveTextContent(
+        '曲に入っていません',
+      ),
+    );
+    fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true });
     await user().click(screen.getByRole('button', { name: '停止' }));
     await waitFor(() =>
       expect(engine.calls.map((c) => c.method)).toContain('project.remove'),
@@ -703,6 +716,29 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
       await waitFor(() =>
         expect(text.get()).toContain(`Limiter | state: ${fakeStateName(2)}}`),
       );
+      // Turned on while each save runs, so no status read shows it saved:
+      // still written every turn.
+      const store = engine.insertState;
+      engine.insertState = (who) => {
+        // In the same turn: no status read can come between.
+        const answer = store(who);
+        engine.changeInsert(who);
+        return answer;
+      };
+      const notice = () => screen.getByTestId('workspace-status');
+      await waitFor(() =>
+        expect(notice()).not.toHaveTextContent('曲に入っていません'),
+      );
+      engine.changeInsert(limiter);
+      await waitFor(() =>
+        expect(notice()).toHaveTextContent('曲に入っていません'),
+      );
+      for (const calls of [3, 4]) {
+        await act(async () => {
+          vi.advanceTimersByTime(SAVE_MAX_MS);
+        });
+        await waitFor(() => expect(engine.stateCalls).toHaveLength(calls));
+      }
       // The EQ nobody changed keeps its line.
       expect(text.get()).toContain(
         '{x_insert: fx1 | track:t1 | clap:a.eq | EQ}\n',

@@ -186,7 +186,10 @@ export function createFakeAudioEngine(
     `${who.project}/${who.kind}:${who.id ?? ''}/${who.insert}`;
   let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
-    state = { ...state, meters: { ...meters(), ...over } };
+    state = {
+      ...state,
+      meters: { ...meters(), unsaved: state.meters?.unsaved, ...over },
+    };
   };
   return {
     calls,
@@ -412,6 +415,13 @@ export function createFakeAudioEngine(
       }
       if (method === 'transport.click') setMeters({ click: Boolean(p.on) });
       if (method === 'transport.tempo') bpm = Number(p.bpm ?? bpm);
+      // A removed project's plugins go, with their changes.
+      if (method === 'project.remove') {
+        for (const [key, who] of unsaved) {
+          if (who.project === p.id) unsaved.delete(key);
+        }
+        showUnsaved();
+      }
       if (method === 'transport.loop') {
         setMeters({
           loop: p.on

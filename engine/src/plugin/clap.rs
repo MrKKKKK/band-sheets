@@ -192,6 +192,8 @@ pub fn load(
             return Err("the plugin did not start processing".into());
         }
     };
+    // What starting made it say is no change of the person's.
+    instance.access_handler(|h| h.dirty.store(false, Ordering::Relaxed));
     let plugin = Clap {
         editor: None,
         gui,
@@ -222,12 +224,18 @@ impl Clap {
 
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
         let state = self.state.ok_or("the plugin keeps no state")?;
+        // Taken before the state is read, so a change while it is read
+        // stays unsaved; put back when there is no state.
+        let was = self
+            .instance
+            .access_handler(|h| h.dirty.swap(false, Ordering::Relaxed));
         let mut out = Vec::new();
-        state
-            .save(&self.instance.plugin_handle(), &mut out)
-            .map_err(|e| format!("the plugin gave no state: {e}"))?;
-        self.instance
-            .access_handler(|h| h.dirty.store(false, Ordering::Relaxed));
+        if let Err(e) = state.save(&self.instance.plugin_handle(), &mut out) {
+            if was {
+                self.mark_state_dirty();
+            }
+            return Err(format!("the plugin gave no state: {e}"));
+        }
         Ok(out)
     }
 
@@ -247,6 +255,13 @@ impl Clap {
     pub fn state_dirty(&mut self) -> bool {
         self.instance
             .access_handler(|h| h.dirty.load(Ordering::Relaxed))
+    }
+
+    /// Counts the state as not saved (a reload carried a change over, or
+    /// the state read could not be stored).
+    pub fn mark_state_dirty(&mut self) {
+        self.instance
+            .access_handler(|h| h.dirty.store(true, Ordering::Relaxed));
     }
 
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {

@@ -324,16 +324,23 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
             .unwrap();
         assert_eq!(state_error, None);
         assert!((effect_gain(&mut first) - 0.25).abs() < 1e-6, "{format:?}");
+        // A loaded state is a saved one (D7-3b).
+        assert!(host.unsaved().is_empty(), "{format:?}");
+        host.mark_unsaved(1);
 
-        // A new instance (another rate) from the first one's state.
+        // A new instance (another rate) from the first one's state; the
+        // change the song lacks stays one.
         let mut second = host
             .load(&load(2, StateFrom::Instance(1)), 44_100)
             .unwrap()
             .effect;
         assert!((effect_gain(&mut second) - 0.25).abs() < 1e-6);
-        // `insert.state` (D7-3b): the running instance's state, as loaded.
+        assert!(host.unsaved().contains(&2), "{format:?}");
+        // `insert.state` (D7-3b): the running instance's state, as loaded;
+        // saved, it is no longer unsaved.
         let saved = host.save_state(2).unwrap();
         assert!((gain_of(format, &saved) - 0.25).abs() < 1e-6, "{format:?}");
+        assert!(!host.unsaved().contains(&2), "{format:?}");
         assert!(host.save_state(99).is_err());
         // A state that does not load: the plugin's defaults, said.
         std::fs::write(&file, b"nonsense").unwrap();

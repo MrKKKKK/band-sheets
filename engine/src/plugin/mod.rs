@@ -197,6 +197,14 @@ impl Plugin {
         }
     }
 
+    /// Counts the state as not saved again.
+    pub fn mark_state_dirty(&mut self) {
+        match self {
+            Plugin::Vst3(p) => p.mark_state_dirty(),
+            Plugin::Clap(p) => p.mark_state_dirty(),
+        }
+    }
+
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
         match self {
             Plugin::Vst3(p) => p.open_editor(title),

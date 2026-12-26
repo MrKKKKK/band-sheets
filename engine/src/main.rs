@@ -495,9 +495,18 @@ fn main() {
                 Reply::State { id, serial, path } => {
                     let answer = match host
                         .save_state(serial)
-                        .and_then(|bytes| write_state(&path, &bytes))
+                        .map(|bytes| write_state(&path, &bytes))
                     {
-                        Ok(bytes) => result(&id, serde_json::json!({ "bytes": bytes })),
+                        Ok(Ok(bytes)) => result(&id, serde_json::json!({ "bytes": bytes })),
+                        Ok(Err((why, again))) => {
+                            // Not written: still a change the song lacks,
+                            // tried again at the page's next save; not for a
+                            // state too large, which would only fail again.
+                            if again {
+                                host.mark_unsaved(serial);
+                            }
+                            failure(&id, why)
+                        }
                         Err(why) => failure(&id, why),
                     };
                     write_line(&out, &answer);
@@ -737,15 +746,19 @@ fn main() {
 }
 
 /// Writes a plugin's state for `insert.state`: refused past
-/// [`ice_engine::server::MAX_STATE_BYTES`], nothing written then.
-fn write_state(path: &std::path::Path, bytes: &[u8]) -> Result<usize, String> {
+/// [`ice_engine::server::MAX_STATE_BYTES`], nothing written then. A failure
+/// says whether trying again may help (not for a state too large).
+fn write_state(path: &std::path::Path, bytes: &[u8]) -> Result<usize, (String, bool)> {
     if bytes.len() > ice_engine::server::MAX_STATE_BYTES {
-        return Err(format!(
-            "the plugin's state is {} bytes, more than {} MiB",
-            bytes.len(),
-            ice_engine::server::MAX_STATE_BYTES >> 20
+        return Err((
+            format!(
+                "the plugin's state is {} bytes, more than {} MiB",
+                bytes.len(),
+                ice_engine::server::MAX_STATE_BYTES >> 20
+            ),
+            false,
         ));
     }
-    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::fs::write(path, bytes).map_err(|e| (format!("{}: {e}", path.display()), true))?;
     Ok(bytes.len())
 }

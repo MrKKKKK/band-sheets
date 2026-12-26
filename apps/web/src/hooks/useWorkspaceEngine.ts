@@ -362,6 +362,15 @@ export function useWorkspaceEngine(
     ids: string[];
     fresh: boolean;
   }>({ song: null, ids: [], fresh: true });
+  // The song whose plugins the engine's project holds (its key), once the
+  // last song's were removed (D7-3b: their unsaved changes are not this one's).
+  const [projectSong, setProjectSong] = useState<string | null>(null);
+  const songKeyRef = useRef(songKey);
+  useEffect(() => {
+    songKeyRef.current = songKey;
+  }, [songKey]);
+  // The unsaved inserts as last read (below), for the saves.
+  const unsavedRef = useRef<InsertEditor[]>([]);
   const queue = useRef<Promise<void>>(Promise.resolve());
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
@@ -475,6 +484,13 @@ export function useWorkspaceEngine(
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
           loaded.current = { ...loaded.current, ids: [], fresh: false };
+          // The last song's plugins are gone: none of them is unsaved in
+          // this one (not even in a status read before the removal).
+          setProjectSong(songKeyRef.current);
+          unsavedRef.current = [];
+          setStatus((s) =>
+            s?.meters ? { ...s, meters: { ...s.meters, unsaved: {} } } : s,
+          );
           clipsSent.current = new Map();
           channelsSent.current = new Map();
           insertsSent.current = new Map();
@@ -663,10 +679,6 @@ export function useWorkspaceEngine(
   const takeSong = useRef<string | null>(null);
   // The armed track the take goes on (null = the 「録音」 track).
   const takeTrack = useRef<string | null>(null);
-  const songKeyRef = useRef(songKey);
-  useEffect(() => {
-    songKeyRef.current = songKey;
-  }, [songKey]);
   // Plugin windows opened in this song (D7-3b): when one closes (`seen` =
   // the status listed it), its plugin's state is stored and its line names
   // it. Only these: a plugin nobody opened keeps the state its line names.
@@ -723,14 +735,14 @@ export function useWorkspaceEngine(
   // first change, so turning a knob writes at most that often — and on
   // Ctrl+S. Kept as text, so a status read that changes nothing changes
   // nothing.
-  const unsavedText = running
-    ? JSON.stringify(unsavedInserts(status?.meters, SONG_PROJECT))
-    : '[]';
+  const unsavedText =
+    running && projectSong === songKey
+      ? JSON.stringify(unsavedInserts(status?.meters, SONG_PROJECT))
+      : '[]';
   const unsaved = useMemo(
     () => JSON.parse(unsavedText) as InsertEditor[],
     [unsavedText],
   );
-  const unsavedRef = useRef(unsaved);
   useEffect(() => {
     unsavedRef.current = unsaved;
   }, [unsaved]);
@@ -740,26 +752,14 @@ export function useWorkspaceEngine(
     if (loaded.current.fresh) return;
     for (const who of unsavedRef.current) saveOnce(who, songKeyRef.current);
   }, [saveOnce]);
-  const unsavedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Every `SAVE_MAX_MS` while something is unsaved (a knob turned on
+  // between two status reads keeps the list as it was: still written).
+  const hasUnsaved = unsaved.length > 0;
   useEffect(() => {
-    if (unsaved.length === 0) {
-      if (unsavedTimer.current !== null) clearTimeout(unsavedTimer.current);
-      unsavedTimer.current = null;
-      return;
-    }
-    if (unsavedTimer.current !== null) return;
-    unsavedTimer.current = setTimeout(() => {
-      unsavedTimer.current = null;
-      saveUnsaved();
-    }, SAVE_MAX_MS);
-  }, [unsaved, saveUnsaved]);
-  useEffect(
-    () => () => {
-      if (unsavedTimer.current !== null) clearTimeout(unsavedTimer.current);
-      unsavedTimer.current = null;
-    },
-    [songKey],
-  );
+    if (!hasUnsaved) return;
+    const timer = setInterval(saveUnsaved, SAVE_MAX_MS);
+    return () => clearInterval(timer);
+  }, [hasUnsaved, saveUnsaved, songKey]);
   // Plugins' faults (D7-3b): the desktop stops an insert that took the
   // engine down twice in a minute, or runs it without plugins after a death
   // while it was given everything back. Every chain is sent again when that

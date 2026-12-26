@@ -575,6 +575,8 @@ pub fn load(
         // Some plugins answer false here and still process: not a failure.
         processor.setProcessing(1);
         partial.done = true;
+        // What starting made it say is no change of the person's.
+        dirty.store(false, Ordering::Relaxed);
 
         let plugin = Vst3 {
             editor: None,
@@ -658,6 +660,17 @@ impl Vst3 {
     /// The state: the component's and the controller's, each with its
     /// length first (u32, little endian).
     pub fn save_state(&self) -> Result<Vec<u8>, String> {
+        // Taken before the state is read, so a change while it is read
+        // stays unsaved; put back when there is no state.
+        let was = self.dirty.swap(false, Ordering::Relaxed);
+        let read = self.read_state();
+        if read.is_err() && was {
+            self.mark_state_dirty();
+        }
+        read
+    }
+
+    fn read_state(&self) -> Result<Vec<u8>, String> {
         let component = Stream::new(Vec::new());
         let c = component.to_com_ptr::<IBStream>().ok_or("no stream")?;
         if unsafe { self.component.getState(c.as_ptr()) } != kResultOk {
@@ -670,7 +683,6 @@ impl Vst3 {
                 separate.getState(s.as_ptr());
             }
         }
-        self.dirty.store(false, Ordering::Relaxed);
         let (a, b) = (component.bytes(), controller.bytes());
         let mut out = Vec::with_capacity(8 + a.len() + b.len());
         out.extend((a.len() as u32).to_le_bytes());
@@ -711,6 +723,12 @@ impl Vst3 {
     /// The controller said its state changed since it was last saved.
     pub fn state_dirty(&self) -> bool {
         self.dirty.load(Ordering::Relaxed)
+    }
+
+    /// Counts the state as not saved (a reload carried a change over, or
+    /// the state read could not be stored).
+    pub fn mark_state_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Opens the editor in a window of its own titled `title`.
