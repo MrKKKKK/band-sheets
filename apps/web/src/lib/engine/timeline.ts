@@ -257,12 +257,6 @@ export function clipParams(
 }
 
 /**
- * Sends the clips that changed since `sent` (`clip.set`) and removes the
- * ones gone (`clip.remove`). A clip the desktop answers `{waiting: true}`
- * for is not counted as sent, so the next call sends it again; a clip the
- * engine could not read is (it is sent again once its line changes).
- */
-/**
  * Removes the clips the song no longer has (`clip.remove`) and answers
  * `sent` without them. Done before the channels are sent (D7-1): a clip
  * gone from a track frees the track's slot for a new one.
@@ -282,6 +276,12 @@ export async function removeGoneClips(
   return kept;
 }
 
+/**
+ * Sends the clips that changed since `sent` (`clip.set`) and removes the
+ * ones gone (`clip.remove`). A clip the desktop answers `{waiting: true}`
+ * for is not counted as sent, so the next call sends it again; a clip the
+ * engine could not read is (it is sent again once its line changes).
+ */
 export async function loadClips(
   engine: Pick<EngineCommands, 'call'>,
   project: string,

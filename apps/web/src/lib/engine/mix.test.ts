@@ -50,13 +50,24 @@ describe('engineMix', () => {
 
   it('takes the first line of a part spelt two ways, and of the master', () => {
     const song = parseSong(
-      `${SONG}\n{x_mix: part:B%61ss | gain: -9}\n{x_mix: master | gain: -7}\n` +
-        '{x_track: toString | 名前 | return}\n{x_mix: part:Bass | send: toString -3}',
+      `${SONG}\n{x_mix: part:B%61ss | gain: -9}\n{x_mix: master | gain: -7}`,
     );
     const mix = engineMix(song, songToEngine(song));
     expect(mix.masterDb).toBe(-2);
     expect(mix.channels.filter((c) => c.id === 'Bass')).toHaveLength(1);
     expect(mix.channels.find((c) => c.id === 'Bass')?.gain).toBe(0);
+  });
+
+  it('sends to a return named like an Object member', () => {
+    const song = parseSong(
+      [
+        '{x_track: a1 | 歌 | audio}',
+        '{x_track: toString | 名前 | return}',
+        '{x_mix: track:a1 | send: toString -3}',
+      ].join('\n'),
+    );
+    const [a1] = engineMix(song, songToEngine(song)).channels;
+    expect(a1).toMatchObject({ id: 'a1', sends: { toString: -3 } });
   });
 
   it('has no channels and a 0 dB master without lines', () => {
