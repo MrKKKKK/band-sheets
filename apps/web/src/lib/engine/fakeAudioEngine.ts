@@ -3,7 +3,14 @@
  * transport (#231): `fakeEngine.ts` plus saved settings, a moving transport
  * and a failing `setAudio`.
  */
-import { FAKE_HELLO, fakeBlobPeaks, fakeMeters } from './fakeEngine';
+import {
+  FAKE_HELLO,
+  fakeBlobPeaks,
+  fakeMeters,
+  editorOf,
+  fakeStateName,
+  sameEditor,
+} from './fakeEngine';
 import {
   DEFAULT_AUDIO_SETTINGS,
   latencyOffsetFor,
@@ -12,6 +19,7 @@ import {
   type EngineDevices,
   type EngineMethod,
   type EngineStatus,
+  type InsertEditor,
   type LatencyMeasured,
 } from './engine';
 import type { RecordStopped } from './takes';
@@ -86,6 +94,10 @@ export interface FakeAudioEngine extends EngineCommands {
   nextMeasure(answer: LatencyMeasured | Error): void;
   /** `monitorInput` calls, in order. */
   monitors: boolean[];
+  /** `insertState` calls, in order (D7-3b). */
+  stateCalls: InsertEditor[];
+  /** Closes an open plugin window as its × does (it leaves `editors`). */
+  closeEditor(who: InsertEditor): void;
 }
 
 export function createFakeAudioEngine(
@@ -144,6 +156,13 @@ export function createFakeAudioEngine(
   let stopAnswer: RecordStopped | Error | null = null;
   let measureAnswer: LatencyMeasured | Error | null = null;
   const monitors: boolean[] = [];
+  const stateCalls: InsertEditor[] = [];
+  const closeEditor = (who: InsertEditor) => {
+    state = {
+      ...state,
+      editors: (state.editors ?? []).filter((e) => !sameEditor(e, who)),
+    };
+  };
   let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = { ...state, meters: { ...meters(), ...over } };
@@ -208,6 +227,14 @@ export function createFakeAudioEngine(
       if (state.state !== 'running')
         throw new Error('the engine is not running');
       return fakeBlobPeaks(blob);
+    },
+    stateCalls,
+    closeEditor,
+    insertState: async (who) => {
+      stateCalls.push(who);
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      return { state: fakeStateName(stateCalls.length), bytes: 10 };
     },
     monitorInput: async (on) => {
       monitors.push(on);
@@ -379,7 +406,13 @@ export function createFakeAudioEngine(
           })),
         };
       }
-      if (method === 'insert.editor') return { open: Boolean(p.open) };
+      if (method === 'insert.editor') {
+        const who = editorOf(p);
+        closeEditor(who);
+        if (p.open)
+          state = { ...state, editors: [...(state.editors ?? []), who] };
+        return { open: Boolean(p.open) };
+      }
       return {};
     },
   };

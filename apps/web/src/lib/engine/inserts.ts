@@ -8,6 +8,7 @@
  * (設定 › プラグイン) and answers `missing` for the ones it lacks.
  */
 import type { Song } from '../song';
+import { parseSong } from '../parseSong';
 import {
   RETURN_KIND,
   channelTarget,
@@ -15,6 +16,7 @@ import {
   parsePluginRef,
   pluginInsertLine,
   removeLine,
+  replaceLines,
   setInsertFields,
   type Timeline,
   type TimelineInsert,
@@ -30,6 +32,8 @@ export interface EngineInsert {
   /** `vst3:<class id>` / `clap:<id>`, as the line names it. */
   plugin: string;
   bypass: boolean;
+  /** Its `state:` blob (`<sha256>.state`, D7-3b), when its line names one. */
+  state?: string;
 }
 
 /** One channel's inserts in order (`insert.set`). */
@@ -98,6 +102,7 @@ export function engineInserts(
         id: i.id,
         plugin: formatPluginRef(parsePluginRef(i.plugin)!),
         bypass: i.bypass,
+        ...(i.state ? { state: i.state } : {}),
       }));
   const chains: EngineChain[] = [];
   const add = (kind: InsertChannelKind, id: string, lineKey: string) => {
@@ -126,6 +131,7 @@ export function insertParams(
       id: i.id,
       plugin: i.plugin,
       ...(i.bypass ? { bypass: true } : {}),
+      ...(i.state ? { state: i.state } : {}),
     })),
   };
 }
@@ -137,7 +143,9 @@ export type SentInserts = ReadonlyMap<string, string>;
  * Empties the chains the song no longer has, then sends the ones that
  * changed since `sent` (`insert.set`). Answers what was sent, how each
  * chain sent now runs, and the first refusal (a refused chain is not
- * counted as sent, so the next load tries it again).
+ * counted as sent, so the next load tries it again). A chain with an
+ * insert `waiting` (its state blob has not come, D7-3b) is not counted as
+ * sent either: `waiting` says to load again a little later.
  */
 export async function loadInserts(
   engine: Pick<EngineCommands, 'call'>,
@@ -148,11 +156,13 @@ export async function loadInserts(
   sent: Map<string, string>;
   states: Map<string, InsertState[]>;
   failed?: string;
+  waiting: boolean;
 }> {
   const next = new Map<string, string>();
   const states = new Map<string, InsertState[]>();
   const keys = new Set(chains.map((c) => chainKey(c.kind, c.id)));
   let failed: string | undefined;
+  let waiting = false;
   for (const [key, json] of sent) {
     if (keys.has(key)) continue;
     const was = JSON.parse(json || 'null') as {
@@ -184,7 +194,14 @@ export async function loadInserts(
         const answer = (await engine.call('insert.set', params)) as {
           inserts?: InsertState[];
         } | null;
-        states.set(key, answer?.inserts ?? []);
+        const list = answer?.inserts ?? [];
+        states.set(key, list);
+        if (list.some((i) => i.state === 'waiting')) {
+          // Sent again next time ('' never matches), emptied if it goes.
+          waiting = true;
+          next.set(key, '');
+          continue;
+        }
       } catch (e) {
         failed ??= String(e);
         // Still the engine's chain: tried again on the next load, or
@@ -196,7 +213,27 @@ export async function loadInserts(
     }
     next.set(key, json);
   }
-  return { sent: next, states, failed };
+  return { sent: next, states, failed, waiting };
+}
+
+/**
+ * `text` with the `state:` of insert `id` set to the blob `state` (D7-3b:
+ * what the plugin's editor left), the same text when it already names it,
+ * null when the song no longer has that insert.
+ */
+export function withInsertState(
+  text: string,
+  id: string,
+  state: string,
+): string | null {
+  const insert = parseSong(text).timeline?.inserts.find(
+    (i) => i.id === id && !i.duplicate,
+  );
+  if (!insert) return null;
+  if (insert.state === state) return text;
+  return replaceLines(text, [
+    [insert.line, setInsertFields(insert, { state })],
+  ]);
 }
 
 /** The first free id `fx<n>` among the song's inserts. */

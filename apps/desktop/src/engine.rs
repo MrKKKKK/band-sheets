@@ -245,6 +245,10 @@ pub struct EngineStatus {
     /// (including the 300 ms wait) to `engine.hello` answered and the
     /// settings sent again.
     pub restart_ms: Option<u64>,
+    /// The inserts whose editor is open (`{project, kind, id?, insert}`,
+    /// D7-3b): the page saves an insert's state when its editor leaves
+    /// this list.
+    pub editors: Vec<Value>,
 }
 
 /// What a restarted engine gets back.
@@ -294,6 +298,8 @@ struct Inner {
     recording: Option<PathBuf>,
     /// The generation `last_exit` is about (its exit code may come later).
     last_crash: u64,
+    /// [`EngineStatus::editors`].
+    editors: Vec<Value>,
 }
 
 /// The engine process, shared by the commands and its reader threads.
@@ -344,6 +350,7 @@ impl Engine {
                 last_seen: Instant::now(),
                 recording: None,
                 last_crash: 0,
+                editors: Vec::new(),
             })),
         }
     }
@@ -361,6 +368,7 @@ impl Engine {
             last_exit: i.last_exit.clone(),
             crashes: i.crashes,
             restart_ms: i.restart_ms,
+            editors: i.editors.clone(),
         }
     }
 
@@ -537,6 +545,12 @@ impl Engine {
                 match message.get("method").and_then(Value::as_str) {
                     Some("engine.meters") => i.meters = message.get("params").cloned(),
                     Some("engine.device") => i.hello = message.get("params").cloned(),
+                    Some("engine.editor") => {
+                        if let Some(params) = message.get("params") {
+                            let closed = editor_of(params);
+                            i.editors.retain(|e| *e != closed);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -582,6 +596,7 @@ impl Engine {
             }
             i.stdin = None;
             i.recording = None;
+            i.editors.clear();
             for (_, tx) in i.pending.drain() {
                 let _ = tx.send(Err("the engine stopped".into()));
             }
@@ -739,6 +754,15 @@ impl Engine {
                     .channels
                     .retain(|(project, _, _), _| *project != id);
                 i.wanted.inserts.retain(|(project, _, _), _| *project != id);
+                i.editors
+                    .retain(|e| e.get("project").and_then(Value::as_str) != Some(&id));
+            }
+            ("insert.editor", _) => {
+                let who = editor_of(&Value::Object(params.clone()));
+                i.editors.retain(|e| *e != who);
+                if answer.get("open").and_then(Value::as_bool) == Some(true) {
+                    i.editors.push(who);
+                }
             }
             ("insert.set", _) => {
                 let text = |key: &str| {
@@ -887,6 +911,33 @@ impl Engine {
         let answer = self.request("record.start", params, HELLO_TIMEOUT)?;
         self.lock().recording = Some(path);
         Ok(answer)
+    }
+
+    /// `insert.state` (D7-3b): has the engine write a running insert's state
+    /// to a file of its own in the takes' folder, stores it with `put` (→
+    /// the blob's name) and removes the file. Answers `{state, bytes}`.
+    pub fn insert_state(
+        &self,
+        mut params: Map<String, Value>,
+        put: impl FnOnce(&Path) -> Result<String, String>,
+    ) -> Result<Value, String> {
+        let dir = self.takes_dir.as_ref().ok_or("no folder for states")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        static STATES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = STATES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = dir.join(format!("state-{nanos}-{}-{n}.bin", std::process::id()));
+        let text = path.to_str().ok_or("the state's path is not UTF-8")?;
+        params.insert("path".into(), json!(text));
+        let answer = self.request("insert.state", Value::Object(params), CLIP_TIMEOUT);
+        let stored = answer.and_then(|answer| {
+            let state = put(&path)?;
+            Ok(json!({ "state": state, "bytes": answer.get("bytes") }))
+        });
+        let _ = std::fs::remove_file(&path);
+        stored
     }
 
     /// Stops the take and stores it with `put` (→ the blob's name), then
@@ -1068,6 +1119,34 @@ pub fn engine_record_start(
     engine.record_start(channel)
 }
 
+/// A running insert's state as a `.state` blob in the sync root (D7-3b):
+/// `{project, kind, id?, insert}` → `{state, bytes}`.
+#[tauri::command(async)]
+pub fn engine_insert_state(
+    engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
+    params: Map<String, Value>,
+) -> Result<Value, String> {
+    if !sync.has_root()? {
+        return Err("no sync folder: a state needs one".into());
+    }
+    engine.insert_state(params, |file| sync.put_state_file(file))
+}
+
+/// The insert an `insert.editor` call or an `engine.editor` notification
+/// names: `{project, kind, id?, insert}` (no id for the master).
+fn editor_of(params: &Value) -> Value {
+    let mut who = json!({
+        "project": params.get("project"),
+        "kind": params.get("kind"),
+        "insert": params.get("insert"),
+    });
+    if params.get("kind").and_then(Value::as_str) != Some("master") {
+        who["id"] = params.get("id").cloned().unwrap_or(Value::Null);
+    }
+    who
+}
+
 /// The input channel a song's track records (D6-3c): kept in `audio.json`.
 #[tauri::command(async)]
 pub fn engine_set_track_input(
@@ -1112,18 +1191,34 @@ pub fn engine_peaks(
     }
 }
 
-/// The page's insert ids in order, true for those this device lacks.
-pub type InsertOrder = Vec<(String, bool)>;
+/// Why an insert of the page is not given to the engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOut {
+    /// Given.
+    No,
+    /// This device lacks its plugin (`missing`).
+    Plugin,
+    /// Its state blob has not come yet (`waiting`): loaded with its
+    /// defaults, its state could be saved over the one its line names.
+    State,
+}
+
+/// The page's insert ids in order, with why each is left out.
+pub type InsertOrder = Vec<(String, LeftOut)>;
 
 /// `insert.set`'s params from the page (each insert's `plugin` as its line
-/// names it: `vst3:<class id>` / `clap:<id>`) as the engine takes them
-/// (`path` + the plugin's id), through `find` (the plugins this device
-/// found, [`crate::plugins::Plugins::find`]). An insert this device lacks
-/// is left out: the second value lists the page's ids in order, true for
-/// those ([`insert_answer`]).
+/// names it: `vst3:<class id>` / `clap:<id>`, `state` as a blob name) as
+/// the engine takes them (`path` + the plugin's id, `state` as the blob's
+/// path), through `find` (the plugins this device found,
+/// [`crate::plugins::Plugins::find`]) and `state_path` (the blob's path
+/// once it is here, [`crate::sync::Sync::blob_path`]). An insert whose
+/// plugin this device lacks, or whose state has not come, is left out:
+/// the second value lists the page's ids in order with why
+/// ([`insert_answer`]).
 pub fn insert_params(
     mut params: Map<String, Value>,
     find: impl Fn(&str) -> Option<(String, String)>,
+    state_path: impl Fn(&str) -> Result<Option<PathBuf>, String>,
 ) -> Result<(Map<String, Value>, InsertOrder), String> {
     let inserts = params
         .remove("inserts")
@@ -1150,17 +1245,29 @@ pub fn insert_params(
             .remove("plugin")
             .and_then(|p| p.as_str().map(str::to_string))
             .ok_or("each insert's plugin is required")?;
-        // State blobs come with D7-3b: none is given yet.
-        insert.remove("state");
-        match find(&plugin) {
-            Some((path, plugin_id)) => {
-                insert.insert("path".into(), Value::String(path));
-                insert.insert("plugin".into(), Value::String(plugin_id));
-                found.push(Value::Object(insert));
-                order.push((id, false));
-            }
-            None => order.push((id, true)),
+        let state = match insert.remove("state") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) => Some(name),
+            Some(_) => return Err("each insert's state is a blob name".into()),
+        };
+        let Some((path, plugin_id)) = find(&plugin) else {
+            order.push((id, LeftOut::Plugin));
+            continue;
+        };
+        if let Some(name) = state {
+            let Some(file) = state_path(&name)? else {
+                order.push((id, LeftOut::State));
+                continue;
+            };
+            insert.insert(
+                "state".into(),
+                Value::String(file.to_string_lossy().into_owned()),
+            );
         }
+        insert.insert("path".into(), Value::String(path));
+        insert.insert("plugin".into(), Value::String(plugin_id));
+        found.push(Value::Object(insert));
+        order.push((id, LeftOut::No));
     }
     params.insert("inserts".into(), Value::Array(found));
     Ok((params, order))
@@ -1168,7 +1275,7 @@ pub fn insert_params(
 
 /// The engine's `insert.set` answer with the inserts this device lacks put
 /// back in the page's order as `{id, state: "missing"}`.
-pub fn insert_answer(answer: Value, order: &[(String, bool)]) -> Value {
+pub fn insert_answer(answer: Value, order: &[(String, LeftOut)]) -> Value {
     let given: Vec<Value> = answer
         .get("inserts")
         .and_then(Value::as_array)
@@ -1176,9 +1283,11 @@ pub fn insert_answer(answer: Value, order: &[(String, bool)]) -> Value {
         .unwrap_or_default();
     let inserts: Vec<Value> = order
         .iter()
-        .map(|(id, missing)| {
-            if *missing {
-                return json!({ "id": id, "state": "missing" });
+        .map(|(id, left_out)| {
+            match left_out {
+                LeftOut::Plugin => return json!({ "id": id, "state": "missing" }),
+                LeftOut::State => return json!({ "id": id, "state": "waiting" }),
+                LeftOut::No => {}
             }
             given
                 .iter()
@@ -1215,7 +1324,8 @@ pub fn engine_call(
         let Value::Object(params) = params else {
             return Err("params must be an object".into());
         };
-        let (params, order) = insert_params(params, |p| plugins.find(p))?;
+        let (params, order) =
+            insert_params(params, |p| plugins.find(p), |name| sync.blob_path(name))?;
         let answer = engine.call(&method, Value::Object(params))?;
         return Ok(insert_answer(answer, &order));
     }
@@ -1287,13 +1397,26 @@ mod tests {
             "clap:org.comp" => Some(("C:/comp.clap".to_string(), "org.comp".to_string())),
             _ => None,
         };
-        let (engine_params, order) = insert_params(params.clone(), find).unwrap();
+        let here = |name: &str| Ok((name == "x.state").then(|| PathBuf::from("C:/b/x.state")));
+        let (engine_params, order) = insert_params(params.clone(), find, here).unwrap();
         assert_eq!(
             Value::Object(engine_params),
             json!({ "project": "song", "kind": "track", "id": "a1", "inserts": [
-                { "id": "eq", "path": "C:/eq.vst3", "plugin": "ABC", "bypass": true },
+                { "id": "eq", "path": "C:/eq.vst3", "plugin": "ABC", "bypass": true,
+                  "state": "C:/b/x.state" },
                 { "id": "comp", "path": "C:/comp.clap", "plugin": "org.comp" },
             ] })
+        );
+        // A state that has not come leaves its insert out, `waiting`.
+        let (coming, coming_order) = insert_params(params.clone(), find, |_| Ok(None)).unwrap();
+        assert_eq!(coming["inserts"].as_array().unwrap().len(), 1);
+        let answer = insert_answer(
+            json!({ "inserts": [{ "id": "comp", "state": "running" }] }),
+            &coming_order,
+        );
+        assert_eq!(
+            answer["inserts"][0],
+            json!({ "id": "eq", "state": "waiting" })
         );
         let answer = insert_answer(
             json!({ "inserts": [
@@ -1314,13 +1437,13 @@ mod tests {
         assert_eq!(waiting["inserts"][0]["state"], "waiting");
         let mut with_path = params.clone();
         with_path["inserts"][0]["path"] = json!("C:/x");
-        assert!(insert_params(with_path, find).is_err());
+        assert!(insert_params(with_path, find, here).is_err());
         let mut no_plugin = params;
         no_plugin["inserts"][0]
             .as_object_mut()
             .unwrap()
             .remove("plugin");
-        assert!(insert_params(no_plugin, find).is_err());
+        assert!(insert_params(no_plugin, find, here).is_err());
     }
 
     /// The engine's test CLAP plugin, built with cargo.
@@ -1361,7 +1484,7 @@ mod tests {
         };
         // The test plugin's id, whatever it is: any clap id but not.here.
         let find = |p: &str| (p != "clap:not.here").then(|| (path.clone(), String::new()));
-        let (params, order) = insert_params(page, find).unwrap();
+        let (params, order) = insert_params(page, find, |_| Ok(None)).unwrap();
         // No plugin id = the file's first.
         let mut params = Value::Object(params);
         params["inserts"][0]
@@ -1380,6 +1503,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(open["open"], false);
+        assert!(engine.status().editors.is_empty());
+        // D7-3b: its state, stored by `put` (the file is removed after).
+        let mut kept = None;
+        let saved = engine
+            .insert_state(
+                Map::from_iter([
+                    ("project".to_string(), json!("song")),
+                    ("kind".to_string(), json!("master")),
+                    ("insert".to_string(), json!("fx1")),
+                ]),
+                |file| {
+                    kept = Some((file.to_path_buf(), std::fs::read(file).unwrap()));
+                    Ok("s.state".into())
+                },
+            )
+            .unwrap();
+        let (file, bytes) = kept.unwrap();
+        assert_eq!(saved["state"], "s.state");
+        assert_eq!(saved["bytes"], bytes.len());
+        assert!(!bytes.is_empty());
+        assert!(!file.exists());
+        let not_running = engine.insert_state(
+            Map::from_iter([
+                ("project".to_string(), json!("song")),
+                ("kind".to_string(), json!("master")),
+                ("insert".to_string(), json!("fx2")),
+            ]),
+            |_| unreachable!(),
+        );
+        assert!(not_running.is_err());
 
         engine.call("debug.crash", Value::Null).unwrap();
         wait_until(&engine, |s| {

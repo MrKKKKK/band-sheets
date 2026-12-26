@@ -22,6 +22,7 @@
  * `onSongInfo` / `onInboxCount` feed the frame's transport band and badge.
  */
 
+import { isSaveShortcut } from '../lib/saveShortcut';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import App, { type AppStart } from '../App';
 import type { AnalysisClient } from '../analysis/types';
@@ -123,13 +124,6 @@ const OPEN_ERROR: Record<FailReason, string> = {
   auth: 'ログインできませんでした。もう一度お試しください。',
   other: '開けませんでした。もう一度お試しください。',
 };
-
-/** Ctrl+S (or ⌘S), not during an IME composition. */
-function isSaveShortcut(e: KeyboardEvent): boolean {
-  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return false;
-  if (e.isComposing || e.keyCode === 229) return false;
-  return e.code === 'KeyS' || e.key === 's' || e.key === 'S';
-}
 
 export function EditorScreen({
   session,

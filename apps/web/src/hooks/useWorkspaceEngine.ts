@@ -58,7 +58,9 @@ import {
   type EngineCommands,
   type EngineMethod,
   type EngineStatus,
+  type InsertEditor,
 } from '../lib/engine/engine';
+import { isSaveShortcut } from '../lib/saveShortcut';
 import { parseSong } from '../lib/parseSong';
 import {
   channelKey,
@@ -72,6 +74,7 @@ import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   engineInserts,
   loadInserts,
+  withInsertState,
   type InsertChannelKind,
   type InsertState,
 } from '../lib/engine/inserts';
@@ -109,7 +112,10 @@ export const IDLE_EVERY_MS = 500;
 export const PLAYING_EVERY_MS = 50;
 /** How long the song's text stays unchanged before the engine gets it. */
 export const LOAD_AFTER_MS = 1000;
-/** How often clips waiting for their file are sent again. */
+/**
+ * How often clips waiting for their file (and chains waiting for a plugin
+ * state's file, D7-3b) are sent again.
+ */
 export const WAITING_CLIPS_EVERY_MS = 5000;
 /** The engine project the open song plays in (one song at a time). */
 export const SONG_PROJECT = 'workspace';
@@ -179,6 +185,11 @@ export type WorkspaceEngine = {
     title: string,
   ): Promise<void>;
 };
+
+/** An open plugin window's key (its channel and insert). */
+function editorKey(who: InsertEditor): string {
+  return `${who.kind}:${who.id ?? ''}:${who.insert}`;
+}
 
 const NO_STATES: Readonly<Record<string, readonly InsertState[]>> = {};
 
@@ -335,8 +346,8 @@ export function useWorkspaceEngine(
   }, [engineSong]);
 
   // What the engine was last given; loads run one after another. `fresh`
-  // until this frame's first load, which first clears what an earlier frame
-  // (another song, before going back to the list) left in the project.
+  // until this frame's first load (and again after a song switch), which
+  // first clears what an earlier frame or song left in the project.
   const loaded = useRef<{
     song: EngineSong | null;
     ids: string[];
@@ -359,10 +370,13 @@ export function useWorkspaceEngine(
     setStatesFor(songKey);
     setInsertStates({});
   }
+  // Another song starts from an empty project: no plugin of the last song
+  // keeps running (with that song's state) under an id the next one has.
+  const keyLoaded = useRef(songKey);
   useEffect(() => {
-    insertsSent.current = new Map(
-      [...insertsSent.current.keys()].map((key) => [key, '']),
-    );
+    if (keyLoaded.current === songKey) return;
+    keyLoaded.current = songKey;
+    loaded.current = { ...loaded.current, fresh: true };
   }, [songKey]);
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
@@ -397,6 +411,43 @@ export function useWorkspaceEngine(
     },
     [engine, t, soloOf],
   );
+  const [insertsWaiting, setInsertsWaiting] = useState(false);
+  /** Sends the chains of `of` that changed (inside the queue). */
+  const sendInserts = useCallback(
+    async (of: EngineSong) => {
+      if (!engine) return;
+      const inserts = await loadInserts(
+        engine,
+        SONG_PROJECT,
+        of.inserts ?? [],
+        insertsSent.current,
+      );
+      insertsSent.current = inserts.sent;
+      setInsertsWaiting(inserts.waiting);
+      if (inserts.states.size > 0) {
+        setInsertStates((prev) => {
+          const out = { ...prev };
+          for (const [key, list] of inserts.states) {
+            if (list.length === 0) delete out[key];
+            else out[key] = list;
+          }
+          return out;
+        });
+      }
+      if (inserts.failed)
+        setMessage(t('audio.callFailed', { error: inserts.failed }));
+    },
+    [engine, t],
+  );
+  /** Sends the chains waiting for a state's file again (D7-3b). */
+  const resendInserts = useCallback(() => {
+    const run = queue.current.then(async () => {
+      const loadedSong = loaded.current.song;
+      if (loadedSong) await sendInserts(loadedSong);
+    });
+    queue.current = run.catch(() => {});
+    return run;
+  }, [sendInserts]);
   /** Sends the loaded song's clips again (a speed change, a waiting file). */
   const resendClips = useCallback(() => {
     const run = queue.current.then(async () => {
@@ -412,7 +463,7 @@ export function useWorkspaceEngine(
         if (!engine || !next || loaded.current.song === next) return;
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
-          loaded.current = { ...loaded.current, fresh: false };
+          loaded.current = { ...loaded.current, ids: [], fresh: false };
           clipsSent.current = new Map();
           channelsSent.current = new Map();
           insertsSent.current = new Map();
@@ -456,31 +507,13 @@ export function useWorkspaceEngine(
           ? t('audio.callFailed', { error: channels.failed })
           : '';
         if (channels.failed) setMessage(channelFailure.current);
-        const inserts = await loadInserts(
-          engine,
-          SONG_PROJECT,
-          next.inserts ?? [],
-          insertsSent.current,
-        );
-        insertsSent.current = inserts.sent;
-        if (inserts.states.size > 0) {
-          setInsertStates((prev) => {
-            const out = { ...prev };
-            for (const [key, list] of inserts.states) {
-              if (list.length === 0) delete out[key];
-              else out[key] = list;
-            }
-            return out;
-          });
-        }
-        if (inserts.failed)
-          setMessage(t('audio.callFailed', { error: inserts.failed }));
+        await sendInserts(next);
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine, sendClips, partMix, mutedReturns, t],
+    [engine, sendClips, sendInserts, partMix, mutedReturns, t],
   );
 
   // Clips follow the practice speed (muted unless 100 %), and those whose
@@ -499,6 +532,14 @@ export function useWorkspaceEngine(
     );
     return () => window.clearInterval(timer);
   }, [running, clipsWaiting, resendClips]);
+  useEffect(() => {
+    if (!running || !insertsWaiting) return;
+    const timer = window.setInterval(
+      () => void resendInserts().catch(() => {}),
+      WAITING_CLIPS_EVERY_MS,
+    );
+    return () => window.clearInterval(timer);
+  }, [running, insertsWaiting, resendInserts]);
   useEffect(() => {
     // A stopped engine gets the song again when it runs; the ids stay, so
     // parts the song lost meanwhile are still removed.
@@ -615,6 +656,75 @@ export function useWorkspaceEngine(
   useEffect(() => {
     songKeyRef.current = songKey;
   }, [songKey]);
+  // Plugin windows opened in this song (D7-3b): when one closes (`seen` =
+  // the status listed it), its plugin's state is stored and its line names
+  // it. Only these: a plugin nobody opened keeps the state its line names.
+  const opened = useRef(
+    new Map<
+      string,
+      { who: InsertEditor; song: string | null; seen: boolean }
+    >(),
+  );
+  useEffect(() => {
+    opened.current = new Map();
+  }, [songKey]);
+  const saveState = useCallback(
+    async (who: InsertEditor, song: string | null) => {
+      if (!engine || !songText) return;
+      const hasIt = () =>
+        Boolean(
+          parseSong(songText.get() ?? '').timeline?.inserts.some(
+            (i) => i.id === who.insert && !i.duplicate,
+          ),
+        );
+      // An insert taken out (or moved: a new id) closes its window too.
+      if (!hasIt()) return;
+      try {
+        const { state } = await engine.insertState(who);
+        const now = songText.get();
+        if (songKeyRef.current !== song || now === null) return;
+        const next = withInsertState(now, who.insert, state);
+        if (next === null || next === now) return;
+        songText.edit(
+          (text) => withInsertState(text, who.insert, state) ?? text,
+        );
+      } catch (e) {
+        setMessage(t('audio.insertStateFailed', { error: String(e) }));
+      }
+    },
+    [engine, songText, t],
+  );
+  const editorsNow = running ? status?.editors : undefined;
+  useEffect(() => {
+    const open = new Set(
+      (editorsNow ?? [])
+        .filter((e) => e.project === SONG_PROJECT)
+        .map(editorKey),
+    );
+    for (const [key, entry] of opened.current) {
+      if (open.has(key)) {
+        if (!entry.seen) opened.current.set(key, { ...entry, seen: true });
+        continue;
+      }
+      if (!entry.seen) continue;
+      opened.current.delete(key);
+      // A stopped (crashed) engine has no state to give.
+      if (running) void saveState(entry.who, entry.song);
+    }
+  }, [editorsNow, running, saveState]);
+  // Ctrl+S also stores the states of the windows still open (the editor's
+  // own handler saves the song first; these lines go with the next save).
+  useEffect(() => {
+    if (!running) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isSaveShortcut(e)) return;
+      for (const entry of opened.current.values()) {
+        if (entry.seen) void saveState(entry.who, entry.song);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [running, saveState]);
   const recordingMeters = status?.meters?.recording ?? null;
   const stopTake = useCallback(async () => {
     if (!engine) return;
@@ -973,6 +1083,15 @@ export function useWorkspaceEngine(
     insertStates: running ? insertStates : NO_STATES,
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
+      const who: InsertEditor = {
+        project: SONG_PROJECT,
+        kind,
+        ...(kind === 'master' ? {} : { id }),
+        insert,
+      };
+      const key = editorKey(who);
+      if (!opened.current.has(key))
+        opened.current.set(key, { who, song: songKeyRef.current, seen: false });
       await engine.call('insert.editor', {
         project: SONG_PROJECT,
         kind,

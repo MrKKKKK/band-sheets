@@ -465,6 +465,16 @@ fn main() {
                     };
                     write_line(&out, &answer);
                 }
+                Reply::State { id, serial, path } => {
+                    let answer = match host
+                        .save_state(serial)
+                        .and_then(|bytes| write_state(&path, &bytes))
+                    {
+                        Ok(bytes) => result(&id, serde_json::json!({ "bytes": bytes })),
+                        Err(why) => failure(&id, why),
+                    };
+                    write_line(&out, &answer);
+                }
                 Reply::Peaks(id, path) => {
                     let _ = peaks.send((id, path));
                 }
@@ -695,4 +705,18 @@ fn main() {
     drop(output);
     server.lock().unwrap_or_else(|e| e.into_inner()).detach();
     host.collect(&|_| false);
+}
+
+/// Writes a plugin's state for `insert.state`: refused past
+/// [`ice_engine::server::MAX_STATE_BYTES`], nothing written then.
+fn write_state(path: &std::path::Path, bytes: &[u8]) -> Result<usize, String> {
+    if bytes.len() > ice_engine::server::MAX_STATE_BYTES {
+        return Err(format!(
+            "the plugin's state is {} MiB, more than {} MiB",
+            bytes.len() >> 20,
+            ice_engine::server::MAX_STATE_BYTES >> 20
+        ));
+    }
+    std::fs::write(path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(bytes.len())
 }

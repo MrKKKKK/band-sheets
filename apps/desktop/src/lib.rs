@@ -93,6 +93,7 @@ pub fn run() {
             engine::engine_audio_settings,
             engine::engine_set_audio,
             engine::engine_record_start,
+            engine::engine_insert_state,
             engine::engine_set_track_input,
             engine::engine_record_stop,
             engine::engine_measure_latency,

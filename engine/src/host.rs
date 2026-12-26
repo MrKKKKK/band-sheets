@@ -158,6 +158,14 @@ mod imp {
             !self.plugins.is_empty()
         }
 
+        pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
+            self.plugins
+                .get_mut(&serial)
+                .ok_or("the plugin is not loaded")?
+                .plugin
+                .save_state()
+        }
+
         pub fn editor_open(&self, serial: u64) -> bool {
             self.plugins
                 .get(&serial)
@@ -200,6 +208,10 @@ mod imp {
 
         pub fn busy(&self) -> bool {
             false
+        }
+
+        pub fn save_state(&mut self, _serial: u64) -> Result<Vec<u8>, String> {
+            Err(super::NO_PLUGINS.into())
         }
 
         pub fn editor_open(&self, _serial: u64) -> bool {
@@ -251,6 +263,11 @@ impl Host {
     /// Some plugin is loaded (the main loop then idles often).
     pub fn busy(&self) -> bool {
         self.0.busy()
+    }
+
+    /// The state of the plugin with `serial` (its own bytes).
+    pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
+        self.0.save_state(serial)
     }
 
     /// The editor of `serial` is open.

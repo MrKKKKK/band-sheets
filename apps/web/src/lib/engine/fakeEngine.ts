@@ -8,6 +8,7 @@ import {
   type EngineHello,
   type EngineMeters,
   type EngineMethod,
+  type InsertEditor,
   type EngineStatus,
 } from './engine';
 
@@ -95,9 +96,17 @@ export interface FakeEngine extends EngineCommands {
   failingPlugins: Set<string>;
   /** `insert.editor` params, in order. */
   editors: Record<string, unknown>[];
+  /** `insertState` calls, in order (D7-3b). */
+  stateCalls: InsertEditor[];
+  /**
+   * Closes an open editor as its window's × does: it leaves the status'
+   * `editors` (the desktop's `engine.editor` notification).
+   */
+  closeEditor(who: InsertEditor): void;
   /**
    * Blobs not in the sync folder yet: `clip.set` answers `{waiting: true}`
-   * for them, like the desktop. Delete one to let it arrive.
+   * for them, and `insert.set` `waiting` for an insert whose state is one,
+   * like the desktop. Delete one to let it arrive.
    */
   missingBlobs: Set<string>;
   /** `peaks` calls (blobs), in order. */
@@ -124,6 +133,32 @@ export function fakeBlobPeaks(blob: string, seconds = 8): BlobPeaks {
     text += String.fromCharCode(Math.round(40 + swell * 200));
   }
   return { rate, frames: count * every, every, peaks: btoa(text) };
+}
+
+/** The made-up `<sha256>.state` name of the n-th state the fake stores. */
+export function fakeStateName(n: number): string {
+  return `${n.toString(16).padStart(64, '0')}.state`;
+}
+
+/** The insert an `insert.editor` call names. */
+export function editorOf(params?: Record<string, unknown>): InsertEditor {
+  const kind = String(params?.kind) as InsertEditor['kind'];
+  return {
+    project: String(params?.project ?? ''),
+    kind,
+    ...(kind === 'master' ? {} : { id: String(params?.id) }),
+    insert: String(params?.insert),
+  };
+}
+
+/** Whether two open windows are one insert's. */
+export function sameEditor(a: InsertEditor, b: InsertEditor): boolean {
+  return (
+    a.project === b.project &&
+    a.kind === b.kind &&
+    (a.id ?? '') === (b.id ?? '') &&
+    a.insert === b.insert
+  );
 }
 
 export function fakeMeters(over: Partial<EngineMeters> = {}): EngineMeters {
@@ -168,6 +203,13 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   const missingPlugins = new Set<string>();
   const failingPlugins = new Set<string>();
   const editors: Record<string, unknown>[] = [];
+  const stateCalls: InsertEditor[] = [];
+  const withoutEditor = (who: InsertEditor) => {
+    state = {
+      ...state,
+      editors: (state.editors ?? []).filter((e) => !sameEditor(e, who)),
+    };
+  };
   const missingBlobs = new Set<string>();
   const peakCalls: string[] = [];
   /** The meters' parts: every part at 0 (the fake makes no sound). */
@@ -206,6 +248,8 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     missingPlugins,
     failingPlugins,
     editors,
+    stateCalls,
+    closeEditor: withoutEditor,
     missingBlobs,
     peakCalls,
     calls,
@@ -260,6 +304,12 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         throw new Error('the engine is not running');
       if (missingBlobs.has(blob)) return { waiting: true };
       return fakeBlobPeaks(blob);
+    },
+    insertState: async (who) => {
+      stateCalls.push(who);
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      return { state: fakeStateName(stateCalls.length), bytes: 10 };
     },
     call: async (method, params) => {
       calls.push({ method, params });
@@ -318,6 +368,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
           id: string;
           plugin: string;
           bypass?: boolean;
+          state?: string;
         }[];
         inserts[project] = { ...inserts[project], [key]: list };
         if (list.length === 0) delete inserts[project][key];
@@ -325,14 +376,20 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
           inserts: list.map((i) =>
             missingPlugins.has(i.plugin)
               ? { id: i.id, state: 'missing' }
-              : failingPlugins.has(i.plugin)
-                ? { id: i.id, state: 'failed', error: 'it does not load' }
-                : { id: i.id, state: i.bypass ? 'bypassed' : 'running' },
+              : i.state !== undefined && missingBlobs.has(i.state)
+                ? { id: i.id, state: 'waiting' }
+                : failingPlugins.has(i.plugin)
+                  ? { id: i.id, state: 'failed', error: 'it does not load' }
+                  : { id: i.id, state: i.bypass ? 'bypassed' : 'running' },
           ),
         };
       }
       if (method === 'insert.editor') {
         editors.push({ ...params });
+        const who = editorOf(params);
+        withoutEditor(who);
+        if (params?.open)
+          state = { ...state, editors: [...(state.editors ?? []), who] };
         return { open: Boolean(params?.open) };
       }
       if (method === 'project.remove') {

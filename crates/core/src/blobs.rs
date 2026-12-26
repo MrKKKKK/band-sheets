@@ -1,8 +1,10 @@
 //! Blobs: recorded audio files the timeline's clips point at (D6-1, #242,
-//! docs/timeline-design.md §3).
+//! docs/timeline-design.md §3) and plugin states the inserts point at
+//! (D7-3b, docs/mix-design.md §6).
 //!
 //! ```text
 //! <root>/blobs/<sha256 hex>.wav
+//! <root>/blobs/<sha256 hex>.state
 //! ```
 //!
 //! One folder for the whole sync root (two songs using one recording share
@@ -25,11 +27,33 @@ use crate::{Error, Library};
 /// The folder's name under the sync root.
 pub const BLOB_DIR: &str = "blobs";
 
-/// A blob's name: 64 lowercase hex digits + `.wav` (TS `BLOB_NAME` in
-/// apps/web/src/lib/timeline.ts). Anything else is refused before it
-/// touches a path, so a clip's text can never point outside `blobs/`.
+/// What a blob holds, which its extension says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlobKind {
+    /// A recording (`.wav`).
+    Audio,
+    /// A plugin's state (`.state`, D7-3b).
+    State,
+}
+
+impl BlobKind {
+    fn extension(self) -> &'static str {
+        match self {
+            BlobKind::Audio => ".wav",
+            BlobKind::State => ".state",
+        }
+    }
+}
+
+/// A blob's name: 64 lowercase hex digits + `.wav` or `.state` (TS
+/// `BLOB_NAME` / `STATE_NAME` in apps/web/src/lib/timeline.ts). Anything
+/// else is refused before it touches a path, so a line of the song can
+/// never point outside `blobs/`.
 pub fn validate_blob(name: &str) -> Result<(), Error> {
-    let ok = name.strip_suffix(".wav").is_some_and(|hash| {
+    let hash = name
+        .strip_suffix(BlobKind::Audio.extension())
+        .or_else(|| name.strip_suffix(BlobKind::State.extension()));
+    let ok = hash.is_some_and(|hash| {
         hash.len() == 64
             && hash
                 .bytes()
@@ -43,16 +67,16 @@ pub fn validate_blob(name: &str) -> Result<(), Error> {
 }
 
 /// The name `bytes` are stored under.
-fn blob_name(bytes: &[u8]) -> String {
-    name_of_hash(Sha256::digest(bytes).as_slice())
+fn blob_name(bytes: &[u8], kind: BlobKind) -> String {
+    name_of_hash(Sha256::digest(bytes).as_slice(), kind)
 }
 
-fn name_of_hash(hash: &[u8]) -> String {
-    let mut name = String::with_capacity(68);
+fn name_of_hash(hash: &[u8], kind: BlobKind) -> String {
+    let mut name = String::with_capacity(70);
     for b in hash {
         name.push_str(&format!("{b:02x}"));
     }
-    name.push_str(".wav");
+    name.push_str(kind.extension());
     name
 }
 
@@ -105,10 +129,16 @@ impl Library {
         Ok(self.blob_path(name)?.is_file())
     }
 
-    /// Stores `bytes` and gives the blob's name. Writes nothing when a blob
-    /// of that name is already here (its content is the same).
+    /// Stores `bytes` as a recording and gives the blob's name. Writes
+    /// nothing when a blob of that name is already here (its content is
+    /// the same).
     pub fn put_blob(&self, bytes: &[u8]) -> Result<String, Error> {
-        let name = blob_name(bytes);
+        self.put_blob_as(bytes, BlobKind::Audio)
+    }
+
+    /// [`Library::put_blob`] for a blob of `kind`.
+    pub fn put_blob_as(&self, bytes: &[u8], kind: BlobKind) -> Result<String, Error> {
+        let name = blob_name(bytes, kind);
         let path = self.blob_path(&name)?;
         if path.is_file() {
             return Ok(name);
@@ -143,6 +173,12 @@ impl Library {
     /// blob's name (tried again a few times while something holds it). The
     /// source is left as it is: the caller removes it once this succeeded.
     pub fn put_blob_file(&self, source: &Path) -> Result<String, Error> {
+        self.put_blob_file_as(source, BlobKind::Audio)
+    }
+
+    /// [`Library::put_blob_file`] for a blob of `kind` (a plugin's state
+    /// the engine wrote, D7-3b).
+    pub fn put_blob_file_as(&self, source: &Path, kind: BlobKind) -> Result<String, Error> {
         let dir = self.blob_dir();
         fs::create_dir_all(&dir)?;
         let temp = dir.join(temp_name("take"));
@@ -163,7 +199,7 @@ impl Library {
                 to.write_all(&buffer[..n])?;
             }
             to.sync_all()?;
-            Ok(name_of_hash(hasher.finalize().as_slice()))
+            Ok(name_of_hash(hasher.finalize().as_slice(), kind))
         })();
         let name = match copied {
             Ok(name) => name,
@@ -196,6 +232,7 @@ mod tests {
     fn names() {
         let good = format!("{}.wav", "0a".repeat(32));
         assert!(validate_blob(&good).is_ok());
+        assert!(validate_blob(&format!("{}.state", "0a".repeat(32))).is_ok());
         for bad in [
             String::new(),
             ".wav".into(),
@@ -205,13 +242,19 @@ mod tests {
             format!("../{good}"),
             format!("{}/../x.wav", "0a".repeat(31)),
             format!("{good}.tmp"),
+            format!("{}.State", "0a".repeat(32)),
+            format!("{}.wav.state", "0a".repeat(32)),
         ] {
             assert!(validate_blob(&bad).is_err(), "{bad:?}");
         }
         // SHA-256 of "abc".
         assert_eq!(
-            blob_name(b"abc"),
+            blob_name(b"abc", BlobKind::Audio),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.wav"
+        );
+        assert_eq!(
+            blob_name(b"abc", BlobKind::State),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad.state"
         );
     }
 

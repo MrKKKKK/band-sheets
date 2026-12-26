@@ -200,6 +200,17 @@ export interface EngineStatus {
   lastExit: string | null;
   crashes: number;
   restartMs: number | null;
+  /** The inserts whose plugin window is open (D7-3b; none from older apps). */
+  editors?: InsertEditor[];
+}
+
+/** An insert whose plugin window is open: its channel and id. */
+export interface InsertEditor {
+  project: string;
+  kind: 'part' | 'track' | 'return' | 'master';
+  /** None for the master. */
+  id?: string;
+  insert: string;
 }
 
 /** What the page may ask (the desktop allows only these). */
@@ -272,6 +283,12 @@ export interface EngineCommands {
    * come; fails while the engine is not running.
    */
   peaks(blob: string): Promise<BlobPeaks>;
+  /**
+   * A running insert's state (its plugin's own bytes) stored as a
+   * `<sha256>.state` blob in the sync folder (D7-3b): the name its line
+   * then names. Fails without a sync folder or a running insert.
+   */
+  insertState(insert: InsertEditor): Promise<{ state: string; bytes: number }>;
 }
 
 /** `engine_peaks`' answer (the engine's `clip.peaks`). */
@@ -321,6 +338,11 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),
     peaks: (blob) => invoke('engine_peaks', { blob }) as Promise<BlobPeaks>,
+    insertState: (insert) =>
+      invoke('engine_insert_state', { params: insert }) as Promise<{
+        state: string;
+        bytes: number;
+      }>,
   };
 }
 

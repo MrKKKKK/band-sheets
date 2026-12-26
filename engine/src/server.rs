@@ -70,6 +70,11 @@
 //!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
 //!   with its plugin, an `engine.editor {project, kind, id?, insert, open:
 //!   false}` notification says so.
+//! - `insert.state {project, kind, id?, insert, path}` (protocol 9,
+//!   D7-3b): writes a running insert's state (the plugin's own bytes, at
+//!   most [`MAX_STATE_BYTES`]) to the file at `path` ([`Reply::State`], on
+//!   the main thread); answers `{bytes}`. The desktop stores it as a
+//!   `<sha256>.state` blob the insert's line names.
 //! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
@@ -139,7 +144,11 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
+
+/// The largest state `insert.state` writes (docs/mix-design.md §6): a
+/// plugin that gives more is answered with an error, nothing written.
+pub const MAX_STATE_BYTES: usize = 16 << 20;
 /// The loudest a channel's fader goes (dB); −60 or less is silence.
 pub const MAX_CHANNEL_DB: f64 = 12.0;
 /// The highest input channel `record.start` takes (D6-3c).
@@ -271,6 +280,13 @@ pub enum Reply {
         open: bool,
         title: String,
         who: Value,
+    },
+    /// Write the state of the plugin with this serial to `path`
+    /// (`insert.state`; [`crate::host::Host::save_state`]).
+    State {
+        id: Value,
+        serial: u64,
+        path: PathBuf,
     },
     /// Read the peaks of the file at the path on the peaks thread
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
@@ -994,6 +1010,10 @@ impl Server {
                     kind: kind.name(),
                     name,
                 },
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
+            "insert.state" => match self.insert_state(params) {
+                Ok((serial, path)) => Reply::State { id, serial, path },
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "insert.editor" => match self.editor(params) {
@@ -2209,9 +2229,8 @@ impl Server {
         result(id, json!({ "inserts": inserts }))
     }
 
-    /// `insert.editor`: the serial of the running insert named, and the
-    /// `who` of its `engine.editor` notification.
-    fn editor(&self, p: &Map<String, Value>) -> Result<(u64, bool, String, Value), (i64, String)> {
+    /// The running insert `insert` of the channel `p` names.
+    fn running_insert(&self, p: &Map<String, Value>) -> Result<RunningInsert, (i64, String)> {
         let invalid = |why: &str| (-32602, why.to_string());
         let project = self.project(p)?;
         let (kind, id) = insert_target(p)?;
@@ -2219,15 +2238,6 @@ impl Server {
             .get("insert")
             .and_then(Value::as_str)
             .ok_or_else(|| invalid("insert is required"))?;
-        let open = p
-            .get("open")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| invalid("open is true or false"))?;
-        let title = match p.get("title") {
-            None | Some(Value::Null) => insert.to_string(),
-            Some(Value::String(t)) => t.chars().take(200).collect(),
-            Some(_) => return Err(invalid("title is a text")),
-        };
         let serial = self
             .chain_of(project, kind, &id)
             .and_then(|chain| {
@@ -2237,6 +2247,45 @@ impl Server {
             })
             .map(|s| s.serial)
             .ok_or_else(|| invalid(&format!("no insert {insert} runs there")))?;
+        Ok(RunningInsert {
+            kind,
+            id,
+            insert: insert.to_string(),
+            serial,
+        })
+    }
+
+    /// `insert.state`: the running insert and the file to write.
+    fn insert_state(&self, p: &Map<String, Value>) -> Result<(u64, PathBuf), (i64, String)> {
+        let path = p
+            .get("path")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| (-32602, "path is required".to_string()))?;
+        Ok((self.running_insert(p)?.serial, path))
+    }
+
+    /// `insert.editor`: the serial of the running insert named, and the
+    /// `who` of its `engine.editor` notification.
+    fn editor(&self, p: &Map<String, Value>) -> Result<(u64, bool, String, Value), (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let RunningInsert {
+            kind,
+            id,
+            insert,
+            serial,
+        } = self.running_insert(p)?;
+        let insert = insert.as_str();
+        let open = p
+            .get("open")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| invalid("open is true or false"))?;
+        let title = match p.get("title") {
+            None | Some(Value::Null) => insert.to_string(),
+            Some(Value::String(t)) => t.chars().take(200).collect(),
+            Some(_) => return Err(invalid("title is a text")),
+        };
         let mut who = json!({
             "project": p["project"],
             "kind": kind.name(),
@@ -2247,6 +2296,14 @@ impl Server {
         }
         Ok((serial, open, title, who))
     }
+}
+
+/// A running insert as `insert.editor` / `insert.state` name it.
+struct RunningInsert {
+    kind: ChannelKind,
+    id: String,
+    insert: String,
+    serial: u64,
 }
 
 /// The `engine.editor` notification: the editor of the insert `who` names
@@ -3921,6 +3978,30 @@ mod tests {
         match s.handle(&line.to_string()) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
             other => panic!("{other:?}"),
+        }
+        // D7-3b: a running insert's state goes to the file named.
+        let line = json!({ "jsonrpc": "2.0", "id": 6, "method": "insert.state",
+            "params": { "project": "song", "kind": "track", "id": "a1", "insert": "fx",
+                        "path": "C:/t/s.bin" } });
+        assert_eq!(
+            s.handle(&line.to_string()),
+            Reply::State {
+                id: json!(6),
+                serial,
+                path: PathBuf::from("C:/t/s.bin"),
+            }
+        );
+        for bad in [
+            json!({ "project": "song", "kind": "track", "id": "a1", "insert": "fx" }),
+            json!({ "project": "song", "kind": "track", "id": "a1", "insert": "nope",
+                    "path": "C:/t/s.bin" }),
+        ] {
+            let line =
+                json!({ "jsonrpc": "2.0", "id": 7, "method": "insert.state", "params": bad });
+            match s.handle(&line.to_string()) {
+                Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602, "{bad}"),
+                other => panic!("{bad}: {other:?}"),
+            }
         }
         // Without an output nothing is kept.
         let (mut s, _) = engine();

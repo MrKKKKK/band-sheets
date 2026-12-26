@@ -10,7 +10,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
 import { createMemoryStorage } from '../../lib/storage';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
-import type { EngineCommands } from '../../lib/engine/engine';
+import type { EngineCommands, InsertEditor } from '../../lib/engine/engine';
+import { fakeStateName } from '../../lib/engine/fakeEngine';
 import {
   createSongTextStore,
   type SongTextSource,
@@ -477,6 +478,88 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
           title: 'EQ — 録音',
         },
       }),
+    );
+  });
+
+  it("stores a plugin's state when its window closes, and on Ctrl+S (D7-3b)", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | track:t1 | clap:a.eq | EQ}
+{x_insert: fx2 | master | clap:a.lim | Limiter}
+`);
+    text.setEditor((change) => {
+      text.set(change(text.get()!));
+      return true;
+    });
+    render(
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="mix"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+      >
+        <p>view</p>
+      </WorkspaceFrame>,
+    );
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    await user().click(
+      await screen.findByRole('button', {
+        name: 'EQ（動作中）の画面を開く（録音）',
+      }),
+    );
+    const eq: InsertEditor = {
+      project: SONG_PROJECT,
+      kind: 'track',
+      id: 't1',
+      insert: 'fx1',
+    };
+    await waitFor(() =>
+      expect(engine.calls.at(-1)?.method).toBe('insert.editor'),
+    );
+    // Ctrl+S stores it once the status lists the window (it stays open).
+    await waitFor(
+      async () => {
+        fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true });
+        expect(engine.stateCalls).toContainEqual(eq);
+      },
+      { timeout: 3000 },
+    );
+    await waitFor(() => expect(text.get()).toContain('EQ | state: '));
+    const first = fakeStateName(1);
+    expect(text.get()).toContain(
+      `{x_insert: fx1 | track:t1 | clap:a.eq | EQ | state: ${first}}`,
+    );
+
+    // Closing it stores it again (a newer state), into the same line.
+    const before = engine.stateCalls.length;
+    engine.closeEditor(eq);
+    await waitFor(() => expect(engine.stateCalls.length).toBe(before + 1), {
+      timeout: 3000,
+    });
+    const last = fakeStateName(before + 1);
+    await waitFor(() => expect(text.get()).toContain(`EQ | state: ${last}}`));
+    // Only the window opened: the limiter's line names no state.
+    expect(text.get()).toContain(
+      '{x_insert: fx2 | master | clap:a.lim | Limiter}\n',
+    );
+    // The engine is given the state the line names now.
+    await waitFor(
+      () =>
+        expect(
+          engine.calls.filter((c) => c.method === 'insert.set').at(-1)?.params,
+        ).toEqual({
+          project: SONG_PROJECT,
+          kind: 'track',
+          id: 't1',
+          inserts: [{ id: 'fx1', plugin: 'clap:a.eq', state: last }],
+        }),
+      { timeout: 3000 },
     );
   });
 
