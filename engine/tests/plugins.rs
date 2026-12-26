@@ -182,6 +182,8 @@ fn a_state_goes_to_another_instance() {
         let (mut a, qa) = open(format);
         a.load_state(&host_state(format, &test_state(0.25, 0)))
             .unwrap();
+        // A state the host gave is a saved one.
+        assert!(!a.state_dirty(), "{format:?}");
         let saved = a.save_state().unwrap();
         assert_eq!(gain_of(format, &saved), 0.25);
         a.close(qa);
@@ -269,8 +271,11 @@ fn an_editor_opens_in_its_own_window_and_its_changes_reach_the_state() {
         assert!(p.editor_open());
         let window = p.editor_window().unwrap();
         plugin::window::pump();
+        assert!(!p.state_dirty(), "{format:?}");
         win::click_inside(window);
         plugin::window::pump();
+        // The editor's change tells the host the state is not saved.
+        assert!(p.state_dirty(), "{format:?}");
         // The × only asks; the host takes the editor out, then the window.
         win::press_close(window);
         assert!(p.editor_close_requested());
@@ -278,6 +283,7 @@ fn an_editor_opens_in_its_own_window_and_its_changes_reach_the_state() {
         p.close_editor();
         assert!(!win::exists(window));
         assert_eq!(gain_of(format, &p.save_state().unwrap()), 0.5, "{format:?}");
+        assert!(!p.state_dirty(), "saved: {format:?}");
         // It opens again.
         p.open_editor("ICE Test Gain").unwrap();
         p.close(q);

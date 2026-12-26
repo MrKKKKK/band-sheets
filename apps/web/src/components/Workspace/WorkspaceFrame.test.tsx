@@ -36,6 +36,7 @@ import {
   type HostMessage,
 } from '../../lib/popout/popout';
 import { POPOUT_CHECK_MS } from '../../hooks/usePopoutHost';
+import { SAVE_MAX_MS } from '../../lib/sync/saveCadence';
 
 const user = () => userEvent.setup();
 
@@ -623,6 +624,92 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     await new Promise((r) => setTimeout(r, 700));
     expect(engine.stateCalls.length).toBe(saved);
     expect(text.get()).toBe(before);
+  });
+
+  it("writes a changed plugin's state at the autosave's time and on Ctrl+S, saying so until then (D7-3b)", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | track:t1 | clap:a.eq | EQ}
+{x_insert: fx2 | master | clap:a.lim | Limiter}
+`);
+    text.setEditor((change) => {
+      text.set(change(text.get()!));
+      return true;
+    });
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <WorkspaceFrame
+          title="帰り道"
+          transport={{ tempo: 120 }}
+          place="同期フォルダに保存"
+          view="mix"
+          onView={() => {}}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId="s1"
+        >
+          <p>view</p>
+        </WorkspaceFrame>,
+      );
+      fireEvent.click(screen.getByRole('button', { name: '再生' }));
+      await screen.findByRole('button', {
+        name: 'EQ（動作中）の画面を開く（録音）',
+      });
+      const limiter: InsertEditor = {
+        project: SONG_PROJECT,
+        kind: 'master',
+        insert: 'fx2',
+      };
+      // Changed (its window was never opened here): said, then Ctrl+S
+      // writes it.
+      engine.changeInsert(limiter);
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace-status')).toHaveTextContent(
+          'Limiter の変更はまだ曲に入っていません（Ctrl+S で入れます）',
+        ),
+      );
+      fireEvent.keyDown(window, { key: 's', code: 'KeyS', ctrlKey: true });
+      await waitFor(() => expect(engine.stateCalls).toEqual([limiter]));
+      const first = fakeStateName(1);
+      await waitFor(() =>
+        expect(text.get()).toContain(
+          `{x_insert: fx2 | master | clap:a.lim | Limiter | state: ${first}}`,
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace-status')).not.toHaveTextContent(
+          '曲に入っていません',
+        ),
+      );
+
+      // Changed again: written by itself within the autosave's longest wait.
+      engine.changeInsert(limiter);
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace-status')).toHaveTextContent(
+          'Limiter の変更',
+        ),
+      );
+      await act(async () => {
+        vi.advanceTimersByTime(SAVE_MAX_MS - 1000);
+      });
+      expect(engine.stateCalls).toHaveLength(1);
+      await act(async () => {
+        vi.advanceTimersByTime(1500);
+      });
+      await waitFor(() => expect(engine.stateCalls).toHaveLength(2));
+      await waitFor(() =>
+        expect(text.get()).toContain(`Limiter | state: ${fakeStateName(2)}}`),
+      );
+      // The EQ nobody changed keeps its line.
+      expect(text.get()).toContain(
+        '{x_insert: fx1 | track:t1 | clap:a.eq | EQ}\n',
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('shows an insert the desktop stopped, says so and sends the chains again (D7-3b)', async () => {

@@ -98,6 +98,11 @@ export interface FakeAudioEngine extends EngineCommands {
   stateCalls: InsertEditor[];
   /** Closes an open plugin window as its × does (it leaves `editors`). */
   closeEditor(who: InsertEditor): void;
+  /**
+   * A plugin's settings change in its window: the meters' `unsaved` lists
+   * it until `insertState` stores it (D7-3b).
+   */
+  changeInsert(who: InsertEditor): void;
 }
 
 export function createFakeAudioEngine(
@@ -163,6 +168,22 @@ export function createFakeAudioEngine(
       editors: (state.editors ?? []).filter((e) => !sameEditor(e, who)),
     };
   };
+  const unsaved = new Map<string, InsertEditor>();
+  const showUnsaved = () => {
+    const out: Record<string, Record<string, string[]>> = {};
+    for (const who of unsaved.values()) {
+      const chain =
+        who.kind === 'master' ? 'master' : `${who.kind}:${who.id ?? ''}`;
+      const project = (out[who.project] ??= {});
+      (project[chain] ??= []).push(who.insert);
+    }
+    state = {
+      ...state,
+      meters: { ...(state.meters ?? meters()), unsaved: out },
+    };
+  };
+  const unsavedKey = (who: InsertEditor) =>
+    `${who.project}/${who.kind}:${who.id ?? ''}/${who.insert}`;
   let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = { ...state, meters: { ...meters(), ...over } };
@@ -230,10 +251,15 @@ export function createFakeAudioEngine(
     },
     stateCalls,
     closeEditor,
+    changeInsert: (who) => {
+      unsaved.set(unsavedKey(who), who);
+      showUnsaved();
+    },
     insertState: async (who) => {
       stateCalls.push(who);
       if (state.state !== 'running')
         throw new Error('the engine is not running');
+      if (unsaved.delete(unsavedKey(who))) showUnsaved();
       return { state: fakeStateName(stateCalls.length), bytes: 10 };
     },
     monitorInput: async (on) => {

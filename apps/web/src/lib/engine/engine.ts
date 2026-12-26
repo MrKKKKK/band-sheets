@@ -173,6 +173,11 @@ export interface EngineMeters {
     string,
     Record<string, Record<string, 'failed' | 'stopped'>>
   >;
+  /**
+   * Each project's inserts whose plugin state changed since it was last
+   * saved or loaded, by chain and insert id (D7-3b, protocol 11).
+   */
+  unsaved?: Record<string, Record<string, string[]>>;
   /** The input's level while it is open (a take, D6-2). */
   input?: { peak: number; clipped: boolean } | null;
   /** A take being recorded (D6-2): counting in, or started (playing). */

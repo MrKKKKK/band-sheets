@@ -17,6 +17,7 @@ import {
   newInsertLine,
   pluginChoices,
   withInsertState,
+  unsavedInserts,
 } from './inserts';
 import { songToEngine } from './songParts';
 
@@ -444,5 +445,32 @@ describe('pluginChoices', () => {
       'Alpha Comp',
     ]);
     expect(filterChoices(all, ' ')).toHaveLength(2);
+  });
+});
+
+describe('unsavedInserts', () => {
+  it("reads the meters' unsaved inserts of one project, by chain", () => {
+    const meters = {
+      unsaved: {
+        workspace: {
+          master: ['fx2'],
+          'track:a1': ['fx1', 'fx3'],
+          'part:chart:bass': ['fx4'],
+          'odd:x': ['fx5'],
+        },
+        other: { 'return:rv': ['fx9'] },
+      },
+    } as unknown as Parameters<typeof unsavedInserts>[0];
+    expect(unsavedInserts(meters, 'workspace')).toEqual([
+      { project: 'workspace', kind: 'master', insert: 'fx2' },
+      { project: 'workspace', kind: 'track', id: 'a1', insert: 'fx1' },
+      { project: 'workspace', kind: 'track', id: 'a1', insert: 'fx3' },
+      { project: 'workspace', kind: 'part', id: 'chart:bass', insert: 'fx4' },
+    ]);
+    expect(unsavedInserts(meters, 'other')).toEqual([
+      { project: 'other', kind: 'return', id: 'rv', insert: 'fx9' },
+    ]);
+    expect(unsavedInserts(null, 'workspace')).toEqual([]);
+    expect(unsavedInserts({} as never, 'workspace')).toEqual([]);
   });
 });

@@ -667,9 +667,11 @@ fn main() {
         }
         // Plugins: their editors and callbacks, and the ones done with.
         let mut closed = host.idle();
+        let unsaved = host.unsaved();
         let live = {
             let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
             s.empty_trash();
+            s.set_unsaved(unsaved);
             s.live_serials()
         };
         closed.extend(host.collect(&|serial| live.contains(&serial)));

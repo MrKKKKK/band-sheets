@@ -236,7 +236,11 @@ impl Clap {
         let mut reader = bytes;
         state
             .load(&self.instance.plugin_handle(), &mut reader)
-            .map_err(|e| format!("the plugin refused the state: {e}"))
+            .map_err(|e| format!("the plugin refused the state: {e}"))?;
+        // What loading made it say is no change of the person's.
+        self.instance
+            .access_handler(|h| h.dirty.store(false, Ordering::Relaxed));
+        Ok(())
     }
 
     /// The plugin said its state changed since it was last saved.

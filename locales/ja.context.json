@@ -178,6 +178,7 @@
   "audio.pluginStopped": "Workspace status line: the desktop stopped these plugins (inserts) because each took the audio engine down twice within a minute ({name} = the plugins' names as the song names them, joined). They stay off until the engine is restarted from the audio settings (keep 「エンジンを再起動」 as that button's wording).",
   "audio.withoutPlugins": "Workspace status line: the audio engine crashed while it was being given the song back after an earlier crash, so it was started again with no plugins (inserts) loaded, until the engine is restarted from the audio settings.",
   "audio.pluginCrashed": "Workspace status line while the audio engine restarts: the plugin (insert) it crashed in, or whose audio processing got stuck ({name} = the plugin's name as the song names it).",
+  "audio.pluginUnsaved": "Workspace status line: these plugins' (inserts') settings were changed in their windows but not yet written into the song ({name} = the plugins' names as the song names them, joined). The app writes them within about 10 seconds, when the window closes, or at once on Ctrl+S (keep the shortcut as written).",
   "audio.engineCrashed": "Screen reader message when the engine crashed and restarts.",
   "audio.engineDown": "Screen reader message after too many crashes.",
   "audio.engineBack": "Screen reader message when the engine runs again.",

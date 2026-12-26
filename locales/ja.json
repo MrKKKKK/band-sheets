@@ -178,6 +178,7 @@
   "audio.pluginStopped": "{name} を止めました（続けてエンジンを落としたため）。「エンジンを再起動」で戻します",
   "audio.withoutPlugins": "プラグインなしで起動しました。「エンジンを再起動」で戻します",
   "audio.pluginCrashed": "{name} でエンジンが落ちました",
+  "audio.pluginUnsaved": "{name} の変更はまだ曲に入っていません（Ctrl+S で入れます）",
   "audio.engineCrashed": "エンジンが落ちました。再起動しています",
   "audio.engineDown": "エンジンが何度も落ちたため、止めました",
   "audio.engineBack": "エンジンが戻りました",

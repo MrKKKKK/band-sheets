@@ -14,9 +14,10 @@ use std::sync::{Arc, Mutex};
 
 use vst3::Steinberg::Vst::{
     BusDirection, BusInfo, BusInfo_, BusTypes_, IAudioProcessor, IAudioProcessorTrait, IComponent,
-    IComponentHandler, IComponentTrait, IEditController, IEditControllerTrait, IoMode, MediaType,
-    MediaTypes_, ParamID, ParamValue, ParameterInfo, ProcessData, ProcessSetup, RoutingInfo,
-    SpeakerArr, SpeakerArrangement, String128, SymbolicSampleSizes_, TChar,
+    IComponentHandler, IComponentHandlerTrait, IComponentTrait, IEditController,
+    IEditControllerTrait, IoMode, MediaType, MediaTypes_, ParamID, ParamValue, ParameterInfo,
+    ProcessData, ProcessSetup, RoutingInfo, SpeakerArr, SpeakerArrangement, String128,
+    SymbolicSampleSizes_, TChar,
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugView, IPlugViewTrait,
@@ -25,9 +26,9 @@ use vst3::Steinberg::{
     int32, kInvalidArgument, kNotImplemented, kPlatformTypeHWND, kResultFalse, kResultOk, tresult,
     uint32,
 };
-use vst3::{Class, ComWrapper, uid};
+use vst3::{Class, ComRef, ComWrapper, uid};
 
-use common::{Fault, STATE_LEN, Settings};
+use common::{Fault, MainOnly, STATE_LEN, Settings};
 
 /// The class id the host's tests look for.
 pub const CLASS_ID: TUID = uid(0x1CE7E571, 0x6A1B4C2D, 0x9E3F0A1B, 0x2C3D4E5F);
@@ -279,7 +280,23 @@ impl IEditControllerTrait for Plugin {
         kInvalidArgument
     }
 
-    unsafe fn setComponentHandler(&self, _handler: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        // The editor's change is told as an edit of parameter 0, as a
+        // plugin's GUI would.
+        let on_change = ComRef::from_raw(handler).map(|h| {
+            let h = MainOnly::new(h.to_com_ptr());
+            let settings = Arc::downgrade(&self.settings);
+            Box::new(move || {
+                let h = h.get();
+                let gain = settings.upgrade().map_or(1.0, |s| s.gain());
+                unsafe {
+                    h.beginEdit(0);
+                    h.performEdit(0, f64::from(gain));
+                    h.endEdit(0);
+                }
+            }) as Box<dyn Fn() + Send>
+        });
+        self.settings.set_on_change(on_change);
         kResultOk
     }
 

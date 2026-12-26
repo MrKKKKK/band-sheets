@@ -36,10 +36,32 @@ impl Fault {
     }
 }
 
+/// What tells the host the state changed (its handler or its host handle),
+/// called only on the main thread, by the editor.
+type OnChange = Box<dyn Fn() + Send>;
+
+/// Holds what may be used on the main thread only, inside a `Send` closure.
+pub struct MainOnly<T>(T);
+
+// SAFETY: only the editor (the main thread) calls the closure holding it.
+unsafe impl<T> Send for MainOnly<T> {}
+
+impl<T> MainOnly<T> {
+    pub fn new(value: T) -> Self {
+        MainOnly(value)
+    }
+
+    /// A method, not the field, so a closure captures the wrapper whole.
+    pub fn get(&self) -> &T {
+        &self.0
+    }
+}
+
 /// The plugin's settings, shared by the processor and the editor.
 pub struct Settings {
     gain: AtomicU32,
     fault: AtomicU8,
+    on_change: std::sync::Mutex<Option<OnChange>>,
 }
 
 impl Default for Settings {
@@ -47,11 +69,24 @@ impl Default for Settings {
         Settings {
             gain: AtomicU32::new(1.0f32.to_bits()),
             fault: AtomicU8::new(0),
+            on_change: std::sync::Mutex::new(None),
         }
     }
 }
 
 impl Settings {
+    /// What the editor calls after it changed the gain (none = nothing).
+    pub fn set_on_change(&self, f: Option<OnChange>) {
+        *self.on_change.lock().unwrap() = f;
+    }
+
+    /// The editor changed the gain: tell the host.
+    pub fn changed(&self) {
+        if let Some(f) = self.on_change.lock().unwrap().as_ref() {
+            f();
+        }
+    }
+
     pub fn gain(&self) -> f32 {
         f32::from_bits(self.gain.load(Ordering::Relaxed))
     }
@@ -153,7 +188,8 @@ pub fn hang() -> ! {
 }
 
 /// The editor: a child window showing the gain; a click halves it or puts
-/// it back to 1, so the host can see the state change through the editor.
+/// it back to 1 and tells the host, so the host can see the state change
+/// through the editor.
 #[cfg(windows)]
 pub mod editor {
     use std::sync::Arc;
@@ -242,6 +278,7 @@ pub mod editor {
                     if let Some(settings) = settings_of(window) {
                         let gain = if settings.gain() == 1.0 { 0.5 } else { 1.0 };
                         settings.set_gain(gain);
+                        settings.changed();
                         InvalidateRect(window, std::ptr::null(), 1);
                     }
                     return 0;

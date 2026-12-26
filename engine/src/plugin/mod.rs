@@ -188,6 +188,15 @@ impl Plugin {
         }
     }
 
+    /// The plugin said its state changed since it was last saved or loaded
+    /// (VST3: an edit, a restart or `setDirty`; CLAP: `mark_dirty`).
+    pub fn state_dirty(&mut self) -> bool {
+        match self {
+            Plugin::Vst3(p) => p.state_dirty(),
+            Plugin::Clap(p) => p.state_dirty(),
+        }
+    }
+
     pub fn open_editor(&mut self, title: &str) -> Result<(), String> {
         match self {
             Plugin::Vst3(p) => p.open_editor(title),

@@ -187,6 +187,13 @@ mod imp {
             !self.plugins.is_empty()
         }
 
+        pub fn unsaved(&mut self) -> std::collections::BTreeSet<u64> {
+            self.plugins
+                .iter_mut()
+                .filter_map(|(serial, h)| h.plugin.state_dirty().then_some(*serial))
+                .collect()
+        }
+
         pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
             let h = self
                 .plugins
@@ -238,6 +245,10 @@ mod imp {
 
         pub fn busy(&self) -> bool {
             false
+        }
+
+        pub fn unsaved(&mut self) -> std::collections::BTreeSet<u64> {
+            std::collections::BTreeSet::new()
         }
 
         pub fn save_state(&mut self, _serial: u64) -> Result<Vec<u8>, String> {
@@ -293,6 +304,12 @@ impl Host {
     /// Some plugin is loaded (the main loop then idles often).
     pub fn busy(&self) -> bool {
         self.0.busy()
+    }
+
+    /// The serials of the plugins that said their state changed since it
+    /// was last saved or loaded (D7-3b; no call into the plugin).
+    pub fn unsaved(&mut self) -> std::collections::BTreeSet<u64> {
+        self.0.unsaved()
     }
 
     /// The state of the plugin with `serial` (its own bytes).
