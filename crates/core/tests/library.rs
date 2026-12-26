@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use band_sheets_core::report::{SongSummary, Status, ViewConflict};
-use band_sheets_core::{DeviceCard, Error, Library, device_code, validate_song};
+use band_sheets_core::{BlobKind, DeviceCard, Error, Library, device_code, validate_song};
 
 const SONG: &str = "{title: 共有}\n\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n";
 const ID: &str = "0b6f3c1e-4c1a-4d8e-9a57-1f0e2d3c4b5a";
@@ -267,6 +267,26 @@ fn a_take_file_becomes_a_blob_without_being_read_whole() {
     // A take that cannot be read fails and leaves nothing behind.
     assert!(lib.put_blob_file(&root.0.join("gone.wav")).is_err());
     assert_eq!(fs::read_dir(lib.blob_dir()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_plugin_state_becomes_a_state_blob() {
+    // D7-3b: the same bytes as a recording and as a state are two blobs.
+    let root = Root::new("state-blobs");
+    let lib = root.library();
+    fs::create_dir_all(&root.0).unwrap();
+    let source = root.0.join("state.bin");
+    fs::write(&source, b"ICET state").unwrap();
+    let name = lib.put_blob_file_as(&source, BlobKind::State).unwrap();
+    assert!(name.ends_with(".state"), "{name}");
+    assert_eq!(
+        lib.put_blob_as(b"ICET state", BlobKind::State).unwrap(),
+        name
+    );
+    assert!(lib.has_blob(&name).unwrap());
+    let audio = lib.put_blob(b"ICET state").unwrap();
+    assert_eq!(audio.strip_suffix(".wav"), name.strip_suffix(".state"));
+    assert_eq!(fs::read_dir(lib.blob_dir()).unwrap().count(), 2);
 }
 
 #[test]

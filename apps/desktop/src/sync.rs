@@ -546,6 +546,16 @@ impl Sync {
         lib.put_blob_file(take).map_err(err)
     }
 
+    /// Stores a plugin's state the engine wrote (D7-3b) as a `.state` blob.
+    pub fn put_state_file(&self, state: &Path) -> Result<String, String> {
+        let lib = {
+            let inner = self.lock()?;
+            self.library(&inner)?
+        };
+        lib.put_blob_file_as(state, band_sheets_core::BlobKind::State)
+            .map_err(err)
+    }
+
     /// Songs and parent projects in the root.
     pub fn songs(&self) -> Result<Vec<String>, String> {
         let inner = self.lock()?;

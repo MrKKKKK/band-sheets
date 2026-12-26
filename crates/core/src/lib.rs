@@ -34,7 +34,7 @@ mod web_folder;
 
 pub use automerge::ChangeHash;
 #[cfg(not(target_arch = "wasm32"))]
-pub use blobs::validate_blob;
+pub use blobs::{BlobKind, validate_blob};
 pub use blocks::{Block, BlockKind, DocKind, MetaField, join, set_song_id, split, split_parent};
 pub use devices::{DeviceCard, device_code};
 pub use library::{Library, validate_song};

@@ -16,6 +16,7 @@ import {
   newInsertId,
   newInsertLine,
   pluginChoices,
+  withInsertState,
 } from './inserts';
 import { songToEngine } from './songParts';
 
@@ -103,6 +104,22 @@ describe('engineInserts', () => {
 });
 
 describe('insertParams', () => {
+  it('names the state blob its line names', () => {
+    const state = `${'a'.repeat(64)}.state`;
+    const { song, engine } = read(
+      `{title: S}\n{x_track: a1 | 歌 | audio}\n{x_insert: fx1 | track:a1 | clap:x | X | state: ${state}}\n{x_insert: fx2 | track:a1 | clap:y | Y | state: nope.state}\n`,
+    );
+    const chains = engineInserts(song, engine);
+    expect(chains[0].inserts).toEqual([
+      { id: 'fx1', plugin: 'clap:x', bypass: false, state },
+      { id: 'fx2', plugin: 'clap:y', bypass: false },
+    ]);
+    expect(insertParams('p', chains[0]).inserts).toEqual([
+      { id: 'fx1', plugin: 'clap:x', state },
+      { id: 'fx2', plugin: 'clap:y' },
+    ]);
+  });
+
   it('names no id for the master and says bypass only when on', () => {
     expect(
       insertParams('p', {
@@ -209,6 +226,77 @@ describe('loadInserts', () => {
     expect(engine.calls.map((c) => c.params)).toEqual([
       { project: 'p', kind: 'master', inserts: [] },
     ]);
+  });
+});
+
+describe('loadInserts and states', () => {
+  it('sends a chain waiting for its state again until the file has come', async () => {
+    const engine = createFakeEngine();
+    await engine.start();
+    const state = `${'b'.repeat(64)}.state`;
+    engine.missingBlobs.add(state);
+    const chain = {
+      kind: 'master' as const,
+      id: '',
+      inserts: [{ id: 'a', plugin: 'clap:x', bypass: false, state }],
+    };
+    const first = await loadInserts(engine, 'p', [chain], new Map());
+    expect(first.waiting).toBe(true);
+    expect(first.states.get('master')).toEqual([{ id: 'a', state: 'waiting' }]);
+    engine.missingBlobs.delete(state);
+    engine.calls.length = 0;
+    const second = await loadInserts(engine, 'p', [chain], first.sent);
+    expect(engine.calls).toHaveLength(1);
+    expect(second.waiting).toBe(false);
+    expect(second.states.get('master')).toEqual([
+      { id: 'a', state: 'running' },
+    ]);
+    engine.calls.length = 0;
+    await loadInserts(engine, 'p', [chain], second.sent);
+    expect(engine.calls).toEqual([]);
+  });
+
+  it('empties a waiting chain once the song takes it out', async () => {
+    const engine = createFakeEngine();
+    await engine.start();
+    const state = `${'c'.repeat(64)}.state`;
+    engine.missingBlobs.add(state);
+    const chain = {
+      kind: 'master' as const,
+      id: '',
+      inserts: [{ id: 'a', plugin: 'clap:x', bypass: false, state }],
+    };
+    const first = await loadInserts(engine, 'p', [chain], new Map());
+    engine.calls.length = 0;
+    await loadInserts(engine, 'p', [], first.sent);
+    expect(engine.calls.map((c) => c.params)).toEqual([
+      { project: 'p', kind: 'master', inserts: [] },
+    ]);
+  });
+});
+
+describe('withInsertState', () => {
+  const state = `${'d'.repeat(64)}.state`;
+  it('names the state in the insert’s line, keeping its other settings', () => {
+    const text = withInsertState(SONG, 'fx2', state)!;
+    expect(text).toContain(
+      `{x_insert: fx2 | track:a1 | clap:com.x.comp | Comp | bypass: 1 | state: ${state}}`,
+    );
+    expect(text.split('\n')).toHaveLength(SONG.split('\n').length);
+    expect(withInsertState(text, 'fx2', state)).toBe(text);
+    const other = `${'e'.repeat(64)}.state`;
+    expect(withInsertState(text, 'fx2', other)).toContain(`state: ${other}`);
+    expect(withInsertState(text, 'fx2', other)).not.toContain(state);
+  });
+
+  it('gives null for an insert the song no longer has', () => {
+    expect(withInsertState(SONG, 'fx9', state)).toBeNull();
+  });
+
+  it('writes into the first line of a repeated id (the one that runs)', () => {
+    const text = withInsertState(SONG, 'fx1', state)!;
+    expect(text).toContain(`EQ | state: ${state}}`);
+    expect(text).toContain('{x_insert: fx1 | master | clap:com.x.dup | Dup}');
   });
 });
 

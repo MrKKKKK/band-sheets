@@ -174,6 +174,7 @@
   "audio.toneOff": "Settings › オーディオ (D5-1b): screen reader message.",
   "audio.callFailed": "Audio settings page and the workspace transport: a command did not reach the engine.",
   "audio.clipFailed": "Workspace transport status line: the audio engine could not read an audio clip's file ({clip} = the clip's id as written in the song text).",
+  "audio.insertStateFailed": "Workspace status line: a plugin's state (its settings, stored when its window closes or on Ctrl+S) could not be saved into the song ({error} = the reason, as the engine gives it).",
   "audio.engineCrashed": "Screen reader message when the engine crashed and restarts.",
   "audio.engineDown": "Screen reader message after too many crashes.",
   "audio.engineBack": "Screen reader message when the engine runs again.",
