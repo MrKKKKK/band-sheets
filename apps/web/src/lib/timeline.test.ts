@@ -343,6 +343,9 @@ describe('editing tracks (D6-3b)', () => {
     expect(setTrackRoleLine(last, undefined)).toBe(
       '{x_track: a1 | Gt | audio}',
     );
+    expect(setTrackRoleLine(read('{x_track: t9 | 新}'), undefined)).toBe(
+      '{x_track: t9 | 新}',
+    );
     expect(setTrackRoleLine(read('{x_track: t9 | 新}'), 'bass')).toBe(
       '{x_track: t9 | 新 | | role: bass}',
     );

@@ -694,7 +694,7 @@ export function setTrackRoleLine(
   const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
   if (!m) return undefined;
   const fields = m[2].split('|');
-  while (fields.length < 3) {
+  while (role !== undefined && fields.length < 3) {
     fields[fields.length - 1] = `${fields[fields.length - 1].trimEnd()} `;
     fields.push(' ');
   }

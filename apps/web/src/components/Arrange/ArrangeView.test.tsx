@@ -292,6 +292,13 @@ describe('ArrangeView', () => {
     expect(inspector).not.toHaveTextContent('D7 から');
     // 「MIX で開く」 opens the track's channel (D7-1).
     expect(screen.queryByTestId('arrange-open-mix')).toBeNull();
+    // A part's role comes from its instrument (D7-4).
+    await user.click(
+      within(
+        screen.getByRole('group', { name: 'コード（コード譜から）' }),
+      ).getAllByRole('button')[0],
+    );
+    expect(inspector).toHaveTextContent('役割コード（楽器から）');
   });
 
   it('opens a track or part channel in the MIX view (D7-1)', async () => {

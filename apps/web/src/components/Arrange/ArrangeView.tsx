@@ -1740,11 +1740,6 @@ function Inspector({
 }
 
 /**
- * The channel an audio track records (D6-3c): one of the chosen input's
- * channels (listed while the engine runs), 1 by default; a kept channel the
- * input lacks still shows (the engine records channel 1 then).
- */
-/**
  * The track's role for the initial balance (D7-4): 「名前から（歌）」 =
  * no `role:` (guessed from the name), else the role written on its line.
  */
@@ -1786,6 +1781,11 @@ function RoleField({
   );
 }
 
+/**
+ * The channel an audio track records (D6-3c): one of the chosen input's
+ * channels (listed while the engine runs), 1 by default; a kept channel the
+ * input lacks still shows (the engine records channel 1 then).
+ */
 function InputField({
   channel,
   input,
