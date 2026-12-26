@@ -239,6 +239,9 @@ describe('MixView', () => {
     expect(peak()).toBe('0.4 dBTP');
     show(meters(true, -20, -9));
     expect(peak()).toBe('−9.0 dBTP');
+    view.rerender(<MixView {...props} meters={null} />);
+    expect(peak()).toBe('— dBTP');
+    expect(lufs()).toBe('— LUFS');
   });
 
   it('shows the chosen strip’s channel on the right', async () => {

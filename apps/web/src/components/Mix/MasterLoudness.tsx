@@ -2,8 +2,9 @@
  * The master's loudness under the strips (D7-4; canvas 「ICE デスクトップUI案」
  * › Mix 「マスター」): the song's short-term loudness (LUFS, the last 3 s) as
  * a number and a bar, and its true peak (dBTP), the highest since the
- * transport last started (an over in red). Both come from the engine's
- * meters (`loudness`, protocol 13); 「—」 for silence or no engine.
+ * transport last started (an over in red; forgotten without meters). Both
+ * come from the engine's meters (`loudness`, protocol 13); 「—」 for silence
+ * or no engine.
  */
 import { useState } from 'react';
 import { useT } from '../../hooks/useT';
@@ -29,7 +30,7 @@ export function MasterLoudness({ meters }: { meters: EngineMeters | null }) {
     const peak = meters?.loudness?.truePeak ?? null;
     const restarted = !!meters?.playing && !seen?.playing;
     setHeld(
-      restarted || held === null
+      !meters || restarted || held === null
         ? peak
         : peak === null
           ? held

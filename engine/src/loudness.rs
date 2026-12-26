@@ -14,6 +14,12 @@ use std::f64::consts::PI;
 
 /// A short-term window: 30 blocks of 100 ms.
 pub const SHORT_TERM_BLOCKS: usize = 30;
+/// Below this a loudness counts as silence (BS.1770's absolute gate): the
+/// filters' tail after a stop reads −240 LUFS and lower for a while.
+pub const SILENCE_LUFS: f64 = -70.0;
+/// A filter value this small becomes 0, so a decaying tail never runs on
+/// subnormal numbers on the audio thread.
+const FLUSH: f64 = 1e-20;
 
 /// LUFS from the sum of the channels' mean squares (−∞ for silence).
 pub fn lufs(power: f64) -> f64 {
@@ -44,9 +50,12 @@ struct Biquad {
 
 impl Biquad {
     fn run(&mut self, x: f64) -> f64 {
-        let y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
+        let mut y = self.b[0] * x + self.b[1] * self.x[0] + self.b[2] * self.x[1]
             - self.a[0] * self.y[0]
             - self.a[1] * self.y[1];
+        if y.abs() < FLUSH {
+            y = 0.0;
+        }
         self.x = [x, self.x[0]];
         self.y = [y, self.y[0]];
         y
@@ -289,6 +298,32 @@ mod tests {
         });
         assert!(gone < -100.0, "{gone}");
         assert_eq!(short_term_of(rate, 1.0, |_| [0.0, 0.0]), f64::NEG_INFINITY);
+    }
+
+    #[test]
+    fn the_tail_after_a_stop_dies_out_to_silence() {
+        let rate = 48_000.0;
+        let sine = |t: f64| (2.0 * PI * 997.0 * t).sin() as f32;
+        let mut meter = ShortTerm::new(rate);
+        let mut weights = [0.0f64; 2];
+        let mut readings = Vec::new();
+        for i in 0..(rate * 6.0) as usize {
+            let t = i as f64 / rate;
+            let v = if t < 1.0 { sine(t) } else { 0.0 };
+            if let Some(r) = meter.push(v, v) {
+                readings.push(r);
+            }
+            weights = [
+                meter.weights[0].high_pass.y[0],
+                meter.weights[1].high_pass.y[0],
+            ];
+        }
+        // From 4 s (the sound left the window) every reading is silence.
+        for r in &readings[40..] {
+            assert!(*r == f64::NEG_INFINITY || *r < SILENCE_LUFS, "{r}");
+        }
+        assert_eq!(*readings.last().unwrap(), f64::NEG_INFINITY);
+        assert_eq!(weights, [0.0, 0.0], "flushed, never subnormal");
     }
 
     #[test]

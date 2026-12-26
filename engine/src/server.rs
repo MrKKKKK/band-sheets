@@ -74,7 +74,8 @@
 //!   [`crate::loudness`]): the song on the master (every project after the
 //!   master gain, without the click and the test tones), its short-term
 //!   loudness (LUFS, the last 3 s) and its true peak since the last meters
-//!   (dBTP), each 0.1 dB, null for silence or without an output.
+//!   (dBTP), each 0.1 dB, null for silence (a loudness under −70 LUFS) or
+//!   without an output.
 //! - `insert.editor {project, kind, id?, insert, open, title?}`: opens or
 //!   closes a running insert's editor in a window of the engine's own
 //!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
@@ -1399,8 +1400,13 @@ impl Server {
         let tenth = |db: f64| {
             (db.is_finite() && self.commands.is_some()).then(|| (db * 10.0).round() / 10.0)
         };
+        let short_term = f64::from(short_term);
         let loudness = json!({
-            "shortTerm": tenth(f64::from(short_term)),
+            "shortTerm": tenth(if short_term < crate::loudness::SILENCE_LUFS {
+                f64::NEG_INFINITY
+            } else {
+                short_term
+            }),
             "truePeak": tenth(crate::loudness::db(f64::from(true_peak))),
         });
         let pair = |p: [f32; 2]| json!([round(p[0]), round(p[1])]);
@@ -2708,6 +2714,19 @@ mod tests {
         let m = s.meters(Instant::now());
         assert_eq!(m["params"]["loudness"]["truePeak"], Value::Null, "taken");
         assert_eq!(m["params"]["loudness"]["shortTerm"], short_term, "kept");
+
+        // Stopped: the filters' tail never shows as a reading.
+        call(&mut s, "transport.stop", json!({}));
+        let mut quarter = vec![0.0; 2 * 12_000];
+        for _ in 0..12 {
+            r.render(&mut quarter);
+            let m = s.meters(Instant::now());
+            let v = &m["params"]["loudness"]["shortTerm"];
+            assert!(v.is_null() || v.as_f64().unwrap() > -70.0, "{v}");
+        }
+        r.render(&mut out);
+        let m = s.meters(Instant::now());
+        assert_eq!(m["params"]["loudness"]["shortTerm"], Value::Null);
 
         // A new output measures from silence; none measures nothing.
         s.attach(None, DeviceInfo::default());
