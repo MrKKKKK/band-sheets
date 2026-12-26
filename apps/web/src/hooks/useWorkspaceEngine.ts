@@ -49,6 +49,7 @@ import {
   type EngineStatus,
 } from '../lib/engine/engine';
 import { parseSong } from '../lib/parseSong';
+import { engineMix, loadChannels, masterGain } from '../lib/engine/mix';
 import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   loadSong,
@@ -175,6 +176,7 @@ export function useWorkspaceEngine(
           next = {
             ...engineSong,
             clips: engineClips(resolveClips(parsed, engineSong)),
+            mix: engineMix(parsed, engineSong),
             trackIds: (parsed.timeline?.tracks ?? [])
               .filter((tr) => !tr.duplicate && tr.kind === 'audio')
               .map((tr) => tr.id),
@@ -276,6 +278,8 @@ export function useWorkspaceEngine(
   const queue = useRef<Promise<void>>(Promise.resolve());
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
+  // The channels as last sent (D7-1), like the clips.
+  const channelsSent = useRef<Map<string, string>>(new Map());
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
@@ -324,8 +328,12 @@ export function useWorkspaceEngine(
           await engine.call('project.remove', { id: SONG_PROJECT });
           loaded.current = { ...loaded.current, fresh: false };
           clipsSent.current = new Map();
+          channelsSent.current = new Map();
         }
-        await engine.call('project.set', { id: SONG_PROJECT });
+        await engine.call('project.set', {
+          id: SONG_PROJECT,
+          gain: masterGain(next.mix?.masterDb ?? 0),
+        });
         // `loadSong` sends the song's tempo: at the practice speed.
         const ids = await loadSong(
           engine,
@@ -340,12 +348,21 @@ export function useWorkspaceEngine(
           project: SONG_PROJECT,
           parts: partMix(next),
         });
+        const channels = await loadChannels(
+          engine,
+          SONG_PROJECT,
+          next.mix?.channels ?? [],
+          channelsSent.current,
+        );
+        channelsSent.current = channels.sent;
+        if (channels.failed)
+          setMessage(t('audio.callFailed', { error: channels.failed }));
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine, sendClips, partMix],
+    [engine, sendClips, partMix, t],
   );
 
   // Clips follow the practice speed (muted unless 100 %), and those whose
@@ -373,6 +390,9 @@ export function useWorkspaceEngine(
       // could not get back is said then); gone ones are still removed.
       clipsSent.current = new Map(
         [...clipsSent.current.keys()].map((id) => [id, '']),
+      );
+      channelsSent.current = new Map(
+        [...channelsSent.current.keys()].map((key) => [key, '']),
       );
       return;
     }

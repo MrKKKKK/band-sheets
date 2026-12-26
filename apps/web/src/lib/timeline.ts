@@ -20,6 +20,9 @@
  *   the rest are `<key>: <value>` settings in any order. Unknown keys are
  *   kept, values that do not read count as absent.
  * - A repeated id is read too, marked `duplicate` (not played).
+ * - `{x_mix: <channel> | gain: -3.5 | pan: L20 | send: rv -12, dl -18}`
+ *   (D7-1) is one channel's mix; its channel (`isMixChannel`) is its id.
+ *   A return is a track of kind `return`.
  */
 
 /** A track's or clip's id. The Rust core checks the same pattern. */
@@ -27,7 +30,7 @@ export const TIMELINE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 /** A blob's file name: its SHA-256 in hex. Never open any other name. */
 export const BLOB_NAME = /^[0-9a-f]{64}\.wav$/;
 
-export type TimelineKind = 'track' | 'clip';
+export type TimelineKind = 'track' | 'clip' | 'mix';
 
 /** A place in the song as "bar.beat" (both from 1). */
 export interface BarBeat {
@@ -79,9 +82,91 @@ export interface TimelineClip {
   duplicate?: true;
 }
 
+/** A post-fader send of a mix line: to the return track `track`, in dB. */
+export interface MixSend {
+  track: string;
+  gain: number;
+}
+
+export interface TimelineMix {
+  /** `master`, `track:<id>`, `chart:<id>` or `part:<name>` (`isMixChannel`). */
+  channel: string;
+  /** dB (−60 or less = silence, at most +12 when played). */
+  gain?: number;
+  /** −1 (left) … 1 (right). */
+  pan?: number;
+  /** The sends that read, in the order written. */
+  sends: MixSend[];
+  /** `[key, value]` after the channel, as written (keys lowercased). */
+  fields: [string, string][];
+  line: string;
+  duplicate?: true;
+}
+
 export interface Timeline {
   tracks: TimelineTrack[];
   clips: TimelineClip[];
+  mixes: TimelineMix[];
+}
+
+/** The kind of a return track (D7-1): it takes sends, holds no clips. */
+export const RETURN_KIND = 'return';
+
+/**
+ * Whether `channel` names a mix line's channel (the Rust core's
+ * `is_mix_channel`): `master`, `track:<id>` / `chart:<id>` (ids as
+ * `TIMELINE_ID`) or `part:<name>` (not empty, no white space at its ends).
+ */
+export function isMixChannel(channel: string): boolean {
+  if (channel === 'master') return true;
+  const m = /^(track|chart|part):([^]*)$/.exec(channel);
+  if (!m) return false;
+  if (m[1] !== 'part') return TIMELINE_ID.test(m[2]);
+  return m[2] !== '' && m[2].trim() === m[2];
+}
+
+/** A part name as a channel writes it: `%`, `|`, `{`, `}` and line breaks as `%XX`. */
+function encodePartName(name: string): string {
+  return name.replace(
+    /[%|{}\r\n]/g,
+    (c) => `%${c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0')}`,
+  );
+}
+
+function decodePartName(text: string): string {
+  return text.replace(/%([0-9A-Fa-f]{2})/g, (_, hex: string) =>
+    String.fromCharCode(parseInt(hex, 16)),
+  );
+}
+
+/** The channel of an engine part (`EnginePart.id`): `chart:…` as it is, else `part:<id>`. */
+export function partChannel(partId: string): string {
+  return /^chart:/.test(partId) && isMixChannel(partId)
+    ? partId
+    : `part:${encodePartName(partId)}`;
+}
+
+/** The channel of a track (an audio track or a return). */
+export function trackChannel(trackId: string): string {
+  return `track:${trackId}`;
+}
+
+export const MASTER_CHANNEL = 'master';
+
+/** What a channel names: the master, a track's id or an engine part's id. */
+export function channelTarget(
+  channel: string,
+):
+  | { kind: 'master' }
+  | { kind: 'track'; id: string }
+  | { kind: 'part'; id: string }
+  | undefined {
+  if (!isMixChannel(channel)) return undefined;
+  if (channel === 'master') return { kind: 'master' };
+  if (channel.startsWith('track:'))
+    return { kind: 'track', id: channel.slice(6) };
+  if (channel.startsWith('chart:')) return { kind: 'part', id: channel };
+  return { kind: 'part', id: decodePartName(channel.slice(5)) };
 }
 
 /** The kind and id of a track / clip directive (`name` lowercased), else undefined. */
@@ -90,10 +175,17 @@ export function timelineLine(
   value: string | undefined,
 ): { kind: TimelineKind; id: string } | undefined {
   const kind =
-    name === 'x_track' ? 'track' : name === 'x_clip' ? 'clip' : undefined;
+    name === 'x_track'
+      ? 'track'
+      : name === 'x_clip'
+        ? 'clip'
+        : name === 'x_mix'
+          ? 'mix'
+          : undefined;
   if (!kind || value === undefined) return undefined;
   const id = value.split('|')[0].trim();
-  return TIMELINE_ID.test(id) ? { kind, id } : undefined;
+  const ok = kind === 'mix' ? isMixChannel(id) : TIMELINE_ID.test(id);
+  return ok ? { kind, id } : undefined;
 }
 
 /** "33.1" → bar 33, beat 1. */
@@ -198,13 +290,90 @@ export function readClip(
   return clip;
 }
 
-/** Marks every track / clip after the first of its id. */
+/** "L20" → −0.2, "R100" → 1, "C" (or "0") → 0. */
+export function parsePan(text: string): number | undefined {
+  if (/^(?:C|0)$/i.test(text)) return 0;
+  const m = /^([LR])(\d{1,3})$/i.exec(text);
+  if (!m || Number(m[2]) > 100) return undefined;
+  const v = Number(m[2]) / 100;
+  return m[1].toUpperCase() === 'L' ? -v : v;
+}
+
+/** −0.2 → "L20", 0 → "C" (whole percents). */
+export function formatPan(pan: number): string {
+  const n = Math.round(Math.min(1, Math.max(-1, pan)) * 100);
+  return n === 0 ? 'C' : n < 0 ? `L${-n}` : `R${n}`;
+}
+
+/** dB as a line writes it: at most one decimal, no "-0". */
+export function formatDb(db: number): string {
+  const v = Math.round(db * 10) / 10;
+  return Object.is(v, -0) ? '0' : String(v);
+}
+
+/** "rv -12, dl -18" → the sends that read (a track id, then dB). */
+export function parseSends(text: string): MixSend[] {
+  const out: MixSend[] = [];
+  for (const item of text.split(',')) {
+    const m = /^(\S+)\s+(\S+)$/.exec(item.trim());
+    if (m && TIMELINE_ID.test(m[1]) && DECIBELS.test(m[2]))
+      out.push({ track: m[1], gain: Number(m[2]) });
+  }
+  return out;
+}
+
+export function formatSends(sends: readonly MixSend[]): string {
+  return sends.map((s) => `${s.track} ${formatDb(s.gain)}`).join(', ');
+}
+
+/** A mix from its directive's value (`line` = the whole line). */
+export function readMix(value: string, line: string): TimelineMix | undefined {
+  const parts = value.split('|').map((f) => f.trim());
+  if (!isMixChannel(parts[0])) return undefined;
+  const fields = settings(parts.slice(1));
+  const mix: TimelineMix = { channel: parts[0], sends: [], fields, line };
+  const seen = new Set<string>();
+  for (const [key, v] of fields) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === 'gain' && DECIBELS.test(v)) mix.gain = Number(v);
+    else if (key === 'pan') mix.pan = parsePan(v);
+    else if (key === 'send') mix.sends = parseSends(v);
+  }
+  if (mix.pan === undefined) delete mix.pan;
+  return mix;
+}
+
+/** A new mix line. `fields` in order; empty values are left out. */
+export function mixLine(mix: {
+  channel: string;
+  fields: [string, string][];
+}): string {
+  const rest = mix.fields
+    .map(([k, v]) => [cleanField(k).replace(/:/g, ''), cleanField(v)])
+    .filter(([k, v]) => k !== '' && v !== '')
+    .map(([k, v]) => `${k}: ${v}`);
+  return `{x_mix: ${[mix.channel, ...rest].join(' | ')}}`;
+}
+
+/** The mix's line with several settings changed (`setClipFields`' rules). */
+export function setMixFields(
+  mix: TimelineMix,
+  changes: Readonly<Record<string, string | undefined>>,
+): string {
+  return mixLine({ ...mix, fields: changedFields(mix.fields, changes) });
+}
+
+/** Marks every track / clip / mix after the first of its id. */
 export function markDuplicates(timeline: Timeline): void {
-  for (const list of [timeline.tracks, timeline.clips]) {
+  const idOf = (item: { id?: string; channel?: string }) =>
+    item.id ?? item.channel ?? '';
+  for (const list of [timeline.tracks, timeline.clips, timeline.mixes]) {
     const seen = new Set<string>();
     for (const item of list) {
-      if (seen.has(item.id)) item.duplicate = true;
-      else seen.add(item.id);
+      const id = idOf(item);
+      if (seen.has(id)) item.duplicate = true;
+      else seen.add(id);
     }
   }
 }
@@ -260,9 +429,18 @@ export function setClipFields(
   changes: Readonly<Record<string, string | undefined>>,
   track?: string,
 ): string {
+  const fields = changedFields(clip.fields, changes);
+  return clipLine({ ...clip, track: track ?? clip.track, fields });
+}
+
+/** `fields` with `changes` applied: the first of a key changes in place, its repeats go, a new key goes last. */
+function changedFields(
+  written: readonly [string, string][],
+  changes: Readonly<Record<string, string | undefined>>,
+): [string, string][] {
   const done = new Set<string>();
   const fields: [string, string][] = [];
-  for (const [k, v] of clip.fields) {
+  for (const [k, v] of written) {
     if (!Object.hasOwn(changes, k)) fields.push([k, v]);
     else if (!done.has(k)) {
       done.add(k);
@@ -272,7 +450,7 @@ export function setClipFields(
   }
   for (const [k, value] of Object.entries(changes))
     if (!done.has(k) && value !== undefined) fields.push([k, value]);
-  return clipLine({ ...clip, track: track ?? clip.track, fields });
+  return fields;
 }
 
 /** The text's lines and its line end (a song saved with CRLF keeps it). */

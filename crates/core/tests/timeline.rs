@@ -1,6 +1,7 @@
-//! Tracks and audio clips as blocks (D6-1, #242, docs/timeline-design.md
-//! §5): each `{x_track:}` / `{x_clip:}` line is its own block, so clips
-//! merge, conflict, get proposed and adopted like any other block.
+//! Tracks, audio clips and mix lines as blocks (D6-1, #242, D7-1;
+//! docs/timeline-design.md §2, §5): each `{x_track:}` / `{x_clip:}` /
+//! `{x_mix:}` line is its own block, so they merge, conflict, get proposed
+//! and adopted like any other block.
 
 use std::fs;
 use std::path::PathBuf;
@@ -189,4 +190,71 @@ fn a_repeated_clip_id_gives_two_blocks() {
         ["clip \"c1\"#0".to_string(), "clip \"c1\"#1".to_string()]
     );
     assert_eq!(song.text(), text);
+}
+
+fn mix(channel: &str, gain: &str) -> String {
+    format!("{{x_mix: {channel} | gain: {gain}}}\n")
+}
+
+#[test]
+fn mix_lines_of_two_channels_merge_and_one_channel_gives_alternatives() {
+    // D7-1: each `{x_mix:}` line is its own block, its channel the id.
+    let (_f, mut a, mut b) = shared("mix", true);
+    let base = format!("{SONG}{}{}", mix("track:t1", "0"), mix("master", "0"));
+    set_text(&mut a, &base);
+    adopt_all(&mut a, "pc-a");
+    exchange(&mut a, &mut b);
+
+    // Different channels at once: both stay.
+    set_text(
+        &mut a,
+        &base.replace("track:t1 | gain: 0", "track:t1 | gain: -3"),
+    );
+    adopt_all(&mut a, "pc-a");
+    set_text(
+        &mut b,
+        &base.replace("master | gain: 0", "master | gain: -1"),
+    );
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+    let text = a.mainline().text();
+    assert!(text.contains(&mix("track:t1", "-3")), "{text}");
+    assert!(text.contains(&mix("master", "-1")), "{text}");
+    assert!(a.mainline().conflicts().is_empty());
+
+    // The same channel at once: 案A / 案B, placed at that channel.
+    let text = a.view().text();
+    set_text(
+        &mut a,
+        &text.replace("track:t1 | gain: -3", "track:t1 | gain: -6"),
+    );
+    adopt_all(&mut a, "pc-a");
+    let text = b.view().text();
+    set_text(
+        &mut b,
+        &text.replace("track:t1 | gain: -3", "track:t1 | gain: -9"),
+    );
+    adopt_all(&mut b, "tab-b");
+    exchange(&mut a, &mut b);
+    let conflicts = a.mainline().conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(
+        conflicts[0].id.starts_with("mix \"track:t1\""),
+        "{}",
+        conflicts[0].id
+    );
+}
+
+#[test]
+fn a_new_mix_line_never_takes_a_removed_ones_id() {
+    let mut song = SongDoc::new("song-1").unwrap();
+    song.import_text(&format!("{SONG}{}", mix("track:t1", "0")))
+        .unwrap();
+    let t1 = song.block_ids().last().unwrap().clone();
+    assert!(t1.starts_with("mix \"track:t1\""), "{t1}");
+    song.import_text(&format!("{SONG}{}", mix("part:ドラム", "0")))
+        .unwrap();
+    let after = song.block_ids();
+    assert!(after.last().unwrap().starts_with("mix \"part:ドラム\""));
+    assert!(!after.contains(&t1));
 }

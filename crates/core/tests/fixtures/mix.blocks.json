@@ -1,0 +1,98 @@
+[
+  {
+    "kind": "meta Title",
+    "text": "{title: ミックス}\n"
+  },
+  {
+    "kind": "meta Tempo",
+    "text": "{tempo: 120}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"verse\" \"A\"",
+    "text": "{start_of_verse: A}\n[C]la la [G]la\n{x_mix: track:a1 | gain: -6}\n{end_of_verse}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "loose line\n"
+  },
+  {
+    "kind": "mix \"chart:chords\"",
+    "text": "{x_mix: chart:chords | gain: -3 | pan: R30}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "another loose line\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "part \"ドラム\"",
+    "text": "{start_of_part: ドラム}\n"
+  },
+  {
+    "kind": "section \"ドラム\" \"A\"",
+    "text": "\\section \"A\"\n:4 BD SD BD SD\n{x_mix: part:ドラム | gain: -2}\n"
+  },
+  {
+    "kind": "end \"ドラム\"",
+    "text": "{end_of_part}\n"
+  },
+  {
+    "kind": "trivia",
+    "text": "\n"
+  },
+  {
+    "kind": "track \"a1\"",
+    "text": "{x_track: a1 | 歌 | audio}\n"
+  },
+  {
+    "kind": "track \"rv\"",
+    "text": "{x_track: rv | リバーブ | return}\n"
+  },
+  {
+    "kind": "clip \"c1\"",
+    "text": "{x_clip: c1 | a1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav | bar: 1.1 | in: 0 | len: 48000}\n"
+  },
+  {
+    "kind": "mix \"master\"",
+    "text": "{x_mix: master | gain: -1.5}\n"
+  },
+  {
+    "kind": "mix \"track:a1\"",
+    "text": "{x_mix: track:a1 | gain: -3.5 | pan: L20 | send: rv -12, dl -18}\n"
+  },
+  {
+    "kind": "mix \"part:ドラム 2\"",
+    "text": "{X_MIX:  part:ドラム 2  |  PAN: c  | send: rv -6 | color: blue}\n"
+  },
+  {
+    "kind": "mix \"part:ギター%7C2\"",
+    "text": "{x_mix: part:ギター%7C2 | gain: +3}\n"
+  },
+  {
+    "kind": "mix \"chart:bass\"",
+    "text": "{x_mix: chart:bass | pan: R100 | gain: x | send: rv, bad.id -3, rv -60}\n"
+  },
+  {
+    "kind": "mix \"track:rv\"",
+    "text": "{x_mix: track:rv | gain: -60}\n"
+  },
+  {
+    "kind": "mix \"track:a1\"",
+    "text": "{x_mix: track:a1 | gain: 0}\n"
+  },
+  {
+    "kind": "chart \"\" \"\"",
+    "text": "{x_mix: Master | gain: 0}\n{x_mix: track: | gain: 0}\n{x_mix: part: ドラム}\n{x_mix: chart:コード}\n{x_mix: a1 | gain: 0}\n{x_mix:}\n"
+  }
+]

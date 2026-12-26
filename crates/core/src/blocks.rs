@@ -106,6 +106,10 @@ pub enum BlockKind {
     Clip {
         id: String,
     },
+    /// A channel's mix (`{x_mix: <channel> | …}`, D7-1).
+    Mix {
+        channel: String,
+    },
     /// `.bandset`: the first directive of its name (lowercased).
     SetMeta {
         name: String,
@@ -277,6 +281,7 @@ pub fn split(text: &str) -> Vec<Block> {
             let kind = match kind {
                 TimelineKind::Track => BlockKind::Track { id },
                 TimelineKind::Clip => BlockKind::Clip { id },
+                TimelineKind::Mix => BlockKind::Mix { channel: id },
             };
             b.start(kind, line);
             continue;
@@ -377,6 +382,7 @@ mod tests {
                 BlockKind::PartEnd { part } => format!("end:{part}"),
                 BlockKind::Track { id } => format!("track:{id}"),
                 BlockKind::Clip { id } => format!("clip:{id}"),
+                BlockKind::Mix { channel } => format!("mix:{channel}"),
                 BlockKind::SetMeta { name } => format!("smeta:{name}"),
                 BlockKind::SetSong { song } => format!("song:{song}"),
                 BlockKind::SetLine => "line".into(),

@@ -25,6 +25,7 @@
  *   and listed in `skipped`; so is a part the viewer cannot read at all
  *   (`section` '').
  */
+import type { EngineMix } from './mix';
 import { DEFAULT_TEMPO, estimateChartBars } from '../autoScroll';
 import { isDashLine, meterOf, parseDashLine } from '../dashChart';
 import type { DrumEvent, Shuffle } from '../drum';
@@ -98,6 +99,8 @@ export interface EngineSong {
   clips?: EngineClip[];
   /** The song's audio tracks' ids (added with `clips`; their M / S, D6-3). */
   trackIds?: string[];
+  /** The song's mix (D7-1; `lib/engine/mix.ts` `engineMix`), added with `clips`. */
+  mix?: EngineMix;
 }
 
 export interface EngineSection {

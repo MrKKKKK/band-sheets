@@ -49,7 +49,8 @@ export interface SyncConflict {
     | 'song'
     | 'line'
     | 'track'
-    | 'clip';
+    | 'clip'
+    | 'mix';
   part?: string;
   label?: string;
   /** Distinct texts; the first is the one the view shows. */

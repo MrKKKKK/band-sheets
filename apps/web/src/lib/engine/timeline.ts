@@ -251,6 +251,8 @@ export function clipParams(
     tick: clip.tick,
     gain: clip.gain,
     mute: clip.mute || silent,
+    // Its track's channel (D7-1: the track's fader, pan and sends).
+    track: clip.track,
   };
 }
 

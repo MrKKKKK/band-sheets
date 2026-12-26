@@ -91,6 +91,7 @@ pub fn kind_key(kind: &BlockKind) -> String {
         BlockKind::PartEnd { part } => format!("end {part:?}"),
         BlockKind::Track { id } => format!("track {id:?}"),
         BlockKind::Clip { id } => format!("clip {id:?}"),
+        BlockKind::Mix { channel } => format!("mix {channel:?}"),
         BlockKind::SetMeta { name } => format!("setmeta {name:?}"),
         BlockKind::SetSong { song } => format!("setsong {song:?}"),
         BlockKind::SetLine => "setline".into(),
@@ -102,11 +103,11 @@ fn category(key: &str) -> &str {
     key.split(' ').next().unwrap_or(key)
 }
 
-/// Whether a block of this kind key can be a rename of another. A track or
-/// clip is one line, so its body is always empty: removing one clip and
-/// adding another must not hand the new one the removed one's id (#242).
+/// Whether a block of this kind key can be a rename of another. A track,
+/// clip or mix is one line, so its body is always empty: removing one clip
+/// and adding another must not hand the new one the removed one's id (#242).
 fn renamable(key: &str) -> bool {
-    !matches!(category(key), "track" | "clip")
+    !matches!(category(key), "track" | "clip" | "mix")
 }
 
 /// A block's text without its first line (the line that holds the label).
