@@ -197,6 +197,15 @@ impl Plugin {
         }
     }
 
+    /// Whether the plugin said its latency changed since this was last
+    /// asked (then [`Plugin::latency`] again).
+    pub fn take_latency_change(&mut self) -> bool {
+        match self {
+            Plugin::Vst3(p) => p.take_latency_change(),
+            Plugin::Clap(p) => p.take_latency_change(),
+        }
+    }
+
     /// Counts the state as not saved again.
     pub fn mark_state_dirty(&mut self) {
         match self {

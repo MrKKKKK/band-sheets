@@ -43,6 +43,17 @@
 //! infinity is silenced for that block, then passed by until replaced
 //! ([`Trash::Stopped`]).
 //!
+//! Latency compensation (D7-3c, docs/mix-design.md §7): the server works
+//! out how late each path is ([`crate::compensate`]) and gives the audio
+//! thread a [`Delay`] for each place that must wait ([`DelayAt`]): a
+//! channel after its inserts (so every channel is as late as the latest
+//! one; a bypassed or stopped insert's latency is made up too), what goes
+//! straight into a bus, the channels' sum before the returns come in, a
+//! bus after its inserts (projects lined up), and the click (heard with
+//! the song; the loopback's clicks and the test tone are not delayed). A
+//! take's first beat is stamped when it is heard: the click's delay after
+//! it was rendered.
+//!
 //! A part's notes and a clip's samples come in a `Box` built off the audio
 //! thread; the box it replaces goes back through the trash ring
 //! ([`Controls::empty_trash`]) so the audio thread never frees memory
@@ -81,6 +92,65 @@ pub const BLOCK: usize = 512;
 pub const MAX_INSERTS: usize = 8;
 /// The chain index of a project's bus (`master`): after its channels'.
 pub const BUS_CHAIN: usize = MAX_CHANNELS;
+
+/// A delay line (D7-3c): stereo, `frames` long, built off the audio thread.
+pub struct Delay {
+    sides: [Vec<f32>; 2],
+    pos: usize,
+}
+
+impl Delay {
+    pub fn new(frames: usize) -> Box<Self> {
+        let frames = frames.max(1);
+        Box::new(Self {
+            sides: [vec![0.0; frames], vec![0.0; frames]],
+            pos: 0,
+        })
+    }
+
+    pub fn frames(&self) -> usize {
+        self.sides[0].len()
+    }
+
+    /// Delays `l` and `r` (the same length) in place.
+    fn run(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let len = self.frames();
+        let n = l.len();
+        for (side, x) in [l, r].into_iter().enumerate() {
+            let line = &mut self.sides[side];
+            let mut p = self.pos;
+            for v in x.iter_mut() {
+                std::mem::swap(v, &mut line[p]);
+                p += 1;
+                if p == len {
+                    p = 0;
+                }
+            }
+        }
+        self.pos = (self.pos + n) % len;
+    }
+}
+
+impl std::fmt::Debug for Delay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Delay({})", self.frames())
+    }
+}
+
+/// Where a [`Delay`] waits (D7-3c).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DelayAt {
+    /// After a chain's inserts (`chain` ≤ [`BUS_CHAIN`]; the bus's also
+    /// lines its project up with the others).
+    Chain { project: usize, chain: usize },
+    /// What goes straight into a project's bus (a clip without a track,
+    /// the project's test tone), before the channels come in.
+    Direct(usize),
+    /// A project's channels summed, before its returns come in.
+    Dry(usize),
+    /// The click (the count-in too).
+    Click,
+}
 
 /// An effect on the audio thread (a plugin's processing side, D7-3): one
 /// stereo block of at most [`BLOCK`] frames from `input` into `output` (the
@@ -315,6 +385,12 @@ pub enum Command {
         chain: usize,
         slots: [Option<ChainSlot>; MAX_INSERTS],
     },
+    /// A delay line in place (none = no delay there): the one it replaces
+    /// goes to the trash (D7-3c).
+    Delay {
+        at: DelayAt,
+        delay: Option<Box<Delay>>,
+    },
 }
 
 /// What the audio thread gives back to free.
@@ -325,6 +401,7 @@ pub enum Trash {
     Effect(Box<dyn Effect>),
     /// The insert with this serial gave NaN or infinity and was stopped.
     Stopped(u64),
+    Delay(Box<Delay>),
 }
 
 impl std::fmt::Debug for Trash {
@@ -334,6 +411,7 @@ impl std::fmt::Debug for Trash {
             Trash::Clip(_) => f.write_str("Clip"),
             Trash::Effect(_) => f.write_str("Effect"),
             Trash::Stopped(serial) => write!(f, "Stopped({serial})"),
+            Trash::Delay(_) => f.write_str("Delay"),
         }
     }
 }
@@ -631,6 +709,9 @@ struct Blocks {
     faded: [[f32; BLOCK]; 2],
     /// An insert's output.
     fx: [[f32; BLOCK]; 2],
+    /// The click and the count-in (delayed with the song), the same on
+    /// both sides.
+    click: [[f32; BLOCK]; 2],
 }
 
 impl Blocks {
@@ -642,6 +723,7 @@ impl Blocks {
             direct: [[0.0; BLOCK]; 2],
             faded: [[0.0; BLOCK]; 2],
             fx: [[0.0; BLOCK]; 2],
+            click: [[0.0; BLOCK]; 2],
         }
     }
 
@@ -719,6 +801,13 @@ pub struct Renderer {
     inserts: Vec<[Option<Insert>; MAX_INSERTS]>,
     /// Each project's chains that hold an insert, one bit each.
     chained: [u64; MAX_PROJECTS],
+    /// The delay after each chain (as `inserts`), and each project's
+    /// chains that have one, one bit each (D7-3c).
+    delays: Vec<Option<Box<Delay>>>,
+    delayed: [u64; MAX_PROJECTS],
+    direct_delays: [Option<Box<Delay>>; MAX_PROJECTS],
+    dry_delays: [Option<Box<Delay>>; MAX_PROJECTS],
+    click_delay: Option<Box<Delay>>,
     blocks: Blocks,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
@@ -751,6 +840,13 @@ impl Renderer {
                 .map(|_| std::array::from_fn(|_| None))
                 .collect(),
             chained: [0; MAX_PROJECTS],
+            delays: (0..MAX_PROJECTS * (MAX_CHANNELS + 1))
+                .map(|_| None)
+                .collect(),
+            delayed: [0; MAX_PROJECTS],
+            direct_delays: std::array::from_fn(|_| None),
+            dry_delays: std::array::from_fn(|_| None),
+            click_delay: None,
             blocks: Blocks::new(),
             arm: None,
             probe: None,
@@ -837,6 +933,35 @@ impl Renderer {
         }
     }
 
+    /// Puts a delay line at `at`; the one it replaces goes to the trash.
+    fn set_delay(&mut self, at: DelayAt, delay: Option<Box<Delay>>) {
+        let place = match at {
+            DelayAt::Chain { project, chain }
+                if project < MAX_PROJECTS && chain <= MAX_CHANNELS =>
+            {
+                let bit = 1u64 << chain;
+                if delay.is_some() {
+                    self.delayed[project] |= bit;
+                } else {
+                    self.delayed[project] &= !bit;
+                }
+                &mut self.delays[project * (MAX_CHANNELS + 1) + chain]
+            }
+            DelayAt::Direct(p) if p < MAX_PROJECTS => &mut self.direct_delays[p],
+            DelayAt::Dry(p) if p < MAX_PROJECTS => &mut self.dry_delays[p],
+            DelayAt::Click => &mut self.click_delay,
+            _ => {
+                if let Some(delay) = delay {
+                    self.discard(Trash::Delay(delay));
+                }
+                return;
+            }
+        };
+        if let Some(old) = std::mem::replace(place, delay) {
+            self.discard(Trash::Delay(old));
+        }
+    }
+
     /// Runs a chain's inserts on `n` frames of `l` / `r` (in place), with
     /// `fx` as the inserts' output.
     fn run_chain(
@@ -917,6 +1042,7 @@ impl Renderer {
                 chain,
                 slots,
             } => self.set_chain(project, chain, slots),
+            Command::Delay { at, delay } => self.set_delay(at, delay),
             Command::Disarm => {
                 self.arm = None;
                 self.playing = false;
@@ -1030,7 +1156,16 @@ impl Renderer {
                     self.strips[slot] = [Strip::new(ChannelSettings::default()); MAX_CHANNELS];
                     for chain in 0..=MAX_CHANNELS {
                         self.set_chain(slot, chain, std::array::from_fn(|_| None));
+                        self.set_delay(
+                            DelayAt::Chain {
+                                project: slot,
+                                chain,
+                            },
+                            None,
+                        );
                     }
+                    self.set_delay(DelayAt::Direct(slot), None);
+                    self.set_delay(DelayAt::Dry(slot), None);
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
@@ -1177,7 +1312,9 @@ impl Renderer {
                     self.playing = true;
                     self.resync();
                     let s = &self.shared;
-                    let at = s.now_ns() + (index as f64 * 1e9 / self.sample_rate) as u64;
+                    // Heard the click's delay later (the song's latency).
+                    let late = self.click_delay.as_ref().map_or(0, |d| d.frames());
+                    let at = s.now_ns() + ((index + late) as f64 * 1e9 / self.sample_rate) as u64;
                     s.record_start_frame.store(self.frame, Ordering::Relaxed);
                     s.record_start_ns.store(at, Ordering::Relaxed);
                     // Playing before started: a reader that sees started
@@ -1271,6 +1408,9 @@ impl Renderer {
         for d in &mut self.blocks.direct {
             d[..n].fill(0.0);
         }
+        for c in &mut self.blocks.click {
+            c[..n].fill(0.0);
+        }
         for slot in 0..MAX_PROJECTS {
             if self.buses[slot].on {
                 self.blocks.bus(slot, 0)[..n].fill(0.0);
@@ -1280,8 +1420,9 @@ impl Renderer {
         for i in 0..n {
             let index = first + i;
             let mut direct = 0.0;
+            let mut clicked = 0.0;
             if self.arm.is_some() && !self.playing {
-                direct += self.count_in(index, beat_frames);
+                clicked += self.count_in(index, beat_frames);
             }
             if self.probe.is_some() && !self.playing {
                 direct += self.probe(index);
@@ -1301,10 +1442,12 @@ impl Renderer {
             if self.playing
                 && let Some(gain) = self.click
             {
-                direct += self.click(self.frame) * gain;
+                clicked += self.click(self.frame) * gain;
             }
             self.blocks.direct[0][i] = direct;
             self.blocks.direct[1][i] = direct;
+            self.blocks.click[0][i] = clicked;
+            self.blocks.click[1][i] = clicked;
             for slot in 0..MAX_PROJECTS {
                 let bus = self.buses[slot];
                 if !bus.on {
@@ -1335,6 +1478,17 @@ impl Renderer {
                 }
             }
         }
+        // The click with the song: as late as it is (D7-3c).
+        let b = &mut self.blocks;
+        if let Some(delay) = self.click_delay.as_mut() {
+            let [l, r] = &mut b.click;
+            delay.run(&mut l[..n], &mut r[..n]);
+        }
+        for side in 0..2 {
+            for (d, c) in b.direct[side][..n].iter_mut().zip(&b.click[side][..n]) {
+                *d += c;
+            }
+        }
     }
 
     /// Mixes the block's `n` frames of every project's channels into its
@@ -1350,13 +1504,29 @@ impl Renderer {
             }
             let strips = &mut self.strips[slot];
             let chained = self.chained[slot];
+            let delayed = self.delayed[slot];
+            let at = slot * 2 * BLOCK;
+            // What came straight into the bus waits as the channels do.
+            if let Some(delay) = self.direct_delays[slot].as_mut() {
+                let (l, r) = b.buses[at..at + 2 * BLOCK].split_at_mut(BLOCK);
+                delay.run(&mut l[..n], &mut r[..n]);
+            }
             for c in 0..MAX_CHANNELS {
+                // The channels' sum waits as long as the returns are late.
+                if c == FIRST_RETURN
+                    && let Some(delay) = self.dry_delays[slot].as_mut()
+                {
+                    let (l, r) = b.buses[at..at + 2 * BLOCK].split_at_mut(BLOCK);
+                    delay.run(&mut l[..n], &mut r[..n]);
+                }
                 let strip = &mut strips[c];
                 let gains = strip.settings.gains();
                 let sends = strip.settings.heard_sends();
                 let has_inserts = chained & (1 << c) != 0;
-                // A channel with inserts runs every block (a reverb's tail).
-                if has_inserts && b.used[slot] & (1 << c) == 0 {
+                let has_delay = delayed & (1 << c) != 0;
+                // A channel with inserts runs every block (a reverb's tail),
+                // and one with a delay (what it holds comes out later).
+                if (has_inserts || has_delay) && b.used[slot] & (1 << c) == 0 {
                     b.used[slot] |= 1 << c;
                     let at = Blocks::at(slot, c, 0);
                     b.channels[at..at + 2 * BLOCK].fill(0.0);
@@ -1369,7 +1539,7 @@ impl Renderer {
                 }
                 let start = Blocks::at(slot, c, 0);
                 let mut mono = c < PART_CHANNELS;
-                if has_inserts {
+                if has_inserts || has_delay {
                     let (head, tail) = b.channels.split_at_mut(start + BLOCK);
                     let l = &mut head[start..start + n];
                     let r = &mut tail[..n];
@@ -1377,14 +1547,20 @@ impl Renderer {
                         r.copy_from_slice(l);
                         mono = false;
                     }
-                    Self::run_chain(
-                        &mut self.inserts[slot * (MAX_CHANNELS + 1) + c],
-                        l,
-                        r,
-                        &mut b.fx,
-                        self.playing,
-                        &mut self.feed.trash,
-                    );
+                    let chain = slot * (MAX_CHANNELS + 1) + c;
+                    if has_inserts {
+                        Self::run_chain(
+                            &mut self.inserts[chain],
+                            l,
+                            r,
+                            &mut b.fx,
+                            self.playing,
+                            &mut self.feed.trash,
+                        );
+                    }
+                    if let Some(delay) = self.delays[chain].as_mut() {
+                        delay.run(l, r);
+                    }
                 }
                 let step = 1.0 / n as f32;
                 let mut peak = [0.0f32; 2];
@@ -1439,7 +1615,6 @@ impl Renderer {
                 strip.sends = sends;
             }
             if chained & (1 << BUS_CHAIN) != 0 {
-                let at = slot * 2 * BLOCK;
                 let (l, r) = b.buses[at..at + 2 * BLOCK].split_at_mut(BLOCK);
                 Self::run_chain(
                     &mut self.inserts[slot * (MAX_CHANNELS + 1) + BUS_CHAIN],
@@ -1449,6 +1624,10 @@ impl Renderer {
                     self.playing,
                     &mut self.feed.trash,
                 );
+            }
+            if let Some(delay) = self.delays[slot * (MAX_CHANNELS + 1) + BUS_CHAIN].as_mut() {
+                let (l, r) = b.buses[at..at + 2 * BLOCK].split_at_mut(BLOCK);
+                delay.run(&mut l[..n], &mut r[..n]);
             }
             let gain = if bus.settings.mute {
                 0.0
@@ -1499,6 +1678,155 @@ mod tests {
         assert_eq!(shared.frame.load(Ordering::Relaxed), 480);
         assert!(shared.playing.load(Ordering::Relaxed));
         assert!(out.iter().any(|&v| v != 0.0), "the click on beat 1");
+    }
+
+    #[test]
+    fn a_delay_line_gives_back_what_it_took_its_length_later() {
+        let mut d = Delay::new(3);
+        let mut l: Vec<f32> = (1..=5).map(|v| v as f32).collect();
+        let mut r: Vec<f32> = l.iter().map(|v| -v).collect();
+        d.run(&mut l, &mut r);
+        assert_eq!(l, [0.0, 0.0, 0.0, 1.0, 2.0]);
+        assert_eq!(r, [0.0, 0.0, 0.0, -1.0, -2.0]);
+        // Across blocks of any length.
+        let (mut l, mut r) = (vec![0.0; 2], vec![0.0; 2]);
+        d.run(&mut l, &mut r);
+        assert_eq!(l, [3.0, 4.0]);
+        let (mut l, mut r) = (vec![9.0], vec![9.0]);
+        d.run(&mut l, &mut r);
+        assert_eq!(l, [5.0]);
+        assert_eq!(d.frames(), 3);
+    }
+
+    /// The first frame of `out` (mono) louder than `level`.
+    fn first_loud(out: &[f32], level: f32) -> Option<usize> {
+        out.iter().position(|v| v.abs() > level)
+    }
+
+    #[test]
+    fn the_click_waits_with_the_song_and_the_test_tone_does_not() {
+        let (mut r, mut tx, _) = renderer(1);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Click,
+            delay: Some(Delay::new(1_000)),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut out = vec![0.0; 4_000];
+        r.render(&mut out);
+        assert_eq!(
+            first_loud(&out, 1e-6),
+            Some(1_001),
+            "the click's first frame is 0"
+        );
+
+        let (mut r, mut tx, _) = renderer(1);
+        tx.push(Command::TestTone(true)).unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Click,
+            delay: Some(Delay::new(1_000)),
+        })
+        .unwrap();
+        let mut out = vec![0.0; 100];
+        r.render(&mut out);
+        assert_eq!(first_loud(&out, 1e-6), Some(1));
+    }
+
+    #[test]
+    fn what_goes_straight_into_a_bus_waits_for_the_channels() {
+        let (mut r, mut tx, _) = renderer(1);
+        let tone = BusSettings {
+            tone: true,
+            ..BusSettings::default()
+        };
+        tx.push(Command::Project { slot: 0, bus: tone }).unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Direct(0),
+            delay: Some(Delay::new(300)),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut out = vec![0.0; 1_000];
+        r.render(&mut out);
+        assert_eq!(first_loud(&out, 1e-6), Some(301));
+        // Taken off: it sounds at once again (what the line held is gone).
+        tx.push(Command::Delay {
+            at: DelayAt::Direct(0),
+            delay: None,
+        })
+        .unwrap();
+        r.render(&mut out[..10]);
+        assert!(out[..10].iter().any(|v| v.abs() > 1e-6));
+        assert!(tx.empty_trash().is_empty());
+    }
+
+    #[test]
+    fn a_channel_with_a_delay_runs_on_after_its_sound_stops() {
+        let (mut r, mut tx, _) = renderer(1);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Part {
+            project: 0,
+            part: 0,
+            data: Some(Box::new(PartData {
+                instrument: Instrument::Lead,
+                notes: vec![Note {
+                    tick: 0,
+                    ticks: 240,
+                    key: 69,
+                    velocity: 100,
+                }],
+            })),
+        })
+        .unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Chain {
+                project: 0,
+                chain: 0,
+            },
+            delay: Some(Delay::new(48_000)),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut second = vec![0.0; 48_000];
+        r.render(&mut second);
+        assert!(second.iter().all(|v| *v == 0.0), "a second late");
+        tx.push(Command::Stop).unwrap();
+        r.render(&mut second);
+        assert!(
+            first_loud(&second, 1e-4).is_some_and(|i| i < 100),
+            "heard after the stop"
+        );
+    }
+
+    #[test]
+    fn a_takes_first_beat_is_stamped_when_it_is_heard() {
+        let (mut r, mut tx, shared) = renderer(1);
+        // Half a second of latency in the song (and so in the click).
+        tx.push(Command::Delay {
+            at: DelayAt::Click,
+            delay: Some(Delay::new(24_000)),
+        })
+        .unwrap();
+        tx.push(Command::Arm { count_in_beats: 1 }).unwrap();
+        shared.input_flowing.store(true, Ordering::Relaxed);
+        let mut beat = vec![0.0; 24_000];
+        r.render(&mut beat);
+        assert!(beat.iter().all(|v| *v == 0.0), "the count-in is late too");
+        let before = shared.now_ns();
+        r.render(&mut beat[..100]);
+        assert!(shared.record_started.load(Ordering::Relaxed));
+        let stamped = shared.record_start_ns.load(Ordering::Relaxed);
+        assert!(stamped >= before + 500_000_000, "{}", stamped - before);
+        assert!(stamped < before + 600_000_000);
     }
 
     #[test]
@@ -1907,7 +2235,9 @@ mod tests {
         assert!(shared.record_started.load(Ordering::Relaxed));
         assert!(!shared.counting_in.load(Ordering::Relaxed));
         assert_eq!(shared.record_start_frame.load(Ordering::Relaxed), 96_000);
-        assert!(shared.record_start_ns.load(Ordering::Relaxed) >= before);
+        let stamped = shared.record_start_ns.load(Ordering::Relaxed);
+        assert!(stamped >= before);
+        assert!(stamped < before + 500_000_000);
         assert!(shared.playing.load(Ordering::Relaxed));
 
         // The loop (bars 2–3) is off while armed: it goes straight on.

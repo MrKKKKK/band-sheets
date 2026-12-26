@@ -313,10 +313,21 @@ export function WorkspaceFrame({
           .filter(Boolean)
           .join(' · ')
       : t('workspace.engine.scoreOnly'));
-  const cpu =
-    view === 'mix' && !session && running && meters?.cpu !== undefined
-      ? t('workspace.cpu', { pct: String(Math.round(meters.cpu * 100)) })
+  const inMix = view === 'mix' && !session && running;
+  const latency =
+    inMix && hello && !hello.error && (meters?.latency ?? 0) > 0
+      ? t('workspace.latency', {
+          ms: (((meters?.latency ?? 0) / hello.sampleRate) * 1000).toFixed(1),
+        })
       : '';
+  const cpu = [
+    inMix && meters?.cpu !== undefined
+      ? t('workspace.cpu', { pct: String(Math.round(meters.cpu * 100)) })
+      : '',
+    latency,
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <div
       className={`${styles.frame} ${session ? styles.session : ''}`}

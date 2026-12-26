@@ -109,6 +109,8 @@ mod imp {
             } else if carried {
                 plugin.mark_state_dirty();
             }
+            // Asked once it holds its state (a setting may change it).
+            let latency = plugin.latency();
             let processor = Arc::new(Cell(UnsafeCell::new(processor)));
             self.plugins.insert(
                 load.serial,
@@ -122,6 +124,7 @@ mod imp {
             Ok(Loaded {
                 effect: Box::new(HostedEffect(processor, load.crumb)),
                 state_error,
+                latency,
             })
         }
 
@@ -211,6 +214,17 @@ mod imp {
             }
         }
 
+        pub fn latencies(&mut self) -> Vec<(u64, u32)> {
+            let mut changed = Vec::new();
+            for (serial, h) in &mut self.plugins {
+                if h.plugin.take_latency_change() {
+                    let _mark = mark(h.crumb, Doing::Idle);
+                    changed.push((*serial, h.plugin.latency()));
+                }
+            }
+            changed
+        }
+
         pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
             let h = self
                 .plugins
@@ -269,6 +283,10 @@ mod imp {
         }
 
         pub fn mark_unsaved(&mut self, _serial: u64) {}
+
+        pub fn latencies(&mut self) -> Vec<(u64, u32)> {
+            Vec::new()
+        }
 
         pub fn save_state(&mut self, _serial: u64) -> Result<Vec<u8>, String> {
             Err(super::NO_PLUGINS.into())
@@ -329,6 +347,13 @@ impl Host {
     /// was last saved or loaded (D7-3b; no call into the plugin).
     pub fn unsaved(&mut self) -> std::collections::BTreeSet<u64> {
         self.0.unsaved()
+    }
+
+    /// The plugins whose latency changed since they were loaded or last
+    /// asked (VST3 `kLatencyChanged`, CLAP `latency.changed`), with the
+    /// latency they say now (D7-3c).
+    pub fn latencies(&mut self) -> Vec<(u64, u32)> {
+        self.0.latencies()
     }
 
     /// Counts the state of the plugin with `serial` as not saved again

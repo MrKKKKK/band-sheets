@@ -422,6 +422,7 @@
   "arrange.inspector.openMix": "MIX で開く",
   "arrange.inspector.noInserts": "なし",
   "workspace.cpu": "CPU {pct}%",
+  "workspace.latency": "プラグインの遅れ {ms} ms",
   "plugins.places": "探す場所",
   "plugins.addPlace": "＋ 場所を足す",
   "plugins.addPlaceFor": "{format} の探す場所を足す",
