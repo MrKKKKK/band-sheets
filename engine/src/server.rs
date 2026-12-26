@@ -2142,6 +2142,8 @@ impl Server {
     /// [`MAX_DELAY_SECONDS`].
     fn sync_latency(&mut self) {
         if self.commands.is_none() {
+            // Nothing sounds: nothing is late (the next output gets them all).
+            self.latency = 0;
             return;
         }
         let projects: [Option<ProjectLatency>; MAX_PROJECTS] =
@@ -3851,6 +3853,16 @@ mod tests {
         s.set_latencies(&[(serial, 40)]);
         assert_eq!(s.latency(), 190);
         assert_eq!(s.delays_sent.get(&DelayAt::Click), Some(&190));
+
+        // Without an output nothing is late; one coming gets them again,
+        // as the reloaded plugins say (the bus's 10 again here).
+        s.attach(None, DeviceInfo::default());
+        assert_eq!(s.latency(), 0);
+        let (tx, _rx) = crate::mix::channel(256);
+        s.attach(Some(tx), info());
+        run_jobs(&mut s, &mut load);
+        assert_eq!(s.latency(), 160);
+        assert_eq!(s.delays_sent, bypassed);
 
         // The project goes: no delay is left.
         call(&mut s, "project.remove", json!({ "id": "song" }));
