@@ -425,7 +425,7 @@ fn main() {
                 Reply::Nothing => {}
                 Reply::Shutdown(v) => {
                     write_line(&out, &v);
-                    std::process::exit(0);
+                    break;
                 }
                 Reply::Crash => std::process::abort(),
                 Reply::Hang => {
@@ -689,4 +689,10 @@ fn main() {
             }
         }
     }
+    // The audio thread stops first (and drops the effects it runs), then
+    // the server lets go of the ring (and the effects in its trash), then
+    // every plugin closes: none is closed while it may still process.
+    drop(output);
+    server.lock().unwrap_or_else(|e| e.into_inner()).detach();
+    host.collect(&|_| false);
 }

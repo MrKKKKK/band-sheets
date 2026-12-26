@@ -854,6 +854,10 @@ impl Renderer {
                 continue;
             }
             let [fl, fr] = fx;
+            // A plugin that writes nothing (or one side) leaves silence,
+            // never the last channel's sound.
+            fl[..n].fill(0.0);
+            fr[..n].fill(0.0);
             insert
                 .effect
                 .process([&*l, &*r], [&mut fl[..n], &mut fr[..n]], playing);

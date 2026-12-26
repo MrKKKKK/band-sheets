@@ -57,7 +57,8 @@
 //!   bypass changes); the others are loaded on the main thread
 //!   ([`Reply::Insert`]: [`Server::take_jobs`], then
 //!   [`Server::chain_ready`]), holding no lock. Kept for a part not set yet
-//!   (`{inserts: [], waiting: true}`); a track or a return takes its slot.
+//!   (`{inserts: [], waiting: true}`); a track or a return takes its slot
+//!   (given back once no `channel.set`, `insert.set` or clip names it).
 //!   Answers `{inserts: [{id, state: running | bypassed | stopped |
 //!   failed, error?, stateError?}]}`; a failed insert is not loaded again
 //!   until its line changes. A new output loads every insert again from
@@ -1280,12 +1281,8 @@ impl Server {
                 let removed = self.channel_wants[project]
                     .remove(&(kind, id.to_string()))
                     .is_some();
-                if kind == ChannelKind::Return
-                    && let Some(r) = self.return_slot(project, id)
-                {
-                    self.returns[project][r] = None;
-                }
                 self.free_tracks(project);
+                self.free_returns(project);
                 self.sync_channels(project)?;
                 self.sync_chains(project)?;
                 Ok(json!({ "removed": removed }))
@@ -1672,6 +1669,21 @@ impl Server {
         Ok(r)
     }
 
+    /// Frees the return slots no channel.set and no insert.set names.
+    fn free_returns(&mut self, project: usize) {
+        for r in 0..RETURN_CHANNELS {
+            let Some(id) = self.returns[project][r].clone() else {
+                continue;
+            };
+            let key = (ChannelKind::Return, id);
+            if !self.channel_wants[project].contains_key(&key)
+                && !self.insert_wants[project].contains_key(&key)
+            {
+                self.returns[project][r] = None;
+            }
+        }
+    }
+
     /// Frees the track slots no channel.set, insert.set or clip names (a track
     /// without a channel.set has the default channel, so nothing changes
     /// in the audio thread; `channel.remove` syncs after this).
@@ -1878,6 +1890,14 @@ impl Server {
         let mut plan = Vec::new();
         let mut loads = Vec::new();
         for want in wanted {
+            // A failed one is not loaded again until its line changes.
+            let failed = (0..sent.len())
+                .find(|&i| !used[i] && sent[i].failed.is_some() && sent[i].want == want);
+            if let (Some(i), false) = (failed, reload) {
+                used[i] = true;
+                plan.push(sent[i].clone());
+                continue;
+            }
             let old = (0..sent.len())
                 .find(|&i| !used[i] && sent[i].failed.is_none() && sent[i].want.same_plugin(&want));
             if let Some(i) = old {
@@ -1939,6 +1959,9 @@ impl Server {
         let mut slots: [Option<ChainSlot>; MAX_INSERTS] = std::array::from_fn(|_| None);
         let mut n = 0;
         for item in &mut plan {
+            if item.failed.is_some() {
+                continue;
+            }
             let effect = match loaded.iter().position(|(serial, _)| *serial == item.serial) {
                 None => None,
                 Some(i) => match loaded.swap_remove(i).1 {
@@ -1964,7 +1987,18 @@ impl Server {
             chain,
             slots,
         })?;
-        self.chains_sent[Self::chain_at(project, chain)] = plan;
+        // A kept insert may have stopped since it was planned (the meters
+        // run meanwhile, and `send` empties the trash).
+        let at = Self::chain_at(project, chain);
+        for item in &mut plan {
+            if self.chains_sent[at]
+                .iter()
+                .any(|s| s.serial == item.serial && s.stopped)
+            {
+                item.stopped = true;
+            }
+        }
+        self.chains_sent[at] = plan;
         Ok(())
     }
 
@@ -1993,6 +2027,12 @@ impl Server {
             .iter()
             .flatten()
             .any(|s| s.serial == serial && s.failed.is_none())
+    }
+
+    /// Lets go of the audio thread's ring (the engine ends: the output is
+    /// gone), so the effects it holds are dropped.
+    pub fn detach(&mut self) {
+        self.commands = None;
     }
 
     /// Takes back what the audio thread is done with (the inserts it took
@@ -2118,6 +2158,7 @@ impl Server {
             self.insert_wants[project].insert(key, wants);
         }
         self.free_tracks(project);
+        self.free_returns(project);
         self.sync_chains(project)?;
         Ok((kind, id))
     }
@@ -2136,7 +2177,10 @@ impl Server {
             other => ChannelKind::parse(other).unwrap_or(ChannelKind::Part),
         };
         let Some(chain) = slot.and_then(|p| self.chain_of(p, kind, name).map(|c| (p, c))) else {
-            return result(id, json!({ "inserts": [], "waiting": true }));
+            // Waiting only while inserts are wanted there (a part not set).
+            let wanted =
+                slot.is_some_and(|p| self.insert_wants[p].contains_key(&(kind, name.to_string())));
+            return result(id, json!({ "inserts": [], "waiting": wanted }));
         };
         let inserts: Vec<Value> = self.chains_sent[Self::chain_at(chain.0, chain.1)]
             .iter()
@@ -3583,6 +3627,23 @@ mod tests {
             &mut load,
         );
         assert_eq!(v["result"]["inserts"][1]["state"], "failed");
+        // Nor when another insert of the chain changes.
+        let mut bypassed = insert("fx1", "C:/c.vst3");
+        bypassed["bypass"] = json!(true);
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [bypassed, insert("fx3", "C:/broken.vst3")] }),
+            &mut load,
+        );
+        assert_eq!(v["result"]["inserts"][0]["state"], "bypassed");
+        assert_eq!(v["result"]["inserts"][1]["state"], "failed");
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("fx1", "C:/c.vst3"), insert("fx3", "C:/broken.vst3")] }),
+            &mut load,
+        );
 
         let loads = loads.borrow().clone();
         let paths: Vec<_> = loads.iter().map(|l| l.path.clone()).collect();
@@ -3694,6 +3755,32 @@ mod tests {
             &mut load,
         );
         assert_eq!(s.tracks[0][0], None);
+        // A return's slot too, and an emptied channel is not waiting.
+        let v = set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "return", "id": "rv", "inserts": [] }),
+            &mut load,
+        );
+        assert_eq!(v["result"], json!({ "inserts": [], "waiting": false }));
+        assert_eq!(s.returns[0][0], None);
+        // channel.remove keeps a return that inserts still name.
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "return", "id": "rv",
+                    "inserts": [insert("verb", "C:/verb.clap")] }),
+            &mut load,
+        );
+        call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "song", "kind": "return", "id": "rv" }),
+        );
+        call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "song", "kind": "return", "id": "rv" }),
+        );
+        assert_eq!(s.returns[0][0].as_deref(), Some("rv"));
         call(&mut s, "project.remove", json!({ "id": "song" }));
         assert!(s.live_serials().is_empty());
     }
@@ -3722,6 +3809,36 @@ mod tests {
         );
         // Passed by from then on.
         assert!(peak(&mut r, &s, 4_800)[0] > 0.05);
+    }
+
+    /// A plugin that writes nothing.
+    struct Lazy;
+
+    impl Effect for Lazy {
+        fn process(&mut self, _: [&[f32]; 2], _: [&mut [f32]; 2], _: bool) {}
+    }
+
+    #[test]
+    fn a_plugin_that_writes_nothing_gives_silence() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "project.set", json!({ "id": "song", "tone": true }));
+        call(&mut s, "transport.play", json!({}));
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "master",
+                    "inserts": [insert("half", "C:/half.vst3"), insert("lazy", "C:/lazy.vst3")] }),
+            &mut |l| {
+                if l.path.ends_with("half.vst3") {
+                    return times(0.5).0;
+                }
+                Ok(Loaded {
+                    effect: Box::new(Lazy),
+                    state_error: None,
+                })
+            },
+        );
+        // Not what the insert before it wrote.
+        assert_eq!(peak(&mut r, &s, 4_800), [0.0, 0.0]);
     }
 
     #[test]
