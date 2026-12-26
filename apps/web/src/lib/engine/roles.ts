@@ -19,11 +19,13 @@ export const ROLE_LABEL: Record<TrackRole, MessageKey> = {
 };
 
 /**
- * Latin words, whole, with an L / R side glued on or not: 「Gt L」「GtL」
- * 「OHR」「Vo2」 match, 「Organ」 is not 「or」.
+ * Latin words, whole: 「Gt L」「Vo2」 match, 「Organ」 is not 「or」.
+ * `sided` lets an L / R side be glued on (「GtL」「OHR」): only for the
+ * roles recorded in stereo pairs, since 「Bar」 is not 「Ba」 + R and
+ * 「Vol」 not 「Vo」 + L.
  */
-const word = (alternatives: string) =>
-  new RegExp(`(?<![a-z])(?:${alternatives})[lr]?(?![a-z])`);
+const word = (alternatives: string, sided = false) =>
+  new RegExp(`(?<![a-z])(?:${alternatives})${sided ? '[lr]?' : ''}(?![a-z])`);
 
 /** In order: the first that matches wins (「Lead Vo」 is a vocal). */
 const GUESSES: [TrackRole, RegExp[]][] = [
@@ -39,6 +41,7 @@ const GUESSES: [TrackRole, RegExp[]][] = [
     [
       word(
         'drums?|dr|kick|kik|bd|snare|sd|hh|hats?|hi-?hat|oh|overheads?|toms?|ft|ride|crash|cymbals?|room|perc|percussion|cajon|shaker|tamb(?:ourine)?',
+        true,
       ),
       /ドラム|バスドラ|キック|スネア|ハイハット|タム|シンバル|パーカッション|カホン|タンバリン|シェイカー/,
     ],
@@ -58,6 +61,7 @@ const GUESSES: [TrackRole, RegExp[]][] = [
     [
       word(
         'gt|gtr|guitars?|ag|eg|keys?|keyboards?|kb|kbd|piano|pf|pno|ep|rhodes|organ|org|synth|syn|pad|strings?|str|uke|ukulele',
+        true,
       ),
       /ギタ|キーボード|鍵盤|ピアノ|オルガン|シンセ|パッド|ストリングス|弦|ウクレレ|アコギ|エレキ/,
     ],

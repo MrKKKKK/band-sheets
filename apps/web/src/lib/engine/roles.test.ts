@@ -30,6 +30,10 @@ describe('guessRole', () => {
     ['音声 1', 'other'],
     ['FX', 'other'],
     ['Board', 'other'],
+    ['Bar 1', 'other'],
+    ['Bal', 'other'],
+    ['Vol', 'other'],
+    ['Ref Lvl', 'other'],
   ])('%s → %s', (name, role) => {
     expect(guessRole(name)).toBe(role);
   });
