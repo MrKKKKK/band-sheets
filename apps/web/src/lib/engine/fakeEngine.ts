@@ -87,6 +87,14 @@ export interface FakeEngine extends EngineCommands {
   clips: Record<string, Record<string, Record<string, unknown>>>;
   /** Each project's channels by `<kind>:<id>`: the `channel.set` params (D7-1). */
   channels: Record<string, Record<string, Record<string, unknown>>>;
+  /** Each project's chains by `<kind>:<id>` / `master`: the inserts `insert.set` sent (D7-3). */
+  inserts: Record<string, Record<string, Record<string, unknown>[]>>;
+  /** Plugins (`vst3:…` / `clap:…`) this device lacks: `insert.set` answers `missing` for them. */
+  missingPlugins: Set<string>;
+  /** Plugins that fail to load (`failed`). */
+  failingPlugins: Set<string>;
+  /** `insert.editor` params, in order. */
+  editors: Record<string, unknown>[];
   /**
    * Blobs not in the sync folder yet: `clip.set` answers `{waiting: true}`
    * for them, like the desktop. Delete one to let it arrive.
@@ -156,6 +164,10 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   const parts: FakeEngine['parts'] = {};
   const clips: FakeEngine['clips'] = {};
   const channels: FakeEngine['channels'] = {};
+  const inserts: FakeEngine['inserts'] = {};
+  const missingPlugins = new Set<string>();
+  const failingPlugins = new Set<string>();
+  const editors: Record<string, unknown>[] = [];
   const missingBlobs = new Set<string>();
   const peakCalls: string[] = [];
   /** The meters' parts: every part at 0 (the fake makes no sound). */
@@ -190,6 +202,10 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     parts,
     clips,
     channels,
+    inserts,
+    missingPlugins,
+    failingPlugins,
+    editors,
     missingBlobs,
     peakCalls,
     calls,
@@ -294,9 +310,35 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         };
         return { slot: null };
       }
+      if (method === 'insert.set') {
+        const kind = String(params?.kind);
+        const key =
+          kind === 'master' ? 'master' : `${kind}:${String(params?.id)}`;
+        const list = (params?.inserts ?? []) as {
+          id: string;
+          plugin: string;
+          bypass?: boolean;
+        }[];
+        inserts[project] = { ...inserts[project], [key]: list };
+        if (list.length === 0) delete inserts[project][key];
+        return {
+          inserts: list.map((i) =>
+            missingPlugins.has(i.plugin)
+              ? { id: i.id, state: 'missing' }
+              : failingPlugins.has(i.plugin)
+                ? { id: i.id, state: 'failed', error: 'it does not load' }
+                : { id: i.id, state: i.bypass ? 'bypassed' : 'running' },
+          ),
+        };
+      }
+      if (method === 'insert.editor') {
+        editors.push({ ...params });
+        return { open: Boolean(params?.open) };
+      }
       if (method === 'project.remove') {
         delete clips[String(params?.id)];
         delete channels[String(params?.id)];
+        delete inserts[String(params?.id)];
       }
       if (method === 'part.mix') {
         const missing: string[] = [];

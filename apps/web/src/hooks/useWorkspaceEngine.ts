@@ -44,6 +44,11 @@
  * its `channel.set`, the master's with `project.set`) and `preview`: a fader
  * or knob being moved goes to the engine at once, the latest value only,
  * while its line is written when it is let go (the next load then sends it).
+ *
+ * Inserts (D7-3): each channel's chain goes with `insert.set` after the
+ * channels, only when it changed (`loadInserts`); `insertStates` = how each
+ * insert runs as the last answer said (by strip key), `openEditor` opens a
+ * plugin's window.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -64,6 +69,12 @@ import {
   type EngineChannel,
 } from '../lib/engine/mix';
 import { addTake, isCancelled } from '../lib/engine/takes';
+import {
+  engineInserts,
+  loadInserts,
+  type InsertChannelKind,
+  type InsertState,
+} from '../lib/engine/inserts';
 import {
   loadSong,
   songToEngine,
@@ -158,6 +169,15 @@ export type WorkspaceEngine = {
    * does not run.
    */
   preview(target: EngineChannel | { kind: 'master'; gain: number }): void;
+  /** How each insert runs (the last `insert.set` answer), by strip key. */
+  insertStates: Readonly<Record<string, readonly InsertState[]>>;
+  /** Opens an insert's plugin window (titled `title`). */
+  openEditor(
+    kind: InsertChannelKind,
+    id: string,
+    insert: string,
+    title: string,
+  ): Promise<void>;
 };
 
 export function useWorkspaceEngine(
@@ -203,6 +223,7 @@ export function useWorkspaceEngine(
             ...engineSong,
             clips: engineClips(resolveClips(parsed, engineSong)),
             mix: engineMix(parsed, engineSong),
+            inserts: engineInserts(parsed, engineSong),
             trackIds: (parsed.timeline?.tracks ?? [])
               .filter((tr) => !tr.duplicate && tr.kind === 'audio')
               .map((tr) => tr.id),
@@ -324,6 +345,11 @@ export function useWorkspaceEngine(
   const clipsSent = useRef<Map<string, string>>(new Map());
   // The channels as last sent (D7-1), like the clips.
   const channelsSent = useRef<Map<string, string>>(new Map());
+  // The inserts' chains as last sent (D7-3), and how they run.
+  const insertsSent = useRef<Map<string, string>>(new Map());
+  const [insertStates, setInsertStates] = useState<
+    Record<string, readonly InsertState[]>
+  >({});
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
@@ -375,6 +401,8 @@ export function useWorkspaceEngine(
           loaded.current = { ...loaded.current, fresh: false };
           clipsSent.current = new Map();
           channelsSent.current = new Map();
+          insertsSent.current = new Map();
+          setInsertStates({});
         }
         await engine.call('project.set', {
           id: SONG_PROJECT,
@@ -414,6 +442,25 @@ export function useWorkspaceEngine(
           ? t('audio.callFailed', { error: channels.failed })
           : '';
         if (channels.failed) setMessage(channelFailure.current);
+        const inserts = await loadInserts(
+          engine,
+          SONG_PROJECT,
+          next.inserts ?? [],
+          insertsSent.current,
+        );
+        insertsSent.current = inserts.sent;
+        if (inserts.states.size > 0) {
+          setInsertStates((prev) => {
+            const out = { ...prev };
+            for (const [key, list] of inserts.states) {
+              if (list.length === 0) delete out[key];
+              else out[key] = list;
+            }
+            return out;
+          });
+        }
+        if (inserts.failed)
+          setMessage(t('audio.callFailed', { error: inserts.failed }));
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
@@ -450,6 +497,9 @@ export function useWorkspaceEngine(
       );
       channelsSent.current = new Map(
         [...channelsSent.current.keys()].map((key) => [key, '']),
+      );
+      insertsSent.current = new Map(
+        [...insertsSent.current.keys()].map((key) => [key, '']),
       );
       return;
     }
@@ -497,7 +547,8 @@ export function useWorkspaceEngine(
       if (
         loaded.current.ids.length > 0 ||
         clipsSent.current.size > 0 ||
-        channelsSent.current.size > 0
+        channelsSent.current.size > 0 ||
+        insertsSent.current.size > 0
       ) {
         void engine
           .call('project.remove', { id: SONG_PROJECT })
@@ -904,5 +955,17 @@ export function useWorkspaceEngine(
     masterMute,
     setMasterMute,
     preview,
+    insertStates,
+    openEditor: async (kind, id, insert, title) => {
+      if (!engine || !running) return;
+      await engine.call('insert.editor', {
+        project: SONG_PROJECT,
+        kind,
+        ...(kind === 'master' ? {} : { id }),
+        insert,
+        open: true,
+        title,
+      });
+    },
   };
 }

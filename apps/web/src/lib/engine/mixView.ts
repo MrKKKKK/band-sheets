@@ -19,8 +19,10 @@ import {
   trackChannel,
   type MixSend,
   type Timeline,
+  type TimelineInsert,
   type TimelineMix,
 } from '../timeline';
+import { insertsByChannel } from './inserts';
 import { MAX_CHANNEL_DB, SILENT_DB, type ChannelKind } from './mix';
 import type { EngineInstrument, EngineSong } from './songParts';
 
@@ -46,6 +48,8 @@ export interface MixStrip {
   pan: number;
   /** dB by return id, only the sends written to a return the song has. */
   sends: Record<string, number>;
+  /** Its `{x_insert:}` lines in the order of the text (D7-3). */
+  inserts: TimelineInsert[];
 }
 
 export interface MixModel {
@@ -82,6 +86,7 @@ export function mixModel(song: Song, engine: EngineSong): MixModel {
       target.kind === 'master' ? 'master' : `${target.kind}:${target.id}`;
     if (!byTarget.has(key)) byTarget.set(key, mix);
   }
+  const inserts = insertsByChannel(song.timeline);
   const strip = (
     kind: StripKind,
     id: string,
@@ -109,6 +114,7 @@ export function mixModel(song: Song, engine: EngineSong): MixModel {
       gain: mix?.gain ?? 0,
       pan: mix?.pan ?? 0,
       sends,
+      inserts: inserts.get(lineKey) ?? [],
     };
   };
   const strips: MixStrip[] = [

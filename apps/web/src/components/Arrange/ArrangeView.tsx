@@ -19,6 +19,7 @@
  * 「元に戻す」 puts it back), the inspector sets the gain and settles
  * 「要確認」. Recording on a track comes with D6-3c.
  */
+import { insertsByChannel } from '../../lib/engine/inserts';
 import {
   useEffect,
   useId,
@@ -1434,6 +1435,16 @@ function Inspector({
   };
 }) {
   const t = useT();
+  const inserts = insertsByChannel(read.song.timeline);
+  /** The channel's inserts by name (D7-3), with the link to the MIX view. */
+  const insertsRow = (key: RowKey) =>
+    rows([
+      [
+        t('mix.detail.insert'),
+        (inserts.get(key) ?? []).map((i) => i.name).join('、') ||
+          t('arrange.inspector.noInserts'),
+      ],
+    ]);
   const openMix = (key: RowKey) =>
     onOpenMix ? (
       <button
@@ -1510,6 +1521,7 @@ function Inspector({
               t('arrange.inspector.monitorDirect'),
             ],
           ])}
+          {insertsRow(trackKey(track.id))}
           {openMix(trackKey(track.id))}
           <p className={styles.hint}>{t('arrange.track.hint')}</p>
           <button
@@ -1559,6 +1571,7 @@ function Inspector({
               }),
             ],
           ])}
+          {insertsRow(partKey(part.id))}
           {openMix(partKey(part.id))}
           <p className={styles.hint}>{t('arrange.inspector.scoreHint')}</p>
         </>

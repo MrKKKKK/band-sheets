@@ -116,6 +116,11 @@ export type EditorScreenProps = {
   onSongEditor?: (editor: SongEditor | null) => void;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
+  /**
+   * Whether this device writes the song's mainline (D7-3: the MIX view
+   * moves an insert, else remakes it); true without sync.
+   */
+  onMainline?: (mainline: boolean) => void;
 };
 
 const OPEN_ERROR: Record<FailReason, string> = {
@@ -154,6 +159,7 @@ export function EditorScreen({
   onSongText,
   onSongEditor,
   onInboxCount,
+  onMainline,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
   const [incoming, setIncoming] = useState<{ text: string }>();
@@ -200,6 +206,10 @@ export function EditorScreen({
   useEffect(() => {
     onInboxCount?.(waiting);
   }, [waiting, onInboxCount]);
+  const mainline = proposals ? proposals.isMainline : true;
+  useEffect(() => {
+    onMainline?.(mainline);
+  }, [mainline, onMainline]);
   /** My layer's changes not sent yet (#194); a device adopting its own has none to show. */
   const pending =
     proposals && !(proposals.isMainline && sync.autoAdopt)

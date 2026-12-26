@@ -12,12 +12,20 @@
  * - Faders, pans and knobs go to the engine while they move and are written
  *   when let go, as one edit of the strip's `{x_mix:}` line (a new line when
  *   it has none). Nothing is written while a take is being recorded.
- * - Right: the chosen strip's channel (its values; inserts come with D7-3).
+ * - Inserts (D7-3): a chip per `{x_insert:}` line (a click opens the
+ *   plugin's window), ＋ = the plugin picker (the effects 設定 › プラグイン
+ *   found). The right panel lists the chosen strip's inserts with their
+ *   state and 画面を開く / バイパス / 上へ / 下へ / 外す, each one edit of the
+ *   text. On a device that does not write the mainline a move rewrites the
+ *   insert with a new id (an add and a remove, which can be proposed; a pure
+ *   reorder cannot).
+ * - Right: the chosen strip's channel (its values and inserts).
  *
  * Drawn from the editor's text at once (`useArrangeSong`), like the
  * arrange view.
  */
 import { useState } from 'react';
+import { InsertPicker } from './InsertPicker';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong, type ArrangeSong } from '../../hooks/useArrangeSong';
 import { partKey, trackKey, type RowKey } from '../../lib/arrange';
@@ -45,7 +53,24 @@ import {
 } from '../../lib/engine/mixView';
 import { partLabel, type PartMutes } from '../../lib/engine/session';
 import type { SongTextSource } from '../../lib/engine/songText';
-import { replaceLines } from '../../lib/timeline';
+import {
+  removeLine,
+  replaceLines,
+  type TimelineInsert,
+} from '../../lib/timeline';
+import {
+  MAX_INSERTS,
+  addInsertLine,
+  bypassLine,
+  moveInsertLine,
+  newInsertId,
+  newInsertLine,
+  type InsertChannelKind,
+  type InsertRunState,
+  type InsertState,
+  type PluginChoice,
+} from '../../lib/engine/inserts';
+import type { PluginCommands } from '../../lib/plugins/plugins';
 import type { MessageKey } from '../../lib/i18n/i18n';
 import { MixControl } from './MixControl';
 import styles from './MixView.module.css';
@@ -76,6 +101,19 @@ export type MixViewProps = {
   onSelect(key: string | null): void;
   /** A setlist is open: it has no mix. */
   isSet?: boolean;
+  /** The plugins found on this PC (none = no picker: ＋ is off). */
+  plugins?: PluginCommands | null;
+  /** This device writes the song's mainline (a move keeps the insert's id). */
+  mainline?: boolean;
+  /** How each insert runs, by strip key (`useWorkspaceEngine.insertStates`). */
+  insertStates?: Readonly<Record<string, readonly InsertState[]>>;
+  /** Opens an insert's plugin window (none = no engine). */
+  onOpenEditor?(
+    kind: InsertChannelKind,
+    id: string,
+    insert: string,
+    title: string,
+  ): Promise<void>;
 };
 
 export function MixView(props: MixViewProps) {
@@ -107,6 +145,22 @@ const TONE_CLASS: Record<MixStrip['tone'], string> = {
   master: 'grey',
 };
 
+const INSERT_STATE_LABEL: Record<InsertRunState, MessageKey> = {
+  running: 'mix.insert.state.running',
+  bypassed: 'mix.insert.state.bypassed',
+  stopped: 'mix.insert.state.stopped',
+  failed: 'mix.insert.state.failed',
+  missing: 'mix.insert.state.missing',
+  waiting: 'mix.insert.state.waiting',
+};
+
+/** A state that needs the person's eye (the chip and the list flag it). */
+const TROUBLE: ReadonlySet<InsertRunState> = new Set([
+  'stopped',
+  'failed',
+  'missing',
+]);
+
 const KIND_LABEL: Record<MixStrip['kind'], MessageKey> = {
   track: 'mix.kind.track',
   part: 'mix.kind.part',
@@ -133,9 +187,14 @@ function Mix({
   onMasterMute,
   selected,
   onSelect,
+  plugins = null,
+  mainline = true,
+  insertStates = {},
+  onOpenEditor,
 }: MixViewProps & { read: ArrangeSong }) {
   const t = useT();
   const [said, setSaid] = useState('');
+  const [picking, setPicking] = useState<string | null>(null);
   const say = (message: string) =>
     setSaid((prev) => (prev === message ? `${message}\u00a0` : message));
   const model = mixModel(read.song, read.engine);
@@ -235,6 +294,99 @@ function Mix({
     return (group && own(group, s.id)) ?? [0, 0];
   };
 
+  /** How an insert runs: the meters' (stopped / failed) over the answer's. */
+  const stateOf = (
+    s: MixStrip,
+    insert: TimelineInsert,
+  ): InsertState | undefined => {
+    const live = meters?.inserts?.[project]?.[s.key];
+    const flagged = live ? own(live, insert.id) : undefined;
+    const answered = (own(insertStates, s.key) ?? []).find(
+      (i) => i.id === insert.id,
+    );
+    return flagged ? { ...answered, id: insert.id, state: flagged } : answered;
+  };
+  const chainOf = (s: MixStrip): { kind: InsertChannelKind; id: string } => ({
+    kind: s.kind,
+    id: s.kind === 'master' ? '' : s.id,
+  });
+  const canOpen = (s: MixStrip, insert: TimelineInsert) => {
+    const state = stateOf(s, insert)?.state;
+    return (
+      Boolean(onOpenEditor) && (state === 'running' || state === 'bypassed')
+    );
+  };
+  const openEditor = (s: MixStrip, insert: TimelineInsert) => {
+    if (!onOpenEditor) return;
+    const { kind, id } = chainOf(s);
+    onOpenEditor(
+      kind,
+      id,
+      insert.id,
+      t('mix.insert.editorTitle', { plugin: insert.name, name: nameOf(s) }),
+    ).catch((e: unknown) =>
+      say(
+        t('mix.said.editorFailed', { plugin: insert.name, error: String(e) }),
+      ),
+    );
+  };
+  /** One edit of the text for an insert; says `message` when it took. */
+  const editInserts = (
+    change: (text: string) => string | null,
+    message: string,
+  ) => {
+    if (!songText || recording) {
+      say(t(recording ? 'arrange.edit.recording' : 'arrange.edit.failed'));
+      return;
+    }
+    let ok = false;
+    const taken = songText.edit((text) => {
+      const next = change(text);
+      ok = next !== null;
+      return next ?? text;
+    });
+    say(taken && ok ? message : t('arrange.edit.failed'));
+  };
+  const allInserts = read.song.timeline?.inserts ?? [];
+  const addInsert = (s: MixStrip, choice: PluginChoice) => {
+    setPicking(null);
+    const line = newInsertLine(
+      newInsertId(allInserts),
+      s.channel,
+      choice.plugin,
+      choice.name,
+    );
+    editInserts(
+      (text) => addInsertLine(text, read.song.timeline, s.inserts, line),
+      t('mix.said.insertAdded', { name: nameOf(s), plugin: choice.name }),
+    );
+  };
+  const removeInsert = (s: MixStrip, insert: TimelineInsert) =>
+    editInserts(
+      (text) => removeLine(text, insert.line)?.text ?? null,
+      t('mix.said.insertRemoved', { name: nameOf(s), plugin: insert.name }),
+    );
+  const setBypass = (insert: TimelineInsert, on: boolean) =>
+    editInserts(
+      (text) => replaceLines(text, [[insert.line, bypassLine(insert, on)]]),
+      t(on ? 'mix.said.bypassOn' : 'mix.said.bypassOff', {
+        plugin: insert.name,
+      }),
+    );
+  const moveInsert = (s: MixStrip, at: number, direction: 'up' | 'down') => {
+    const insert = s.inserts[at];
+    const neighbour = s.inserts[direction === 'up' ? at - 1 : at + 1];
+    if (!insert || !neighbour) return;
+    const remakeAs = mainline ? undefined : newInsertId(allInserts);
+    editInserts(
+      (text) => moveInsertLine(text, insert, neighbour, direction, remakeAs),
+      t('mix.said.insertMoved', {
+        plugin: insert.name,
+        n: String(direction === 'up' ? at : at + 2),
+      }),
+    );
+  };
+
   const strip = (s: MixStrip) => {
     const name = nameOf(s);
     const max = maxDbOf(s.kind);
@@ -262,12 +414,45 @@ function Mix({
           {name}
         </button>
         <div className={styles.inserts}>
+          {s.inserts.map((insert) => {
+            const state = stateOf(s, insert)?.state;
+            const label = state
+              ? `${insert.name}（${t(INSERT_STATE_LABEL[state])}）`
+              : insert.name;
+            const open = canOpen(s, insert);
+            return (
+              <button
+                key={insert.id}
+                type="button"
+                className={`${styles.insert} ${
+                  insert.bypass ? styles.bypassed : ''
+                } ${state && TROUBLE.has(state) ? styles.trouble : ''}`}
+                title={label}
+                aria-label={
+                  open
+                    ? t('mix.insert.open', { plugin: label, name })
+                    : t('mix.insert.show', { plugin: label, name })
+                }
+                data-testid={`insert-${s.key}-${insert.id}`}
+                onClick={() => (open ? openEditor(s, insert) : onSelect(s.key))}
+              >
+                {state && TROUBLE.has(state) ? '⚠ ' : ''}
+                {insert.name}
+              </button>
+            );
+          })}
           <button
             type="button"
             className={styles.addInsert}
-            disabled
+            disabled={!plugins || recording || s.inserts.length >= MAX_INSERTS}
             aria-label={t('mix.insert.add', { name })}
-            title={t('mix.insert.later')}
+            title={
+              s.inserts.length >= MAX_INSERTS
+                ? t('mix.insert.full', { max: String(MAX_INSERTS) })
+                : undefined
+            }
+            data-testid={`add-insert-${s.key}`}
+            onClick={() => setPicking(s.key)}
           >
             ＋
           </button>
@@ -519,9 +704,96 @@ function Mix({
                       ];
                     })
                   : null}
-                <dt>{t('mix.detail.insert')}</dt>
-                <dd>{t('mix.insert.later')}</dd>
               </dl>
+              <h3 className={styles.detailTitle}>{t('mix.detail.insert')}</h3>
+              {chosen.inserts.length === 0 ? (
+                <p className={styles.hint}>{t('mix.insert.none')}</p>
+              ) : (
+                <ol className={styles.insertList}>
+                  {chosen.inserts.map((insert, at) => {
+                    const state = stateOf(chosen, insert);
+                    const trouble = state && TROUBLE.has(state.state);
+                    return (
+                      <li
+                        key={insert.id}
+                        className={styles.insertItem}
+                        data-testid={`insert-item-${insert.id}`}
+                      >
+                        <div className={styles.insertHead}>
+                          <strong>{insert.name}</strong>
+                          {state ? (
+                            <span className={trouble ? styles.troubleText : ''}>
+                              {t(INSERT_STATE_LABEL[state.state])}
+                            </span>
+                          ) : null}
+                        </div>
+                        {state?.error ? (
+                          <p className={styles.insertError}>{state.error}</p>
+                        ) : null}
+                        <div className={styles.insertButtons}>
+                          <button
+                            type="button"
+                            disabled={!canOpen(chosen, insert)}
+                            aria-label={t('mix.insert.open', {
+                              plugin: insert.name,
+                              name: nameOf(chosen),
+                            })}
+                            onClick={() => openEditor(chosen, insert)}
+                          >
+                            {t('mix.insert.openShort')}
+                          </button>
+                          <button
+                            type="button"
+                            aria-pressed={insert.bypass}
+                            disabled={recording}
+                            aria-label={t('mix.insert.bypass', {
+                              plugin: insert.name,
+                            })}
+                            onClick={() => setBypass(insert, !insert.bypass)}
+                          >
+                            {t('mix.insert.bypassShort')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={recording || at === 0}
+                            aria-label={t('mix.insert.up', {
+                              plugin: insert.name,
+                            })}
+                            onClick={() => moveInsert(chosen, at, 'up')}
+                          >
+                            {t('mix.insert.upShort')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={
+                              recording || at === chosen.inserts.length - 1
+                            }
+                            aria-label={t('mix.insert.down', {
+                              plugin: insert.name,
+                            })}
+                            onClick={() => moveInsert(chosen, at, 'down')}
+                          >
+                            {t('mix.insert.downShort')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={recording}
+                            aria-label={t('mix.insert.remove', {
+                              plugin: insert.name,
+                            })}
+                            onClick={() => removeInsert(chosen, insert)}
+                          >
+                            {t('mix.insert.removeShort')}
+                          </button>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ol>
+              )}
+              {!mainline && chosen.inserts.length > 1 ? (
+                <p className={styles.hint}>{t('mix.insert.member')}</p>
+              ) : null}
               <p className={styles.hint}>{t('mix.detail.hint')}</p>
             </>
           ) : (
@@ -529,6 +801,19 @@ function Mix({
           )}
         </aside>
       </div>
+      {picking && plugins
+        ? (() => {
+            const s = all.find((x) => x.key === picking);
+            return s ? (
+              <InsertPicker
+                name={nameOf(s)}
+                plugins={plugins}
+                onPick={(choice) => addInsert(s, choice)}
+                onClose={() => setPicking(null)}
+              />
+            ) : null;
+          })()
+        : null}
       <p className={styles.srOnly} aria-live="polite" data-testid="mix-live">
         {said}
       </p>

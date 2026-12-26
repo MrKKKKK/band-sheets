@@ -165,6 +165,14 @@ export interface EngineMeters {
   >;
   /** The last callback's render time ÷ its length (D7-1). */
   cpu?: number;
+  /**
+   * Each project's inserts that failed to load or were stopped (NaN), by
+   * chain (`track:a1`, `master`, …) and insert id (D7-3, protocol 8).
+   */
+  inserts?: Record<
+    string,
+    Record<string, Record<string, 'failed' | 'stopped'>>
+  >;
   /** The input's level while it is open (a take, D6-2). */
   input?: { peak: number; clipped: boolean } | null;
   /** A take being recorded (D6-2): counting in, or started (playing). */
@@ -215,6 +223,8 @@ export type EngineMethod =
   | 'clip.remove'
   | 'channel.set'
   | 'channel.remove'
+  | 'insert.set'
+  | 'insert.editor'
   | 'debug.crash';
 
 export interface EngineCommands {

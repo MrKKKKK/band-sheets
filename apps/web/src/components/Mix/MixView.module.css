@@ -409,3 +409,88 @@
     border-top: 1px solid var(--frame-border);
   }
 }
+
+.insert {
+  padding: 2px 4px;
+  overflow: hidden;
+  border: 0;
+  border-radius: 3px;
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+  font-size: 10px;
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.insert.bypassed {
+  background: transparent;
+  color: var(--frame-text-muted);
+  text-decoration: line-through;
+}
+
+.insert.trouble {
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+}
+
+.insertList {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+
+.insertItem {
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--frame-bg);
+}
+
+.insertHead {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.insertHead > span {
+  color: var(--frame-text-muted);
+}
+
+.insertHead > .troubleText {
+  color: var(--frame-muted-text);
+}
+
+.insertError {
+  margin: 4px 0 0;
+  color: var(--frame-error);
+  overflow-wrap: anywhere;
+}
+
+.insertButtons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.insertButtons > button {
+  padding: 2px 8px;
+  border: 1px solid var(--frame-border);
+  border-radius: 4px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font-size: 11px;
+}
+
+.insertButtons > button[aria-pressed='true'] {
+  background: var(--frame-accent);
+  color: var(--frame-bg);
+}
+
+.insertButtons > button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

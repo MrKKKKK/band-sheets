@@ -369,6 +369,17 @@ export function createFakeAudioEngine(
             : null,
         });
       }
+      if (method === 'insert.set') {
+        // Every plugin loads (D7-3), as the desktop answers.
+        const list = (p.inserts ?? []) as { id: string; bypass?: boolean }[];
+        return {
+          inserts: list.map((i) => ({
+            id: i.id,
+            state: i.bypass ? 'bypassed' : 'running',
+          })),
+        };
+      }
+      if (method === 'insert.editor') return { open: Boolean(p.open) };
       return {};
     },
   };

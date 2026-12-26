@@ -455,6 +455,7 @@ export function Root({
   // The open song's text for the engine (D5-2), outside React state.
   const [songText] = useState(createSongTextStore);
   const [inboxWaiting, setInboxWaiting] = useState(0);
+  const [mainlineHere, setMainlineHere] = useState(true);
   const [wsFor, setWsFor] = useState<string | null>(null);
   if (wsSong !== wsFor) {
     setWsFor(wsSong);
@@ -919,6 +920,7 @@ export function Root({
               onSongText: songText.set,
               onSongEditor: songText.setEditor,
               onInboxCount: setInboxWaiting,
+              onMainline: setMainlineHere,
             }
           : {})}
         onEnterView={() => {
@@ -1283,6 +1285,8 @@ export function Root({
           setWsMode(next);
         }}
         inboxCount={inboxWaiting}
+        mainline={mainlineHere}
+        plugins={plugins}
         onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
         engine={engine}
         popout={popout}

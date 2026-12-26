@@ -70,7 +70,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 20] = [
+const METHODS: [&str; 22] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -90,6 +90,8 @@ const METHODS: [&str; 20] = [
     "clip.remove",
     "channel.set",
     "channel.remove",
+    "insert.set",
+    "insert.editor",
     "debug.crash",
 ];
 
@@ -260,6 +262,9 @@ struct Wanted {
     /// `channel.set` params by (project, kind, id), later calls folded in
     /// (their `sends` replace the earlier ones, as in the engine).
     channels: BTreeMap<(String, String, String), Map<String, Value>>,
+    /// `insert.set` params as the engine took them (with the paths) by
+    /// (project, kind, id; "" for the master).
+    inserts: BTreeMap<(String, String, String), Map<String, Value>>,
     master: Option<Map<String, Value>>,
 }
 
@@ -460,6 +465,12 @@ impl Engine {
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
             self.request(method, Value::Object(params), CALL_TIMEOUT)?;
+        }
+        // Plugins load slowly; one that fails is in the answer, not an error.
+        for params in wanted.inserts.into_values() {
+            if let Err(e) = self.request("insert.set", Value::Object(params), CLIP_TIMEOUT) {
+                log::warn!("ice-engine: inserts were not given back: {e}");
+            }
         }
         // A clip that cannot be read now (its file gone) must not keep the
         // engine down: the page hears of it when it sends the clip again.
@@ -662,7 +673,7 @@ impl Engine {
             Value::Object(m) => m,
             _ => return Err("params must be an object".into()),
         };
-        let timeout = if method == "clip.set" {
+        let timeout = if method == "clip.set" || method == "insert.set" {
             CLIP_TIMEOUT
         } else {
             CALL_TIMEOUT
@@ -707,6 +718,32 @@ impl Engine {
                 i.wanted
                     .channels
                     .retain(|(project, _, _), _| *project != id);
+                i.wanted.inserts.retain(|(project, _, _), _| *project != id);
+            }
+            ("insert.set", _) => {
+                let text = |key: &str| {
+                    params
+                        .get(key)
+                        .and_then(Value::as_str)
+                        .unwrap_or_default()
+                        .to_string()
+                };
+                let kind = text("kind");
+                let channel = if kind == "master" {
+                    String::new()
+                } else {
+                    text("id")
+                };
+                let key = (text("project"), kind, channel);
+                let empty = params
+                    .get("inserts")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty);
+                if empty {
+                    i.wanted.inserts.remove(&key);
+                } else {
+                    i.wanted.inserts.insert(key, params);
+                }
             }
             ("channel.set" | "channel.remove", Some(id)) => {
                 let text = |key: &str| {
@@ -1055,14 +1092,113 @@ pub fn engine_peaks(
     }
 }
 
+/// The page's insert ids in order, true for those this device lacks.
+pub type InsertOrder = Vec<(String, bool)>;
+
+/// `insert.set`'s params from the page (each insert's `plugin` as its line
+/// names it: `vst3:<class id>` / `clap:<id>`) as the engine takes them
+/// (`path` + the plugin's id), through `find` (the plugins this device
+/// found, [`crate::plugins::Plugins::find`]). An insert this device lacks
+/// is left out: the second value lists the page's ids in order, true for
+/// those ([`insert_answer`]).
+pub fn insert_params(
+    mut params: Map<String, Value>,
+    find: impl Fn(&str) -> Option<(String, String)>,
+) -> Result<(Map<String, Value>, InsertOrder), String> {
+    let inserts = params
+        .remove("inserts")
+        .and_then(|v| match v {
+            Value::Array(a) => Some(a),
+            _ => None,
+        })
+        .ok_or("inserts is [{id, plugin, bypass?}]")?;
+    let mut order = Vec::new();
+    let mut found = Vec::new();
+    for insert in inserts {
+        let Value::Object(mut insert) = insert else {
+            return Err("each insert is {id, plugin, bypass?}".into());
+        };
+        if insert.contains_key("path") {
+            return Err("insert.set takes plugin, not path".into());
+        }
+        let id = insert
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("each insert's id is required")?
+            .to_string();
+        let plugin = insert
+            .remove("plugin")
+            .and_then(|p| p.as_str().map(str::to_string))
+            .ok_or("each insert's plugin is required")?;
+        // State blobs come with D7-3b: none is given yet.
+        insert.remove("state");
+        match find(&plugin) {
+            Some((path, plugin_id)) => {
+                insert.insert("path".into(), Value::String(path));
+                insert.insert("plugin".into(), Value::String(plugin_id));
+                found.push(Value::Object(insert));
+                order.push((id, false));
+            }
+            None => order.push((id, true)),
+        }
+    }
+    params.insert("inserts".into(), Value::Array(found));
+    Ok((params, order))
+}
+
+/// The engine's `insert.set` answer with the inserts this device lacks put
+/// back in the page's order as `{id, state: "missing"}`.
+pub fn insert_answer(answer: Value, order: &[(String, bool)]) -> Value {
+    let given: Vec<Value> = answer
+        .get("inserts")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let inserts: Vec<Value> = order
+        .iter()
+        .map(|(id, missing)| {
+            if *missing {
+                return json!({ "id": id, "state": "missing" });
+            }
+            given
+                .iter()
+                .find(|g| g.get("id").and_then(Value::as_str) == Some(id))
+                .cloned()
+                .unwrap_or_else(|| {
+                    // A part not set yet: the engine keeps them for it.
+                    let state = if answer.get("waiting") == Some(&json!(true)) {
+                        "waiting"
+                    } else {
+                        "failed"
+                    };
+                    json!({ "id": id, "state": state })
+                })
+        })
+        .collect();
+    let mut answer = answer;
+    if let Some(obj) = answer.as_object_mut() {
+        obj.insert("inserts".into(), Value::Array(inserts));
+    }
+    answer
+}
+
 #[tauri::command(async)]
 pub fn engine_call(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
+    plugins: State<'_, Arc<crate::plugins::Plugins>>,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
     let params = params.unwrap_or(Value::Null);
+    if method == "insert.set" {
+        let Value::Object(params) = params else {
+            return Err("params must be an object".into());
+        };
+        let (params, order) = insert_params(params, |p| plugins.find(p))?;
+        let answer = engine.call(&method, Value::Object(params))?;
+        return Ok(insert_answer(answer, &order));
+    }
     if method == "clip.set" {
         let Value::Object(params) = params else {
             return Err("params must be an object".into());
@@ -1114,6 +1250,138 @@ mod tests {
 
     fn wait_for(engine: &Engine, state: EngineState) -> EngineStatus {
         wait_until(engine, |s| s.state == state)
+    }
+
+    #[test]
+    fn insert_params_resolve_plugins_and_the_answer_says_which_are_missing() {
+        let params = json!({ "project": "song", "kind": "track", "id": "a1", "inserts": [
+            { "id": "eq", "plugin": "vst3:ABC", "bypass": true, "state": "x.state" },
+            { "id": "gone", "plugin": "clap:org.gone" },
+            { "id": "comp", "plugin": "clap:org.comp" },
+        ] });
+        let Value::Object(params) = params else {
+            unreachable!()
+        };
+        let find = |p: &str| match p {
+            "vst3:ABC" => Some(("C:/eq.vst3".to_string(), "ABC".to_string())),
+            "clap:org.comp" => Some(("C:/comp.clap".to_string(), "org.comp".to_string())),
+            _ => None,
+        };
+        let (engine_params, order) = insert_params(params.clone(), find).unwrap();
+        assert_eq!(
+            Value::Object(engine_params),
+            json!({ "project": "song", "kind": "track", "id": "a1", "inserts": [
+                { "id": "eq", "path": "C:/eq.vst3", "plugin": "ABC", "bypass": true },
+                { "id": "comp", "path": "C:/comp.clap", "plugin": "org.comp" },
+            ] })
+        );
+        let answer = insert_answer(
+            json!({ "inserts": [
+                { "id": "eq", "state": "bypassed" },
+                { "id": "comp", "state": "failed", "error": "no" },
+            ] }),
+            &order,
+        );
+        assert_eq!(
+            answer["inserts"],
+            json!([
+                { "id": "eq", "state": "bypassed" },
+                { "id": "gone", "state": "missing" },
+                { "id": "comp", "state": "failed", "error": "no" },
+            ])
+        );
+        let waiting = insert_answer(json!({ "inserts": [], "waiting": true }), &order);
+        assert_eq!(waiting["inserts"][0]["state"], "waiting");
+        let mut with_path = params.clone();
+        with_path["inserts"][0]["path"] = json!("C:/x");
+        assert!(insert_params(with_path, find).is_err());
+        let mut no_plugin = params;
+        no_plugin["inserts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("plugin");
+        assert!(insert_params(no_plugin, find).is_err());
+    }
+
+    /// The engine's test CLAP plugin, built with cargo.
+    fn test_clap() -> PathBuf {
+        let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
+        let status = Command::new(cargo)
+            .args(["build", "-p", "ice-test-clap"])
+            .status()
+            .expect("cargo runs");
+        assert!(status.success(), "the test plugin builds");
+        let built = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
+            .join("debug")
+            .join("ice_test_clap.dll");
+        let dir = std::env::temp_dir().join(format!("band-sheets-inserts-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("ICE Test Gain.clap");
+        std::fs::copy(built, &file).unwrap();
+        file
+    }
+
+    #[test]
+    fn inserts_come_back_to_a_restarted_engine() {
+        let clap = test_clap();
+        let engine = engine();
+        engine.start().unwrap();
+        engine
+            .call("project.set", json!({ "id": "song", "tone": true }))
+            .unwrap();
+        let path = clap.display().to_string();
+        let page = json!({ "project": "song", "kind": "master", "inserts": [
+            { "id": "fx1", "plugin": "clap:ice.test.gain" },
+            { "id": "fx2", "plugin": "clap:not.here" },
+        ] });
+        let Value::Object(page) = page else {
+            unreachable!()
+        };
+        // The test plugin's id, whatever it is: any clap id but not.here.
+        let find = |p: &str| (p != "clap:not.here").then(|| (path.clone(), String::new()));
+        let (params, order) = insert_params(page, find).unwrap();
+        // No plugin id = the file's first.
+        let mut params = Value::Object(params);
+        params["inserts"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("plugin");
+        let answer = insert_answer(engine.call("insert.set", params).unwrap(), &order);
+        assert_eq!(
+            answer["inserts"],
+            json!([{ "id": "fx1", "state": "running" }, { "id": "fx2", "state": "missing" }])
+        );
+        let open = engine
+            .call(
+                "insert.editor",
+                json!({ "project": "song", "kind": "master", "insert": "fx1", "open": false }),
+            )
+            .unwrap();
+        assert_eq!(open["open"], false);
+
+        engine.call("debug.crash", Value::Null).unwrap();
+        wait_until(&engine, |s| {
+            s.crashes == 1 && s.state == EngineState::Running
+        });
+        let key = ("song".to_string(), "master".to_string(), String::new());
+        assert!(engine.lock().wanted.inserts.contains_key(&key));
+        // The restarted engine runs it (its editor is found).
+        let closed = engine.call(
+            "insert.editor",
+            json!({ "project": "song", "kind": "master", "insert": "fx1", "open": false }),
+        );
+        assert_eq!(closed.unwrap()["open"], false);
+        // Taken out, it is forgotten.
+        engine
+            .call(
+                "insert.set",
+                json!({ "project": "song", "kind": "master", "inserts": [] }),
+            )
+            .unwrap();
+        assert!(!engine.lock().wanted.inserts.contains_key(&key));
+        let _ = std::fs::remove_dir_all(clap.parent().unwrap());
     }
 
     #[test]
