@@ -1505,13 +1505,13 @@ describe('Root desktop workspace (#216)', () => {
       'Key G',
     );
     expect(within(frame).getByRole('button', { name: '再生' })).toBeDisabled();
-    // 譜面 is the view; MIX / ブラウザ wait for their stage.
+    // 譜面 is the view; ブラウザ waits for its stage.
     expect(screen.getByTestId('activity-score')).toHaveAttribute(
       'aria-pressed',
       'true',
     );
     expect(screen.getByTestId('activity-arrange')).toBeEnabled();
-    expect(screen.getByTestId('activity-mix')).toBeDisabled();
+    expect(screen.getByTestId('activity-mix')).toBeEnabled();
     expect(screen.getByTestId('activity-browser')).toBeDisabled();
     // The side view marks the open song and remembers it for next start.
     const side = screen.getByRole('complementary', { name: '曲一覧' });

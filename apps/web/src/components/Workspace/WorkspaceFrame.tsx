@@ -25,16 +25,25 @@
  *   view (the editor stays mounted, hidden, as `children`), on this
  *   frame's engine: its playhead, seeks and the rows' M / S.
  *
+ * - The MIX view (D7-1): `components/Mix/MixView` the same way, with the
+ *   same M / S; its faders go to the engine while they move
+ *   (`audio.preview`). The arrange inspector's 「MIX で開く」 opens it on that
+ *   channel. The status line adds the engine's CPU there.
+ *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
  */
 
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrangeView } from '../Arrange/ArrangeView';
+import { MixView } from '../Mix/MixView';
 import { SessionPanel } from '../Session/SessionPanel';
 import { SessionStrip } from '../Session/SessionStrip';
 import { useT } from '../../hooks/useT';
-import { useWorkspaceEngine } from '../../hooks/useWorkspaceEngine';
+import {
+  SONG_PROJECT,
+  useWorkspaceEngine,
+} from '../../hooks/useWorkspaceEngine';
 import {
   AUDIO_STATE_LABELS,
   barBeatTick,
@@ -134,6 +143,13 @@ export function WorkspaceFrame({
   const audio = useWorkspaceEngine(engine, transport, songText, songId);
   const session = mode === 'session';
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
+  // The MIX view's chosen strip (the arrange view opens one).
+  const [mixStrip, setMixStrip] = useState<string | null>(null);
+  const [mixStripFor, setMixStripFor] = useState(songId);
+  if (mixStripFor !== songId) {
+    setMixStripFor(songId);
+    setMixStrip(null);
+  }
   const meters = audio.status?.meters ?? null;
   const loopOn = Boolean(meters?.loop);
   const clickOn = Boolean(meters?.click);
@@ -293,6 +309,10 @@ export function WorkspaceFrame({
           .filter(Boolean)
           .join(' · ')
       : t('workspace.engine.scoreOnly'));
+  const cpu =
+    view === 'mix' && !session && running && meters?.cpu !== undefined
+      ? t('workspace.cpu', { pct: String(Math.round(meters.cpu * 100)) })
+      : '';
   return (
     <div
       className={`${styles.frame} ${session ? styles.session : ''}`}
@@ -582,12 +602,43 @@ export function WorkspaceFrame({
             solo={audio.solo}
             onSolo={audio.setSolo}
             isSet={songId !== null && isSetId(songId)}
+            onOpenMix={(key) => {
+              setMixStrip(key);
+              onView('mix');
+            }}
+          />
+        ) : null}
+        {view === 'mix' && !session ? (
+          <MixView
+            songText={songText}
+            meters={running ? meters : null}
+            project={SONG_PROJECT}
+            recording={recording !== null}
+            onPreview={audio.preview}
+            mutes={audio.mutes}
+            onMutes={audio.setMutes}
+            trackMutes={audio.trackMutes}
+            onTrackMutes={audio.setTrackMutes}
+            solo={audio.solo}
+            onSolo={audio.setSolo}
+            returnMutes={audio.returnMutes}
+            onReturnMutes={audio.setReturnMutes}
+            masterMute={audio.masterMute}
+            onMasterMute={audio.setMasterMute}
+            selected={mixStrip}
+            onSelect={setMixStrip}
+            isSet={songId !== null && isSetId(songId)}
           />
         ) : null}
         {children}
       </div>
       <footer className={styles.status} data-testid="workspace-status">
         <span aria-live="polite">{popoutError || statusLine}</span>
+        {cpu ? (
+          <span className={styles.cpu} data-testid="workspace-cpu">
+            {cpu}
+          </span>
+        ) : null}
       </footer>
     </div>
   );

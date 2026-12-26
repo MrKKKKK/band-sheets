@@ -316,6 +316,7 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
         gain: 0,
         pan: 0,
         sends: {},
+        mute: false,
       },
     ]);
     const project = engine.calls.find((c) => c.method === 'project.set');
@@ -327,6 +328,86 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     const methods = engine.calls.map((c) => c.method);
     expect(methods.lastIndexOf('channel.set')).toBeLessThan(
       methods.indexOf('clip.set'),
+    );
+  });
+
+  it('opens the MIX view from the arrange inspector and sends its faders while they move (D7-1)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_track: rv | リバーブ | return}
+{x_mix: track:t1 | gain: -3}
+`);
+    text.setEditor((change) => {
+      text.set(change(text.get()!));
+      return true;
+    });
+    function Host() {
+      const [view, setView] = useState<'arrange' | 'mix'>('arrange');
+      return (
+        <WorkspaceFrame
+          title="帰り道"
+          transport={{ tempo: 120 }}
+          place="同期フォルダに保存"
+          view={view}
+          onView={(v) => setView(v as 'arrange' | 'mix')}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId="s1"
+        >
+          <p>view</p>
+        </WorkspaceFrame>
+      );
+    }
+    render(<Host />);
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    await user().click(screen.getByRole('button', { name: /^録音\s*音声$/ }));
+    await user().click(screen.getByTestId('arrange-open-mix'));
+    expect(screen.getByRole('region', { name: 'MIX' })).toBeInTheDocument();
+    expect(screen.getByTestId('strip-track:t1')).toHaveClass(/chosen/);
+
+    const fader = screen.getByRole('slider', { name: '録音のフェーダー' });
+    fireEvent.keyDown(fader, { key: 'PageUp' });
+    await waitFor(() =>
+      expect(engine.calls.at(-1)).toEqual({
+        method: 'channel.set',
+        params: {
+          project: SONG_PROJECT,
+          kind: 'track',
+          id: 't1',
+          gain: 0,
+          pan: 0,
+          sends: {},
+        },
+      }),
+    );
+    expect(text.get()).toContain('{x_mix: track:t1 | gain: -3}');
+    fireEvent.keyUp(fader, { key: 'PageUp' });
+    expect(text.get()).toContain('{x_mix: track:t1 | gain: 0}');
+
+    // A return's M goes with its channel, the master's with the bus.
+    await user().click(
+      screen.getByRole('button', { name: 'リバーブをミュート' }),
+    );
+    await waitFor(() =>
+      expect(engine.calls.at(-1)?.params).toMatchObject({
+        kind: 'return',
+        id: 'rv',
+        mute: true,
+      }),
+    );
+    await user().click(
+      screen.getByRole('button', { name: 'マスターをミュート' }),
+    );
+    await waitFor(() =>
+      expect(engine.calls.at(-1)).toEqual({
+        method: 'project.set',
+        params: { id: SONG_PROJECT, mute: true },
+      }),
     );
   });
 
@@ -709,7 +790,11 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
       'part.set',
       'part.mix',
     ]);
-    expect(engine.calls[2].params).toEqual({ id: SONG_PROJECT, gain: 1 });
+    expect(engine.calls[2].params).toEqual({
+      id: SONG_PROJECT,
+      gain: 1,
+      mute: false,
+    });
     expect(
       engine.calls
         .filter((c) => c.method === 'part.set')

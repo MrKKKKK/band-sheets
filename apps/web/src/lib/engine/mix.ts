@@ -111,19 +111,44 @@ export function masterGain(db: number): number {
 /** What the engine was sent of each channel, by `<kind>:<id>` (params as JSON). */
 export type SentChannels = ReadonlyMap<string, string>;
 
-const keyOf = (c: Pick<EngineChannel, 'kind' | 'id'>) => `${c.kind}:${c.id}`;
+export const channelKey = (c: Pick<EngineChannel, 'kind' | 'id'>) =>
+  `${c.kind}:${c.id}`;
+const keyOf = channelKey;
+
+/**
+ * `channel.set`'s params for `c`. A return's M (this device's, the MIX
+ * view's) goes with it as `mute`; the other channels' M stay in `part.mix`
+ * and the clips.
+ */
+export function channelParams(
+  project: string,
+  c: EngineChannel,
+  muted = false,
+): Record<string, unknown> {
+  return {
+    project,
+    kind: c.kind,
+    id: c.id,
+    gain: c.gain,
+    pan: c.pan,
+    sends: c.sends,
+    ...(c.kind === 'return' ? { mute: muted } : {}),
+  };
+}
 
 /**
  * Puts back the channels the song no longer has (`channel.remove`), then
  * sends the ones that changed since `sent` (`channel.set`). A channel the
  * engine refused (too many tracks) is not counted as sent, so the next load
- * tries it again. Answers what was sent and the first refusal.
+ * tries it again. `muted` = the returns this device has muted. Answers what
+ * was sent and the first refusal.
  */
 export async function loadChannels(
   engine: Pick<EngineCommands, 'call'>,
   project: string,
   channels: readonly EngineChannel[],
   sent: SentChannels,
+  muted: ReadonlySet<string> = new Set(),
 ): Promise<{ sent: Map<string, string>; failed?: string }> {
   const next = new Map<string, string>();
   const keys = new Set(channels.map(keyOf));
@@ -140,14 +165,7 @@ export async function loadChannels(
       .catch(() => {});
   }
   for (const c of channels) {
-    const params = {
-      project,
-      kind: c.kind,
-      id: c.id,
-      gain: c.gain,
-      pan: c.pan,
-      sends: c.sends,
-    };
+    const params = channelParams(project, c, muted.has(c.id));
     const json = JSON.stringify(params);
     const key = keyOf(c);
     if (sent.get(key) !== json) {

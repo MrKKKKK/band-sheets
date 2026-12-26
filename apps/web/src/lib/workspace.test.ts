@@ -23,7 +23,7 @@ const entry = (songId: string, title = songId): SongEntry => ({
 });
 
 describe('ACTIVITIES', () => {
-  it('lists the five views, アレンジ / 譜面 / 受信箱 usable since D6-3', () => {
+  it('lists the five views, アレンジ / 譜面 / MIX / 受信箱 usable since D7-1', () => {
     expect(ACTIVITIES.map((a) => a.view)).toEqual([
       'arrange',
       'score',
@@ -34,13 +34,16 @@ describe('ACTIVITIES', () => {
     expect(ACTIVITIES.filter((a) => !a.stage).map((a) => a.view)).toEqual([
       'arrange',
       'score',
+      'mix',
       'inbox',
     ]);
   });
 
   it('says which stage builds a view not there yet', () => {
     const t = createTranslate('ja');
-    expect(activityNote(ACTIVITIES[2], t)).toBe('MIXは D7 で作ります');
+    expect(activityNote(ACTIVITIES[4], t)).toBe(
+      'ブラウザは D6 以降 で作ります',
+    );
     expect(activityNote(ACTIVITIES[1], t)).toBeUndefined();
   });
 });

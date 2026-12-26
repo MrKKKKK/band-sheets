@@ -153,6 +153,18 @@ export interface EngineMeters {
   projects: Record<string, [number, number]>;
   /** Each project's parts' peaks (0 … 1) by part id (D5-2). */
   parts: Record<string, Record<string, number>>;
+  /**
+   * Each project's channels' peaks (0 … 1, left and right) by kind and id
+   * (D7-1, protocol 7).
+   */
+  channels?: Record<
+    string,
+    Partial<
+      Record<'part' | 'track' | 'return', Record<string, [number, number]>>
+    >
+  >;
+  /** The last callback's render time ÷ its length (D7-1). */
+  cpu?: number;
   /** The input's level while it is open (a take, D6-2). */
   input?: { peak: number; clipped: boolean } | null;
   /** A take being recorded (D6-2): counting in, or started (playing). */

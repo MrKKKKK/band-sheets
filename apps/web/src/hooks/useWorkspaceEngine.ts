@@ -38,6 +38,12 @@
  * `songKey` changes) and the input channel kept for it in the audio
  * settings (`trackInputs`); without one a take goes on the 「録音」 track and
  * records channel 1, as before.
+ *
+ * The MIX view (D7-1, docs/mix-design.md §6) adds the returns' and the
+ * master's M (this device's, forgotten with the mutes: a return's goes with
+ * its `channel.set`, the master's with `project.set`) and `preview`: a fader
+ * or knob being moved goes to the engine at once, the latest value only,
+ * while its line is written when it is let go (the next load then sends it).
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -49,7 +55,14 @@ import {
   type EngineStatus,
 } from '../lib/engine/engine';
 import { parseSong } from '../lib/parseSong';
-import { engineMix, loadChannels, masterGain } from '../lib/engine/mix';
+import {
+  channelKey,
+  channelParams,
+  engineMix,
+  loadChannels,
+  masterGain,
+  type EngineChannel,
+} from '../lib/engine/mix';
 import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   loadSong,
@@ -133,6 +146,18 @@ export type WorkspaceEngine = {
   armed: string | null;
   /** Arms a track, or none (not while a take is being recorded). */
   setArmed(id: string | null): void;
+  /** The returns' M by return id (the MIX view). */
+  returnMutes: PartMutes;
+  setReturnMutes(next: PartMutes): void;
+  /** The master's M (the MIX view). */
+  masterMute: boolean;
+  setMasterMute(on: boolean): void;
+  /**
+   * Sends a channel's (or the master's) values while they are being moved;
+   * only the latest of each goes when the engine is busy. Nothing while it
+   * does not run.
+   */
+  preview(target: EngineChannel | { kind: 'master'; gain: number }): void;
 };
 
 export function useWorkspaceEngine(
@@ -212,6 +237,10 @@ export function useWorkspaceEngine(
   const soloRef = useRef<readonly RowKey[]>([]);
   const [armed, setArmedState] = useState<string | null>(null);
   const armedRef = useRef<string | null>(null);
+  const [returnMutes, setReturnMutesState] = useState<PartMutes>({});
+  const returnMutesRef = useRef<PartMutes>({});
+  const [masterMute, setMasterMuteState] = useState(false);
+  const masterMuteRef = useRef(false);
   const [mutesFor, setMutesFor] = useState(songKey);
   if (mutesFor !== songKey) {
     setMutesFor(songKey);
@@ -219,6 +248,8 @@ export function useWorkspaceEngine(
     setTrackMutesState({});
     setSoloState([]);
     setArmedState(null);
+    setReturnMutesState({});
+    setMasterMuteState(false);
   }
   useEffect(() => {
     armedRef.current = armed;
@@ -239,7 +270,19 @@ export function useWorkspaceEngine(
     mutesRef.current = mutes;
     trackMutesRef.current = trackMutes;
     soloRef.current = solo;
-  }, [mutes, trackMutes, solo]);
+    returnMutesRef.current = returnMutes;
+    masterMuteRef.current = masterMute;
+  }, [mutes, trackMutes, solo, returnMutes, masterMute]);
+  /** The returns muted here. */
+  const mutedReturns = useCallback(
+    () =>
+      new Set(
+        Object.entries(returnMutesRef.current)
+          .filter(([, on]) => on)
+          .map(([id]) => id),
+      ),
+    [],
+  );
   /** The solos of rows `of` still has (a gone row's would silence all). */
   const soloOf = useCallback(
     (of: EngineSong) =>
@@ -336,6 +379,7 @@ export function useWorkspaceEngine(
         await engine.call('project.set', {
           id: SONG_PROJECT,
           gain: masterGain(next.mix?.masterDb ?? 0),
+          mute: masterMuteRef.current,
         });
         // `loadSong` sends the song's tempo: at the practice speed.
         const ids = await loadSong(
@@ -363,6 +407,7 @@ export function useWorkspaceEngine(
           SONG_PROJECT,
           next.mix?.channels ?? [],
           channelsSent.current,
+          mutedReturns(),
         );
         channelsSent.current = channels.sent;
         channelFailure.current = channels.failed
@@ -374,7 +419,7 @@ export function useWorkspaceEngine(
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine, sendClips, partMix, t],
+    [engine, sendClips, partMix, mutedReturns, t],
   );
 
   // Clips follow the practice speed (muted unless 100 %), and those whose
@@ -689,6 +734,98 @@ export function useWorkspaceEngine(
     },
     [remix],
   );
+  /** Runs `job` in the queue while the engine runs; a failure is said. */
+  const enqueue = useCallback(
+    (job: () => Promise<void>) => {
+      if (!engine || !running) return;
+      const run = queue.current.then(job);
+      queue.current = run.catch(() => {});
+      run.catch((e: unknown) =>
+        setMessage(t('audio.callFailed', { error: String(e) })),
+      );
+    },
+    [engine, running, t],
+  );
+  const setReturnMutes = useCallback(
+    (next: PartMutes) => {
+      returnMutesRef.current = next;
+      setReturnMutesState(next);
+      enqueue(async () => {
+        const loadedSong = loaded.current.song;
+        if (!engine || !loadedSong) return;
+        const result = await loadChannels(
+          engine,
+          SONG_PROJECT,
+          loadedSong.mix?.channels ?? [],
+          channelsSent.current,
+          mutedReturns(),
+        );
+        channelsSent.current = result.sent;
+        channelFailure.current = result.failed
+          ? t('audio.callFailed', { error: result.failed })
+          : '';
+        if (result.failed) setMessage(channelFailure.current);
+      });
+    },
+    [enqueue, engine, mutedReturns, t],
+  );
+  const setMasterMute = useCallback(
+    (on: boolean) => {
+      masterMuteRef.current = on;
+      setMasterMuteState(on);
+      enqueue(async () => {
+        await engine?.call('project.set', { id: SONG_PROJECT, mute: on });
+      });
+    },
+    [enqueue, engine],
+  );
+  // What `preview` still has to send (the latest of each), and whether a
+  // job sending it is in the queue.
+  const previews = useRef(new Map<string, Record<string, unknown>>());
+  const previewing = useRef(false);
+  const preview = useCallback(
+    (target: EngineChannel | { kind: 'master'; gain: number }) => {
+      if (!engine || !running) return;
+      if (target.kind === 'master') {
+        previews.current.set('master', {
+          id: SONG_PROJECT,
+          gain: masterGain(target.gain),
+        });
+      } else {
+        previews.current.set(
+          channelKey(target),
+          channelParams(
+            SONG_PROJECT,
+            target,
+            Object.hasOwn(returnMutesRef.current, target.id) &&
+              Boolean(returnMutesRef.current[target.id]),
+          ),
+        );
+      }
+      if (previewing.current) return;
+      previewing.current = true;
+      enqueue(async () => {
+        try {
+          while (previews.current.size > 0) {
+            const batch = [...previews.current];
+            previews.current.clear();
+            for (const [key, params] of batch)
+              await engine.call(
+                key === 'master' ? 'project.set' : 'channel.set',
+                params,
+              );
+          }
+        } finally {
+          previewing.current = false;
+        }
+      });
+    },
+    [engine, running, enqueue],
+  );
+  // A stopped engine or another song forgets what was still to preview.
+  useEffect(() => {
+    previews.current.clear();
+  }, [running, songKey]);
   const takingRef = useRef(false);
   useEffect(() => {
     takingRef.current = taking;
@@ -762,5 +899,10 @@ export function useWorkspaceEngine(
     },
     armed,
     setArmed,
+    returnMutes,
+    setReturnMutes,
+    masterMute,
+    setMasterMute,
+    preview,
   };
 }

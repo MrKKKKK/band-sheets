@@ -709,6 +709,10 @@
   padding: 0 6px;
 }
 
+.inspector .openMix {
+  margin: 8px 0;
+}
+
 .inspector .danger {
   margin-top: 12px;
   color: var(--frame-error);

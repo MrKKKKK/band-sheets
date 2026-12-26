@@ -1,0 +1,411 @@
+/* The MIX view (D7-1; canvas 「ICE デスクトップUI案」 › Mix): dark like the
+   frame. Strips 82 px wide in one row that scrolls sideways; the channel's
+   details on the right (under the strips below 800 px). */
+
+.mix {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: var(--app-height, 100%);
+  min-height: 0;
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font-size: 12px;
+}
+
+.empty {
+  margin: 24px;
+  color: var(--frame-text-muted);
+}
+
+.body {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
+.mixer {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  padding: 12px 12px 8px;
+}
+
+.row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  min-width: max-content;
+}
+
+.group {
+  display: flex;
+  gap: 6px;
+  padding-left: 6px;
+  border-left: 1px solid var(--frame-border);
+}
+
+.note,
+.hint {
+  margin: 8px 0;
+  color: var(--frame-text-muted);
+  line-height: 1.6;
+}
+
+.note {
+  align-self: center;
+  max-width: 280px;
+}
+
+.strip {
+  --edge: var(--frame-text-muted);
+  box-sizing: border-box;
+  width: 82px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-surface);
+}
+
+.strip.chosen {
+  background: var(--frame-active-bg);
+  border-color: var(--frame-accent);
+}
+
+.strip.masterStrip {
+  background: var(--frame-raised);
+  margin-left: 6px;
+}
+
+.audio {
+  --edge: var(--arrange-audio-edge);
+}
+.drums {
+  --edge: var(--arrange-drums-edge);
+}
+.bass {
+  --edge: var(--arrange-bass-edge);
+}
+.chords {
+  --edge: var(--arrange-chords-edge);
+}
+.lead {
+  --edge: var(--arrange-lead-edge);
+}
+.grey {
+  --edge: var(--frame-text-muted);
+}
+
+.color {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--edge);
+}
+
+.mix button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.mix button:focus-visible,
+.mix [role='slider']:focus-visible {
+  outline: 2px solid var(--frame-focus);
+  outline-offset: 1px;
+}
+
+.name {
+  min-width: 0;
+  padding: 2px 0;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--frame-text);
+  font-weight: 700;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.inserts {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.addInsert {
+  padding: 2px 4px;
+  border: 1px dashed var(--frame-border);
+  border-radius: 3px;
+  background: transparent;
+  color: var(--frame-text-muted);
+  font-size: 10px;
+}
+
+.addInsert:disabled {
+  cursor: default;
+}
+
+.sends {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-around;
+  gap: 4px 2px;
+  min-height: 36px;
+}
+
+.knob {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 32px;
+  font-size: 9px;
+  color: var(--frame-text-muted);
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.dial {
+  position: relative;
+  box-sizing: border-box;
+  width: 18px;
+  height: 18px;
+  border: 2px solid var(--frame-border);
+  border-radius: 999px;
+}
+
+.dial[data-on] {
+  border-color: var(--frame-accent);
+}
+
+.dial::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 1px;
+  width: 2px;
+  height: 6px;
+  margin-left: -1px;
+  background: var(--frame-text);
+  transform-origin: 50% 6px;
+  transform: rotate(var(--turn));
+}
+
+.knobName {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pan {
+  box-sizing: border-box;
+  height: 26px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 2px;
+  cursor: ew-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.panTrack {
+  position: relative;
+  height: 4px;
+  margin: 0 4px;
+  border-radius: 2px;
+  background: var(--frame-bg);
+}
+
+.panMark {
+  position: absolute;
+  top: -3px;
+  width: 4px;
+  height: 10px;
+  margin-left: -2px;
+  border-radius: 1px;
+  background: var(--frame-text);
+}
+
+.panText {
+  text-align: center;
+  font-size: 10px;
+  color: var(--frame-text-muted);
+}
+
+.panSpace {
+  height: 26px;
+}
+
+.faderRow {
+  display: flex;
+  justify-content: center;
+  gap: 10px;
+}
+
+.fader {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 28px;
+  height: 200px;
+  cursor: ns-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.faderTrack {
+  width: 4px;
+  height: 180px;
+  border-radius: 2px;
+  background: var(--frame-bg);
+}
+
+.cap {
+  position: absolute;
+  left: 2px;
+  width: 24px;
+  height: 12px;
+  border-radius: 3px;
+  background: var(--frame-text);
+  box-shadow: inset 0 -2px 0 var(--frame-text-muted);
+}
+
+.faderValue {
+  position: absolute;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.meter {
+  display: flex;
+  gap: 2px;
+  height: 180px;
+}
+
+.meterBar {
+  width: 4px;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--frame-bg);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+}
+
+.meterFill {
+  width: 100%;
+  background: linear-gradient(
+    to top,
+    var(--frame-progress) 0 70%,
+    var(--frame-muted-text) 70% 90%,
+    var(--frame-error) 90%
+  );
+  background-size: 100% 180px;
+  background-position: bottom;
+}
+
+.ms {
+  display: flex;
+  gap: 4px;
+  justify-content: center;
+}
+
+.m,
+.s {
+  width: 26px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 3px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font-size: 10px;
+}
+
+.m[aria-pressed='true'] {
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+  font-weight: 700;
+}
+
+.s[aria-pressed='true'] {
+  background: var(--arrange-solo-bg);
+  color: var(--arrange-solo-text);
+  font-weight: 700;
+}
+
+.sSpace {
+  width: 26px;
+  height: 22px;
+}
+
+.detail {
+  flex: 0 1 280px;
+  min-width: 240px;
+  box-sizing: border-box;
+  padding: 12px;
+  overflow: auto;
+  background: var(--frame-surface);
+  border-left: 1px solid var(--frame-border);
+}
+
+.detailTitle {
+  margin: 0 0 12px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--frame-text-muted);
+}
+
+.values {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 6px 12px;
+  margin: 0 0 12px;
+  padding: 8px;
+  border-radius: 6px;
+  background: var(--frame-bg);
+}
+
+.values dt {
+  color: var(--frame-text-muted);
+}
+
+.values dd {
+  margin: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Narrow: the details go under the strips. */
+@container (max-width: 800px) {
+  .body {
+    flex-direction: column;
+  }
+  .detail {
+    flex: 0 0 auto;
+    min-width: 0;
+    max-height: 160px;
+    border-left: 0;
+    border-top: 1px solid var(--frame-border);
+  }
+}

@@ -880,13 +880,16 @@ export function Root({
         key={songId}
         session={session}
         songId={songId}
-        // The 受信箱 and アレンジ views unmount the viewer (its keys are on
-        // document).
+        // The 受信箱, アレンジ and MIX views unmount the viewer (its keys
+        // are on document).
         viewing={
           viewing &&
           !(
             workspace &&
-            (wsView === 'inbox' || wsView === 'arrange' || poppedOut)
+            (wsView === 'inbox' ||
+              wsView === 'arrange' ||
+              wsView === 'mix' ||
+              poppedOut)
           )
         }
         viewFirst={viewFirst}
@@ -899,7 +902,9 @@ export function Root({
                   ? ('inbox' as const)
                   : wsView === 'arrange'
                     ? ('arrange' as const)
-                    : undefined,
+                    : wsView === 'mix'
+                      ? ('mix' as const)
+                      : undefined,
               onSongInfo: setSongInfo,
               onSongText: songText.set,
               onSongEditor: songText.setEditor,

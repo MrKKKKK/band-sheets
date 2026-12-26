@@ -135,6 +135,8 @@ export type ArrangeViewProps = {
   onSolo(next: readonly RowKey[]): void;
   /** A setlist is open: it has no arrange view. */
   isSet?: boolean;
+  /** Opens the MIX view on a row's channel (D7-1: the inspector's 「MIX で開く」). */
+  onOpenMix?(key: RowKey): void;
 };
 
 type Selection =
@@ -233,6 +235,7 @@ function Arrange({
   onTrackMutes,
   solo,
   onSolo,
+  onOpenMix,
 }: ArrangeViewProps & {
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
 }) {
@@ -1066,6 +1069,7 @@ function Arrange({
       peaks={peaks}
       read={read}
       recording={recording}
+      onOpenMix={onOpenMix}
       input={{
         input: inputs.input,
         channelOf: inputs.channelOf,
@@ -1413,7 +1417,9 @@ function Inspector({
   actions,
   recording,
   input,
+  onOpenMix,
 }: {
+  onOpenMix?(key: RowKey): void;
   model: ArrangeModel;
   selected: Selection;
   peaks: ReadonlyMap<string, PeaksEntry>;
@@ -1428,6 +1434,17 @@ function Inspector({
   };
 }) {
   const t = useT();
+  const openMix = (key: RowKey) =>
+    onOpenMix ? (
+      <button
+        type="button"
+        className={styles.openMix}
+        onClick={() => onOpenMix(key)}
+        data-testid="arrange-open-mix"
+      >
+        {t('arrange.inspector.openMix')}
+      </button>
+    ) : null;
   const rows = (pairs: [string, string][]) => (
     <dl className={styles.fields}>
       {pairs.map(([k, v]) => (
@@ -1492,9 +1509,8 @@ function Inspector({
               t('arrange.inspector.monitor'),
               t('arrange.inspector.monitorDirect'),
             ],
-            [t('arrange.inspector.insert'), t('arrange.inspector.d7')],
-            [t('arrange.inspector.send'), t('arrange.inspector.d7')],
           ])}
+          {openMix(trackKey(track.id))}
           <p className={styles.hint}>{t('arrange.track.hint')}</p>
           <button
             type="button"
@@ -1543,6 +1559,7 @@ function Inspector({
               }),
             ],
           ])}
+          {openMix(partKey(part.id))}
           <p className={styles.hint}>{t('arrange.inspector.scoreHint')}</p>
         </>
       );

@@ -350,3 +350,7 @@
   background: var(--surface);
   color: var(--text);
 }
+
+.cpu {
+  margin-left: auto;
+}
