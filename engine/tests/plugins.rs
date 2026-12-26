@@ -11,8 +11,12 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use ice_engine::guard::{Crumb, Doing, Thread, finite_or_silence};
+use ice_engine::host::Host;
+use ice_engine::mix::Effect;
 use ice_engine::plugin::shared::SharedCrumbs;
 use ice_engine::plugin::{self, Format, Plugin, Processor};
+use ice_engine::server::{Loaded, PluginLoad, StateFrom};
+use serde_json::json;
 
 const RATE: f64 = 48_000.0;
 const BLOCK: usize = 480;
@@ -279,6 +283,81 @@ fn an_editor_opens_in_its_own_window_and_its_changes_reach_the_state() {
         p.close(q);
         plugin::window::pump();
     }
+}
+
+/// What an effect gives for the test tone: the gain of its first frames.
+fn effect_gain(effect: &mut Box<dyn Effect>) -> f32 {
+    let input = tone();
+    let mut out = [vec![9.0; BLOCK], vec![9.0; BLOCK]];
+    let [a, b] = &mut out;
+    effect.process([&input[0], &input[1]], [a, b], true);
+    out[0][10] / input[0][10]
+}
+
+#[test]
+fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
+    win::single_threaded_apartment();
+    let dir = std::env::temp_dir().join(format!("ice-host-tests-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for format in BOTH {
+        let file = dir.join(format!("{format:?}.state"));
+        std::fs::write(&file, host_state(format, &test_state(0.25, 0))).unwrap();
+        let load = |serial, state| PluginLoad {
+            serial,
+            path: path_of(format).to_path_buf(),
+            plugin: None,
+            state,
+        };
+        let mut host = Host::new();
+        let Loaded {
+            effect: mut first,
+            state_error,
+        } = host
+            .load(&load(1, StateFrom::File(file.clone())), 48_000)
+            .unwrap();
+        assert_eq!(state_error, None);
+        assert!((effect_gain(&mut first) - 0.25).abs() < 1e-6, "{format:?}");
+
+        // A new instance (another rate) from the first one's state.
+        let mut second = host
+            .load(&load(2, StateFrom::Instance(1)), 44_100)
+            .unwrap()
+            .effect;
+        assert!((effect_gain(&mut second) - 0.25).abs() < 1e-6);
+        // A state that does not load: the plugin's defaults, said.
+        std::fs::write(&file, b"nonsense").unwrap();
+        let mut third = host
+            .load(&load(3, StateFrom::File(file.clone())), 48_000)
+            .unwrap();
+        assert!(third.state_error.is_some());
+        assert!((effect_gain(&mut third.effect) - 1.0).abs() < 1e-6);
+        drop(third);
+        let missing = host.load(&load(4, StateFrom::File(dir.join("none"))), 48_000);
+        assert!(missing.unwrap().state_error.is_some());
+        let mut bad = load(5, StateFrom::Nothing);
+        bad.path = dir.join("none.vst3");
+        assert!(host.load(&bad, 48_000).is_err());
+
+        host.editor(2, true, "ICE Test Gain", json!({ "insert": "fx" }))
+            .unwrap();
+        assert!(host.editor_open(2));
+        plugin::window::pump();
+        // Nothing closes while its effect lives; a live one stays too.
+        assert!(host.collect(&|serial| serial == 4).is_empty());
+        drop(first);
+        assert!(
+            host.collect(&|serial| serial == 2 || serial == 4)
+                .is_empty()
+        );
+        assert!(host.busy());
+        drop(second);
+        // Closed with its editor open: the editor's `who` is given back.
+        assert_eq!(host.collect(&|_| false), [json!({ "insert": "fx" })]);
+        assert!(!host.busy());
+        assert!(host.editor(2, true, "gone", json!({})).is_err());
+        plugin::window::pump();
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 // --- Crashes and hangs, in a child process --------------------------------

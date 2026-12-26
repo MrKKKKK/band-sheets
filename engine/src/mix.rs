@@ -34,6 +34,15 @@
 //! the take's writer turns into the input frame heard there. While armed
 //! the loop is off.
 //!
+//! Inserts (D7-3, docs/mix-design.md §3): each channel, and each
+//! project's bus (the `master` channel, [`BUS_CHAIN`]), has up to
+//! [`MAX_INSERTS`] effects ([`Effect`], a plugin loaded on the main thread)
+//! run in order on its block before the fader (a part's mono channel turns
+//! stereo when it has one). A channel with inserts runs every block, so a
+//! reverb's tail goes on after its sound stops. An effect that gives NaN or
+//! infinity is silenced for that block, then passed by until replaced
+//! ([`Trash::Stopped`]).
+//!
 //! A part's notes and a clip's samples come in a `Box` built off the audio
 //! thread; the box it replaces goes back through the trash ring
 //! ([`Controls::empty_trash`]) so the audio thread never frees memory
@@ -67,6 +76,45 @@ pub const FIRST_RETURN: usize = PART_CHANNELS + TRACK_CHANNELS;
 
 /// The most frames mixed at once (a buffer is cut into blocks of this).
 pub const BLOCK: usize = 512;
+
+/// The most inserts on one channel (D7-3).
+pub const MAX_INSERTS: usize = 8;
+/// The chain index of a project's bus (`master`): after its channels'.
+pub const BUS_CHAIN: usize = MAX_CHANNELS;
+
+/// An effect on the audio thread (a plugin's processing side, D7-3): one
+/// stereo block of at most [`BLOCK`] frames from `input` into `output` (the
+/// same length). Built and dropped off the audio thread.
+pub trait Effect: Send {
+    fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool);
+}
+
+/// One insert of a [`Command::Chain`]: `effect` for a new one, none to keep
+/// the one already running with this `serial`.
+pub struct ChainSlot {
+    pub serial: u64,
+    pub bypass: bool,
+    pub effect: Option<Box<dyn Effect>>,
+}
+
+impl std::fmt::Debug for ChainSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChainSlot")
+            .field("serial", &self.serial)
+            .field("bypass", &self.bypass)
+            .field("effect", &self.effect.is_some())
+            .finish()
+    }
+}
+
+/// A running insert.
+struct Insert {
+    serial: u64,
+    bypass: bool,
+    /// Gave NaN or infinity: silent until replaced.
+    stopped: bool,
+    effect: Box<dyn Effect>,
+}
 
 /// The test tone of each project slot: different notes so two projects can
 /// be told apart by ear (A4, C#5, E5, A5, …).
@@ -182,7 +230,7 @@ impl ChannelSettings {
 }
 
 /// A change for the audio thread.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug)]
 pub enum Command {
     /// Loop bars `start..end` (1-based, end not included), or stop looping.
     Loop(Option<(u32, u32)>),
@@ -259,13 +307,35 @@ pub enum Command {
     },
     /// The measurement ends early.
     ProbeStop,
+    /// A channel's inserts, in order (`chain` < [`MAX_CHANNELS`], or
+    /// [`BUS_CHAIN`] for the bus): what is not in it any more goes to the
+    /// trash.
+    Chain {
+        project: usize,
+        chain: usize,
+        slots: [Option<ChainSlot>; MAX_INSERTS],
+    },
 }
 
 /// What the audio thread gives back to free.
-#[derive(Debug)]
 pub enum Trash {
     Part(Box<PartData>),
     Clip(Box<ClipAudio>),
+    /// An insert taken out (its plugin is closed once this is dropped).
+    Effect(Box<dyn Effect>),
+    /// The insert with this serial gave NaN or infinity and was stopped.
+    Stopped(u64),
+}
+
+impl std::fmt::Debug for Trash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Trash::Part(_) => f.write_str("Part"),
+            Trash::Clip(_) => f.write_str("Clip"),
+            Trash::Effect(_) => f.write_str("Effect"),
+            Trash::Stopped(serial) => write!(f, "Stopped({serial})"),
+        }
+    }
 }
 
 /// The ring to the audio thread was full.
@@ -285,9 +355,16 @@ impl Controls {
         self.commands.push(command).map_err(|_| Full)
     }
 
-    /// Frees the parts and clips the audio thread is done with.
-    pub fn empty_trash(&mut self) {
-        while self.trash.pop().is_ok() {}
+    /// Frees the parts, clips and inserts the audio thread is done with,
+    /// and answers the serials of the inserts it stopped.
+    pub fn empty_trash(&mut self) -> Vec<u64> {
+        let mut stopped = Vec::new();
+        while let Ok(trash) = self.trash.pop() {
+            if let Trash::Stopped(serial) = trash {
+                stopped.push(serial);
+            }
+        }
+        stopped
     }
 }
 
@@ -552,6 +629,8 @@ struct Blocks {
     direct: [[f32; BLOCK]; 2],
     /// A channel's sound after its fader, before the bus and the sends.
     faded: [[f32; BLOCK]; 2],
+    /// An insert's output.
+    fx: [[f32; BLOCK]; 2],
 }
 
 impl Blocks {
@@ -562,6 +641,7 @@ impl Blocks {
             buses: vec![0.0; MAX_PROJECTS * 2 * BLOCK],
             direct: [[0.0; BLOCK]; 2],
             faded: [[0.0; BLOCK]; 2],
+            fx: [[0.0; BLOCK]; 2],
         }
     }
 
@@ -635,6 +715,10 @@ pub struct Renderer {
     /// looks only at those).
     clips_in: [u64; MAX_PROJECTS],
     strips: [[Strip; MAX_CHANNELS]; MAX_PROJECTS],
+    /// Each project's chains of inserts (its channels', then its bus's).
+    inserts: Vec<[Option<Insert>; MAX_INSERTS]>,
+    /// Each project's chains that hold an insert, one bit each.
+    chained: [u64; MAX_PROJECTS],
     blocks: Blocks,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
@@ -663,6 +747,10 @@ impl Renderer {
             clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
             clips_in: [0; MAX_PROJECTS],
             strips: [[Strip::new(ChannelSettings::default()); MAX_CHANNELS]; MAX_PROJECTS],
+            inserts: (0..MAX_PROJECTS * (MAX_CHANNELS + 1))
+                .map(|_| std::array::from_fn(|_| None))
+                .collect(),
+            chained: [0; MAX_PROJECTS],
             blocks: Blocks::new(),
             arm: None,
             probe: None,
@@ -696,6 +784,95 @@ impl Renderer {
     fn discard(&mut self, trash: Trash) {
         if let Err(rtrb::PushError::Full(trash)) = self.feed.trash.push(trash) {
             std::mem::forget(trash);
+        }
+    }
+
+    /// Puts a channel's inserts in this order: kept ones (no `effect`) are
+    /// moved from where they ran, new ones taken in, the rest trashed.
+    fn set_chain(
+        &mut self,
+        project: usize,
+        chain: usize,
+        mut slots: [Option<ChainSlot>; MAX_INSERTS],
+    ) {
+        if project >= MAX_PROJECTS || chain > MAX_CHANNELS {
+            for slot in slots.iter_mut().flatten() {
+                if let Some(effect) = slot.effect.take() {
+                    self.discard(Trash::Effect(effect));
+                }
+            }
+            return;
+        }
+        let at = project * (MAX_CHANNELS + 1) + chain;
+        let mut old = std::mem::replace(&mut self.inserts[at], std::array::from_fn(|_| None));
+        let mut any = false;
+        for (i, slot) in slots.iter_mut().enumerate() {
+            let Some(slot) = slot else { continue };
+            let insert = match slot.effect.take() {
+                Some(effect) => Some(Insert {
+                    serial: slot.serial,
+                    bypass: slot.bypass,
+                    stopped: false,
+                    effect,
+                }),
+                None => old
+                    .iter_mut()
+                    .find(|o| o.as_ref().is_some_and(|o| o.serial == slot.serial))
+                    .and_then(Option::take)
+                    .map(|mut kept| {
+                        kept.bypass = slot.bypass;
+                        kept
+                    }),
+            };
+            any |= insert.is_some();
+            self.inserts[at][i] = insert;
+        }
+        for gone in old.iter_mut().filter_map(Option::take) {
+            self.discard(Trash::Effect(gone.effect));
+        }
+        if any {
+            self.chained[project] |= 1 << chain;
+        } else {
+            self.chained[project] &= !(1 << chain);
+        }
+    }
+
+    /// Runs a chain's inserts on `n` frames of `l` / `r` (in place), with
+    /// `fx` as the inserts' output.
+    fn run_chain(
+        inserts: &mut [Option<Insert>; MAX_INSERTS],
+        l: &mut [f32],
+        r: &mut [f32],
+        fx: &mut [[f32; BLOCK]; 2],
+        playing: bool,
+        trash: &mut rtrb::Producer<Trash>,
+    ) {
+        let n = l.len();
+        for insert in inserts.iter_mut().flatten() {
+            // A stopped insert is passed by, like a bypassed one.
+            if insert.bypass || insert.stopped {
+                continue;
+            }
+            let [fl, fr] = fx;
+            // A plugin that writes nothing (or one side) leaves silence,
+            // never the last channel's sound.
+            fl[..n].fill(0.0);
+            fr[..n].fill(0.0);
+            insert
+                .effect
+                .process([&*l, &*r], [&mut fl[..n], &mut fr[..n]], playing);
+            let finite = crate::guard::finite_or_silence(&mut fl[..n])
+                & crate::guard::finite_or_silence(&mut fr[..n]);
+            if finite {
+                l.copy_from_slice(&fl[..n]);
+                r.copy_from_slice(&fr[..n]);
+            } else {
+                // This block silent, then passed by.
+                l.fill(0.0);
+                r.fill(0.0);
+                insert.stopped = true;
+                let _ = trash.push(Trash::Stopped(insert.serial));
+            }
         }
     }
 
@@ -735,6 +912,11 @@ impl Renderer {
                 });
             }
             Command::ProbeStop => self.probe = None,
+            Command::Chain {
+                project,
+                chain,
+                slots,
+            } => self.set_chain(project, chain, slots),
             Command::Disarm => {
                 self.arm = None;
                 self.playing = false;
@@ -846,6 +1028,9 @@ impl Renderer {
                         self.clear_clip(slot, clip);
                     }
                     self.strips[slot] = [Strip::new(ChannelSettings::default()); MAX_CHANNELS];
+                    for chain in 0..=MAX_CHANNELS {
+                        self.set_chain(slot, chain, std::array::from_fn(|_| None));
+                    }
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
@@ -1164,10 +1349,18 @@ impl Renderer {
                 continue;
             }
             let strips = &mut self.strips[slot];
+            let chained = self.chained[slot];
             for c in 0..MAX_CHANNELS {
                 let strip = &mut strips[c];
                 let gains = strip.settings.gains();
                 let sends = strip.settings.heard_sends();
+                let has_inserts = chained & (1 << c) != 0;
+                // A channel with inserts runs every block (a reverb's tail).
+                if has_inserts && b.used[slot] & (1 << c) == 0 {
+                    b.used[slot] |= 1 << c;
+                    let at = Blocks::at(slot, c, 0);
+                    b.channels[at..at + 2 * BLOCK].fill(0.0);
+                }
                 // Returns come last, so everything has sent to them by then.
                 if b.used[slot] & (1 << c) == 0 {
                     strip.gains = gains;
@@ -1175,7 +1368,24 @@ impl Renderer {
                     continue;
                 }
                 let start = Blocks::at(slot, c, 0);
-                let mono = c < PART_CHANNELS;
+                let mut mono = c < PART_CHANNELS;
+                if has_inserts {
+                    let (head, tail) = b.channels.split_at_mut(start + BLOCK);
+                    let l = &mut head[start..start + n];
+                    let r = &mut tail[..n];
+                    if mono {
+                        r.copy_from_slice(l);
+                        mono = false;
+                    }
+                    Self::run_chain(
+                        &mut self.inserts[slot * (MAX_CHANNELS + 1) + c],
+                        l,
+                        r,
+                        &mut b.fx,
+                        self.playing,
+                        &mut self.feed.trash,
+                    );
+                }
                 let step = 1.0 / n as f32;
                 let mut peak = [0.0f32; 2];
                 for i in 0..n {
@@ -1227,6 +1437,18 @@ impl Renderer {
                     }
                 }
                 strip.sends = sends;
+            }
+            if chained & (1 << BUS_CHAIN) != 0 {
+                let at = slot * 2 * BLOCK;
+                let (l, r) = b.buses[at..at + 2 * BLOCK].split_at_mut(BLOCK);
+                Self::run_chain(
+                    &mut self.inserts[slot * (MAX_CHANNELS + 1) + BUS_CHAIN],
+                    &mut l[..n],
+                    &mut r[..n],
+                    &mut b.fx,
+                    self.playing,
+                    &mut self.feed.trash,
+                );
             }
             let gain = if bus.settings.mute {
                 0.0
@@ -1952,5 +2174,210 @@ mod tests {
         .unwrap();
         r.render(&mut [0.0; 4]);
         assert_eq!(r.strips[0][1].settings, ChannelSettings::default());
+    }
+
+    /// A test effect: times `gain`, plus `tail` added every frame (a
+    /// reverb's tail after the sound stops), or NaN when `nan`.
+    struct Gain {
+        gain: f32,
+        tail: f32,
+        nan: bool,
+    }
+
+    impl Effect for Gain {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
+            for (i, o) in input.iter().zip(output) {
+                for (a, b) in i.iter().zip(o.iter_mut()) {
+                    *b = if self.nan {
+                        f32::NAN
+                    } else {
+                        a * self.gain + self.tail
+                    };
+                }
+            }
+        }
+    }
+
+    fn effect(gain: f32, tail: f32, nan: bool) -> Option<Box<dyn Effect>> {
+        Some(Box::new(Gain { gain, tail, nan }))
+    }
+
+    /// An insert of a test chain: serial, bypass, a new effect.
+    type Planned = (u64, bool, Option<Box<dyn Effect>>);
+
+    fn chain(slots: Vec<Planned>) -> [Option<ChainSlot>; MAX_INSERTS] {
+        let mut out: [Option<ChainSlot>; MAX_INSERTS] = std::array::from_fn(|_| None);
+        for (i, (serial, bypass, effect)) in slots.into_iter().enumerate() {
+            out[i] = Some(ChainSlot {
+                serial,
+                bypass,
+                effect,
+            });
+        }
+        out
+    }
+
+    fn trash_of(tx: &mut Controls) -> (usize, Vec<u64>) {
+        let mut effects = 0;
+        let mut stopped = Vec::new();
+        while let Ok(t) = tx.trash.pop() {
+            match t {
+                Trash::Effect(_) => effects += 1,
+                Trash::Stopped(serial) => stopped.push(serial),
+                _ => {}
+            }
+        }
+        (effects, stopped)
+    }
+
+    #[test]
+    fn inserts_run_in_order_before_the_fader_and_are_kept_moved_and_trashed() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 0,
+            audio: clip_of(48_000),
+            place: ClipPlace {
+                channel: Some(0),
+                ..ClipPlace::default()
+            },
+        })
+        .unwrap();
+        tx.push(Command::Channel {
+            project: 0,
+            channel: FIRST_TRACK,
+            settings: settings(0.5, 0.0, false),
+        })
+        .unwrap();
+        tx.push(Command::Chain {
+            project: 0,
+            chain: FIRST_TRACK,
+            slots: chain(vec![
+                (1, false, effect(0.5, 0.0, false)),
+                (2, false, effect(0.5, 0.0, false)),
+            ]),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        // 0.5 / -0.25 × 0.5 × 0.5, then the fader's 0.5.
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0625, 0.03125]);
+
+        // Bypass the first, keep the second (no new effect): only one runs.
+        tx.push(Command::Chain {
+            project: 0,
+            chain: FIRST_TRACK,
+            slots: chain(vec![(2, false, None), (1, true, None)]),
+        })
+        .unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.125, 0.0625]);
+        assert_eq!(trash_of(&mut tx), (0, vec![]), "both kept");
+
+        // Taking one out trashes it; an empty chain trashes the rest.
+        tx.push(Command::Chain {
+            project: 0,
+            chain: FIRST_TRACK,
+            slots: chain(vec![(1, true, None)]),
+        })
+        .unwrap();
+        bus_peak(&mut r, &shared, 100);
+        assert_eq!(trash_of(&mut tx), (1, vec![]));
+        tx.push(Command::Chain {
+            project: 0,
+            chain: FIRST_TRACK,
+            slots: chain(vec![]),
+        })
+        .unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.25, 0.125]);
+        assert_eq!(trash_of(&mut tx), (1, vec![]));
+        assert_eq!(r.chained[0], 0);
+    }
+
+    #[test]
+    fn an_insert_runs_on_silence_a_part_turns_stereo_and_nan_stops_it() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        // Nothing plays on part channel 2, yet its insert's tail sounds,
+        // on both sides.
+        tx.push(Command::Chain {
+            project: 0,
+            chain: 2,
+            slots: chain(vec![(7, false, effect(1.0, 0.25, false))]),
+        })
+        .unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.25, 0.25]);
+        assert_eq!(shared.take_channel_peaks()[0][2], [0.25, 0.25]);
+
+        // NaN: silent, then passed by (the tail is gone), and said once.
+        tx.push(Command::Chain {
+            project: 0,
+            chain: 2,
+            slots: chain(vec![(8, false, effect(1.0, 0.0, true))]),
+        })
+        .unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0]);
+        bus_peak(&mut r, &shared, 100);
+        assert_eq!(trash_of(&mut tx), (1, vec![8]));
+        assert_eq!(tx.empty_trash(), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn the_bus_chain_runs_after_the_channels_and_a_removed_project_trashes_its_inserts() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings {
+                gain: 0.5,
+                ..BusSettings::default()
+            },
+        })
+        .unwrap();
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 0,
+            audio: clip_of(48_000),
+            place: ClipPlace::default(),
+        })
+        .unwrap();
+        tx.push(Command::Chain {
+            project: 0,
+            chain: BUS_CHAIN,
+            slots: chain(vec![(3, false, effect(0.5, 0.0, false))]),
+        })
+        .unwrap();
+        tx.push(Command::Chain {
+            project: 0,
+            chain: FIRST_RETURN,
+            slots: chain(vec![(4, false, effect(1.0, 0.0, false))]),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        // The clip straight into the bus, × 0.5 (insert) × 0.5 (bus gain).
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.125, 0.0625]);
+        tx.push(Command::Remove(0)).unwrap();
+        r.render(&mut [0.0; 4]);
+        assert_eq!(trash_of(&mut tx).0, 2);
+        assert_eq!(r.chained[0], 0);
+        // A chain for a slot that does not exist is trashed at once.
+        tx.push(Command::Chain {
+            project: MAX_PROJECTS,
+            chain: 0,
+            slots: chain(vec![(5, false, effect(1.0, 0.0, false))]),
+        })
+        .unwrap();
+        r.render(&mut [0.0; 4]);
+        assert_eq!(trash_of(&mut tx).0, 1);
     }
 }

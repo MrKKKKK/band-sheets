@@ -14,6 +14,7 @@
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
 //! - [`guard`]: crumbs that tell which plugin crashed, silence for NaN (D7).
+//! - [`host`]: the plugins the inserts run, on the main thread (D7-3).
 //! - `plugin` (feature `plugins`, Windows): VST3 and CLAP effects in this
 //!   process, their editors in windows of their own (D7-0 spike).
 //! - [`plugin_files`]: the plugin files in the folders to search, found
@@ -24,6 +25,7 @@ pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod guard;
+pub mod host;
 pub mod mix;
 pub mod peaks;
 #[cfg(all(feature = "plugins", windows))]

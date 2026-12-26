@@ -30,13 +30,36 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ice_engine::host::{Host, run_loads};
 use ice_engine::mix::{Controls, Shared};
 use ice_engine::server::{
-    AudioSettings, DeviceInfo, Load, Reply, Server, failure, measure_answer, result, take_answer,
+    AudioSettings, DeviceInfo, Load, Reply, Server, editor_notice, failure, measure_answer, result,
+    take_answer,
 };
 
 const RING: usize = 1024;
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
+/// How often the main loop idles while plugins are loaded (their editors'
+/// windows, their main-thread callbacks).
+const PLUGIN_IDLE: Duration = Duration::from_millis(15);
+
+/// Loads the plugins the server's chains wait for, holding no lock (the
+/// meters go on meanwhile), then puts each chain in place.
+fn run_jobs(server: &Mutex<Server>, host: &mut Host) {
+    loop {
+        let jobs = server.lock().unwrap_or_else(|e| e.into_inner()).take_jobs();
+        if jobs.is_empty() {
+            return;
+        }
+        for job in jobs {
+            let loaded = run_loads(host, &job);
+            server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .chain_ready(job, loaded);
+        }
+    }
+}
 
 fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
@@ -374,9 +397,16 @@ fn main() {
     let mut level: Option<Listening> = None;
     let mut measuring: Option<Measuring> = None;
     let mut last_try = Instant::now();
+    let mut host = Host::new();
     loop {
-        let wait = if measuring.is_some() { 20 } else { 250 };
-        let line = match lines.recv_timeout(Duration::from_millis(wait)) {
+        let wait = if measuring.is_some() {
+            Duration::from_millis(20)
+        } else if host.busy() {
+            PLUGIN_IDLE
+        } else {
+            Duration::from_millis(250)
+        };
+        let line = match lines.recv_timeout(wait) {
             Ok(line) => Some(line),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -395,7 +425,7 @@ fn main() {
                 Reply::Nothing => {}
                 Reply::Shutdown(v) => {
                     write_line(&out, &v);
-                    std::process::exit(0);
+                    break;
                 }
                 Reply::Crash => std::process::abort(),
                 Reply::Hang => {
@@ -407,6 +437,34 @@ fn main() {
                 }
                 Reply::Devices(id) => write_line(&out, &result(&id, Output::devices())),
                 Reply::Load(load) => reload(vec![load]),
+                Reply::Insert {
+                    id,
+                    project,
+                    kind,
+                    name,
+                } => {
+                    run_jobs(&server, &mut host);
+                    let answer = server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert_answer(&id, &project, kind, &name);
+                    write_line(&out, &answer);
+                }
+                Reply::Editor {
+                    id,
+                    serial,
+                    open,
+                    title,
+                    who,
+                } => {
+                    let answer = match host.editor(serial, open, &title, who) {
+                        Ok(()) => {
+                            result(&id, serde_json::json!({ "open": host.editor_open(serial) }))
+                        }
+                        Err(why) => failure(&id, why),
+                    };
+                    write_line(&out, &answer);
+                }
                 Reply::Peaks(id, path) => {
                     let _ = peaks.send((id, path));
                 }
@@ -566,6 +624,20 @@ fn main() {
                     reload(loads);
                 }
             }
+            // A line may have changed what a chain runs (a part set, a
+            // channel removed).
+            run_jobs(&server, &mut host);
+        }
+        // Plugins: their editors and callbacks, and the ones done with.
+        let mut closed = host.idle();
+        let live = {
+            let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
+            s.empty_trash();
+            s.live_serials()
+        };
+        closed.extend(host.collect(&|serial| live.contains(&serial)));
+        for who in closed {
+            write_line(&out, &editor_notice(&who));
         }
         // A measurement answers once its clicks are done (or gives up).
         if let Some(m) = &measuring {
@@ -613,7 +685,14 @@ fn main() {
                 drop(s);
                 write_line(&out, &notice);
                 reload(loads);
+                run_jobs(&server, &mut host);
             }
         }
     }
+    // The audio thread stops first (and drops the effects it runs), then
+    // the server lets go of the ring (and the effects in its trash), then
+    // every plugin closes: none is closed while it may still process.
+    drop(output);
+    server.lock().unwrap_or_else(|e| e.into_inner()).detach();
+    host.collect(&|_| false);
 }
