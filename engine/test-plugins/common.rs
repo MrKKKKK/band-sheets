@@ -111,6 +111,41 @@ pub fn crash() -> ! {
     std::process::abort()
 }
 
+/// A fault while a host reads the plugin's description (a scan), told by
+/// the file's own name: one holding `crash-on-scan` crashes, one holding
+/// `hang-on-scan` never answers. The hosts' scan tests copy the plugin
+/// under such a name.
+#[cfg(windows)]
+pub fn scan_fault() {
+    use windows_sys::Win32::System::LibraryLoader::{
+        GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+        GetModuleFileNameW, GetModuleHandleExW,
+    };
+    let mut module = std::ptr::null_mut();
+    let found = unsafe {
+        GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            scan_fault as *const u16,
+            &mut module,
+        )
+    };
+    if found == 0 {
+        return;
+    }
+    let mut name = [0u16; 1024];
+    let len = unsafe { GetModuleFileNameW(module, name.as_mut_ptr(), name.len() as u32) };
+    let name = String::from_utf16_lossy(&name[..len as usize]);
+    if name.contains("crash-on-scan") {
+        crash();
+    }
+    if name.contains("hang-on-scan") {
+        hang();
+    }
+}
+
+#[cfg(not(windows))]
+pub fn scan_fault() {}
+
 pub fn hang() -> ! {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(1));

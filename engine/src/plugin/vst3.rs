@@ -144,6 +144,9 @@ fn classes(module: &Module) -> Vec<Info> {
             vendor = c_text(&info.vendor);
         }
     }
+    // The sub-categories (effect or instrument) are only in the second
+    // version of the class info.
+    let factory2 = module.factory.cast::<vst3::Steinberg::IPluginFactory2>();
     let mut found = Vec::new();
     let count = unsafe { module.factory.countClasses() };
     for index in 0..count {
@@ -155,11 +158,21 @@ fn classes(module: &Module) -> Vec<Info> {
         if category.as_bytes() != AUDIO_CLASS {
             continue;
         }
+        let kind = factory2
+            .as_ref()
+            .and_then(|f| {
+                let mut info2: vst3::Steinberg::PClassInfo2 = unsafe { std::mem::zeroed() };
+                use vst3::Steinberg::IPluginFactory2Trait;
+                (unsafe { f.getClassInfo2(index, &mut info2) } == kResultOk)
+                    .then(|| super::Kind::of_vst3(&c_text(&info2.subCategories)))
+            })
+            .unwrap_or(super::Kind::Other);
         found.push(Info {
             format: super::Format::Vst3,
             id: class_id_text(&info.cid),
             name: c_text(&info.name),
             vendor: vendor.clone(),
+            kind,
         });
     }
     found

@@ -30,6 +30,8 @@ export type DesktopSettingsDialogProps = {
   ai?: ReactNode;
   /** The オーディオ page (D4's engine trial, #226); unset = the note of its stage. */
   audio?: ReactNode;
+  /** The プラグイン page (D7-2, Root: `PluginSettingsPage`); unset = the note of its stage. */
+  plugins?: ReactNode;
   /** The page shown first. */
   initialPage?: DesktopSettingsPage;
 };
@@ -48,6 +50,7 @@ export function DesktopSettingsDialog({
   midi,
   ai,
   audio,
+  plugins,
   initialPage = 'sync',
 }: DesktopSettingsDialogProps) {
   const t = useT();
@@ -68,7 +71,11 @@ export function DesktopSettingsDialog({
     DESKTOP_SETTINGS_PAGES.find((p) => p.id === page) ??
     DESKTOP_SETTINGS_PAGES[0];
   const filled = (p: DesktopSettingsPage) =>
-    (p === 'ai' && ai) || (p === 'audio' && audio) ? true : false;
+    (p === 'ai' && ai) ||
+    (p === 'audio' && audio) ||
+    (p === 'plugins' && plugins)
+      ? true
+      : false;
   const later = filled(info.id) ? undefined : info.later;
 
   const content = (() => {
@@ -94,6 +101,8 @@ export function DesktopSettingsDialog({
         return ai ?? null;
       case 'audio':
         return audio ?? null;
+      case 'plugins':
+        return plugins ?? null;
       default:
         return null;
     }

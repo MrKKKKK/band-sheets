@@ -20,9 +20,10 @@ use vst3::Steinberg::Vst::{
 };
 use vst3::Steinberg::{
     FIDString, FUnknown, IBStream, IBStreamTrait, IPlugFrame, IPlugView, IPlugViewTrait,
-    IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, PClassInfo_, PFactoryInfo,
-    TBool, TUID, ViewRect, char16, int16, int32, kInvalidArgument, kNotImplemented,
-    kPlatformTypeHWND, kResultFalse, kResultOk, tresult, uint32,
+    IPluginBaseTrait, IPluginFactory, IPluginFactory2, IPluginFactory2Trait, IPluginFactoryTrait,
+    PClassInfo, PClassInfo_, PClassInfo2, PFactoryInfo, TBool, TUID, ViewRect, char16, int16,
+    int32, kInvalidArgument, kNotImplemented, kPlatformTypeHWND, kResultFalse, kResultOk, tresult,
+    uint32,
 };
 use vst3::{Class, ComWrapper, uid};
 
@@ -401,7 +402,26 @@ impl IPlugViewTrait for View {
 struct Factory;
 
 impl Class for Factory {
-    type Interfaces = (IPluginFactory,);
+    type Interfaces = (IPluginFactory2,);
+}
+
+impl IPluginFactory2Trait for Factory {
+    /// The second version of the class info: says it is an effect (D7-2).
+    unsafe fn getClassInfo2(&self, index: int32, info: *mut PClassInfo2) -> tresult {
+        let Some(info) = info.as_mut() else {
+            return kInvalidArgument;
+        };
+        if index != 0 {
+            return kInvalidArgument;
+        }
+        info.cid = CLASS_ID;
+        info.cardinality = PClassInfo_::ClassCardinality_::kManyInstances as int32;
+        copy_str(&mut info.category, "Audio Module Class");
+        copy_str(&mut info.name, "ICE Test Gain");
+        copy_str(&mut info.subCategories, "Fx|Tools");
+        copy_str(&mut info.vendor, "ICE tests");
+        kResultOk
+    }
 }
 
 impl IPluginFactoryTrait for Factory {
@@ -419,6 +439,7 @@ impl IPluginFactoryTrait for Factory {
     }
 
     unsafe fn getClassInfo(&self, index: int32, info: *mut PClassInfo) -> tresult {
+        common::scan_fault();
         let Some(info) = info.as_mut() else {
             return kInvalidArgument;
         };

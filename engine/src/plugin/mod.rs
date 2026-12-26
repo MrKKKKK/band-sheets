@@ -42,6 +42,68 @@ impl Format {
     }
 }
 
+/// What a plugin says it is (VST3 sub-categories, CLAP features).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Effect,
+    Instrument,
+    Other,
+}
+
+impl Kind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Effect => "effect",
+            Kind::Instrument => "instrument",
+            Kind::Other => "other",
+        }
+    }
+
+    /// From a VST3 class's sub-categories (`Fx|Delay`, `Instrument|Synth`).
+    pub fn of_vst3(sub_categories: &str) -> Kind {
+        let parts: Vec<&str> = sub_categories.split('|').collect();
+        if parts.contains(&"Instrument") {
+            Kind::Instrument
+        } else if parts.contains(&"Fx") {
+            Kind::Effect
+        } else {
+            Kind::Other
+        }
+    }
+
+    /// From a CLAP plugin's features.
+    pub fn of_clap<'a>(features: impl IntoIterator<Item = &'a str>) -> Kind {
+        let features: Vec<&str> = features.into_iter().collect();
+        if features.contains(&"instrument") {
+            Kind::Instrument
+        } else if features.contains(&"audio-effect") {
+            Kind::Effect
+        } else {
+            Kind::Other
+        }
+    }
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::Kind;
+
+    #[test]
+    fn tells_effects_from_instruments() {
+        assert_eq!(Kind::of_vst3("Fx|Delay"), Kind::Effect);
+        assert_eq!(Kind::of_vst3("Instrument|Synth"), Kind::Instrument);
+        assert_eq!(Kind::of_vst3("Fx|Instrument"), Kind::Instrument);
+        assert_eq!(Kind::of_vst3("Spatial"), Kind::Other);
+        assert_eq!(Kind::of_vst3("Fxx"), Kind::Other);
+        assert_eq!(Kind::of_clap(["audio-effect", "stereo"]), Kind::Effect);
+        assert_eq!(
+            Kind::of_clap(["instrument", "synthesizer"]),
+            Kind::Instrument
+        );
+        assert_eq!(Kind::of_clap(["note-effect"]), Kind::Other);
+    }
+}
+
 /// One plugin a file offers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Info {
@@ -50,6 +112,7 @@ pub struct Info {
     pub id: String,
     pub name: String,
     pub vendor: String,
+    pub kind: Kind,
 }
 
 /// The plugins in a file (`ice-engine --scan <file>`, run apart: loading
@@ -71,6 +134,7 @@ pub fn scan_answer(path: &Path) -> Value {
                 "id": i.id,
                 "name": i.name,
                 "vendor": i.vendor,
+                "kind": i.kind.name(),
             })).collect::<Vec<_>>()
         }),
         Err(e) => json!({ "error": e }),

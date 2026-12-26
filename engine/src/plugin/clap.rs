@@ -113,6 +113,7 @@ fn infos(entry: &PluginEntry) -> Result<Vec<Info>, String> {
                 id: text(Some(d.id()?)),
                 name: text(d.name()),
                 vendor: text(d.vendor()),
+                kind: super::Kind::of_clap(d.features().filter_map(|f| f.to_str().ok())),
             })
         })
         .collect())
