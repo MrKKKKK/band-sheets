@@ -265,8 +265,12 @@ describe('MixView', () => {
   });
 
   it('reads a return named like an Object method as off and unmuted', () => {
+    const meters = {
+      projects: { workspace: [0, 0] },
+      channels: { workspace: { return: { other: [0.5, 0.5] } } },
+    } as unknown as EngineMeters;
     setup(
-      {},
+      { meters },
       `{title: S}
 {x_track: a1 | 歌 | audio}
 {x_track: toString | リバーブ | return}

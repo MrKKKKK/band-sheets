@@ -231,7 +231,8 @@ function Mix({
     onSolo(solo.includes(key) ? solo.filter((k) => k !== key) : [...solo, key]);
   const peakOf = (s: MixStrip): [number, number] => {
     if (s.kind === 'master') return meters?.projects?.[project] ?? [0, 0];
-    return channelMeters?.[s.kind]?.[s.id] ?? [0, 0];
+    const group = channelMeters?.[s.kind];
+    return (group && own(group, s.id)) ?? [0, 0];
   };
 
   const strip = (s: MixStrip) => {
