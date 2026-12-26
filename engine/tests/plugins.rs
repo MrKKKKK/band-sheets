@@ -304,6 +304,7 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
         std::fs::write(&file, host_state(format, &test_state(0.25, 0))).unwrap();
         let load = |serial, state| PluginLoad {
             serial,
+            crumb: 0,
             path: path_of(format).to_path_buf(),
             plugin: None,
             state,

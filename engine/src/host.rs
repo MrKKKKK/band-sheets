@@ -7,8 +7,8 @@
 //! on this thread ([`Host::idle`] pumps them).
 //!
 //! Every call into a plugin, here and on the audio thread, is marked in the
-//! crumbs ([`crate::guard::crumbs`]) with the insert's serial, so the desktop
-//! learns which plugin a crash or a hang came from.
+//! crumbs ([`crate::guard::crumbs`]) with the insert's number (`crumb`), so
+//! the desktop learns which plugin a crash or a hang came from.
 //!
 //! Without plugin support (another platform, or the `plugins` feature off)
 //! every load fails with [`NO_PLUGINS`].
@@ -56,17 +56,15 @@ mod imp {
         }
     }
 
-    /// Marks a main-thread call into the plugin with this serial.
-    fn mark(serial: u64, doing: Doing) -> crate::guard::Mark<'static> {
-        crumbs().mark(Thread::Main, crumb_of(serial), doing)
-    }
-
-    fn crumb_of(serial: u64) -> u32 {
-        u32::try_from(serial).unwrap_or(u32::MAX)
+    /// Marks a main-thread call into the plugin the crumbs name `crumb`.
+    fn mark(crumb: u32, doing: Doing) -> crate::guard::Mark<'static> {
+        crumbs().mark(Thread::Main, crumb, doing)
     }
 
     struct Hosted {
         plugin: Plugin,
+        /// Its number in the crumbs.
+        crumb: u32,
         processor: Arc<Cell>,
         /// The editor's `who` while it is open.
         editor: Option<Value>,
@@ -85,11 +83,11 @@ mod imp {
                     Some(std::fs::read(path).map_err(|e| format!("{}: {e}", path.display())))
                 }
                 StateFrom::Instance(serial) => self.plugins.get_mut(serial).map(|h| {
-                    let _mark = mark(*serial, Doing::State);
+                    let _mark = mark(h.crumb, Doing::State);
                     h.plugin.save_state()
                 }),
             };
-            let _mark = mark(load.serial, Doing::Load);
+            let _mark = mark(load.crumb, Doing::Load);
             let (mut plugin, processor) =
                 plugin::load(&load.path, load.plugin.as_deref(), f64::from(rate), BLOCK)?;
             let state_error = match state {
@@ -105,12 +103,13 @@ mod imp {
                 load.serial,
                 Hosted {
                     plugin,
+                    crumb: load.crumb,
                     processor: processor.clone(),
                     editor: None,
                 },
             );
             Ok(Loaded {
-                effect: Box::new(HostedEffect(processor, crumb_of(load.serial))),
+                effect: Box::new(HostedEffect(processor, load.crumb)),
                 state_error,
             })
         }
@@ -125,7 +124,7 @@ mod imp {
             let mut closed = Vec::new();
             for serial in gone {
                 let mut h = self.plugins.remove(&serial).expect("listed");
-                let _mark = mark(serial, Doing::Close);
+                let _mark = mark(h.crumb, Doing::Close);
                 if let Some(who) = h.editor.take() {
                     h.plugin.close_editor();
                     closed.push(who);
@@ -149,7 +148,7 @@ mod imp {
                 .plugins
                 .get_mut(&serial)
                 .ok_or("the plugin is not loaded")?;
-            let _mark = mark(serial, Doing::Editor);
+            let _mark = mark(h.crumb, Doing::Editor);
             if open {
                 h.plugin.open_editor(title)?;
                 h.editor = Some(who);
@@ -165,16 +164,16 @@ mod imp {
                 // The windows' messages go to whichever editor they are
                 // for: named when only one is open.
                 let mut open = self.plugins.iter().filter(|(_, h)| h.editor.is_some());
-                let serial = match (open.next(), open.next()) {
-                    (Some((serial, _)), None) => crumb_of(*serial),
+                let crumb = match (open.next(), open.next()) {
+                    (Some((_, h)), None) => h.crumb,
                     _ => SOME_PLUGIN,
                 };
-                let _mark = crumbs().mark(Thread::Main, serial, Doing::Idle);
+                let _mark = crumbs().mark(Thread::Main, crumb, Doing::Idle);
                 plugin::window::pump();
             }
             let mut closed = Vec::new();
-            for (serial, h) in self.plugins.iter_mut() {
-                let _mark = mark(*serial, Doing::Idle);
+            for h in self.plugins.values_mut() {
+                let _mark = mark(h.crumb, Doing::Idle);
                 h.plugin.idle();
                 if h.plugin.editor_close_requested() {
                     h.plugin.close_editor();
@@ -193,7 +192,7 @@ mod imp {
                 .plugins
                 .get_mut(&serial)
                 .ok_or("the plugin is not loaded")?;
-            let _mark = mark(serial, Doing::State);
+            let _mark = mark(h.crumb, Doing::State);
             h.plugin.save_state()
         }
 

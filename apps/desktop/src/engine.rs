@@ -39,9 +39,10 @@
 //!   not record again (the take's file stays in `takes/`).
 //! - Plugins' faults (D7-3b, docs/mix-design.md §3): the engine marks each
 //!   call into a plugin in shared memory made here (`--crumbs`), so after a
-//!   crash the crumbs say which insert it was (the serials of `insert.set`'s
-//!   answers name them). An insert that took the engine down twice within a
-//!   minute is stopped (left out of `insert.set`, answered `crashed`); an
+//!   crash the crumbs say which insert it was (by the number given with
+//!   each insert in `insert.set`, `crumb`). An insert that took the engine down twice within a
+//!   minute is stopped (left out of `insert.set`, answered `crashed`; a
+//!   project removed forgets its own); an
 //!   engine that dies while it is given everything back starts again
 //!   without plugins. Both last until 「再起動」. An audio thread stuck in a
 //!   plugin sends meters whose `callbacks` no longer grow: after
@@ -319,9 +320,11 @@ struct Inner {
     last_crash: u64,
     /// [`EngineStatus::editors`].
     editors: Vec<Value>,
-    /// Who each serial of the running engine's inserts is (`insert.set`'s
-    /// answers), for the crumbs.
-    serials: HashMap<u32, Value>,
+    /// The number the crumbs name each insert by (its `who` as JSON → the
+    /// number, from 1), given with every `insert.set`; never reused.
+    crumb_ids: HashMap<String, u32>,
+    /// Who each number is.
+    crumb_who: HashMap<u32, Value>,
     /// Each insert's crashes of the last minute, by its `who` as JSON.
     insert_crashes: BTreeMap<String, VecDeque<Instant>>,
     crashed_in: Option<Value>,
@@ -352,11 +355,11 @@ pub struct Engine {
     crumbs: Option<Arc<(String, ice_engine::shared::SharedCrumbs)>>,
 }
 
-/// The crumbs the engine left: who each names (by the serials it was
-/// given) and what it was doing. Empty slots and unknown serials are left
+/// The crumbs the engine left: who each names (by the numbers it was
+/// given) and what it was doing. Empty slots and unknown numbers are left
 /// out.
 #[cfg(windows)]
-fn crumbs_read(engine: &Engine, serials: &HashMap<u32, Value>) -> Vec<Value> {
+fn crumbs_read(engine: &Engine, who: &HashMap<u32, Value>) -> Vec<Value> {
     let Some(crumbs) = &engine.crumbs else {
         return Vec::new();
     };
@@ -367,7 +370,7 @@ fn crumbs_read(engine: &Engine, serials: &HashMap<u32, Value>) -> Vec<Value> {
         .into_iter()
         .flatten()
         .filter_map(|c| {
-            let mut who = serials.get(&c.insert)?.clone();
+            let mut who = who.get(&c.insert)?.clone();
             who["doing"] = json!(c.doing.name());
             Some(who)
         })
@@ -375,7 +378,7 @@ fn crumbs_read(engine: &Engine, serials: &HashMap<u32, Value>) -> Vec<Value> {
 }
 
 #[cfg(not(windows))]
-fn crumbs_read(_engine: &Engine, _serials: &HashMap<u32, Value>) -> Vec<Value> {
+fn crumbs_read(_engine: &Engine, _who: &HashMap<u32, Value>) -> Vec<Value> {
     Vec::new()
 }
 
@@ -426,7 +429,8 @@ impl Engine {
                 recording: None,
                 last_crash: 0,
                 editors: Vec::new(),
-                serials: HashMap::new(),
+                crumb_ids: HashMap::new(),
+                crumb_who: HashMap::new(),
                 insert_crashes: BTreeMap::new(),
                 crashed_in: None,
                 stopped: Vec::new(),
@@ -560,7 +564,6 @@ impl Engine {
             i.hello = None;
             i.meters = None;
             i.last_seen = Instant::now();
-            i.serials.clear();
             i.replaying = true;
             i.callbacks_seen = None;
             i.generation
@@ -608,11 +611,12 @@ impl Engine {
         // None after a death while they were given back; never a stopped one.
         let plugins = !self.lock().without_plugins;
         for mut params in wanted.inserts.into_values().filter(|_| plugins) {
-            self.leave_out_stopped(&mut params);
-            match self.request("insert.set", Value::Object(params.clone()), CLIP_TIMEOUT) {
-                Ok(answer) => note_serials(&mut self.lock(), &params, &answer),
-                Err(_) if gone() => return Ok(()),
-                Err(e) => log::warn!("ice-engine: inserts were not given back: {e}"),
+            self.prepare_inserts(&mut params);
+            if let Err(e) = self.request("insert.set", Value::Object(params), CLIP_TIMEOUT) {
+                if gone() {
+                    return Ok(());
+                }
+                log::warn!("ice-engine: inserts were not given back: {e}");
             }
         }
         // A clip that cannot be read now (its file gone) must not keep the
@@ -727,8 +731,7 @@ impl Engine {
             i.stdin = None;
             i.recording = None;
             i.editors.clear();
-            let crumbs = crumbs_read(self, &i.serials);
-            i.serials.clear();
+            let crumbs = crumbs_read(self, &i.crumb_who);
             for (_, tx) in i.pending.drain() {
                 let _ = tx.send(Err("the engine stopped".into()));
             }
@@ -822,21 +825,27 @@ impl Engine {
     }
 
     /// Takes out of `insert.set`'s params the inserts stopped (all of them
-    /// while the engine runs without plugins); answers their ids.
-    fn leave_out_stopped(&self, params: &mut Map<String, Value>) -> Vec<String> {
-        let i = self.lock();
+    /// while the engine runs without plugins), answering their ids, and
+    /// gives the others the number the crumbs name them by.
+    fn prepare_inserts(&self, params: &mut Map<String, Value>) -> Vec<String> {
+        let mut i = self.lock();
+        let i = &mut *i;
         let mut out = Vec::new();
         let channel = channel_who(params);
         if let Some(Value::Array(inserts)) = params.get_mut("inserts") {
-            inserts.retain(|insert| {
+            inserts.retain_mut(|insert| {
                 let id = insert.get("id").and_then(Value::as_str).unwrap_or_default();
                 let mut who = channel.clone();
                 who["insert"] = json!(id);
-                let keep = !i.without_plugins && !i.stopped.contains(&who);
-                if !keep {
+                if i.without_plugins || i.stopped.contains(&who) {
                     out.push(id.to_string());
+                    return false;
                 }
-                keep
+                let next = i.crumb_ids.len() as u32 + 1;
+                let crumb = *i.crumb_ids.entry(who.to_string()).or_insert(next);
+                i.crumb_who.entry(crumb).or_insert(who);
+                insert["crumb"] = json!(crumb);
+                true
             });
         }
         out
@@ -888,10 +897,9 @@ impl Engine {
         let answer = if method == "insert.set" {
             // Stopped inserts are not sent, but kept for after 「再起動」.
             let mut sent = params.clone();
-            let stopped = self.leave_out_stopped(&mut sent);
-            self.request(method, Value::Object(sent.clone()), timeout)
+            let stopped = self.prepare_inserts(&mut sent);
+            self.request(method, Value::Object(sent), timeout)
                 .map(|mut answer| {
-                    note_serials(&mut self.lock(), &sent, &answer);
                     if let Some(Value::Array(list)) = answer.get_mut("inserts") {
                         list.extend(
                             stopped
@@ -945,6 +953,15 @@ impl Engine {
                 i.wanted.inserts.retain(|(project, _, _), _| *project != id);
                 i.editors
                     .retain(|e| e.get("project").and_then(Value::as_str) != Some(&id));
+                // Another song may give its inserts the same ids: what this
+                // project's did is forgotten.
+                let ours = |who: &Value| who.get("project").and_then(Value::as_str) == Some(&id);
+                i.stopped.retain(|who| !ours(who));
+                i.insert_crashes
+                    .retain(|who, _| serde_json::from_str::<Value>(who).is_ok_and(|w| !ours(&w)));
+                if i.crashed_in.as_ref().is_some_and(ours) {
+                    i.crashed_in = None;
+                }
             }
             ("insert.editor", _) => {
                 let who = editor_of(&Value::Object(params.clone()));
@@ -1054,12 +1071,19 @@ impl Engine {
         let params = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
         // The output stops while it reopens: no stuck audio thread.
         self.lock().reopening = true;
-        let hello = self.request("audio.open", params, HELLO_TIMEOUT);
+        let opened = self.request("audio.open", params, HELLO_TIMEOUT);
+        // A failed open may have closed the old output: its `hello` says so.
+        let hello = match &opened {
+            Ok(hello) => Ok(hello.clone()),
+            Err(_) => self.request("engine.hello", json!({}), CALL_TIMEOUT),
+        };
         let mut i = self.lock();
         i.reopening = false;
         i.callbacks_seen = None;
-        i.hello = Some(hello?);
-        Ok(())
+        if let Ok(hello) = hello {
+            i.hello = Some(hello);
+        }
+        opened.map(|_| ())
     }
 
     /// Keeps the input channel `song`'s `track` records (`None` / 1 = the
@@ -1354,30 +1378,6 @@ fn audio_stuck(i: &mut Inner) -> bool {
     }
 }
 
-/// Keeps who each serial of an `insert.set` answer is (for the crumbs).
-fn note_serials(i: &mut Inner, params: &Map<String, Value>, answer: &Value) {
-    let channel = channel_who(params);
-    for insert in answer
-        .get("inserts")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let (Some(id), Some(serial)) = (
-            insert.get("id").and_then(Value::as_str),
-            insert
-                .get("serial")
-                .and_then(Value::as_u64)
-                .and_then(|s| u32::try_from(s).ok()),
-        ) else {
-            continue;
-        };
-        let mut who = channel.clone();
-        who["insert"] = json!(id);
-        i.serials.insert(serial, who);
-    }
-}
-
 /// The channel `insert.set`'s params name, as an insert's `who` lacking
 /// its `insert`.
 fn channel_who(params: &Map<String, Value>) -> Value {
@@ -1548,14 +1548,7 @@ pub fn insert_answer(answer: Value, order: &[(String, LeftOut)]) -> Value {
             given
                 .iter()
                 .find(|g| g.get("id").and_then(Value::as_str) == Some(id))
-                .map(|g| {
-                    // The serial is the crumbs' business, not the page's.
-                    let mut g = g.clone();
-                    if let Some(o) = g.as_object_mut() {
-                        o.remove("serial");
-                    }
-                    g
-                })
+                .cloned()
                 .unwrap_or_else(|| {
                     // A part not set yet: the engine keeps them for it.
                     let state = if answer.get("waiting") == Some(&json!(true)) {
@@ -1790,6 +1783,13 @@ mod tests {
         );
         std::thread::sleep(Duration::from_millis(500));
         assert_eq!(engine.status().crashes, 2);
+        // Another song in the project (its ids may repeat): forgotten.
+        engine
+            .call("project.remove", json!({ "id": "song" }))
+            .unwrap();
+        let status = engine.status();
+        assert!(status.stopped.is_empty() && status.crashed_in.is_none());
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
 
         // Without plugins nothing is sent; 「再起動」 gives them back.
         engine.lock().without_plugins = true;
