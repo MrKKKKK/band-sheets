@@ -376,32 +376,21 @@ describe('MixView', () => {
     expect(insertLines(store.get())[0]).toBe(
       '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
     );
+    expect(screen.getByTestId('mix-detail')).toHaveTextContent(
+      '新しい行に作り直されます',
+    );
+    // A move remakes the insert under a new id (an add and a remove).
     await user.click(screen.getByRole('button', { name: 'Compを上へ' }));
-    expect(insertLines(store.get()).map((l) => l.slice(11, 14))).toEqual([
-      'fx2',
-      'fx1',
+    expect(insertLines(store.get())).toEqual([
+      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
+      '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
     ]);
     expect(screen.getByTestId('mix-live')).toHaveTextContent(
       'Compを 1 番目にしました',
     );
     await user.click(screen.getByRole('button', { name: 'EQを外す' }));
     expect(insertLines(store.get())).toEqual([
-      '{x_insert: fx2 | track:a1 | clap:a.comp | Comp | bypass: 1}',
-    ]);
-  });
-
-  it('remakes a moved insert under a new id on a device that does not write the mainline', async () => {
-    const { user, store } = setup(
-      { selected: 'track:a1', mainline: false },
-      WITH_INSERTS,
-    );
-    expect(screen.getByTestId('mix-detail')).toHaveTextContent(
-      '新しく作り直されます',
-    );
-    await user.click(screen.getByRole('button', { name: 'EQを下へ' }));
-    expect(insertLines(store.get())).toEqual([
-      '{x_insert: fx2 | track:a1 | clap:a.comp | Comp | bypass: 1}',
-      '{x_insert: fx3 | track:a1 | clap:a.eq | EQ}',
+      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
     ]);
   });
 

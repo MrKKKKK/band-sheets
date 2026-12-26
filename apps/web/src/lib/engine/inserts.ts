@@ -187,6 +187,10 @@ export async function loadInserts(
         states.set(key, answer?.inserts ?? []);
       } catch (e) {
         failed ??= String(e);
+        // Still the engine's chain: tried again on the next load, or
+        // emptied if the song takes it out meanwhile.
+        const was = sent.get(key);
+        if (was !== undefined) next.set(key, was);
         continue;
       }
     }
@@ -246,27 +250,24 @@ export function newInsertLine(
 
 /**
  * `text` with `insert`'s line moved before (`up`) or after `neighbour`'s
- * (the insert next to it on its channel). `remakeAs` (a device that does
- * not write the mainline: a reorder alone cannot be proposed) writes it
- * again under that new id at the new place instead, so the move is an
- * added and a removed block, which can. Null when a line is not there.
+ * (the insert next to it on its channel), written again under the new id
+ * `remakeAs`: the move is then an added and a removed block, which the
+ * mainline takes and a member can propose (a reorder alone is neither
+ * adopted nor proposed). Null when a line is not there.
  */
 export function moveInsertLine(
   text: string,
   insert: TimelineInsert,
   neighbour: TimelineInsert,
   direction: 'up' | 'down',
-  remakeAs?: string,
+  remakeAs: string,
 ): string | null {
   const removed = removeLine(text, insert.line);
   if (!removed) return null;
   const { lines, eol } = linesOf(removed.text);
   const at = lines.indexOf(neighbour.line);
   if (at < 0) return null;
-  const line =
-    remakeAs === undefined
-      ? insert.line
-      : pluginInsertLine({ ...insert, id: remakeAs });
+  const line = pluginInsertLine({ ...insert, id: remakeAs });
   lines.splice(direction === 'up' ? at : at + 1, 0, line);
   return lines.join(eol);
 }

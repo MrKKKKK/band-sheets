@@ -1441,7 +1441,7 @@ function Inspector({
     rows([
       [
         t('mix.detail.insert'),
-        (inserts.get(key) ?? []).map((i) => i.name).join('、') ||
+        (inserts.get(key) ?? []).map((i) => i.name || i.id).join('、') ||
           t('arrange.inspector.noInserts'),
       ],
     ]);

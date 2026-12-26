@@ -181,6 +181,35 @@ describe('loadInserts', () => {
     const second = await loadInserts(engine, 'p', chains, first.sent);
     expect(second.sent.size).toBe(chains.length);
   });
+
+  it('empties a chain whose last change was refused once the song takes it out', async () => {
+    const engine = createFakeEngine();
+    await engine.start();
+    const chain = {
+      kind: 'master' as const,
+      id: '',
+      inserts: [{ id: 'a', plugin: 'clap:x', bypass: false }],
+    };
+    const first = await loadInserts(engine, 'p', [chain], new Map());
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      if (method === 'insert.set') throw new Error('no');
+      return call(method, params);
+    };
+    const more = {
+      ...chain,
+      inserts: [...chain.inserts, { id: 'b', plugin: 'clap:y', bypass: false }],
+    };
+    const refused = await loadInserts(engine, 'p', [more], first.sent);
+    expect(refused.failed).toContain('no');
+    expect(refused.sent.get('master')).toBe(first.sent.get('master'));
+    engine.call = call;
+    engine.calls.length = 0;
+    await loadInserts(engine, 'p', [], refused.sent);
+    expect(engine.calls.map((c) => c.params)).toEqual([
+      { project: 'p', kind: 'master', inserts: [] },
+    ]);
+  });
 });
 
 describe('insert lines', () => {
@@ -209,12 +238,14 @@ describe('insert lines', () => {
     );
   });
 
-  it('moves a line, or rewrites it under a new id for a device that does not write the mainline', () => {
+  it('moves a line by writing it again under a new id at its new place', () => {
     const { song } = read();
     const [fx1, fx2] = insertsByChannel(song.timeline).get('track:a1')!;
-    const moved = moveInsertLine(SONG, fx2, fx1, 'up')!;
-    const lines = moved.split('\n');
-    expect(lines.indexOf(fx2.line)).toBe(lines.indexOf(fx1.line) - 1);
+    const up = moveInsertLine(SONG, fx2, fx1, 'up', 'fx8')!.split('\n');
+    expect(up).not.toContain(fx2.line);
+    expect(up[up.indexOf(fx1.line) - 1]).toBe(
+      '{x_insert: fx8 | track:a1 | clap:com.x.comp | Comp | bypass: 1}',
+    );
 
     const remade = moveInsertLine(SONG, fx1, fx2, 'down', 'fx9')!;
     const after = remade.split('\n');
@@ -222,7 +253,7 @@ describe('insert lines', () => {
     const at = after.indexOf(fx2.line);
     expect(after[at + 1]).toBe(`{x_insert: fx9 | track:a1 | vst3:${CID} | EQ}`);
 
-    expect(moveInsertLine('{title: S}\n', fx1, fx2, 'down')).toBeNull();
+    expect(moveInsertLine('{title: S}\n', fx1, fx2, 'down', 'fx9')).toBeNull();
   });
 
   it('turns the bypass on and off', () => {

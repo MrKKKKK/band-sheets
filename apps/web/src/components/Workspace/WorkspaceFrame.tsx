@@ -89,8 +89,6 @@ export type WorkspaceFrameProps = {
   onView(view: WorkspaceView): void;
   /** Proposals waiting in this song's inbox (badge on 受信箱). */
   inboxCount: number;
-  /** This device writes the open song's mainline (the MIX view's insert moves). */
-  mainline?: boolean;
   /** The plugins found on this PC (the MIX view's insert picker). */
   plugins?: PluginCommands | null;
   /** The project list as a side view. */
@@ -130,7 +128,6 @@ export function WorkspaceFrame({
   view,
   onView,
   inboxCount,
-  mainline = true,
   plugins = null,
   side,
   onOpenSettings,
@@ -636,7 +633,6 @@ export function WorkspaceFrame({
             onSelect={setMixStrip}
             isSet={songId !== null && isSetId(songId)}
             plugins={plugins}
-            mainline={mainline}
             insertStates={audio.insertStates}
             onOpenEditor={running ? audio.openEditor : undefined}
           />

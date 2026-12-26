@@ -16,9 +16,9 @@
  *   plugin's window), ＋ = the plugin picker (the effects 設定 › プラグイン
  *   found). The right panel lists the chosen strip's inserts with their
  *   state and 画面を開く / バイパス / 上へ / 下へ / 外す, each one edit of the
- *   text. On a device that does not write the mainline a move rewrites the
- *   insert with a new id (an add and a remove, which can be proposed; a pure
- *   reorder cannot).
+ *   text. A move rewrites the insert under a new id at its new place (an
+ *   add and a remove, which the mainline takes and a member can propose;
+ *   a reorder alone reaches neither, decided 2026-12-26).
  * - Right: the chosen strip's channel (its values and inserts).
  *
  * Drawn from the editor's text at once (`useArrangeSong`), like the
@@ -103,8 +103,6 @@ export type MixViewProps = {
   isSet?: boolean;
   /** The plugins found on this PC (none = no picker: ＋ is off). */
   plugins?: PluginCommands | null;
-  /** This device writes the song's mainline (a move keeps the insert's id). */
-  mainline?: boolean;
   /** How each insert runs, by strip key (`useWorkspaceEngine.insertStates`). */
   insertStates?: Readonly<Record<string, readonly InsertState[]>>;
   /** Opens an insert's plugin window (none = no engine). */
@@ -154,6 +152,9 @@ const INSERT_STATE_LABEL: Record<InsertRunState, MessageKey> = {
   waiting: 'mix.insert.state.waiting',
 };
 
+/** An insert's name as shown: its id when its line names none. */
+const nameOfInsert = (insert: TimelineInsert) => insert.name || insert.id;
+
 /** A state that needs the person's eye (the chip and the list flag it). */
 const TROUBLE: ReadonlySet<InsertRunState> = new Set([
   'stopped',
@@ -188,7 +189,6 @@ function Mix({
   selected,
   onSelect,
   plugins = null,
-  mainline = true,
   insertStates = {},
   onOpenEditor,
 }: MixViewProps & { read: ArrangeSong }) {
@@ -323,10 +323,16 @@ function Mix({
       kind,
       id,
       insert.id,
-      t('mix.insert.editorTitle', { plugin: insert.name, name: nameOf(s) }),
+      t('mix.insert.editorTitle', {
+        plugin: nameOfInsert(insert),
+        name: nameOf(s),
+      }),
     ).catch((e: unknown) =>
       say(
-        t('mix.said.editorFailed', { plugin: insert.name, error: String(e) }),
+        t('mix.said.editorFailed', {
+          plugin: nameOfInsert(insert),
+          error: String(e),
+        }),
       ),
     );
   };
@@ -364,24 +370,27 @@ function Mix({
   const removeInsert = (s: MixStrip, insert: TimelineInsert) =>
     editInserts(
       (text) => removeLine(text, insert.line)?.text ?? null,
-      t('mix.said.insertRemoved', { name: nameOf(s), plugin: insert.name }),
+      t('mix.said.insertRemoved', {
+        name: nameOf(s),
+        plugin: nameOfInsert(insert),
+      }),
     );
   const setBypass = (insert: TimelineInsert, on: boolean) =>
     editInserts(
       (text) => replaceLines(text, [[insert.line, bypassLine(insert, on)]]),
       t(on ? 'mix.said.bypassOn' : 'mix.said.bypassOff', {
-        plugin: insert.name,
+        plugin: nameOfInsert(insert),
       }),
     );
   const moveInsert = (s: MixStrip, at: number, direction: 'up' | 'down') => {
     const insert = s.inserts[at];
     const neighbour = s.inserts[direction === 'up' ? at - 1 : at + 1];
     if (!insert || !neighbour) return;
-    const remakeAs = mainline ? undefined : newInsertId(allInserts);
+    const remakeAs = newInsertId(allInserts);
     editInserts(
       (text) => moveInsertLine(text, insert, neighbour, direction, remakeAs),
       t('mix.said.insertMoved', {
-        plugin: insert.name,
+        plugin: nameOfInsert(insert),
         n: String(direction === 'up' ? at : at + 2),
       }),
     );
@@ -417,8 +426,11 @@ function Mix({
           {s.inserts.map((insert) => {
             const state = stateOf(s, insert)?.state;
             const label = state
-              ? `${insert.name}（${t(INSERT_STATE_LABEL[state])}）`
-              : insert.name;
+              ? t('mix.insert.withState', {
+                  plugin: nameOfInsert(insert),
+                  state: t(INSERT_STATE_LABEL[state]),
+                })
+              : nameOfInsert(insert);
             const open = canOpen(s, insert);
             return (
               <button
@@ -437,7 +449,7 @@ function Mix({
                 onClick={() => (open ? openEditor(s, insert) : onSelect(s.key))}
               >
                 {state && TROUBLE.has(state) ? '⚠ ' : ''}
-                {insert.name}
+                {nameOfInsert(insert)}
               </button>
             );
           })}
@@ -720,7 +732,7 @@ function Mix({
                         data-testid={`insert-item-${insert.id}`}
                       >
                         <div className={styles.insertHead}>
-                          <strong>{insert.name}</strong>
+                          <strong>{nameOfInsert(insert)}</strong>
                           {state ? (
                             <span className={trouble ? styles.troubleText : ''}>
                               {t(INSERT_STATE_LABEL[state.state])}
@@ -735,7 +747,7 @@ function Mix({
                             type="button"
                             disabled={!canOpen(chosen, insert)}
                             aria-label={t('mix.insert.open', {
-                              plugin: insert.name,
+                              plugin: nameOfInsert(insert),
                               name: nameOf(chosen),
                             })}
                             onClick={() => openEditor(chosen, insert)}
@@ -747,7 +759,7 @@ function Mix({
                             aria-pressed={insert.bypass}
                             disabled={recording}
                             aria-label={t('mix.insert.bypass', {
-                              plugin: insert.name,
+                              plugin: nameOfInsert(insert),
                             })}
                             onClick={() => setBypass(insert, !insert.bypass)}
                           >
@@ -757,7 +769,7 @@ function Mix({
                             type="button"
                             disabled={recording || at === 0}
                             aria-label={t('mix.insert.up', {
-                              plugin: insert.name,
+                              plugin: nameOfInsert(insert),
                             })}
                             onClick={() => moveInsert(chosen, at, 'up')}
                           >
@@ -769,7 +781,7 @@ function Mix({
                               recording || at === chosen.inserts.length - 1
                             }
                             aria-label={t('mix.insert.down', {
-                              plugin: insert.name,
+                              plugin: nameOfInsert(insert),
                             })}
                             onClick={() => moveInsert(chosen, at, 'down')}
                           >
@@ -779,7 +791,7 @@ function Mix({
                             type="button"
                             disabled={recording}
                             aria-label={t('mix.insert.remove', {
-                              plugin: insert.name,
+                              plugin: nameOfInsert(insert),
                             })}
                             onClick={() => removeInsert(chosen, insert)}
                           >
@@ -791,8 +803,8 @@ function Mix({
                   })}
                 </ol>
               )}
-              {!mainline && chosen.inserts.length > 1 ? (
-                <p className={styles.hint}>{t('mix.insert.member')}</p>
+              {chosen.inserts.length > 1 ? (
+                <p className={styles.hint}>{t('mix.insert.moveHint')}</p>
               ) : null}
               <p className={styles.hint}>{t('mix.detail.hint')}</p>
             </>

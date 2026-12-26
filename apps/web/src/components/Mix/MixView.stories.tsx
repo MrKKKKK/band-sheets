@@ -212,9 +212,9 @@ export const Picker: Story = {
   },
 };
 
-/** On a device that does not write the mainline a move remakes the insert. */
-export const InsertsOnAMembersDevice: Story = {
-  args: { ...Inserts.args, mainline: false },
+/** A move remakes the insert under a new id (so the mainline takes it). */
+export const MovingAnInsert: Story = {
+  args: Inserts.args,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await userEvent.click(c.getByRole('button', { name: 'EQを下へ' }));

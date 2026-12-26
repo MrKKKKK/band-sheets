@@ -180,6 +180,8 @@ export type WorkspaceEngine = {
   ): Promise<void>;
 };
 
+const NO_STATES: Readonly<Record<string, readonly InsertState[]>> = {};
+
 export function useWorkspaceEngine(
   engine: EngineCommands | null,
   song: { tempo?: number; timeSig?: string },
@@ -350,6 +352,18 @@ export function useWorkspaceEngine(
   const [insertStates, setInsertStates] = useState<
     Record<string, readonly InsertState[]>
   >({});
+  // Another song's states never show; its chains are sent again (and
+  // answered) even where they read the same.
+  const [statesFor, setStatesFor] = useState(songKey);
+  if (statesFor !== songKey) {
+    setStatesFor(songKey);
+    setInsertStates({});
+  }
+  useEffect(() => {
+    insertsSent.current = new Map(
+      [...insertsSent.current.keys()].map((key) => [key, '']),
+    );
+  }, [songKey]);
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
@@ -955,7 +969,8 @@ export function useWorkspaceEngine(
     masterMute,
     setMasterMute,
     preview,
-    insertStates,
+    // A stopped engine runs no insert (a restarted one answers again).
+    insertStates: running ? insertStates : NO_STATES,
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
       await engine.call('insert.editor', {

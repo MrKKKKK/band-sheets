@@ -451,7 +451,17 @@ impl Engine {
         let engine = self.clone();
         std::thread::spawn(move || engine.watch(generation));
 
-        let hello = self.request("engine.hello", Value::Object(Map::new()), HELLO_TIMEOUT)?;
+        // This engine died meanwhile: `died` has set the state (and maybe a
+        // restart), which nothing here may overwrite.
+        let gone = || {
+            let i = self.lock();
+            i.generation != generation || i.child.is_none()
+        };
+        let hello = match self.request("engine.hello", Value::Object(Map::new()), HELLO_TIMEOUT) {
+            Ok(hello) => hello,
+            Err(_) if gone() => return Ok(()),
+            Err(e) => return Err(e),
+        };
         let wanted = self.lock().wanted.clone();
         for (method, params) in wanted
             .tempo
@@ -464,11 +474,18 @@ impl Engine {
             .chain(wanted.channels.into_values().map(|p| ("channel.set", p)))
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
-            self.request(method, Value::Object(params), CALL_TIMEOUT)?;
+            match self.request(method, Value::Object(params), CALL_TIMEOUT) {
+                Ok(_) => {}
+                Err(_) if gone() => return Ok(()),
+                Err(e) => return Err(e),
+            }
         }
         // Plugins load slowly; one that fails is in the answer, not an error.
         for params in wanted.inserts.into_values() {
             if let Err(e) = self.request("insert.set", Value::Object(params), CLIP_TIMEOUT) {
+                if gone() {
+                    return Ok(());
+                }
                 log::warn!("ice-engine: inserts were not given back: {e}");
             }
         }
@@ -476,11 +493,14 @@ impl Engine {
         // engine down: the page hears of it when it sends the clip again.
         for params in wanted.clips.into_values() {
             if let Err(e) = self.request("clip.set", Value::Object(params), CLIP_TIMEOUT) {
+                if gone() {
+                    return Ok(());
+                }
                 log::warn!("ice-engine: a clip was not given back: {e}");
             }
         }
         let mut i = self.lock();
-        if i.generation == generation {
+        if i.generation == generation && i.child.is_some() {
             i.hello = Some(hello);
             i.state = EngineState::Running;
             if let Some(at) = i.crashed_at.take() {
@@ -1381,6 +1401,8 @@ mod tests {
             )
             .unwrap();
         assert!(!engine.lock().wanted.inserts.contains_key(&key));
+        engine.shutdown();
+        wait_for(&engine, EngineState::Stopped);
         let _ = std::fs::remove_dir_all(clap.parent().unwrap());
     }
 
