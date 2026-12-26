@@ -1,0 +1,243 @@
+//! What both test plugins share (included with `#[path]`): the state, the
+//! faults and the editor window.
+//!
+//! The state is 10 bytes: `ICET`, version 1, the gain (f32, little endian)
+//! and the fault. A host sets a fault by setting the state, so every test
+//! runs through the plugin's real entry points.
+
+use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+
+pub const STATE_LEN: usize = 10;
+
+/// What the plugin does wrong, for the host's tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Fault {
+    None = 0,
+    /// Writes through a null pointer while processing (the audio thread).
+    CrashInProcess = 1,
+    /// Never returns from processing.
+    HangInProcess = 2,
+    /// Gives NaN for every sample.
+    Nan = 3,
+    /// Writes through a null pointer while its editor opens (the main thread).
+    CrashInEditor = 4,
+}
+
+impl Fault {
+    pub fn from_u8(v: u8) -> Fault {
+        match v {
+            1 => Fault::CrashInProcess,
+            2 => Fault::HangInProcess,
+            3 => Fault::Nan,
+            4 => Fault::CrashInEditor,
+            _ => Fault::None,
+        }
+    }
+}
+
+/// The plugin's settings, shared by the processor and the editor.
+pub struct Settings {
+    gain: AtomicU32,
+    fault: AtomicU8,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            gain: AtomicU32::new(1.0f32.to_bits()),
+            fault: AtomicU8::new(0),
+        }
+    }
+}
+
+impl Settings {
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    pub fn set_gain(&self, gain: f32) {
+        self.gain.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn fault(&self) -> Fault {
+        Fault::from_u8(self.fault.load(Ordering::Relaxed))
+    }
+
+    pub fn save(&self) -> [u8; STATE_LEN] {
+        let mut out = [0u8; STATE_LEN];
+        out[..4].copy_from_slice(b"ICET");
+        out[4] = 1;
+        out[5..9].copy_from_slice(&self.gain().to_le_bytes());
+        out[9] = self.fault() as u8;
+        out
+    }
+
+    /// Takes a saved state; false (nothing changed) for anything else.
+    pub fn load(&self, bytes: &[u8]) -> bool {
+        if bytes.len() != STATE_LEN || &bytes[..4] != b"ICET" || bytes[4] != 1 {
+            return false;
+        }
+        let gain = f32::from_le_bytes([bytes[5], bytes[6], bytes[7], bytes[8]]);
+        if !gain.is_finite() {
+            return false;
+        }
+        self.set_gain(gain);
+        self.fault.store(bytes[9], Ordering::Relaxed);
+        true
+    }
+
+    /// Processes one channel: the gain, or the fault.
+    pub fn process(&self, input: &[f32], output: &mut [f32]) {
+        match self.fault() {
+            Fault::CrashInProcess => crash(),
+            Fault::HangInProcess => hang(),
+            Fault::Nan => output.fill(f32::NAN),
+            _ => {
+                let gain = self.gain();
+                for (o, i) in output.iter_mut().zip(input) {
+                    *o = i * gain;
+                }
+            }
+        }
+    }
+}
+
+/// An access violation, as a buggy plugin would have.
+pub fn crash() -> ! {
+    unsafe {
+        std::ptr::write_volatile(std::ptr::null_mut::<u8>(), 1);
+    }
+    std::process::abort()
+}
+
+pub fn hang() -> ! {
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+    }
+}
+
+/// The editor: a child window showing the gain; a click halves it or puts
+/// it back to 1, so the host can see the state change through the editor.
+#[cfg(windows)]
+pub mod editor {
+    use std::sync::Arc;
+
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::Graphics::Gdi::{
+        BeginPaint, COLOR_WINDOW, DT_CENTER, DT_SINGLELINE, DT_VCENTER, DrawTextW, EndPaint,
+        FillRect, GetSysColorBrush, InvalidateRect, PAINTSTRUCT,
+    };
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_USERDATA,
+        GetClientRect, GetWindowLongPtrW, RegisterClassW, SetWindowLongPtrW, WM_LBUTTONDOWN,
+        WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WNDCLASSW, WS_CHILD, WS_VISIBLE,
+    };
+
+    use super::Settings;
+
+    pub const WIDTH: i32 = 320;
+    pub const HEIGHT: i32 = 120;
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    /// Opens the editor inside `parent`; the window to close later.
+    pub fn open(parent: HWND, settings: Arc<Settings>, title: &str) -> HWND {
+        let class = wide(&format!("IceTestEditor{title}"));
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(proc_),
+                hInstance: instance,
+                lpszClassName: class.as_ptr(),
+                hbrBackground: GetSysColorBrush(COLOR_WINDOW),
+                ..std::mem::zeroed()
+            };
+            // A second registration fails, which is fine.
+            RegisterClassW(&wc);
+            let name = wide(title);
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                name.as_ptr(),
+                WS_CHILD | WS_VISIBLE,
+                0,
+                0,
+                WIDTH,
+                HEIGHT,
+                parent,
+                std::ptr::null_mut(),
+                instance,
+                Arc::into_raw(settings) as *const std::ffi::c_void,
+            )
+        }
+    }
+
+    pub fn close(window: HWND) {
+        if !window.is_null() {
+            unsafe {
+                DestroyWindow(window);
+            }
+        }
+    }
+
+    unsafe extern "system" fn proc_(
+        window: HWND,
+        message: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        unsafe {
+            match message {
+                WM_NCCREATE => {
+                    let create = &*(lparam as *const CREATESTRUCTW);
+                    SetWindowLongPtrW(window, GWLP_USERDATA, create.lpCreateParams as isize);
+                }
+                WM_NCDESTROY => {
+                    let settings = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Settings;
+                    if !settings.is_null() {
+                        drop(Arc::from_raw(settings));
+                        SetWindowLongPtrW(window, GWLP_USERDATA, 0);
+                    }
+                }
+                WM_LBUTTONDOWN => {
+                    if let Some(settings) = settings_of(window) {
+                        let gain = if settings.gain() == 1.0 { 0.5 } else { 1.0 };
+                        settings.set_gain(gain);
+                        InvalidateRect(window, std::ptr::null(), 1);
+                    }
+                    return 0;
+                }
+                WM_PAINT => {
+                    let mut paint: PAINTSTRUCT = std::mem::zeroed();
+                    let dc = BeginPaint(window, &mut paint);
+                    let mut rect: RECT = std::mem::zeroed();
+                    GetClientRect(window, &mut rect);
+                    FillRect(dc, &rect, GetSysColorBrush(COLOR_WINDOW));
+                    let gain = settings_of(window).map(|s| s.gain()).unwrap_or(0.0);
+                    let mut text: Vec<u16> = format!("ICE test gain × {gain} (click to change)")
+                        .encode_utf16()
+                        .collect();
+                    DrawTextW(
+                        dc,
+                        text.as_mut_ptr(),
+                        text.len() as i32,
+                        &mut rect,
+                        DT_CENTER | DT_VCENTER | DT_SINGLELINE,
+                    );
+                    EndPaint(window, &paint);
+                    return 0;
+                }
+                _ => {}
+            }
+            DefWindowProcW(window, message, wparam, lparam)
+        }
+    }
+
+    unsafe fn settings_of<'a>(window: HWND) -> Option<&'a Settings> {
+        unsafe { (GetWindowLongPtrW(window, GWLP_USERDATA) as *const Settings).as_ref() }
+    }
+}

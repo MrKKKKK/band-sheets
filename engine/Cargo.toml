@@ -8,10 +8,13 @@ edition = "2024"
 rust-version = "1.92"
 
 [features]
-default = ["device"]
+default = ["device", "plugins"]
 # The sound card (cpal: WASAPI shared on Windows). Off in CI on Linux, which
 # has no ALSA headers: everything else is tested without it.
 device = ["dep:cpal"]
+# Hosting VST3 / CLAP effects (D7). Windows only for now (the windows and
+# the shared memory); off in CI on Linux with the rest of the defaults.
+plugins = ["dep:vst3", "dep:clack-host", "dep:clack-extensions", "dep:windows-sys"]
 
 [dependencies]
 cpal = { version = "0.17", optional = true }
@@ -19,3 +22,27 @@ rtrb = "0.4"
 # Clips at another sample rate are converted when they are read (D6-2).
 rubato = "5.1"
 serde_json = "1.0"
+vst3 = { version = "0.3", optional = true }
+clack-host = { version = "0.2", optional = true }
+clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "state", "audio-ports", "params", "latency"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", optional = true, features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_Security",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Memory",
+  "Win32_System_Threading",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+# The plugin tests (tests/plugins.rs): clicks in an editor, COM, no crash box.
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",
+  "Win32_System_Diagnostics_Debug",
+  "Win32_UI_WindowsAndMessaging",
+] }
