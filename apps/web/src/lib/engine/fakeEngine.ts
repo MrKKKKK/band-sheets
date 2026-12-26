@@ -85,6 +85,8 @@ export interface FakeEngine extends EngineCommands {
   parts: Record<string, Record<string, FakePart>>;
   /** Each project's clips by id: the `clip.set` params (D6-2). */
   clips: Record<string, Record<string, Record<string, unknown>>>;
+  /** Each project's channels by `<kind>:<id>`: the `channel.set` params (D7-1). */
+  channels: Record<string, Record<string, Record<string, unknown>>>;
   /**
    * Blobs not in the sync folder yet: `clip.set` answers `{waiting: true}`
    * for them, like the desktop. Delete one to let it arrive.
@@ -153,6 +155,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   const calls: FakeEngine['calls'] = [];
   const parts: FakeEngine['parts'] = {};
   const clips: FakeEngine['clips'] = {};
+  const channels: FakeEngine['channels'] = {};
   const missingBlobs = new Set<string>();
   const peakCalls: string[] = [];
   /** The meters' parts: every part at 0 (the fake makes no sound). */
@@ -186,6 +189,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   return {
     parts,
     clips,
+    channels,
     missingBlobs,
     peakCalls,
     calls,
@@ -277,7 +281,23 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         delete clips[project]?.[String(params?.id)];
         return { removed };
       }
-      if (method === 'project.remove') delete clips[String(params?.id)];
+      if (method === 'channel.set' || method === 'channel.remove') {
+        const key = `${String(params?.kind)}:${String(params?.id)}`;
+        const was = channels[project]?.[key];
+        if (method === 'channel.remove') {
+          delete channels[project]?.[key];
+          return { removed: Boolean(was) };
+        }
+        channels[project] = {
+          ...channels[project],
+          [key]: { ...was, ...params },
+        };
+        return { slot: null };
+      }
+      if (method === 'project.remove') {
+        delete clips[String(params?.id)];
+        delete channels[String(params?.id)];
+      }
       if (method === 'part.mix') {
         const missing: string[] = [];
         for (const [id, mix] of Object.entries(

@@ -31,6 +31,7 @@ interface Summary {
   /** Only when the song has a timeline (D6-1, #242). */
   tracks?: { id: string; line: string }[];
   clips?: { id: string; line: string }[];
+  mixes?: { channel: string; line: string }[];
 }
 
 function lineText(line: ChartLine): string {
@@ -65,6 +66,12 @@ function summarize(text: string): Summary {
       ? {
           tracks: song.timeline.tracks.map(({ id, line }) => ({ id, line })),
           clips: song.timeline.clips.map(({ id, line }) => ({ id, line })),
+          ...(song.timeline.mixes.length > 0 && {
+            mixes: song.timeline.mixes.map(({ channel, line }) => ({
+              channel,
+              line,
+            })),
+          }),
         }
       : {}),
   };

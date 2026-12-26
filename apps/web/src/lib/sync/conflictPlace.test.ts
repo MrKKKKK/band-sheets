@@ -35,4 +35,13 @@ describe('conflictPlace', () => {
       '音声クリップ c1',
     );
   });
+
+  it("names a mix line's channel (D7-1)", () => {
+    const mix = (label: string) => conflictPlace(c({ place: 'mix', label }));
+    expect(mix('master')).toBe('MIX（マスター）');
+    expect(mix('track:rv')).toBe('MIX（トラック rv）');
+    expect(mix('chart:chords')).toBe('MIX（コード譜のコード）');
+    expect(mix('chart:bass')).toBe('MIX（コード譜のベース）');
+    expect(mix('part:ギター%7C2')).toBe('MIX（パート ギター|2）');
+  });
 });

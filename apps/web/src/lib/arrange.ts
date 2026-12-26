@@ -17,6 +17,7 @@ import {
 import {
   formatAt,
   formatBarBeat,
+  RETURN_KIND,
   setClipFields,
   type TimelineTrack,
 } from './timeline';
@@ -112,7 +113,10 @@ export interface ArrangeModel {
    * 「その他」 row.
    */
   others: ClipPlace[];
-  /** Tracks that are not used (a repeated id, a kind this app does not know): 「その他」 too. */
+  /**
+   * Tracks that are not used (a repeated id, a kind this app does not know):
+   * 「その他」 too. A return (D7-1) is known: the MIX view shows it.
+   */
   otherTracks: TimelineTrack[];
   parts: EnginePart[];
 }
@@ -197,7 +201,7 @@ export function arrangeModel(
     tracks,
     others,
     otherTracks: (song.timeline?.tracks ?? []).filter(
-      (t) => t.duplicate || t.kind !== 'audio',
+      (t) => t.duplicate || (t.kind !== 'audio' && t.kind !== RETURN_KIND),
     ),
     parts: engine.parts,
   };

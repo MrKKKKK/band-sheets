@@ -98,6 +98,7 @@ describe('arrangeModel', () => {
     const { parsed, engine } = song([
       '{x_track: a1 | 歌 | audio}',
       '{x_track: m1 | MIDI | midi}',
+      '{x_track: rv | リバーブ | return}',
       `{x_clip: c1 | a1 | ${BLOB} | at: サビ#1 1.1 | bar: 3.1 | in: 0 | len: 96000}`,
       `{x_clip: c2 | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 100}`,
       `{x_clip: c3 | a1 | ${BLOB} | in: 0 | len: 100}`,
@@ -105,6 +106,8 @@ describe('arrangeModel', () => {
     ]);
     const model = arrangeModel(parsed, engine);
     expect(model.tracks.map((t) => t.id)).toEqual(['a1']);
+    // A return (D7-1) is no audio row, and not unused either.
+    expect(model.otherTracks.map((t) => t.id)).toEqual(['m1']);
     const [c1, c4] = model.tracks[0].clips;
     expect(c1.place.clip.id).toBe('c1');
     expect(c1.tick).toBe(2 * BAR);

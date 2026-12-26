@@ -46,8 +46,8 @@ pub use project::{
 pub use song_doc::{Conflict, Orphan, SongDoc, kind_key, validate_device, validate_writer};
 pub use store::{DirStore, MemStore, ProjectStore, SongStore};
 pub use syntax::{
-    Directive, TimelineKind, end_kind, is_timeline_id, parse_directive, section_header_label,
-    start_kind, timeline_line,
+    Directive, TimelineKind, end_kind, is_mix_channel, is_timeline_id, parse_directive,
+    section_header_label, start_kind, timeline_line,
 };
 pub use web_folder::{LinkAnswer, LinkDevice, LinkFile, LinkSong, WebStore};
 

@@ -49,6 +49,7 @@ import {
   type EngineStatus,
 } from '../lib/engine/engine';
 import { parseSong } from '../lib/parseSong';
+import { engineMix, loadChannels, masterGain } from '../lib/engine/mix';
 import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   loadSong,
@@ -60,6 +61,7 @@ import {
   engineClips,
   loadClips,
   placeOfTick,
+  removeGoneClips,
   resolveClips,
   tickOf,
 } from '../lib/engine/timeline';
@@ -175,6 +177,7 @@ export function useWorkspaceEngine(
           next = {
             ...engineSong,
             clips: engineClips(resolveClips(parsed, engineSong)),
+            mix: engineMix(parsed, engineSong),
             trackIds: (parsed.timeline?.tracks ?? [])
               .filter((tr) => !tr.duplicate && tr.kind === 'audio')
               .map((tr) => tr.id),
@@ -276,10 +279,14 @@ export function useWorkspaceEngine(
   const queue = useRef<Promise<void>>(Promise.resolve());
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
+  // The channels as last sent (D7-1), like the clips.
+  const channelsSent = useRef<Map<string, string>>(new Map());
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
   const clipFailure = useRef('');
+  // Why a channel was refused at the last load (D7-1), kept the same way.
+  const channelFailure = useRef('');
   /** Sends the clips of `of` that changed (inside the queue). */
   const sendClips = useCallback(
     async (of: EngineSong) => {
@@ -324,8 +331,12 @@ export function useWorkspaceEngine(
           await engine.call('project.remove', { id: SONG_PROJECT });
           loaded.current = { ...loaded.current, fresh: false };
           clipsSent.current = new Map();
+          channelsSent.current = new Map();
         }
-        await engine.call('project.set', { id: SONG_PROJECT });
+        await engine.call('project.set', {
+          id: SONG_PROJECT,
+          gain: masterGain(next.mix?.masterDb ?? 0),
+        });
         // `loadSong` sends the song's tempo: at the practice speed.
         const ids = await loadSong(
           engine,
@@ -340,12 +351,30 @@ export function useWorkspaceEngine(
           project: SONG_PROJECT,
           parts: partMix(next),
         });
+        // Gone clips first: they may free a track's slot for a new channel.
+        clipsSent.current = await removeGoneClips(
+          engine,
+          SONG_PROJECT,
+          next.clips ?? [],
+          clipsSent.current,
+        );
+        const channels = await loadChannels(
+          engine,
+          SONG_PROJECT,
+          next.mix?.channels ?? [],
+          channelsSent.current,
+        );
+        channelsSent.current = channels.sent;
+        channelFailure.current = channels.failed
+          ? t('audio.callFailed', { error: channels.failed })
+          : '';
+        if (channels.failed) setMessage(channelFailure.current);
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
       return run;
     },
-    [engine, sendClips, partMix],
+    [engine, sendClips, partMix, t],
   );
 
   // Clips follow the practice speed (muted unless 100 %), and those whose
@@ -373,6 +402,9 @@ export function useWorkspaceEngine(
       // could not get back is said then); gone ones are still removed.
       clipsSent.current = new Map(
         [...clipsSent.current.keys()].map((id) => [id, '']),
+      );
+      channelsSent.current = new Map(
+        [...channelsSent.current.keys()].map((key) => [key, '']),
       );
       return;
     }
@@ -417,7 +449,11 @@ export function useWorkspaceEngine(
       if (playingRef.current) {
         void engine.call('transport.stop').catch(() => {});
       }
-      if (loaded.current.ids.length > 0 || clipsSent.current.size > 0) {
+      if (
+        loaded.current.ids.length > 0 ||
+        clipsSent.current.size > 0 ||
+        channelsSent.current.size > 0
+      ) {
         void engine
           .call('project.remove', { id: SONG_PROJECT })
           .catch(() => {});
@@ -448,7 +484,7 @@ export function useWorkspaceEngine(
         await prepare();
         await engine.call(method, params);
         setStatus(await engine.status());
-        setMessage(clipFailure.current);
+        setMessage(channelFailure.current || clipFailure.current);
       } catch (e) {
         setMessage(t('audio.callFailed', { error: String(e) }));
       }

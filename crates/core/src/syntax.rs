@@ -99,11 +99,13 @@ pub fn section_header_label(line: &str) -> Option<String> {
     Some(label.as_str().to_string())
 }
 
-/// A timeline line's kind (`{x_track:}` / `{x_clip:}`, #242).
+/// A timeline line's kind (`{x_track:}` / `{x_clip:}`, #242; `{x_mix:}`,
+/// D7-1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimelineKind {
     Track,
     Clip,
+    Mix,
 }
 
 /// TS `TIMELINE_ID` (apps/web/src/lib/timeline.ts): `^[A-Za-z0-9_-]{1,32}$`.
@@ -114,17 +116,42 @@ pub fn is_timeline_id(id: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// The kind and id of a track or clip line (`timelineLine` in
+/// TS `isMixChannel` (apps/web/src/lib/timeline.ts): the channel of a
+/// `{x_mix:}` line (docs/timeline-design.md §2): `master`, `track:<id>`,
+/// `chart:<id>` (ids as [`is_timeline_id`]) or `part:<name>` (a name not
+/// empty and not starting or ending with white space).
+pub fn is_mix_channel(channel: &str) -> bool {
+    if channel == "master" {
+        return true;
+    }
+    if let Some(id) = channel
+        .strip_prefix("track:")
+        .or_else(|| channel.strip_prefix("chart:"))
+    {
+        return is_timeline_id(id);
+    }
+    channel
+        .strip_prefix("part:")
+        .is_some_and(|name| !name.is_empty() && js_trim(name) == name)
+}
+
+/// The kind and id of a track, clip or mix line (`timelineLine` in
 /// apps/web/src/lib/timeline.ts): `{x_track: <id> | …}` / `{x_clip: <id> |
-/// …}` whose first `|` field, trimmed, is a valid id.
+/// …}` whose first `|` field, trimmed, is a valid id; `{x_mix: <channel> |
+/// …}` whose first field, trimmed, is a channel (the id).
 pub fn timeline_line(d: &Directive) -> Option<(TimelineKind, String)> {
     let kind = match d.name.as_str() {
         "x_track" => TimelineKind::Track,
         "x_clip" => TimelineKind::Clip,
+        "x_mix" => TimelineKind::Mix,
         _ => return None,
     };
     let id = js_trim(d.value.as_deref()?.split('|').next().unwrap_or(""));
-    is_timeline_id(id).then(|| (kind, id.to_string()))
+    let ok = match kind {
+        TimelineKind::Mix => is_mix_channel(id),
+        _ => is_timeline_id(id),
+    };
+    ok.then(|| (kind, id.to_string()))
 }
 
 /// TS `/^\d+(\.\d+)?$/` (ASCII digits).
@@ -214,6 +241,30 @@ mod tests {
         assert!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(32))).is_some());
         assert_eq!(t(&format!("{{x_clip: {} | t1}}", "a".repeat(33))), None);
         assert_eq!(t("{x_tracks: t1}"), None);
+    }
+
+    #[test]
+    fn mix_lines() {
+        let t = |s: &str| timeline_line(&parse_directive(s).unwrap());
+        let mix = |c: &str| Some((TimelineKind::Mix, c.to_string()));
+        assert_eq!(t("{x_mix: master | gain: -1}"), mix("master"));
+        assert_eq!(t("{x_mix:  track:a1 |gain: -3}"), mix("track:a1"));
+        assert_eq!(t("{x_mix: chart:chords}"), mix("chart:chords"));
+        assert_eq!(t("{x_mix: part:ドラム 2 | pan: L20}"), mix("part:ドラム 2"));
+        assert_eq!(t("{x_mix: part:a%7Cb}"), mix("part:a%7Cb"));
+        for bad in [
+            "{x_mix: Master}",
+            "{x_mix: track:}",
+            "{x_mix: track:a.1}",
+            "{x_mix: chart:コード}",
+            "{x_mix: part:}",
+            "{x_mix: part: ドラム}",
+            "{x_mix: a1}",
+            "{x_mix:}",
+            "{x_mix}",
+        ] {
+            assert_eq!(t(bad), None, "{bad}");
+        }
     }
 
     #[test]

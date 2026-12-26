@@ -1,4 +1,16 @@
+import { channelTarget } from '../timeline';
 import type { SyncConflict } from './syncTypes';
+
+/** A mix line's channel (`label`) in the user's words. */
+function mixChannel(channel: string): string {
+  const target = channelTarget(channel);
+  if (!target) return channel;
+  if (target.kind === 'master') return 'マスター';
+  if (target.kind === 'track') return `トラック ${target.id}`;
+  if (target.id === 'chart:chords') return 'コード譜のコード';
+  if (target.id === 'chart:bass') return 'コード譜のベース';
+  return `パート ${target.id}`;
+}
 
 /** Where a conflicting block is, in the user's words. */
 export function conflictPlace(c: SyncConflict): string {
@@ -19,6 +31,8 @@ export function conflictPlace(c: SyncConflict): string {
       return `トラック ${c.label ?? ''}`;
     case 'clip':
       return `音声クリップ ${c.label ?? ''}`;
+    case 'mix':
+      return `MIX（${mixChannel(c.label ?? '')}）`;
     case 'trivia':
     case 'line':
       return 'その他の行';

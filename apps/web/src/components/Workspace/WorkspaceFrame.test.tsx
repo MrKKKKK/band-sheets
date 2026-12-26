@@ -276,6 +276,60 @@ describe('WorkspaceFrame アレンジ view (#242 D6-3a)', () => {
 });
 
 describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
+  it("sends the song's mix lines as channels, and the master as the bus gain (D7-1)", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_track: rv | リバーブ | return}
+{x_mix: master | gain: -6}
+{x_mix: track:t1 | gain: -3 | pan: L50 | send: rv -12}
+{x_mix: part:Lead | gain: -2}
+`);
+    render(frame(engine, text));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+    );
+    const sets = engine.calls
+      .filter((c) => c.method === 'channel.set')
+      .map((c) => c.params);
+    expect(sets).toEqual([
+      {
+        project: SONG_PROJECT,
+        kind: 'part',
+        id: 'Lead',
+        gain: -2,
+        pan: 0,
+        sends: {},
+      },
+      {
+        project: SONG_PROJECT,
+        kind: 'track',
+        id: 't1',
+        gain: -3,
+        pan: -0.5,
+        sends: { rv: -12 },
+      },
+      {
+        project: SONG_PROJECT,
+        kind: 'return',
+        id: 'rv',
+        gain: 0,
+        pan: 0,
+        sends: {},
+      },
+    ]);
+    const project = engine.calls.find((c) => c.method === 'project.set');
+    expect((project?.params as { gain: number } | undefined)?.gain).toBeCloseTo(
+      0.501,
+      3,
+    );
+    // The channels come before the clips that sound on them.
+    const methods = engine.calls.map((c) => c.method);
+    expect(methods.lastIndexOf('channel.set')).toBeLessThan(
+      methods.indexOf('clip.set'),
+    );
+  });
+
   it('sends the clips that play, and a waiting one again until its file comes', async () => {
     const missing = new Set([COMING]);
     const engine = withMissingBlobs(createFakeAudioEngine(), missing);
@@ -304,6 +358,7 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
           tick: 3840,
           gain: -3,
           mute: false,
+          track: 't1',
         },
         expect.objectContaining({ id: 'c2', blob: COMING }),
       ]);
@@ -654,7 +709,7 @@ describe('WorkspaceFrame and the open song (#231 D5-2)', () => {
       'part.set',
       'part.mix',
     ]);
-    expect(engine.calls[2].params).toEqual({ id: SONG_PROJECT });
+    expect(engine.calls[2].params).toEqual({ id: SONG_PROJECT, gain: 1 });
     expect(
       engine.calls
         .filter((c) => c.method === 'part.set')

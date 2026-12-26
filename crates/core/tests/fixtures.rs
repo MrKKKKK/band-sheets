@@ -71,6 +71,16 @@ struct Summary {
     tracks: Vec<TimelineLine>,
     #[serde(default)]
     clips: Vec<TimelineLine>,
+    #[serde(default)]
+    mixes: Vec<MixLine>,
+}
+
+/// A `{x_mix:}` line (D7-1) and its channel.
+#[derive(Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MixLine {
+    channel: String,
+    line: String,
 }
 
 /// The block's lines without their terminators, as the TS reader splits
@@ -104,6 +114,7 @@ fn summarize(text: &str) -> Summary {
         parts: Vec::new(),
         tracks: Vec::new(),
         clips: Vec::new(),
+        mixes: Vec::new(),
     };
     // parseSong keeps an implicit section going across meta (and track /
     // clip) lines.
@@ -167,6 +178,10 @@ fn summarize(text: &str) -> Summary {
             }),
             BlockKind::Clip { id } => summary.clips.push(TimelineLine {
                 id: id.clone(),
+                line: ls[0].to_string(),
+            }),
+            BlockKind::Mix { channel } => summary.mixes.push(MixLine {
+                channel: channel.clone(),
                 line: ls[0].to_string(),
             }),
             BlockKind::SetMeta { .. } | BlockKind::SetSong { .. } | BlockKind::SetLine => {

@@ -48,9 +48,14 @@ several at once in parentheses: `:8 (HH BD) HH (HH SD) HH`.
 <track id> | <file>.wav | at: <section label>#<n> <bar>.<beat> | bar: <bar>.<beat> | ...}` \
 place recorded audio. Never write, change or remove them unless asked: you cannot hear the \
 audio, and the file name must stay as it is.
+- Mix lines at the end of the song set a channel's level: `{x_mix: <channel> | gain: -3.5 | \
+pan: L20 | send: rv -12}` (gain in dB; pan C, L1-L100 or R1-R100; sends to return tracks \
+`{x_track: <id> | <name> | return}`, dB each, separated by commas). The channel is \
+`master`, `track:<track id>`, `chart:chords`, `chart:bass` or `part:<part name>`. Change \
+them only when asked about the mix.
 - Keep every line you do not mean to change exactly as it was: only the blocks you change \
 become the draft (a block = the song info, one chart section, one section of a part, or one \
-audio line).";
+audio or mix line).";
 
 /// One song in [`LIST_SONGS`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

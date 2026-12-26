@@ -21,6 +21,18 @@ import {
   setClipFields,
   timelineLine,
   trackLine,
+  channelTarget,
+  formatDb,
+  formatPan,
+  formatSends,
+  isMixChannel,
+  mixLine,
+  parsePan,
+  parseSends,
+  partChannel,
+  readMix,
+  setMixFields,
+  trackChannel,
 } from './timeline';
 
 const BLOB = `${'2f'.repeat(32)}.wav`;
@@ -337,5 +349,124 @@ describe('editing tracks (D6-3b)', () => {
       vo.line,
     ]);
     expect(moveTrackLine(TEXT, [vo, gt], a1, null)).toBeNull();
+  });
+});
+
+describe('mix lines (D7-1)', () => {
+  it('knows a channel: master, track:, chart:, part:', () => {
+    for (const ok of ['master', 'track:a1', 'chart:chords', 'part:ドラム 2'])
+      expect(isMixChannel(ok), ok).toBe(true);
+    for (const bad of [
+      'Master',
+      'track:',
+      'track:a.1',
+      'chart:コード',
+      'part:',
+      'part: ドラム',
+      'part:ドラム ',
+      'a1',
+      '',
+    ])
+      expect(isMixChannel(bad), bad).toBe(false);
+    expect(timelineLine('x_mix', ' track:a1 | gain: 0')).toEqual({
+      kind: 'mix',
+      id: 'track:a1',
+    });
+    expect(timelineLine('x_mix', 'a1')).toBeUndefined();
+  });
+
+  it('names parts and tracks, and reads names back', () => {
+    expect(partChannel('chart:chords')).toBe('chart:chords');
+    expect(partChannel('ドラム')).toBe('part:ドラム');
+    expect(partChannel('a|b{c}%')).toBe('part:a%7Cb%7Bc%7D%25');
+    expect(channelTarget(partChannel('a|b{c}%'))).toEqual({
+      kind: 'part',
+      id: 'a|b{c}%',
+    });
+    expect(channelTarget('chart:bass')).toEqual({
+      kind: 'part',
+      id: 'chart:bass',
+    });
+    expect(channelTarget(trackChannel('rv'))).toEqual({
+      kind: 'track',
+      id: 'rv',
+    });
+    expect(channelTarget('master')).toEqual({ kind: 'master' });
+    expect(channelTarget('nope')).toBeUndefined();
+    // A line made from a part name reads as a mix line again.
+    const line = mixLine({ channel: partChannel('a|b'), fields: [] });
+    expect(readMix(line.slice(8, -1), line)?.channel).toBe('part:a%7Cb');
+  });
+
+  it('reads pan, dB and sends', () => {
+    expect(parsePan('L20')).toBe(-0.2);
+    expect(parsePan('r100')).toBe(1);
+    expect(parsePan('C')).toBe(0);
+    expect(parsePan('0')).toBe(0);
+    expect(parsePan('L101')).toBeUndefined();
+    // L1…L100 / R1…R100 only: no "L0" (−0).
+    expect(parsePan('L0')).toBeUndefined();
+    expect(parsePan('R7')).toBe(0.07);
+    expect(parsePan('R007')).toBeUndefined();
+    expect(parsePan('20')).toBeUndefined();
+    expect(formatPan(-0.2)).toBe('L20');
+    expect(formatPan(0.004)).toBe('C');
+    expect(formatPan(2)).toBe('R100');
+    expect(formatDb(-3.46)).toBe('-3.5');
+    expect(formatDb(-0.01)).toBe('0');
+    expect(parseSends('rv -12, dl -18')).toEqual([
+      { track: 'rv', gain: -12 },
+      { track: 'dl', gain: -18 },
+    ]);
+    expect(parseSends('rv, bad.id -3, rv -60,  x  +3 ')).toEqual([
+      { track: 'rv', gain: -60 },
+      { track: 'x', gain: 3 },
+    ]);
+    expect(formatSends([{ track: 'rv', gain: -12.04 }])).toBe('rv -12');
+  });
+
+  it('reads a mix line, keeps unknown keys, changes settings in place', () => {
+    const line =
+      '{x_mix: track:a1 | gain: -3.5 | color: red | pan: L20 | send: rv -12 | gain: 9}';
+    const mix = readMix(line.slice(8, -1), line)!;
+    expect(mix).toMatchObject({
+      channel: 'track:a1',
+      gain: -3.5,
+      pan: -0.2,
+      sends: [{ track: 'rv', gain: -12 }],
+    });
+    expect(setMixFields(mix, { gain: '-6', send: undefined, pan: 'C' })).toBe(
+      '{x_mix: track:a1 | gain: -6 | color: red | pan: C}',
+    );
+    expect(setMixFields(mix, { send: 'rv -6, dl -3' })).toBe(
+      // A key not changed keeps its repeats as written.
+      '{x_mix: track:a1 | gain: -3.5 | color: red | pan: L20 | send: rv -6, dl -3 | gain: 9}',
+    );
+    const bad = readMix('master | gain: x | pan: up', '');
+    expect(bad).toMatchObject({ channel: 'master', sends: [] });
+    expect(bad?.gain).toBeUndefined();
+    expect(bad && 'pan' in bad).toBe(false);
+  });
+
+  it('reads and writes mix lines in the song, after the clips', () => {
+    const text = [
+      '{title: S}',
+      '{x_mix: master | gain: -1}',
+      '{x_track: rv | リバーブ | return}',
+      '{x_mix: master | gain: -9}',
+      '{x_clip: c1 | t1 | a.wav}',
+    ].join('\n');
+    const song = parseSong(text);
+    expect(song.timeline!.mixes.map((m) => [m.gain, m.duplicate])).toEqual([
+      [-1, undefined],
+      [-9, true],
+    ]);
+    const out = serializeSong(song);
+    expect(
+      out.endsWith(
+        '{x_track: rv | リバーブ | return}\n{x_clip: c1 | t1 | a.wav}\n{x_mix: master | gain: -1}\n{x_mix: master | gain: -9}\n',
+      ),
+    ).toBe(true);
+    expect(parseSong('{x_mix: master}\n').timeline?.mixes).toHaveLength(1);
   });
 });
