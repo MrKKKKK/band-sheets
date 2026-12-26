@@ -8,7 +8,8 @@
 //!   `outputId`, `sampleRate`, `channels`, `format`, `bufferFrames` /
 //!   `requestedBufferFrames`, `fallback` when the chosen output was missing,
 //!   `error` when no output could be opened), `protocol`, `maxProjects`,
-//!   `maxParts`, `maxClips`, `ticksPerQuarter`, `instruments`.
+//!   `maxParts`, `maxClips`, `maxTracks`, `maxReturns`, `ticksPerQuarter`,
+//!   `instruments`.
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
 //! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
 //!   owns the sound card: [`Reply::Devices`]).
@@ -32,10 +33,23 @@
 //!   `part.remove {project, id}`; `part.mix {project, parts: {<id>: {mute?,
 //!   gain?}}}` changes several parts at once (a scene) and answers the ids it
 //!   does not know (`missing`).
-//! - `clip.set {project, id, path, in, len, tick, gain?, mute?}` (D6-2,
-//!   docs/recording-design.md §2): frames `in..in + len` of the WAV at
-//!   `path` (what the file has of them), sounding from `tick`, `gain` in dB
-//!   (−60…+24, 0 at first). It is read on the loader thread
+//! - `channel.set {project, kind, id, gain?, pan?, mute?, sends?}`
+//!   (protocol 7, D7-1, docs/mix-design.md §2): the fader of a project's
+//!   channel, `kind` = `part` (a part's id, the channel after its
+//!   `part.set` mute and gain), `track` (an audio track's id, the channel
+//!   its clips sound on) or `return`; `gain` in dB (−60 or less =
+//!   silence, at most +12, 0 at first), `pan` −1 (left) … 1 (right),
+//!   `sends` = `{<return id>: dB}` (post-fader; replaces the earlier ones;
+//!   a return's own are ignored). What is not given stays. Kept for a part
+//!   not set yet too; a track or a return takes one of `maxTracks` /
+//!   `maxReturns` slots. Answers `{slot}` (the track's or return's, or the
+//!   part's when it is set). `channel.remove {project, kind, id}` puts it
+//!   back as at first (and frees a track's slot once no clip is on it).
+//! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
+//!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
+//!   at `path` (what the file has of them), sounding from `tick`, `gain` in
+//!   dB (−60…+24, 0 at first), on the channel of `track` (protocol 7; none
+//!   = straight into the project's bus). It is read on the loader thread
 //!   ([`Reply::Load`], answered by [`Server::loaded`] with `{slot, frames}`);
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
@@ -82,7 +96,7 @@
 //! `engine.device` (the new `engine.hello` after the engine reopened a lost
 //! output by itself).
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -92,13 +106,16 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::mix::{
-    BusSettings, ClipPlace, Command, Controls, MAX_PROJECTS, Note, PartData, PartMix, Shared,
-    TICKS_PER_QUARTER,
+    BusSettings, ChannelSettings, ClipPlace, Command, Controls, FIRST_RETURN, FIRST_TRACK,
+    MAX_CHANNELS, MAX_PROJECTS, Note, PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared,
+    TICKS_PER_QUARTER, TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 7;
+/// The loudest a channel's fader goes (dB); −60 or less is silence.
+pub const MAX_CHANNEL_DB: f64 = 12.0;
 /// The highest input channel `record.start` takes (D6-3c).
 pub const MAX_INPUT_CHANNEL: u64 = 64;
 /// Files whose peaks are kept (`clip.peaks`).
@@ -254,6 +271,54 @@ struct StoredClip {
     bytes: Option<u64>,
 }
 
+/// What `channel.set` names (D7-1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ChannelKind {
+    Part,
+    Track,
+    Return,
+}
+
+impl ChannelKind {
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "part" => Some(Self::Part),
+            "track" => Some(Self::Track),
+            "return" => Some(Self::Return),
+            _ => None,
+        }
+    }
+}
+
+/// A channel's fader as sent: linear gain, sends by return id.
+#[derive(Debug, Clone, PartialEq)]
+struct ChannelWant {
+    gain: f32,
+    pan: f32,
+    mute: bool,
+    sends: Vec<(String, f32)>,
+}
+
+impl Default for ChannelWant {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            sends: Vec::new(),
+        }
+    }
+}
+
+/// dB into a linear gain; −60 dB or less is silence.
+fn db_gain(db: f64) -> f32 {
+    if db <= -60.0 {
+        0.0
+    } else {
+        10f64.powf(db.min(MAX_CHANNEL_DB) / 20.0) as f32
+    }
+}
+
 /// A part as sent, so a new output gets it back.
 #[derive(Debug, Clone)]
 struct StoredPart {
@@ -282,6 +347,14 @@ pub struct Server {
     held_seconds: f64,
     parts: [[Option<StoredPart>; MAX_PARTS]; MAX_PROJECTS],
     clips: [[Option<StoredClip>; MAX_CLIPS]; MAX_PROJECTS],
+    /// `channel.set` by project and (kind, id), also for a part not set yet.
+    channel_wants: [BTreeMap<(ChannelKind, String), ChannelWant>; MAX_PROJECTS],
+    /// The track and return id of each slot.
+    tracks: [[Option<String>; TRACK_CHANNELS]; MAX_PROJECTS],
+    returns: [[Option<String>; RETURN_CHANNELS]; MAX_PROJECTS],
+    /// What the audio thread has of each channel (sent only when it
+    /// changes).
+    channels_sent: [[ChannelSettings; MAX_CHANNELS]; MAX_PROJECTS],
     serial: u64,
     /// The tick a take being recorded starts at.
     recording: Option<u64>,
@@ -336,6 +409,10 @@ impl Server {
             held_seconds: 0.0,
             parts: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             clips: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            channel_wants: std::array::from_fn(|_| BTreeMap::new()),
+            tracks: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            returns: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            channels_sent: [[ChannelSettings::default(); MAX_CHANNELS]; MAX_PROJECTS],
             serial: 0,
             recording: None,
             recording_limited: false,
@@ -433,6 +510,17 @@ impl Server {
                     project: slot,
                     parts: mix,
                 });
+                for channel in 0..MAX_CHANNELS {
+                    let settings = self.channel_settings(slot, channel);
+                    self.channels_sent[slot][channel] = settings;
+                    if settings != ChannelSettings::default() {
+                        replay.push(Command::Channel {
+                            project: slot,
+                            channel,
+                            settings,
+                        });
+                    }
+                }
             }
         }
         if let Some(tx) = self.commands.as_mut() {
@@ -474,6 +562,7 @@ impl Server {
     /// its earlier range must not keep sounding).
     fn forget_clip(&mut self, load: &Load) {
         self.clips[load.project][load.clip] = None;
+        self.free_tracks(load.project);
         let _ = self.send(Command::Clip {
             project: load.project,
             clip: load.clip,
@@ -643,6 +732,8 @@ impl Server {
             "maxProjects": MAX_PROJECTS,
             "maxParts": MAX_PARTS,
             "maxClips": MAX_CLIPS,
+            "maxTracks": TRACK_CHANNELS,
+            "maxReturns": RETURN_CHANNELS,
             "ticksPerQuarter": TICKS_PER_QUARTER,
             "instruments": ["drums", "bass", "chords", "lead"],
         })
@@ -887,6 +978,10 @@ impl Server {
                 self.slots[slot] = None;
                 self.parts[slot].fill(None);
                 self.clips[slot].fill(None);
+                self.channel_wants[slot].clear();
+                self.tracks[slot].fill(None);
+                self.returns[slot].fill(None);
+                self.channels_sent[slot] = [ChannelSettings::default(); MAX_CHANNELS];
                 Ok(json!({ "removed": true }))
             }
             "part.set" => {
@@ -927,6 +1022,7 @@ impl Server {
                     data,
                     mix,
                 });
+                self.sync_channels(project)?;
                 Ok(json!({ "slot": slot }))
             }
             "part.remove" => {
@@ -941,6 +1037,8 @@ impl Server {
                     data: None,
                 })?;
                 self.parts[project][slot] = None;
+                // The audio thread put the emptied slot's channel back.
+                self.channels_sent[project][slot] = ChannelSettings::default();
                 Ok(json!({ "removed": true }))
             }
             "part.mix" => {
@@ -987,7 +1085,24 @@ impl Server {
                     place: ClipPlace::default(),
                 })?;
                 self.clips[project][slot] = None;
+                self.free_tracks(project);
                 Ok(json!({ "removed": true }))
+            }
+            "channel.set" => self.set_channel(p),
+            "channel.remove" => {
+                let project = self.project(p)?;
+                let (kind, id) = channel_name(p)?;
+                let removed = self.channel_wants[project]
+                    .remove(&(kind, id.to_string()))
+                    .is_some();
+                if kind == ChannelKind::Return
+                    && let Some(r) = self.return_slot(project, id)
+                {
+                    self.returns[project][r] = None;
+                }
+                self.free_tracks(project);
+                self.sync_channels(project)?;
+                Ok(json!({ "removed": removed }))
             }
             "master.gain" => {
                 let gain = number("gain")
@@ -1036,21 +1151,46 @@ impl Server {
             c.empty_trash();
         }
         let peaks = self.shared.take_peaks();
-        let part_peaks = self.shared.take_part_peaks();
+        let channel_peaks = self.shared.take_channel_peaks();
+        let cpu = self.shared.take_cpu();
         let pair = |p: [f32; 2]| json!([round(p[0]), round(p[1])]);
         let mut projects = Map::new();
         let mut parts = Map::new();
+        let mut channels = Map::new();
         for (slot, id) in self.slots.iter().enumerate() {
             if let Some(id) = id {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
+                let peaks = &channel_peaks[slot];
                 let mut mine = Map::new();
+                let mut by_kind = [Map::new(), Map::new(), Map::new()];
                 for (i, part) in self.parts[slot].iter().enumerate() {
                     if let Some(part) = part {
-                        mine.insert(part.id.clone(), json!(round(part_peaks[slot][i])));
+                        let [l, r] = peaks[i];
+                        mine.insert(part.id.clone(), json!(round(l.max(r))));
+                        by_kind[0].insert(part.id.clone(), pair(peaks[i]));
+                    }
+                }
+                for (t, track) in self.tracks[slot].iter().enumerate() {
+                    if let Some(track) = track {
+                        by_kind[1].insert(track.clone(), pair(peaks[FIRST_TRACK + t]));
+                    }
+                }
+                for (r, ret) in self.returns[slot].iter().enumerate() {
+                    if let Some(ret) = ret {
+                        by_kind[2].insert(ret.clone(), pair(peaks[FIRST_RETURN + r]));
                     }
                 }
                 if !mine.is_empty() {
                     parts.insert(id.clone(), Value::Object(mine));
+                }
+                let mut kinds = Map::new();
+                for (kind, map) in ["part", "track", "return"].into_iter().zip(by_kind) {
+                    if !map.is_empty() {
+                        kinds.insert(kind.to_string(), Value::Object(map));
+                    }
+                }
+                if !kinds.is_empty() {
+                    channels.insert(id.clone(), Value::Object(kinds));
                 }
             }
         }
@@ -1083,6 +1223,8 @@ impl Server {
                 "master": pair(peaks[0]),
                 "projects": projects,
                 "parts": parts,
+                "channels": channels,
+                "cpu": round(cpu),
                 "input": input,
                 "recording": recording,
             }
@@ -1225,10 +1367,23 @@ impl Server {
                 .as_bool()
                 .ok_or_else(|| invalid("mute is true or false"))?;
         }
+        let track = match p.get("track") {
+            None | Some(Value::Null) => None,
+            Some(t) => Some(
+                t.as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= 100)
+                    .ok_or_else(|| invalid("track is an id (at most 100 bytes)"))?
+                    .to_string(),
+            ),
+        };
         if self.commands.is_none() {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
         }
+        place.channel = match &track {
+            Some(track) => Some(self.take_track(project, track)? as u8),
+            None => None,
+        };
         if let Some(slot) = slot {
             let c = self.clips[project][slot].as_ref().expect("found");
             if c.path == path && c.start == start && c.len == len {
@@ -1238,15 +1393,19 @@ impl Server {
                     place,
                 })?;
                 self.clips[project][slot].as_mut().expect("found").place = place;
+                self.free_tracks(project);
                 return Ok(Ok(json!({ "slot": slot })));
             }
         }
         let slot = match slot {
             Some(slot) => slot,
-            None => self.clips[project]
-                .iter()
-                .position(Option::is_none)
-                .ok_or_else(|| invalid("too many clips"))?,
+            None => match self.clips[project].iter().position(Option::is_none) {
+                Some(slot) => slot,
+                None => {
+                    self.free_tracks(project);
+                    return Err(invalid("too many clips"));
+                }
+            },
         };
         self.serial += 1;
         // Until the new samples come, the old ones (if any) keep playing at
@@ -1261,6 +1420,7 @@ impl Server {
             serial: self.serial,
             bytes,
         });
+        self.free_tracks(project);
         Ok(Err(Load {
             id: None,
             project,
@@ -1272,6 +1432,181 @@ impl Server {
             rate: self.info.sample_rate,
         }))
     }
+}
+
+impl Server {
+    fn return_slot(&self, project: usize, id: &str) -> Option<usize> {
+        self.returns[project]
+            .iter()
+            .position(|r| r.as_deref() == Some(id))
+    }
+
+    /// The slot of track `id`, taking a free one the first time.
+    fn take_track(&mut self, project: usize, id: &str) -> Result<usize, (i64, String)> {
+        let tracks = &mut self.tracks[project];
+        if let Some(t) = tracks.iter().position(|t| t.as_deref() == Some(id)) {
+            return Ok(t);
+        }
+        let t = tracks
+            .iter()
+            .position(Option::is_none)
+            .ok_or_else(|| (-32602, "too many tracks".to_string()))?;
+        tracks[t] = Some(id.to_string());
+        Ok(t)
+    }
+
+    /// Frees the track slots no channel.set and no clip names (a track
+    /// without a channel.set has the default channel, so nothing changes
+    /// in the audio thread; `channel.remove` syncs after this).
+    fn free_tracks(&mut self, project: usize) {
+        for t in 0..TRACK_CHANNELS {
+            let Some(id) = self.tracks[project][t].clone() else {
+                continue;
+            };
+            let wanted = self.channel_wants[project].contains_key(&(ChannelKind::Track, id));
+            let used = self.clips[project]
+                .iter()
+                .flatten()
+                .any(|c| c.place.channel == Some(t as u8));
+            if !wanted && !used {
+                self.tracks[project][t] = None;
+            }
+        }
+    }
+
+    /// What channel `channel` of `project` should be: the want of what is
+    /// on that slot, its sends found by return id.
+    fn channel_settings(&self, project: usize, channel: usize) -> ChannelSettings {
+        let (kind, id) = if channel < PART_CHANNELS {
+            let id = self.parts[project][channel].as_ref().map(|p| p.id.clone());
+            (ChannelKind::Part, id)
+        } else if channel < FIRST_RETURN {
+            (
+                ChannelKind::Track,
+                self.tracks[project][channel - FIRST_TRACK].clone(),
+            )
+        } else {
+            (
+                ChannelKind::Return,
+                self.returns[project][channel - FIRST_RETURN].clone(),
+            )
+        };
+        let Some(want) = id.and_then(|id| self.channel_wants[project].get(&(kind, id))) else {
+            return ChannelSettings::default();
+        };
+        let mut sends = [0.0; RETURN_CHANNELS];
+        if kind != ChannelKind::Return {
+            for (ret, gain) in &want.sends {
+                if let Some(r) = self.return_slot(project, ret) {
+                    sends[r] = *gain;
+                }
+            }
+        }
+        ChannelSettings {
+            gain: want.gain,
+            pan: want.pan,
+            mute: want.mute,
+            sends,
+        }
+    }
+
+    /// Sends the channels of `project` that changed.
+    fn sync_channels(&mut self, project: usize) -> Result<(), (i64, String)> {
+        for channel in 0..MAX_CHANNELS {
+            let settings = self.channel_settings(project, channel);
+            if settings != self.channels_sent[project][channel] {
+                self.send(Command::Channel {
+                    project,
+                    channel,
+                    settings,
+                })?;
+                self.channels_sent[project][channel] = settings;
+            }
+        }
+        Ok(())
+    }
+
+    /// `channel.set`.
+    fn set_channel(&mut self, p: &Map<String, Value>) -> Result<Value, (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let project = self.project(p)?;
+        let (kind, id) = channel_name(p)?;
+        let key = (kind, id.to_string());
+        let mut want = self.channel_wants[project]
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        if let Some(g) = p.get("gain") {
+            let db = g
+                .as_f64()
+                .filter(|g| *g <= MAX_CHANNEL_DB)
+                .ok_or_else(|| invalid("gain is in dB, at most +12"))?;
+            want.gain = db_gain(db);
+        }
+        if let Some(pan) = p.get("pan") {
+            want.pan = pan
+                .as_f64()
+                .filter(|p| (-1.0..=1.0).contains(p))
+                .ok_or_else(|| invalid("pan must be -1 to 1"))? as f32;
+        }
+        if let Some(m) = p.get("mute") {
+            want.mute = m
+                .as_bool()
+                .ok_or_else(|| invalid("mute is true or false"))?;
+        }
+        if let Some(sends) = p.get("sends") {
+            let sends = sends
+                .as_object()
+                .ok_or_else(|| invalid("sends is {<return id>: dB}"))?;
+            want.sends = sends
+                .iter()
+                .map(|(ret, db)| {
+                    let db = db
+                        .as_f64()
+                        .filter(|g| *g <= MAX_CHANNEL_DB)
+                        .ok_or_else(|| invalid("each send is in dB, at most +12"))?;
+                    Ok((ret.clone(), db_gain(db)))
+                })
+                .collect::<Result<_, (i64, String)>>()?;
+        }
+        if self.commands.is_none() {
+            let why = self.info.error.clone().unwrap_or_default();
+            return Err((-32001, format!("no audio output: {why}")));
+        }
+        let slot = match kind {
+            ChannelKind::Part => self.part_slot(project, id),
+            ChannelKind::Track => Some(self.take_track(project, id)?),
+            ChannelKind::Return => match self.return_slot(project, id) {
+                Some(r) => Some(r),
+                None => {
+                    let r = self.returns[project]
+                        .iter()
+                        .position(Option::is_none)
+                        .ok_or_else(|| invalid("too many returns"))?;
+                    self.returns[project][r] = Some(id.to_string());
+                    Some(r)
+                }
+            },
+        };
+        self.channel_wants[project].insert(key, want);
+        self.sync_channels(project)?;
+        Ok(json!({ "slot": slot }))
+    }
+}
+
+/// `channel.set` / `channel.remove`'s `kind` and `id`.
+fn channel_name(p: &Map<String, Value>) -> Result<(ChannelKind, &str), (i64, String)> {
+    let kind = p
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(ChannelKind::parse)
+        .ok_or_else(|| (-32602, "kind is part, track or return".to_string()))?;
+    let id = p
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty() && s.len() <= 100)
+        .ok_or_else(|| (-32602, "id is required (at most 100 bytes)".to_string()))?;
+    Ok((kind, id))
 }
 
 /// `record.stop`'s answer for a finished take started at `tick`; a take
@@ -2292,6 +2627,160 @@ mod tests {
         assert!(matches!(ask(&mut s, "f1.wav"), Reply::Peaks(..)));
         assert!(s.kept_peaks(&json!(7), &fake(2)).is_some());
         match ask(&mut s, "") {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn channels_are_set_by_id_sent_to_returns_and_given_back_to_a_new_output() {
+        let (mut s, mut r) = engine();
+        let hello = call(&mut s, "engine.hello", json!({}));
+        assert_eq!(hello["result"]["protocol"], 7);
+        assert_eq!(hello["result"]["maxTracks"], TRACK_CHANNELS);
+        assert_eq!(hello["result"]["maxReturns"], RETURN_CHANNELS);
+        call(&mut s, "project.set", json!({ "id": "song-a" }));
+
+        // Kept for a part not set yet, and given to it when it comes.
+        let early = call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "song-a", "kind": "part", "id": "ベース", "gain": -60 }),
+        );
+        assert_eq!(early["result"]["slot"], Value::Null);
+        call(
+            &mut s,
+            "part.set",
+            json!({
+                "project": "song-a", "id": "ベース", "instrument": "bass",
+                "notes": [[0, 96_000, 40, 100]],
+            }),
+        );
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 4800];
+        // The first block fades from where the channel was.
+        r.render(&mut out);
+        s.meters(Instant::now());
+        r.render(&mut out);
+        let meters = s.meters(Instant::now());
+        let m = &meters["params"];
+        assert_eq!(
+            m["parts"]["song-a"]["ベース"], 0.0,
+            "silenced on its channel"
+        );
+        assert_eq!(m["channels"]["song-a"]["part"]["ベース"], json!([0.0, 0.0]));
+        assert!(m["cpu"].as_f64().unwrap() > 0.0);
+
+        // Up again, sending to a return; what is not given stays.
+        let ret = call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "song-a", "kind": "return", "id": "rev", "pan": -1 }),
+        );
+        assert_eq!(ret["result"]["slot"], 0);
+        let set = call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "song-a", "kind": "part", "id": "ベース", "gain": 0,
+                    "sends": { "rev": -6, "nope": 0 } }),
+        );
+        assert_eq!(set["result"]["slot"], 0);
+        r.render(&mut out);
+        s.meters(Instant::now());
+        r.render(&mut out);
+        let meters = s.meters(Instant::now());
+        let ch = &meters["params"]["channels"]["song-a"];
+        assert!(ch["part"]["ベース"][0].as_f64().unwrap() > 0.01);
+        let [l, right] = [0, 1].map(|i| ch["return"]["rev"][i].as_f64().unwrap());
+        assert!(l > 0.005 && right == 0.0, "panned left: {l} {right}");
+
+        // Bad values.
+        for bad in [
+            json!({ "project": "song-a", "kind": "track", "id": "g", "pan": 2 }),
+            json!({ "project": "song-a", "kind": "track", "id": "g", "gain": 13 }),
+            json!({ "project": "song-a", "kind": "bus", "id": "g" }),
+            json!({ "project": "song-a", "kind": "track", "id": "" }),
+            json!({ "project": "song-a", "kind": "track", "id": "g", "sends": { "rev": "x" } }),
+        ] {
+            assert_eq!(call(&mut s, "channel.set", bad)["error"]["code"], -32602);
+        }
+        assert!(s.tracks[0].iter().all(Option::is_none), "nothing taken");
+
+        // A new output gets the channels back.
+        let (tx, rx) = crate::mix::channel(256);
+        let mut r = Renderer::new(48_000, 2, rx, s.shared.clone());
+        s.attach(Some(tx), info());
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        call(&mut s, "transport.play", json!({}));
+        r.render(&mut out);
+        s.meters(Instant::now());
+        r.render(&mut out);
+        let meters = s.meters(Instant::now());
+        let rev = &meters["params"]["channels"]["song-a"]["return"]["rev"];
+        assert!(rev[0].as_f64().unwrap() > 0.005 && rev[1] == 0.0, "{rev}");
+
+        // Removed: back as at first, the return no longer sounds.
+        let removed = call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "song-a", "kind": "return", "id": "rev" }),
+        );
+        assert_eq!(removed["result"]["removed"], true);
+        assert!(s.returns[0].iter().all(Option::is_none));
+        r.render(&mut out);
+        s.meters(Instant::now());
+        r.render(&mut out);
+        let meters = s.meters(Instant::now());
+        assert!(
+            meters["params"]["channels"]["song-a"]
+                .get("return")
+                .is_none()
+        );
+        call(&mut s, "project.remove", json!({ "id": "song-a" }));
+        assert!(s.channel_wants[0].is_empty());
+    }
+
+    #[test]
+    fn a_clip_takes_its_tracks_slot_and_gives_it_back() {
+        let (mut s, _r) = engine();
+        call(&mut s, "project.set", json!({ "id": "p" }));
+        let clip = |s: &mut Server, id: &str, track: Value| {
+            let p = json!({ "project": "p", "id": id, "path": "x.wav", "in": 0, "len": 10,
+                            "tick": 0, "track": track });
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "clip.set", "params": p })
+                    .to_string(),
+            )
+        };
+        assert!(matches!(clip(&mut s, "c1", json!("vox")), Reply::Load(_)));
+        assert!(matches!(clip(&mut s, "c2", json!("vox")), Reply::Load(_)));
+        assert_eq!(s.tracks[0][0].as_deref(), Some("vox"));
+        assert_eq!(s.clips[0][1].as_ref().unwrap().place.channel, Some(0));
+        call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "p", "kind": "track", "id": "gt", "gain": -3 }),
+        );
+        assert_eq!(s.tracks[0][1].as_deref(), Some("gt"));
+
+        // Moving c1 onto gt only moves it; vox still has c2.
+        assert!(matches!(clip(&mut s, "c1", json!("gt")), Reply::Answer(_)));
+        assert_eq!(s.clips[0][0].as_ref().unwrap().place.channel, Some(1));
+        assert_eq!(s.tracks[0][0].as_deref(), Some("vox"));
+        // c2 to no track: vox is free again.
+        assert!(matches!(clip(&mut s, "c2", Value::Null), Reply::Answer(_)));
+        assert_eq!(s.tracks[0][0], None);
+        assert_eq!(s.clips[0][1].as_ref().unwrap().place.channel, None);
+        // gt keeps its slot while channel.set names it, even with no clip.
+        call(&mut s, "clip.remove", json!({ "project": "p", "id": "c1" }));
+        assert_eq!(s.tracks[0][1].as_deref(), Some("gt"));
+        call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "p", "kind": "track", "id": "gt" }),
+        );
+        assert_eq!(s.tracks[0][1], None);
+        match clip(&mut s, "c3", json!(7)) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
             other => panic!("{other:?}"),
         }

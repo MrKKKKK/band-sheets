@@ -12,6 +12,18 @@
 //! project's audio clips (D6-2, [`crate::clip`]): each starts at a tick and
 //! sounds in stereo with its own gain and mute.
 //!
+//! The mixer (D7-1, docs/mix-design.md §2): each project has fixed channel
+//! slots, [`PART_CHANNELS`] for its parts (the same number as the part's
+//! slot), [`TRACK_CHANNELS`] for its audio tracks (a clip sounds on its
+//! track's channel, [`ClipPlace::channel`], or straight into the bus
+//! without one) and [`RETURN_CHANNELS`] returns. A channel has a fader
+//! gain, a pan, a mute and a post-fader send to each return; returns have
+//! gain, pan and mute and go into the bus too. A part's own mute and gain
+//! ([`PartMix`], the scene) come before its channel. The sources are
+//! made frame by frame into blocks of at most [`BLOCK`] frames, then each
+//! channel is mixed a block at a time, its gains and sends moving
+//! smoothly across the block when they change.
+//!
 //! The transport can loop a range of bars: past its end it jumps back to
 //! its start, inside the same buffer.
 //!
@@ -42,6 +54,19 @@ pub const TICKS_PER_QUARTER: u32 = 960;
 /// Projects mixed at once (parent projects and SYNCROOM, D8, sum several
 /// into one bus). Slots are fixed so the audio thread never allocates.
 pub const MAX_PROJECTS: usize = 8;
+
+/// A project's channels: one per part slot, then its audio tracks, then
+/// its returns.
+pub const PART_CHANNELS: usize = MAX_PARTS;
+pub const TRACK_CHANNELS: usize = 24;
+pub const RETURN_CHANNELS: usize = 8;
+pub const MAX_CHANNELS: usize = PART_CHANNELS + TRACK_CHANNELS + RETURN_CHANNELS;
+/// The first track channel and the first return.
+pub const FIRST_TRACK: usize = PART_CHANNELS;
+pub const FIRST_RETURN: usize = PART_CHANNELS + TRACK_CHANNELS;
+
+/// The most frames mixed at once (a buffer is cut into blocks of this).
+pub const BLOCK: usize = 512;
 
 /// The test tone of each project slot: different notes so two projects can
 /// be told apart by ear (A4, C#5, E5, A5, …).
@@ -90,6 +115,9 @@ pub struct ClipPlace {
     /// Linear (the server turns the clip line's dB into this).
     pub gain: f32,
     pub mute: bool,
+    /// Its track's channel (0 … [`TRACK_CHANNELS`]), None = straight into
+    /// the project's bus.
+    pub channel: Option<u8>,
 }
 
 impl Default for ClipPlace {
@@ -98,6 +126,56 @@ impl Default for ClipPlace {
             tick: 0,
             gain: 1.0,
             mute: false,
+            channel: None,
+        }
+    }
+}
+
+/// A channel's fader: gain (linear), pan (−1 left … 1 right), mute and a
+/// post-fader send to each return (linear; a return's own are ignored).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ChannelSettings {
+    pub gain: f32,
+    pub pan: f32,
+    pub mute: bool,
+    pub sends: [f32; RETURN_CHANNELS],
+}
+
+impl Default for ChannelSettings {
+    fn default() -> Self {
+        Self {
+            gain: 1.0,
+            pan: 0.0,
+            mute: false,
+            sends: [0.0; RETURN_CHANNELS],
+        }
+    }
+}
+
+impl ChannelSettings {
+    /// The left and right gains: the fader times the pan, 0 dB on both
+    /// sides at the centre, the far side falling to silence (a cosine) as
+    /// the pan moves away from it. The same for mono and stereo.
+    pub fn gains(&self) -> [f32; 2] {
+        if self.mute {
+            return [0.0; 2];
+        }
+        let pan = self.pan.clamp(-1.0, 1.0);
+        let fall = |p: f32| (p * std::f32::consts::FRAC_PI_2).cos();
+        let (l, r) = if pan < 0.0 {
+            (1.0, fall(-pan))
+        } else {
+            (fall(pan), 1.0)
+        };
+        [self.gain * l, self.gain * r]
+    }
+
+    /// The sends as heard: none while muted.
+    fn heard_sends(&self) -> [f32; RETURN_CHANNELS] {
+        if self.mute {
+            [0.0; RETURN_CHANNELS]
+        } else {
+            self.sends
         }
     }
 }
@@ -150,7 +228,14 @@ pub enum Command {
         audio: Option<Box<ClipAudio>>,
         place: ClipPlace,
     },
-    /// Move a clip, or change its gain or mute, keeping its samples.
+    /// A channel's fader (`channel` < [`MAX_CHANNELS`]).
+    Channel {
+        project: usize,
+        channel: usize,
+        settings: ChannelSettings,
+    },
+    /// Move a clip, or change its gain, mute or channel, keeping its
+    /// samples.
     ClipPlace {
         project: usize,
         clip: usize,
@@ -259,8 +344,11 @@ pub struct Shared {
     /// Peaks since the last [`Shared::take_peaks`]: the master's L/R, then
     /// each slot's L/R. f32 bits.
     peaks: [AtomicU32; 2 * (MAX_PROJECTS + 1)],
-    /// Each project's parts' peaks (mono), f32 bits.
-    part_peaks: [[AtomicU32; MAX_PARTS]; MAX_PROJECTS],
+    /// Each project's channels' peaks (post-fader L/R), f32 bits.
+    channel_peaks: [[[AtomicU32; 2]; MAX_CHANNELS]; MAX_PROJECTS],
+    /// The longest render since the last [`Shared::take_cpu`], as a share
+    /// of its buffer's duration (f32 bits).
+    cpu: AtomicU32,
     /// The clock both the output and the input stamp their callbacks with
     /// (nanoseconds since this, [`Shared::now_ns`]).
     pub epoch: Instant,
@@ -296,7 +384,10 @@ impl Default for Shared {
             underruns: AtomicU64::new(0),
             lost: AtomicBool::new(false),
             peaks: std::array::from_fn(|_| AtomicU32::new(0)),
-            part_peaks: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0))),
+            channel_peaks: std::array::from_fn(|_| {
+                std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0)))
+            }),
+            cpu: AtomicU32::new(0),
             epoch: Instant::now(),
             input_flowing: AtomicBool::new(false),
             input_peak: AtomicU32::new(0),
@@ -363,15 +454,26 @@ impl Shared {
         self.probe_done.store(false, Ordering::Relaxed);
     }
 
-    /// Each project's parts' peaks since the last call, and starts again.
-    pub fn take_part_peaks(&self) -> [[f32; MAX_PARTS]; MAX_PROJECTS] {
-        let mut out = [[0.0; MAX_PARTS]; MAX_PROJECTS];
+    /// Each project's channels' peaks (L/R, after the fader and pan) since
+    /// the last call, and starts again.
+    pub fn take_channel_peaks(&self) -> [[[f32; 2]; MAX_CHANNELS]; MAX_PROJECTS] {
+        let mut out = [[[0.0; 2]; MAX_CHANNELS]; MAX_PROJECTS];
         for (p, row) in out.iter_mut().enumerate() {
-            for (i, v) in row.iter_mut().enumerate() {
-                *v = f32::from_bits(self.part_peaks[p][i].swap(0, Ordering::Relaxed));
+            for (c, pair) in row.iter_mut().enumerate() {
+                for (side, v) in pair.iter_mut().enumerate() {
+                    let cell = &self.channel_peaks[p][c][side];
+                    *v = f32::from_bits(cell.swap(0, Ordering::Relaxed));
+                }
             }
         }
         out
+    }
+
+    /// The longest render since the last call as a share of its buffer's
+    /// duration (1 = the audio thread had no time to spare), and starts
+    /// again.
+    pub fn take_cpu(&self) -> f32 {
+        f32::from_bits(self.cpu.swap(0, Ordering::Relaxed))
     }
 
     /// The peaks since the last call (0 … 1), and starts again from 0:
@@ -417,6 +519,72 @@ struct Clip {
     audio: Option<Box<ClipAudio>>,
     place: ClipPlace,
     start: u64,
+}
+
+/// A channel's settings and the gains it last mixed with (the next block
+/// moves from these to the settings').
+#[derive(Debug, Clone, Copy)]
+struct Strip {
+    settings: ChannelSettings,
+    gains: [f32; 2],
+    sends: [f32; RETURN_CHANNELS],
+}
+
+impl Strip {
+    fn new(settings: ChannelSettings) -> Self {
+        Self {
+            settings,
+            gains: settings.gains(),
+            sends: settings.heard_sends(),
+        }
+    }
+}
+
+/// One block's sound, allocated once: each project's channels (L/R; a
+/// part's is mono, in L only) and buses, and what goes straight to the
+/// master. A channel's buffer is zeroed when the block first writes it
+/// (`used`), so silent channels cost nothing.
+struct Blocks {
+    channels: Vec<f32>,
+    used: [u64; MAX_PROJECTS],
+    buses: Vec<f32>,
+    direct: [[f32; BLOCK]; 2],
+    /// A channel's sound after its fader, before the bus and the sends.
+    faded: [[f32; BLOCK]; 2],
+}
+
+impl Blocks {
+    fn new() -> Self {
+        Self {
+            channels: vec![0.0; MAX_PROJECTS * MAX_CHANNELS * 2 * BLOCK],
+            used: [0; MAX_PROJECTS],
+            buses: vec![0.0; MAX_PROJECTS * 2 * BLOCK],
+            direct: [[0.0; BLOCK]; 2],
+            faded: [[0.0; BLOCK]; 2],
+        }
+    }
+
+    fn at(project: usize, channel: usize, side: usize) -> usize {
+        ((project * MAX_CHANNELS + channel) * 2 + side) * BLOCK
+    }
+
+    /// Adds to frame `i` of a channel, zeroing it first if this block has
+    /// not written it yet.
+    fn add(&mut self, project: usize, channel: usize, i: usize, v: [f32; 2]) {
+        let bit = 1u64 << channel;
+        let start = Self::at(project, channel, 0);
+        if self.used[project] & bit == 0 {
+            self.used[project] |= bit;
+            self.channels[start..start + 2 * BLOCK].fill(0.0);
+        }
+        self.channels[start + i] += v[0];
+        self.channels[start + BLOCK + i] += v[1];
+    }
+
+    fn bus(&mut self, project: usize, side: usize) -> &mut [f32] {
+        let start = (project * 2 + side) * BLOCK;
+        &mut self.buses[start..start + BLOCK]
+    }
 }
 
 /// A recording's count-in: `None` while the input has not flowed yet.
@@ -465,6 +633,8 @@ pub struct Renderer {
     /// Each project's clip slots with samples, one bit each (so a buffer
     /// looks only at those).
     clips_in: [u64; MAX_PROJECTS],
+    strips: [[Strip; MAX_CHANNELS]; MAX_PROJECTS],
+    blocks: Blocks,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
     probe: Option<Probe>,
@@ -491,6 +661,8 @@ impl Renderer {
             parts: std::array::from_fn(|_| std::array::from_fn(|_| Part::default())),
             clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
             clips_in: [0; MAX_PROJECTS],
+            strips: [[Strip::new(ChannelSettings::default()); MAX_CHANNELS]; MAX_PROJECTS],
+            blocks: Blocks::new(),
             arm: None,
             probe: None,
             synth: Synth::new(f64::from(sample_rate)),
@@ -591,6 +763,7 @@ impl Renderer {
                     slot.find(tick);
                     if emptied {
                         slot.mix = PartMix::default();
+                        self.strips[project][part] = Strip::new(ChannelSettings::default());
                     }
                     if let Some(old) = old {
                         self.discard(Trash::Part(old));
@@ -631,6 +804,15 @@ impl Renderer {
                     slot.start = start;
                 }
             }
+            Command::Channel {
+                project,
+                channel,
+                settings,
+            } => {
+                if project < MAX_PROJECTS && channel < MAX_CHANNELS {
+                    self.strips[project][channel].settings = settings;
+                }
+            }
             Command::Mix { project, parts } => {
                 if let Some(row) = self.parts.get_mut(project) {
                     for (slot, mix) in row.iter_mut().zip(parts) {
@@ -662,6 +844,7 @@ impl Renderer {
                     for clip in 0..MAX_CLIPS {
                         self.clear_clip(slot, clip);
                     }
+                    self.strips[slot] = [Strip::new(ChannelSettings::default()); MAX_CHANNELS];
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
@@ -751,14 +934,14 @@ impl Renderer {
         }
     }
 
-    /// The project's clips at the transport's frame (stereo).
-    fn clips(&self, project: usize) -> [f32; 2] {
-        let mut v = [0.0f32; 2];
+    /// Frame `i` of the project's clips at the transport's frame: into
+    /// their track's channel, or the bus.
+    fn clips(&mut self, project: usize, i: usize) {
         let mut left = self.clips_in[project];
         while left != 0 {
-            let i = left.trailing_zeros() as usize;
+            let c = left.trailing_zeros() as usize;
             left &= left - 1;
-            let clip = &self.clips[project][i];
+            let clip = &self.clips[project][c];
             let Some(audio) = clip.audio.as_ref() else {
                 continue;
             };
@@ -766,13 +949,21 @@ impl Renderer {
                 continue;
             }
             let at = (self.frame - clip.start) as usize;
-            if at < audio.frames() {
-                let [l, r] = audio.frame(at);
-                v[0] += l * clip.place.gain;
-                v[1] += r * clip.place.gain;
+            if at >= audio.frames() {
+                continue;
+            }
+            let [l, r] = audio.frame(at);
+            let v = [l * clip.place.gain, r * clip.place.gain];
+            match clip.place.channel.map(usize::from) {
+                Some(track) if track < TRACK_CHANNELS => {
+                    self.blocks.add(project, FIRST_TRACK + track, i, v);
+                }
+                _ => {
+                    self.blocks.bus(project, 0)[i] += v[0];
+                    self.blocks.bus(project, 1)[i] += v[1];
+                }
             }
         }
-        v
     }
 
     /// One frame of an armed recording before the transport moves: waits
@@ -822,12 +1013,66 @@ impl Renderer {
 
     /// Fills `out` (interleaved, `channels` per frame).
     pub fn render(&mut self, out: &mut [f32]) {
+        let began = self.shared.now_ns();
         while let Ok(command) = self.feed.commands.pop() {
             self.apply(command);
         }
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
-        let mut part_peaks = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(BLOCK);
+            let block = &mut out[done * self.channels..(done + n) * self.channels];
+            self.sources(done, n);
+            self.mix(n, &mut peaks);
+            let b = &self.blocks;
+            for (i, chunk) in block.chunks_exact_mut(self.channels).enumerate() {
+                let mut mix = [b.direct[0][i], b.direct[1][i]];
+                for (slot, bus) in self.buses.iter().enumerate() {
+                    if bus.on {
+                        let at = slot * 2 * BLOCK + i;
+                        mix[0] += b.buses[at];
+                        mix[1] += b.buses[at + BLOCK];
+                    }
+                }
+                for (c, m) in mix.iter_mut().enumerate() {
+                    *m = (*m * self.master_gain).clamp(-1.0, 1.0);
+                    peaks[0][c] = peaks[0][c].max(m.abs());
+                }
+                match chunk {
+                    [mono] => *mono = 0.5 * (mix[0] + mix[1]),
+                    [left, right, rest @ ..] => {
+                        *left = mix[0];
+                        *right = mix[1];
+                        rest.fill(0.0);
+                    }
+                    [] => {}
+                }
+            }
+            done += n;
+        }
+        for (i, pair) in peaks.iter().enumerate() {
+            self.shared.hold(2 * i, pair[0]);
+            self.shared.hold(2 * i + 1, pair[1]);
+        }
+        let s = &self.shared;
+        s.frame.store(self.frame, Ordering::Relaxed);
+        s.playing.store(self.playing, Ordering::Relaxed);
+        s.callbacks.fetch_add(1, Ordering::Relaxed);
+        s.last_frames.store(frames as u32, Ordering::Relaxed);
+        if frames > 0 {
+            let spent = s.now_ns().saturating_sub(began) as f64;
+            let length = frames as f64 * 1e9 / self.sample_rate;
+            hold_peak(&s.cpu, (spent / length) as f32);
+        }
+    }
+
+    /// Makes `n` frames of every source, frame by frame (the transport,
+    /// its loop and the notes move per frame): the direct sound, each
+    /// part into its channel, each clip into its track's channel (or the
+    /// bus), each project's test tone into its bus. `first` = the block's
+    /// place in the buffer.
+    fn sources(&mut self, first: usize, n: usize) {
         let looping = if self.arm.is_some() {
             None
         } else {
@@ -836,23 +1081,28 @@ impl Renderer {
         let beat_frames = self.sample_rate * 60.0 / self.bpm;
         let tone_step = TAU * TONES[0] / self.sample_rate;
         let tick_frames = self.tick_frames();
-        for (index, chunk) in out.chunks_exact_mut(self.channels).enumerate() {
-            let mut mix = [0.0f32; 2];
+        self.blocks.used = [0; MAX_PROJECTS];
+        for d in &mut self.blocks.direct {
+            d[..n].fill(0.0);
+        }
+        for slot in 0..MAX_PROJECTS {
+            if self.buses[slot].on {
+                self.blocks.bus(slot, 0)[..n].fill(0.0);
+                self.blocks.bus(slot, 1)[..n].fill(0.0);
+            }
+        }
+        for i in 0..n {
+            let index = first + i;
+            let mut direct = 0.0;
             if self.arm.is_some() && !self.playing {
-                let v = self.count_in(index, beat_frames);
-                mix[0] += v;
-                mix[1] += v;
+                direct += self.count_in(index, beat_frames);
             }
             if self.probe.is_some() && !self.playing {
-                let v = self.probe(index);
-                mix[0] += v;
-                mix[1] += v;
+                direct += self.probe(index);
             }
             // The test tone would bury the loopback's clicks.
             if self.test_tone && self.probe.is_none() {
-                let v = TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
-                mix[0] += v;
-                mix[1] += v;
+                direct += TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
                 self.tone_frame += 1;
             }
             if self.playing {
@@ -865,40 +1115,27 @@ impl Renderer {
             if self.playing
                 && let Some(gain) = self.click
             {
-                let v = self.click(self.frame) * gain;
-                mix[0] += v;
-                mix[1] += v;
+                direct += self.click(self.frame) * gain;
             }
-            {
-                for (slot, bus) in self.buses.iter().enumerate() {
-                    if !bus.on {
-                        continue;
-                    }
-                    let s = &bus.settings;
-                    let mut v = 0.0;
-                    if s.tone && self.playing {
-                        v += self.tone(slot, self.frame);
-                    }
-                    let clips = if self.playing {
-                        self.clips(slot)
-                    } else {
-                        [0.0; 2]
-                    };
-                    for (i, part) in self.parts[slot].iter().enumerate() {
-                        let p = if part.mix.mute {
-                            0.0
-                        } else {
-                            voices[slot][i] * part.mix.gain
-                        };
-                        part_peaks[slot][i] = part_peaks[slot][i].max(p.abs());
-                        v += p;
-                    }
-                    let gain = if s.mute { 0.0 } else { s.gain };
-                    let p = &mut peaks[slot + 1];
-                    for c in 0..2 {
-                        let out = (v + clips[c]) * gain;
-                        p[c] = p[c].max(out.abs());
-                        mix[c] += out;
+            self.blocks.direct[0][i] = direct;
+            self.blocks.direct[1][i] = direct;
+            for slot in 0..MAX_PROJECTS {
+                let bus = self.buses[slot];
+                if !bus.on {
+                    continue;
+                }
+                if bus.settings.tone && self.playing {
+                    let v = self.tone(slot, self.frame);
+                    self.blocks.bus(slot, 0)[i] += v;
+                    self.blocks.bus(slot, 1)[i] += v;
+                }
+                if self.playing {
+                    self.clips(slot, i);
+                }
+                for (part, v) in voices[slot].iter().enumerate() {
+                    let mix = self.parts[slot][part].mix;
+                    if *v != 0.0 && !mix.mute {
+                        self.blocks.add(slot, part, i, [v * mix.gain, 0.0]);
                     }
                 }
             }
@@ -911,34 +1148,98 @@ impl Renderer {
                     self.resync();
                 }
             }
-            for (c, m) in mix.iter_mut().enumerate() {
-                *m = (*m * self.master_gain).clamp(-1.0, 1.0);
-                peaks[0][c] = peaks[0][c].max(m.abs());
+        }
+    }
+
+    /// Mixes the block's `n` frames of every project's channels into its
+    /// bus: parts and tracks through their faders (and sends into the
+    /// returns), then the returns; then the bus's gain. Holds the channels'
+    /// peaks and fills `peaks` (the buses').
+    fn mix(&mut self, n: usize, peaks: &mut [[f32; 2]; MAX_PROJECTS + 1]) {
+        let b = &mut self.blocks;
+        for slot in 0..MAX_PROJECTS {
+            let bus = self.buses[slot];
+            if !bus.on {
+                continue;
             }
-            match chunk {
-                [mono] => *mono = 0.5 * (mix[0] + mix[1]),
-                [left, right, rest @ ..] => {
-                    *left = mix[0];
-                    *right = mix[1];
-                    rest.fill(0.0);
+            let strips = &mut self.strips[slot];
+            for c in 0..MAX_CHANNELS {
+                let strip = &mut strips[c];
+                let gains = strip.settings.gains();
+                let sends = strip.settings.heard_sends();
+                // Returns come last, so everything has sent to them by then.
+                if b.used[slot] & (1 << c) == 0 {
+                    strip.gains = gains;
+                    strip.sends = sends;
+                    continue;
                 }
-                [] => {}
+                let start = Blocks::at(slot, c, 0);
+                let mono = c < PART_CHANNELS;
+                let step = 1.0 / n as f32;
+                let mut peak = [0.0f32; 2];
+                for i in 0..n {
+                    let t = (i + 1) as f32 * step;
+                    let l = b.channels[start + i];
+                    let r = if mono {
+                        l
+                    } else {
+                        b.channels[start + BLOCK + i]
+                    };
+                    for (side, v) in [l, r].into_iter().enumerate() {
+                        let g = strip.gains[side] + (gains[side] - strip.gains[side]) * t;
+                        let out = v * g;
+                        b.faded[side][i] = out;
+                        peak[side] = peak[side].max(out.abs());
+                    }
+                }
+                strip.gains = gains;
+                let held = &self.shared.channel_peaks[slot][c];
+                hold_peak(&held[0], peak[0]);
+                hold_peak(&held[1], peak[1]);
+                for side in 0..2 {
+                    let at = (slot * 2 + side) * BLOCK;
+                    for (o, v) in b.buses[at..at + n].iter_mut().zip(&b.faded[side][..n]) {
+                        *o += v;
+                    }
+                }
+                if c >= FIRST_RETURN {
+                    continue;
+                }
+                for r in 0..RETURN_CHANNELS {
+                    let (from, to) = (strip.sends[r], sends[r]);
+                    if from == 0.0 && to == 0.0 {
+                        continue;
+                    }
+                    let ret = FIRST_RETURN + r;
+                    let bit = 1u64 << ret;
+                    let at = Blocks::at(slot, ret, 0);
+                    if b.used[slot] & bit == 0 {
+                        b.used[slot] |= bit;
+                        b.channels[at..at + 2 * BLOCK].fill(0.0);
+                    }
+                    for side in 0..2 {
+                        let dest = &mut b.channels[at + side * BLOCK..at + side * BLOCK + n];
+                        for (i, (o, v)) in dest.iter_mut().zip(&b.faded[side][..n]).enumerate() {
+                            let g = from + (to - from) * (i + 1) as f32 * step;
+                            *o += v * g;
+                        }
+                    }
+                }
+                strip.sends = sends;
+            }
+            let gain = if bus.settings.mute {
+                0.0
+            } else {
+                bus.settings.gain
+            };
+            for (side, p) in peaks[slot + 1].iter_mut().enumerate() {
+                let at = (slot * 2 + side) * BLOCK;
+                for v in &mut b.buses[at..at + n] {
+                    *v *= gain;
+                    *p = p.max(v.abs());
+                }
             }
         }
-        for (i, pair) in peaks.iter().enumerate() {
-            self.shared.hold(2 * i, pair[0]);
-            self.shared.hold(2 * i + 1, pair[1]);
-        }
-        for (p, row) in part_peaks.iter().enumerate() {
-            for (i, v) in row.iter().enumerate() {
-                hold_peak(&self.shared.part_peaks[p][i], *v);
-            }
-        }
-        let s = &self.shared;
-        s.frame.store(self.frame, Ordering::Relaxed);
-        s.playing.store(self.playing, Ordering::Relaxed);
-        s.callbacks.fetch_add(1, Ordering::Relaxed);
-        s.last_frames.store(frames as u32, Ordering::Relaxed);
     }
 }
 
@@ -1129,7 +1430,8 @@ mod tests {
     fn play(r: &mut Renderer, shared: &Shared, frames: usize) -> [f32; MAX_PARTS] {
         let mut out = vec![0.0; frames * 2];
         r.render(&mut out);
-        shared.take_part_peaks()[0]
+        let peaks = shared.take_channel_peaks()[0];
+        std::array::from_fn(|i| peaks[i][0].max(peaks[i][1]))
     }
 
     #[test]
@@ -1314,7 +1616,7 @@ mod tests {
             place: ClipPlace {
                 tick: 0,
                 gain: 0.5,
-                mute: false,
+                ..ClipPlace::default()
             },
         })
         .unwrap();
@@ -1443,5 +1745,211 @@ mod tests {
         // The transport never moved.
         assert_eq!(shared.frame.load(Ordering::Relaxed), 0);
         assert!(!shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn the_pan_keeps_the_centre_at_0_db_and_fades_the_far_side() {
+        let at = |gain: f32, pan: f32, mute: bool| {
+            ChannelSettings {
+                gain,
+                pan,
+                mute,
+                ..ChannelSettings::default()
+            }
+            .gains()
+        };
+        assert_eq!(at(1.0, 0.0, false), [1.0, 1.0]);
+        assert_eq!(at(2.0, 0.0, false), [2.0, 2.0]);
+        let [l, r] = at(1.0, -1.0, false);
+        assert!(l == 1.0 && r.abs() < 1e-6, "{l} {r}");
+        let [l, r] = at(1.0, 0.5, false);
+        assert!((l - std::f32::consts::FRAC_1_SQRT_2).abs() < 1e-6 && r == 1.0);
+        assert_eq!(at(1.0, 0.3, true), [0.0, 0.0]);
+    }
+
+    fn settings(gain: f32, pan: f32, mute: bool) -> ChannelSettings {
+        ChannelSettings {
+            gain,
+            pan,
+            mute,
+            ..ChannelSettings::default()
+        }
+    }
+
+    #[test]
+    fn a_clip_on_a_track_goes_through_its_fader_smoothly() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 0,
+            audio: clip_of(48_000),
+            place: ClipPlace {
+                channel: Some(2),
+                ..ClipPlace::default()
+            },
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        // More than a block: the buffer is cut, nothing changes.
+        assert_eq!(bus_peak(&mut r, &shared, 1_000), [0.5, 0.25]);
+        let track = FIRST_TRACK + 2;
+        assert_eq!(shared.take_channel_peaks()[0][track], [0.5, 0.25]);
+
+        // Down to silence across the next block, not at once.
+        let channel = |settings| Command::Channel {
+            project: 0,
+            channel: track,
+            settings,
+        };
+        tx.push(channel(settings(0.0, 0.0, false))).unwrap();
+        let mut out = vec![0.0; BLOCK * 2];
+        r.render(&mut out);
+        assert!(out[0] > 0.49 && out[0] < 0.5, "{}", out[0]);
+        assert!(out[(BLOCK / 2) * 2] > 0.2 && out[(BLOCK / 2) * 2] < 0.3);
+        assert!(out[(BLOCK - 1) * 2].abs() < 1e-6);
+        shared.take_peaks();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0]);
+
+        // Half, panned right: the left falls silent.
+        tx.push(channel(settings(0.5, 1.0, false))).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        let [l, r_] = bus_peak(&mut r, &shared, 100);
+        assert!(l < 1e-6 && (r_ - 0.125).abs() < 1e-6, "{l} {r_}");
+
+        // Muted.
+        tx.push(channel(settings(1.0, 0.0, true))).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0]);
+
+        // A clip without a track goes straight into the bus.
+        tx.push(Command::ClipPlace {
+            project: 0,
+            clip: 0,
+            place: ClipPlace::default(),
+        })
+        .unwrap();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.5, 0.25]);
+    }
+
+    #[test]
+    fn sends_reach_a_return_which_goes_into_the_bus() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Clip {
+            project: 0,
+            clip: 0,
+            audio: clip_of(48_000),
+            place: ClipPlace {
+                channel: Some(0),
+                ..ClipPlace::default()
+            },
+        })
+        .unwrap();
+        let mut sends = [0.0; RETURN_CHANNELS];
+        sends[3] = 0.5;
+        let track = ChannelSettings {
+            sends,
+            ..ChannelSettings::default()
+        };
+        tx.push(Command::Channel {
+            project: 0,
+            channel: FIRST_TRACK,
+            settings: track,
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        shared.take_channel_peaks();
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.75, 0.375]);
+        let peaks = shared.take_channel_peaks()[0];
+        assert_eq!(peaks[FIRST_RETURN + 3], [0.25, 0.125]);
+        assert_eq!(
+            peaks[FIRST_TRACK],
+            [0.5, 0.25],
+            "post-fader, before the send"
+        );
+
+        // The return's own fader.
+        let ret = |settings| Command::Channel {
+            project: 0,
+            channel: FIRST_RETURN + 3,
+            settings,
+        };
+        tx.push(ret(settings(0.0, 0.0, true))).unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.5, 0.25]);
+        tx.push(ret(ChannelSettings::default())).unwrap();
+
+        // A muted channel sends nothing either.
+        tx.push(Command::Channel {
+            project: 0,
+            channel: FIRST_TRACK,
+            settings: ChannelSettings {
+                mute: true,
+                ..track
+            },
+        })
+        .unwrap();
+        bus_peak(&mut r, &shared, BLOCK);
+        assert_eq!(bus_peak(&mut r, &shared, 100), [0.0, 0.0]);
+
+        // Removing the project puts its channels back.
+        tx.push(Command::Remove(0)).unwrap();
+        r.render(&mut [0.0; 4]);
+        assert_eq!(
+            r.strips[0][FIRST_TRACK].settings,
+            ChannelSettings::default()
+        );
+    }
+
+    #[test]
+    fn a_part_channel_pans_its_mono_part_and_the_render_time_is_said() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Part {
+            project: 0,
+            part: 1,
+            data: part(Instrument::Lead, &[(0, 96_000, 69)]),
+        })
+        .unwrap();
+        tx.push(Command::Channel {
+            project: 0,
+            channel: 1,
+            settings: settings(1.0, -1.0, false),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        play(&mut r, &shared, BLOCK);
+        let mut out = vec![0.0; 2048 * 2];
+        r.render(&mut out);
+        let [l, right] = shared.take_channel_peaks()[0][1];
+        assert!(l > 0.01 && right < 1e-6, "{l} {right}");
+        assert!(out.chunks(2).all(|f| f[1].abs() < 1e-6));
+        let cpu = shared.take_cpu();
+        assert!(cpu > 0.0 && cpu.is_finite(), "{cpu}");
+        assert_eq!(shared.take_cpu(), 0.0, "taken");
+
+        // Emptying the part puts its channel back.
+        tx.push(Command::Part {
+            project: 0,
+            part: 1,
+            data: None,
+        })
+        .unwrap();
+        r.render(&mut [0.0; 4]);
+        assert_eq!(r.strips[0][1].settings, ChannelSettings::default());
     }
 }
