@@ -2159,6 +2159,8 @@ impl Server {
         }
         self.free_tracks(project);
         self.free_returns(project);
+        // A return taken or given back changes where the sends go.
+        self.sync_channels(project)?;
         self.sync_chains(project)?;
         Ok((kind, id))
     }
@@ -3781,6 +3783,32 @@ mod tests {
             json!({ "project": "song", "kind": "return", "id": "rv" }),
         );
         assert_eq!(s.returns[0][0].as_deref(), Some("rv"));
+        // A send reaches a return that only inserts name, and leaves with it.
+        call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "song", "kind": "track", "id": "a2", "sends": { "rv": 0 } }),
+        );
+        let a2 = FIRST_TRACK
+            + s.tracks[0]
+                .iter()
+                .position(|t| t.as_deref() == Some("a2"))
+                .unwrap();
+        assert_eq!(s.channels_sent[0][a2].sends[0], 1.0);
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "return", "id": "rv", "inserts": [] }),
+            &mut load,
+        );
+        assert_eq!(s.returns[0][0], None);
+        assert_eq!(s.channels_sent[0][a2].sends[0], 0.0);
+        set_inserts(
+            &mut s,
+            json!({ "project": "song", "kind": "return", "id": "rv",
+                    "inserts": [insert("verb", "C:/verb.clap")] }),
+            &mut load,
+        );
+        assert_eq!(s.channels_sent[0][a2].sends[0], 1.0);
         call(&mut s, "project.remove", json!({ "id": "song" }));
         assert!(s.live_serials().is_empty());
     }
