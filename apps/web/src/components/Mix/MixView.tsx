@@ -150,6 +150,7 @@ const INSERT_STATE_LABEL: Record<InsertRunState, MessageKey> = {
   failed: 'mix.insert.state.failed',
   missing: 'mix.insert.state.missing',
   waiting: 'mix.insert.state.waiting',
+  crashed: 'mix.insert.state.crashed',
 };
 
 /** An insert's name as shown: its id when its line names none. */
@@ -158,6 +159,7 @@ const nameOfInsert = (insert: TimelineInsert) => insert.name || insert.id;
 /** A state that needs the person's eye (the chip and the list flag it). */
 const TROUBLE: ReadonlySet<InsertRunState> = new Set([
   'stopped',
+  'crashed',
   'failed',
   'missing',
 ]);

@@ -46,7 +46,14 @@ export interface EngineChain {
 
 /** How an insert runs, as the engine (and the desktop) answer it. */
 export type InsertRunState =
-  'running' | 'bypassed' | 'stopped' | 'failed' | 'missing' | 'waiting';
+  | 'running'
+  | 'bypassed'
+  | 'stopped'
+  | 'failed'
+  | 'missing'
+  | 'waiting'
+  /** Stopped by the desktop: it took the engine down (D7-3b). */
+  | 'crashed';
 
 export interface InsertState {
   id: string;

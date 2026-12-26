@@ -125,14 +125,40 @@ fn spawn_loader(
 /// The settings given on the command line (`--audio <json>`); anything
 /// unreadable is the default.
 fn settings_from_args() -> AudioSettings {
-    let args: Vec<String> = std::env::args().collect();
-    args.iter()
-        .position(|a| a == "--audio")
-        .and_then(|i| args.get(i + 1))
-        .and_then(|json| serde_json::from_str::<serde_json::Value>(json).ok())
+    arg("--audio")
+        .and_then(|json| serde_json::from_str::<serde_json::Value>(&json).ok())
         .and_then(|v| v.as_object().and_then(|o| AudioSettings::from_json(o).ok()))
         .unwrap_or_default()
 }
+
+/// What follows `flag` on the command line.
+fn arg(flag: &str) -> Option<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let at = args.iter().position(|a| a == flag)?;
+    args.get(at + 1).cloned()
+}
+
+/// A crash ends the process at once, without Windows' box or its wait, and
+/// the calls into plugins are marked in the slots the desktop made
+/// (`--crumbs <name>`, D7-3b), so it reads which plugin it was.
+#[cfg(all(feature = "crumbs", windows))]
+fn guard_plugins() {
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    };
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    if let Some(name) = arg("--crumbs") {
+        match ice_engine::shared::SharedCrumbs::open(&name) {
+            Ok(shared) => {
+                shared.share();
+            }
+            Err(e) => eprintln!("ice-engine: {e}"),
+        }
+    }
+}
+
+#[cfg(not(all(feature = "crumbs", windows)))]
+fn guard_plugins() {}
 
 /// The sound card side, kept on the main thread.
 struct Output {
@@ -344,6 +370,7 @@ fn main() {
     if plugin_command() {
         return;
     }
+    guard_plugins();
     let mut settings = settings_from_args();
     let shared = Arc::new(Shared::default());
     let mut output = Output {

@@ -13,9 +13,9 @@ use std::time::{Duration, Instant};
 use ice_engine::guard::{Crumb, Doing, Thread, finite_or_silence};
 use ice_engine::host::Host;
 use ice_engine::mix::Effect;
-use ice_engine::plugin::shared::SharedCrumbs;
 use ice_engine::plugin::{self, Format, Plugin, Processor};
 use ice_engine::server::{Loaded, PluginLoad, StateFrom};
+use ice_engine::shared::SharedCrumbs;
 use serde_json::json;
 
 const RATE: f64 = 48_000.0;

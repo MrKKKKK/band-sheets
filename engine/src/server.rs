@@ -60,7 +60,8 @@
 //!   (`{inserts: [], waiting: true}`); a track or a return takes its slot
 //!   (given back once no `channel.set`, `insert.set` or clip names it).
 //!   Answers `{inserts: [{id, state: running | bypassed | stopped |
-//!   failed, error?, stateError?}]}`; a failed insert is not loaded again
+//!   failed, error?, stateError?, serial}]}` (`serial` = what the crumbs
+//!   name it by, protocol 10); a failed insert is not loaded again
 //!   until its line changes. A new output loads every insert again from
 //!   the state of the instance it replaces. An insert that gives NaN or
 //!   infinity is passed by (`stopped`). The meters carry `inserts:
@@ -144,7 +145,7 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 9;
+pub const PROTOCOL: u32 = 10;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -2216,7 +2217,8 @@ impl Server {
                 } else {
                     "running"
                 };
-                let mut v = json!({ "id": s.want.id, "state": state });
+                // The serial names the insert in the crumbs (D7-3b).
+                let mut v = json!({ "id": s.want.id, "state": state, "serial": s.serial });
                 if let Some(why) = &s.failed {
                     v["error"] = json!(why);
                 }
@@ -3642,7 +3644,7 @@ mod tests {
         );
         assert_eq!(
             v["result"],
-            json!({ "inserts": [{ "id": "fx1", "state": "running" }] })
+            json!({ "inserts": [{ "id": "fx1", "state": "running", "serial": 1 }] })
         );
         let half = peak(&mut r, &s, 4_800)[0];
         assert!((half - full / 2.0).abs() < 0.01, "{half} of {full}");

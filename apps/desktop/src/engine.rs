@@ -37,6 +37,15 @@
 //!   a blob in the sync root (`put_blob_file`), removing the take only once
 //!   that worked. A crash forgets the recording; the restarted engine does
 //!   not record again (the take's file stays in `takes/`).
+//! - Plugins' faults (D7-3b, docs/mix-design.md §3): the engine marks each
+//!   call into a plugin in shared memory made here (`--crumbs`), so after a
+//!   crash the crumbs say which insert it was (the serials of `insert.set`'s
+//!   answers name them). An insert that took the engine down twice within a
+//!   minute is stopped (left out of `insert.set`, answered `crashed`); an
+//!   engine that dies while it is given everything back starts again
+//!   without plugins. Both last until 「再起動」. An audio thread stuck in a
+//!   plugin sends meters whose `callbacks` no longer grow: after
+//!   [`SILENCE_LIMIT`] the engine is killed and treated as crashed.
 //! - Peaks (D6-3, docs/arrange-design.md §2): `engine_peaks(blob)` asks the
 //!   engine for a blob's waveform (`clip.peaks` with its path; not one of
 //!   [`METHODS`]), `{waiting: true}` while the file has not come.
@@ -249,6 +258,16 @@ pub struct EngineStatus {
     /// D7-3b): the page saves an insert's state when its editor leaves
     /// this list.
     pub editors: Vec<Value>,
+    /// The insert the last crash (or hang) came from, with what it was
+    /// doing (`{project, kind, id?, insert, doing}`); none when the crumbs
+    /// named no plugin. Until 「再起動」.
+    pub crashed_in: Option<Value>,
+    /// The inserts stopped for taking the engine down twice in a minute
+    /// (`{project, kind, id?, insert}`), until 「再起動」.
+    pub stopped: Vec<Value>,
+    /// The engine died while it was given everything back, so it runs
+    /// without plugins until 「再起動」.
+    pub without_plugins: bool,
 }
 
 /// What a restarted engine gets back.
@@ -300,6 +319,22 @@ struct Inner {
     last_crash: u64,
     /// [`EngineStatus::editors`].
     editors: Vec<Value>,
+    /// Who each serial of the running engine's inserts is (`insert.set`'s
+    /// answers), for the crumbs.
+    serials: HashMap<u32, Value>,
+    /// Each insert's crashes of the last minute, by its `who` as JSON.
+    insert_crashes: BTreeMap<String, VecDeque<Instant>>,
+    crashed_in: Option<Value>,
+    stopped: Vec<Value>,
+    without_plugins: bool,
+    /// The running engine is being given everything back.
+    replaying: bool,
+    /// The last `callbacks` the meters gave and when it changed.
+    callbacks_seen: Option<(u64, Instant)>,
+    /// The output is being reopened (`audio.open`): no callbacks then.
+    reopening: bool,
+    /// The generation killed for a stuck audio thread.
+    hung: u64,
 }
 
 /// The engine process, shared by the commands and its reader threads.
@@ -311,6 +346,46 @@ pub struct Engine {
     /// Where takes are written (`<local data>/takes`); none = no recording.
     takes_dir: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
+    /// The crumbs' slots (Windows), made once and kept open, so they
+    /// outlive a crashed engine.
+    #[cfg(windows)]
+    crumbs: Option<Arc<(String, ice_engine::shared::SharedCrumbs)>>,
+}
+
+/// The crumbs the engine left: who each names (by the serials it was
+/// given) and what it was doing. Empty slots and unknown serials are left
+/// out.
+#[cfg(windows)]
+fn crumbs_read(engine: &Engine, serials: &HashMap<u32, Value>) -> Vec<Value> {
+    let Some(crumbs) = &engine.crumbs else {
+        return Vec::new();
+    };
+    crumbs
+        .1
+        .crumbs()
+        .read_all()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| {
+            let mut who = serials.get(&c.insert)?.clone();
+            who["doing"] = json!(c.doing.name());
+            Some(who)
+        })
+        .collect()
+}
+
+#[cfg(not(windows))]
+fn crumbs_read(_engine: &Engine, _serials: &HashMap<u32, Value>) -> Vec<Value> {
+    Vec::new()
+}
+
+/// An insert's `who` without what it was doing (the key it is counted by).
+fn without_doing(who: &Value) -> Value {
+    let mut who = who.clone();
+    if let Some(o) = who.as_object_mut() {
+        o.remove("doing");
+    }
+    who
 }
 
 fn exit_text(status: Option<std::process::ExitStatus>) -> String {
@@ -351,7 +426,30 @@ impl Engine {
                 recording: None,
                 last_crash: 0,
                 editors: Vec::new(),
+                serials: HashMap::new(),
+                insert_crashes: BTreeMap::new(),
+                crashed_in: None,
+                stopped: Vec::new(),
+                without_plugins: false,
+                replaying: false,
+                callbacks_seen: None,
+                reopening: false,
+                hung: 0,
             })),
+            #[cfg(windows)]
+            crumbs: {
+                // One name per engine of this process (tests make several).
+                static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let name = format!("Local\\ice-engine-crumbs-{}-{n}", std::process::id());
+                match ice_engine::shared::SharedCrumbs::create(&name) {
+                    Ok(shared) => Some(Arc::new((name, shared))),
+                    Err(e) => {
+                        log::warn!("ice-engine: {e}");
+                        None
+                    }
+                }
+            },
         }
     }
 
@@ -369,6 +467,9 @@ impl Engine {
             crashes: i.crashes,
             restart_ms: i.restart_ms,
             editors: i.editors.clone(),
+            crashed_in: i.crashed_in.clone(),
+            stopped: i.stopped.clone(),
+            without_plugins: i.without_plugins,
         }
     }
 
@@ -406,6 +507,11 @@ impl Engine {
             // The old engine's windows go with it (its reader, no longer
             // current, does not clear them).
             i.editors.clear();
+            // Every plugin gets another chance.
+            i.insert_crashes.clear();
+            i.crashed_in = None;
+            i.stopped.clear();
+            i.without_plugins = false;
             if let Some(mut child) = i.child.take() {
                 let _ = child.kill();
                 std::thread::spawn(move || child.wait());
@@ -420,9 +526,13 @@ impl Engine {
     fn spawn(&self) -> Result<(), String> {
         let mut command = Command::new(&self.program);
         let audio = serde_json::to_string(&self.audio_settings()).unwrap_or_default();
+        command.arg("--audio").arg(audio);
+        #[cfg(windows)]
+        if let Some(crumbs) = &self.crumbs {
+            crumbs.1.crumbs().clear();
+            command.arg("--crumbs").arg(&crumbs.0);
+        }
         command
-            .arg("--audio")
-            .arg(audio)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -450,6 +560,9 @@ impl Engine {
             i.hello = None;
             i.meters = None;
             i.last_seen = Instant::now();
+            i.serials.clear();
+            i.replaying = true;
+            i.callbacks_seen = None;
             i.generation
         };
         std::thread::spawn(move || {
@@ -492,12 +605,14 @@ impl Engine {
             }
         }
         // Plugins load slowly; one that fails is in the answer, not an error.
-        for params in wanted.inserts.into_values() {
-            if let Err(e) = self.request("insert.set", Value::Object(params), CLIP_TIMEOUT) {
-                if gone() {
-                    return Ok(());
-                }
-                log::warn!("ice-engine: inserts were not given back: {e}");
+        // None after a death while they were given back; never a stopped one.
+        let plugins = !self.lock().without_plugins;
+        for mut params in wanted.inserts.into_values().filter(|_| plugins) {
+            self.leave_out_stopped(&mut params);
+            match self.request("insert.set", Value::Object(params.clone()), CLIP_TIMEOUT) {
+                Ok(answer) => note_serials(&mut self.lock(), &params, &answer),
+                Err(_) if gone() => return Ok(()),
+                Err(e) => log::warn!("ice-engine: inserts were not given back: {e}"),
             }
         }
         // A clip that cannot be read now (its file gone) must not keep the
@@ -514,6 +629,7 @@ impl Engine {
         if i.generation == generation && i.child.is_some() {
             i.hello = Some(hello);
             i.state = EngineState::Running;
+            i.replaying = false;
             if let Some(at) = i.crashed_at.take() {
                 i.restart_ms = Some(at.elapsed().as_millis() as u64);
             }
@@ -561,17 +677,28 @@ impl Engine {
         self.died(generation);
     }
 
-    /// Ends a running engine that has said nothing for [`SILENCE_LIMIT`].
+    /// Ends a running engine that has said nothing for [`SILENCE_LIMIT`],
+    /// or whose audio thread is stuck (its meters' `callbacks` have not
+    /// grown for as long: killed, then treated as crashed).
     fn watch(&self, generation: u64) {
         loop {
             std::thread::sleep(WATCH_EVERY);
             {
-                let i = self.lock();
+                let mut i = self.lock();
                 if i.generation != generation || i.child.is_none() {
                     return;
                 }
-                if i.state != EngineState::Running || i.last_seen.elapsed() < SILENCE_LIMIT {
+                if i.state != EngineState::Running {
                     continue;
+                }
+                if i.last_seen.elapsed() < SILENCE_LIMIT {
+                    if !audio_stuck(&mut i) {
+                        continue;
+                    }
+                    i.hung = generation;
+                    if let Some(child) = i.child.as_mut() {
+                        let _ = child.kill();
+                    }
                 }
             }
             self.died(generation);
@@ -600,6 +727,8 @@ impl Engine {
             i.stdin = None;
             i.recording = None;
             i.editors.clear();
+            let crumbs = crumbs_read(self, &i.serials);
+            i.serials.clear();
             for (_, tx) in i.pending.drain() {
                 let _ = tx.send(Err("the engine stopped".into()));
             }
@@ -612,10 +741,28 @@ impl Engine {
             i.crashed_at = Some(Instant::now());
             i.last_crash = generation;
             i.last_exit = Some(match status {
+                _ if i.hung == generation => "音の処理が止まったため止めました".into(),
                 Some(status) => exit_text(Some(status)),
                 None => "応答がなくなりました".into(),
             });
             let now = Instant::now();
+            // Dying while everything was given back: no plugins next time.
+            if i.replaying {
+                i.without_plugins = true;
+            }
+            i.replaying = false;
+            i.crashed_in = crumbs.first().cloned();
+            // Both threads may be in one plugin: it counts once.
+            let mut named: Vec<Value> = crumbs.iter().map(without_doing).collect();
+            named.dedup();
+            for who in named {
+                let times = i.insert_crashes.entry(who.to_string()).or_default();
+                times.push_back(now);
+                times.retain(|t| now.duration_since(*t) <= Duration::from_secs(60));
+                if times.len() >= 2 && !i.stopped.contains(&who) {
+                    i.stopped.push(who);
+                }
+            }
             i.recent.push_back(now);
             while i
                 .recent
@@ -669,9 +816,30 @@ impl Engine {
             }
         };
         let mut i = self.lock();
-        if i.last_crash == generation {
+        if i.last_crash == generation && i.hung != generation {
             i.last_exit = Some(text);
         }
+    }
+
+    /// Takes out of `insert.set`'s params the inserts stopped (all of them
+    /// while the engine runs without plugins); answers their ids.
+    fn leave_out_stopped(&self, params: &mut Map<String, Value>) -> Vec<String> {
+        let i = self.lock();
+        let mut out = Vec::new();
+        let channel = channel_who(params);
+        if let Some(Value::Array(inserts)) = params.get_mut("inserts") {
+            inserts.retain(|insert| {
+                let id = insert.get("id").and_then(Value::as_str).unwrap_or_default();
+                let mut who = channel.clone();
+                who["insert"] = json!(id);
+                let keep = !i.without_plugins && !i.stopped.contains(&who);
+                if !keep {
+                    out.push(id.to_string());
+                }
+                keep
+            });
+        }
+        out
     }
 
     fn request(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, String> {
@@ -717,7 +885,25 @@ impl Engine {
             CALL_TIMEOUT
         };
         let id = params.get("id").and_then(Value::as_str).map(str::to_string);
-        let answer = self.request(method, Value::Object(params.clone()), timeout);
+        let answer = if method == "insert.set" {
+            // Stopped inserts are not sent, but kept for after 「再起動」.
+            let mut sent = params.clone();
+            let stopped = self.leave_out_stopped(&mut sent);
+            self.request(method, Value::Object(sent.clone()), timeout)
+                .map(|mut answer| {
+                    note_serials(&mut self.lock(), &sent, &answer);
+                    if let Some(Value::Array(list)) = answer.get_mut("inserts") {
+                        list.extend(
+                            stopped
+                                .iter()
+                                .map(|id| json!({ "id": id, "state": "crashed" })),
+                        );
+                    }
+                    answer
+                })
+        } else {
+            self.request(method, Value::Object(params.clone()), timeout)
+        };
         let mut i = self.lock();
         let clip_key = || {
             let project = params.get("project").and_then(Value::as_str);
@@ -866,8 +1052,13 @@ impl Engine {
             return Ok(());
         }
         let params = serde_json::to_value(&settings).map_err(|e| e.to_string())?;
-        let hello = self.request("audio.open", params, HELLO_TIMEOUT)?;
-        self.lock().hello = Some(hello);
+        // The output stops while it reopens: no stuck audio thread.
+        self.lock().reopening = true;
+        let hello = self.request("audio.open", params, HELLO_TIMEOUT);
+        let mut i = self.lock();
+        i.reopening = false;
+        i.callbacks_seen = None;
+        i.hello = Some(hello?);
         Ok(())
     }
 
@@ -1136,6 +1327,68 @@ pub fn engine_insert_state(
     engine.insert_state(params, |file| sync.put_state_file(file))
 }
 
+/// Whether the running engine's audio thread is stuck: its meters'
+/// `callbacks` have not grown for [`SILENCE_LIMIT`], while it has an output
+/// (no `hello.error`, not `outputLost`) that is not being reopened.
+fn audio_stuck(i: &mut Inner) -> bool {
+    let has_output = i
+        .hello
+        .as_ref()
+        .is_some_and(|h| h.get("error").is_none_or(Value::is_null));
+    let callbacks = i
+        .meters
+        .as_ref()
+        .filter(|m| m.get("outputLost") != Some(&json!(true)))
+        .and_then(|m| m.get("callbacks"))
+        .and_then(Value::as_u64);
+    let (Some(callbacks), true, false) = (callbacks, has_output, i.reopening) else {
+        i.callbacks_seen = None;
+        return false;
+    };
+    match i.callbacks_seen {
+        Some((seen, since)) if seen == callbacks => since.elapsed() >= SILENCE_LIMIT,
+        _ => {
+            i.callbacks_seen = Some((callbacks, Instant::now()));
+            false
+        }
+    }
+}
+
+/// Keeps who each serial of an `insert.set` answer is (for the crumbs).
+fn note_serials(i: &mut Inner, params: &Map<String, Value>, answer: &Value) {
+    let channel = channel_who(params);
+    for insert in answer
+        .get("inserts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let (Some(id), Some(serial)) = (
+            insert.get("id").and_then(Value::as_str),
+            insert
+                .get("serial")
+                .and_then(Value::as_u64)
+                .and_then(|s| u32::try_from(s).ok()),
+        ) else {
+            continue;
+        };
+        let mut who = channel.clone();
+        who["insert"] = json!(id);
+        i.serials.insert(serial, who);
+    }
+}
+
+/// The channel `insert.set`'s params name, as an insert's `who` lacking
+/// its `insert`.
+fn channel_who(params: &Map<String, Value>) -> Value {
+    let text = |key: &str| params.get(key).cloned().unwrap_or(Value::Null);
+    editor_of(&Value::Object(Map::from_iter([
+        ("project".into(), text("project")),
+        ("kind".into(), text("kind")),
+        ("id".into(), text("id")),
+    ])))
+}
+
 /// The insert an `insert.editor` call or an `engine.editor` notification
 /// names: `{project, kind, id?, insert}` (no id for the master).
 fn editor_of(params: &Value) -> Value {
@@ -1295,7 +1548,14 @@ pub fn insert_answer(answer: Value, order: &[(String, LeftOut)]) -> Value {
             given
                 .iter()
                 .find(|g| g.get("id").and_then(Value::as_str) == Some(id))
-                .cloned()
+                .map(|g| {
+                    // The serial is the crumbs' business, not the page's.
+                    let mut g = g.clone();
+                    if let Some(o) = g.as_object_mut() {
+                        o.remove("serial");
+                    }
+                    g
+                })
                 .unwrap_or_else(|| {
                     // A part not set yet: the engine keeps them for it.
                     let state = if answer.get("waiting") == Some(&json!(true)) {
@@ -1467,6 +1727,117 @@ mod tests {
         let file = dir.join("ICE Test Gain.clap");
         std::fs::copy(built, &file).unwrap();
         file
+    }
+
+    /// A state file for the test plugin: gain 1 and `fault` (1 = crash in
+    /// `process`, 2 = hang there).
+    fn fault_state(fault: u8) -> PathBuf {
+        let mut bytes = b"ICET\x01".to_vec();
+        bytes.extend_from_slice(&1.0f32.to_le_bytes());
+        bytes.push(fault);
+        let file = std::env::temp_dir().join(format!(
+            "band-sheets-fault-{}-{fault}.state",
+            std::process::id()
+        ));
+        std::fs::write(&file, bytes).unwrap();
+        file
+    }
+
+    /// The test CLAP on the master of project `song`, with `state`.
+    fn faulty_master(engine: &Engine, clap: &Path, state: &Path) -> Value {
+        engine
+            .call(
+                "insert.set",
+                json!({ "project": "song", "kind": "master", "inserts": [{
+                    "id": "fx1",
+                    "path": clap.display().to_string(),
+                    "state": state.display().to_string(),
+                }] }),
+            )
+            .unwrap()
+    }
+
+    fn fx1() -> Value {
+        json!({ "project": "song", "kind": "master", "insert": "fx1" })
+    }
+
+    #[test]
+    fn a_plugin_that_crashes_twice_in_a_minute_is_stopped() {
+        let clap = test_clap();
+        let engine = engine();
+        engine.start().unwrap();
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
+        // It crashes as soon as the audio thread runs it.
+        let _ = faulty_master(&engine, &clap, &fault_state(1));
+        let first = wait_until(&engine, |s| s.crashes >= 1);
+        assert_eq!(
+            first.crashed_in,
+            Some(
+                json!({ "project": "song", "kind": "master", "insert": "fx1", "doing": "process" })
+            )
+        );
+        // The restarted engine gets it back and crashes again: stopped.
+        let status = wait_until(&engine, |s| {
+            s.crashes >= 2 && s.state == EngineState::Running && !s.stopped.is_empty()
+        });
+        assert_eq!(status.stopped, vec![fx1()]);
+        assert_eq!(status.crashes, 2);
+        // Asked again, it is answered stopped and not loaded.
+        let answer = faulty_master(&engine, &clap, &fault_state(1));
+        assert_eq!(
+            answer["inserts"],
+            json!([{ "id": "fx1", "state": "crashed" }])
+        );
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(engine.status().crashes, 2);
+
+        // Without plugins nothing is sent; 「再起動」 gives them back.
+        engine.lock().without_plugins = true;
+        let fine = fault_state(0);
+        let answer = faulty_master(&engine, &clap, &fine);
+        assert_eq!(
+            answer["inserts"],
+            json!([{ "id": "fx1", "state": "crashed" }])
+        );
+        engine.restart().unwrap();
+        let status = engine.status();
+        assert!(status.stopped.is_empty() && !status.without_plugins);
+        assert_eq!(status.crashed_in, None);
+        let answer = faulty_master(&engine, &clap, &fine);
+        assert_eq!(answer["inserts"][0]["state"], "running");
+        engine.shutdown();
+    }
+
+    #[test]
+    fn a_plugin_stuck_on_the_audio_thread_ends_the_engine() {
+        let clap = test_clap();
+        let engine = engine();
+        engine.start().unwrap();
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
+        let started = Instant::now();
+        let _ = faulty_master(&engine, &clap, &fault_state(2));
+        let status = wait_until(&engine, |s| s.crashes >= 1);
+        // The meters went on; their callbacks did not.
+        assert!(started.elapsed() >= SILENCE_LIMIT);
+        assert_eq!(
+            status.last_exit.as_deref(),
+            Some("音の処理が止まったため止めました")
+        );
+        assert_eq!(
+            status.crashed_in,
+            Some(
+                json!({ "project": "song", "kind": "master", "insert": "fx1", "doing": "process" })
+            )
+        );
+        let status = wait_until(&engine, |s| {
+            s.state == EngineState::Running && !s.stopped.is_empty()
+        });
+        assert_eq!(status.stopped, vec![fx1()]);
+        // Reopening the output is no stuck audio thread.
+        engine.set_audio(engine.audio_settings()).unwrap();
+        std::thread::sleep(SILENCE_LIMIT + Duration::from_millis(300));
+        assert_eq!(engine.status().crashes, status.crashes);
+        engine.shutdown();
     }
 
     #[test]

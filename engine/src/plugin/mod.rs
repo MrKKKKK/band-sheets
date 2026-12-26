@@ -10,7 +10,6 @@
 //! thread that opens the output one (D7-0 checks it).
 
 pub mod clap;
-pub mod shared;
 pub mod vst3;
 pub mod window;
 

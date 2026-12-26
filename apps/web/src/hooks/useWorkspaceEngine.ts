@@ -50,7 +50,7 @@
  * insert runs as the last answer said (by strip key), `openEditor` opens a
  * plugin's window.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
 import { beatsPerBar, loopRange } from '../lib/engine/audioSettings';
 import {
@@ -73,6 +73,7 @@ import {
 import { addTake, isCancelled } from '../lib/engine/takes';
 import {
   engineInserts,
+  chainKey,
   loadInserts,
   withInsertState,
   type InsertChannelKind,
@@ -697,6 +698,66 @@ export function useWorkspaceEngine(
     },
     [engine, songText, t],
   );
+  // Plugins' faults (D7-3b): the desktop stops an insert that took the
+  // engine down twice in a minute, or runs it without plugins after a death
+  // while it was given everything back. Every chain is sent again when that
+  // changes (the desktop answers those `crashed`, and runs them again after
+  // 「エンジンを再起動」).
+  const stoppedNow = status?.stopped;
+  const withoutPlugins = status?.withoutPlugins ?? false;
+  const faults = JSON.stringify([stoppedNow ?? [], withoutPlugins]);
+  const faultsSeen = useRef(faults);
+  useEffect(() => {
+    if (faultsSeen.current === faults) return;
+    faultsSeen.current = faults;
+    insertsSent.current = new Map(
+      [...insertsSent.current.keys()].map((key) => [key, '']),
+    );
+    if (running) void resendInserts().catch(() => {});
+  }, [faults, running, resendInserts]);
+  const shownStates = useMemo(() => {
+    const stopped = (stoppedNow ?? []).filter(
+      (s) => s.project === SONG_PROJECT,
+    );
+    if (!withoutPlugins && stopped.length === 0) return insertStates;
+    const out: Record<string, readonly InsertState[]> = {};
+    for (const [key, list] of Object.entries(insertStates)) {
+      out[key] = list.map((i) =>
+        withoutPlugins ||
+        stopped.some(
+          (s) =>
+            s.insert === i.id &&
+            (s.kind === 'master' ? 'master' : chainKey(s.kind, s.id ?? '')) ===
+              key,
+        )
+          ? { ...i, state: 'crashed' }
+          : i,
+      );
+    }
+    return out;
+  }, [insertStates, stoppedNow, withoutPlugins]);
+  const crashedIn = status?.crashedIn ?? null;
+  const restarting = status?.state === 'restarting' || status?.state === 'down';
+  const faultNotice = useMemo(() => {
+    const nameOf = (id: string) => {
+      const insert = parseSong(songText?.get() ?? '').timeline?.inserts.find(
+        (i) => i.id === id && !i.duplicate,
+      );
+      return insert?.name || insert?.plugin || id;
+    };
+    const ours = (stoppedNow ?? []).filter((s) => s.project === SONG_PROJECT);
+    const notes: string[] = [];
+    if (withoutPlugins) notes.push(t('audio.withoutPlugins'));
+    else if (ours.length > 0)
+      notes.push(
+        t('audio.pluginStopped', {
+          name: ours.map((s) => nameOf(s.insert)).join('・'),
+        }),
+      );
+    if (restarting && crashedIn?.project === SONG_PROJECT)
+      notes.push(t('audio.pluginCrashed', { name: nameOf(crashedIn.insert) }));
+    return notes.join(' · ');
+  }, [stoppedNow, withoutPlugins, restarting, crashedIn, songText, t]);
   const editorsNow = running ? status?.editors : undefined;
   useEffect(() => {
     // A stopped (crashed) engine closed every window and has no state to
@@ -1034,7 +1095,7 @@ export function useWorkspaceEngine(
     bpm,
     beats,
     song: engineSong,
-    message,
+    message: [faultNotice, message].filter(Boolean).join(' · '),
     play: () => {
       if (!taking) void send('transport.play');
     },
@@ -1088,7 +1149,7 @@ export function useWorkspaceEngine(
     setMasterMute,
     preview,
     // A stopped engine runs no insert (a restarted one answers again).
-    insertStates: running ? insertStates : NO_STATES,
+    insertStates: running ? shownStates : NO_STATES,
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
       const who: InsertEditor = {

@@ -625,6 +625,56 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     expect(text.get()).toBe(before);
   });
 
+  it('shows an insert the desktop stopped, says so and sends the chains again (D7-3b)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | track:t1 | clap:a.eq | EQ}
+`);
+    render(
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="mix"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+      >
+        <p>view</p>
+      </WorkspaceFrame>,
+    );
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', {
+      name: 'EQ（動作中）の画面を開く（録音）',
+    });
+    const sets = () => engine.calls.filter((c) => c.method === 'insert.set');
+    const before = sets().length;
+    engine.set({
+      stopped: [
+        { project: SONG_PROJECT, kind: 'track', id: 't1', insert: 'fx1' },
+      ],
+    });
+    expect(
+      await screen.findByRole('button', {
+        name: /^EQ（止めました（エンジンが落ちたため））/,
+      }),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId('workspace-status')).toHaveTextContent(
+      'EQ を止めました（続けてエンジンを落としたため）',
+    );
+    await waitFor(() => expect(sets().length).toBeGreaterThan(before));
+
+    engine.set({ stopped: [], withoutPlugins: true });
+    await waitFor(() =>
+      expect(screen.getByTestId('workspace-status')).toHaveTextContent(
+        'プラグインなしで起動しました',
+      ),
+    );
+  });
+
   it('sends the clips that play, and a waiting one again until its file comes', async () => {
     const missing = new Set([COMING]);
     const engine = withMissingBlobs(createFakeAudioEngine(), missing);
