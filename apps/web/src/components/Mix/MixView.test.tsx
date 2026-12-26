@@ -213,6 +213,37 @@ describe('MixView', () => {
     expect(parseFloat(fills('master')[0])).toBeCloseTo(90, 0);
   });
 
+  it('shows the master’s loudness and holds its true peak while it plays', () => {
+    const meters = (
+      playing: boolean,
+      shortTerm: number | null,
+      truePeak: number | null,
+    ) => ({ playing, loudness: { shortTerm, truePeak } }) as EngineMeters;
+    const { view, props } = setup();
+    const lufs = () => screen.getByTestId('mix-lufs').textContent;
+    const peak = () => screen.getByTestId('mix-true-peak').textContent;
+    expect(lufs()).toBe('— LUFS');
+    expect(peak()).toBe('— dBTP');
+    const show = (m: EngineMeters) =>
+      view.rerender(<MixView {...props} meters={m} />);
+    show(meters(true, -14.2, -3.5));
+    expect(lufs()).toBe('−14.2 LUFS');
+    expect(peak()).toBe('−3.5 dBTP');
+    show(meters(true, -14.0, -6));
+    expect(peak()).toBe('−3.5 dBTP');
+    show(meters(true, -13.0, 0.4));
+    expect(peak()).toBe('0.4 dBTP');
+    expect(screen.getByTestId('mix-true-peak').className).toMatch(/over/);
+    show(meters(false, null, null));
+    expect(lufs()).toBe('— LUFS');
+    expect(peak()).toBe('0.4 dBTP');
+    show(meters(true, -20, -9));
+    expect(peak()).toBe('−9.0 dBTP');
+    view.rerender(<MixView {...props} meters={null} />);
+    expect(peak()).toBe('— dBTP');
+    expect(lufs()).toBe('— LUFS');
+  });
+
   it('shows the chosen strip’s channel on the right', async () => {
     const { user, props, view } = setup();
     expect(screen.getByTestId('mix-detail')).toHaveTextContent(

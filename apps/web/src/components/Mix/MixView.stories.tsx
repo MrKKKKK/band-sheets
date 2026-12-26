@@ -36,6 +36,7 @@ const SONG = `{title: スラーの確認}
 
 const METERS = {
   projects: { workspace: [0.8, 0.75] },
+  loudness: { shortTerm: -14.2, truePeak: -1.3 },
   channels: {
     workspace: {
       track: { vo: [0.6, 0.6], gt: [0.4, 0.2] },
