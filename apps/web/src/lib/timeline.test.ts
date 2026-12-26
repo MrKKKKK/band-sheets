@@ -505,6 +505,9 @@ describe('insert lines (D7-3)', () => {
     expect(bare).toMatchObject({ channel: '', plugin: '', name: '' });
     expect(bare.bypass).toBe(false);
     expect(bare.state).toBeUndefined();
+    expect(
+      readInsert('i3 | master | clap:a | A | state: ../x.state', '')!.state,
+    ).toBeUndefined();
     expect(readInsert('i.1 | master', '')).toBeUndefined();
     expect(timelineLine('x_insert', 'i.1 | master')).toBeUndefined();
     expect(STATE_NAME.test(STATE)).toBe(true);

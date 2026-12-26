@@ -122,7 +122,7 @@ export interface TimelineInsert {
   plugin: string;
   /** The plugin's name when it was inserted (shown when it is not on this PC). */
   name: string;
-  /** `state`: the blob of the plugin's state as written (`STATE_NAME` when it can be used). */
+  /** `state`: the blob of the plugin's state (only a `STATE_NAME`; another value stays in `fields`). */
   state?: string;
   /** `bypass: 1`: the sound goes past it. */
   bypass: boolean;
@@ -430,7 +430,7 @@ export function readInsert(
   for (const [key, v] of fields) {
     if (seen.has(key)) continue;
     seen.add(key);
-    if (key === 'state' && v !== '') insert.state = v;
+    if (key === 'state' && STATE_NAME.test(v)) insert.state = v;
     else if (key === 'bypass') insert.bypass = v === '1';
   }
   return insert;

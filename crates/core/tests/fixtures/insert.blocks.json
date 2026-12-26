@@ -85,6 +85,6 @@
   },
   {
     "kind": "chart \"\" \"\"",
-    "text": "{x_insert: i.6 | master | clap:a | Bad id}\n{x_insert:}\n"
+    "text": "{x_insert: i.6 | master | clap:a | Bad id}\n{x_insert:}\n{x_insert}\n{x_insert: | master | clap:a | No id}\n"
   }
 ]
