@@ -1,0 +1,21 @@
+[package]
+name = "ice-test-vst3"
+version = "0.1.0"
+description = "A VST3 effect for the engine's plugin tests (D7): stereo gain that can be told to crash, hang or give NaN"
+license = "MIT"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+vst3 = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_System_LibraryLoader",
+  "Win32_UI_WindowsAndMessaging",
+] }

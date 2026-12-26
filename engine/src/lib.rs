@@ -13,13 +13,19 @@
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
+//! - [`guard`]: crumbs that tell which plugin crashed, silence for NaN (D7).
+//! - `plugin` (feature `plugins`, Windows): VST3 and CLAP effects in this
+//!   process, their editors in windows of their own (D7-0 spike).
 
 pub mod clip;
 pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
+pub mod guard;
 pub mod mix;
 pub mod peaks;
+#[cfg(all(feature = "plugins", windows))]
+pub mod plugin;
 pub mod record;
 pub mod server;
 pub mod synth;

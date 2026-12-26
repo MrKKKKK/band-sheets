@@ -1,5 +1,12 @@
 [workspace]
-members = ["apps/desktop", "crates/core", "crates/core-wasm", "engine"]
+members = [
+  "apps/desktop",
+  "crates/core",
+  "crates/core-wasm",
+  "engine",
+  "engine/test-plugins/vst3",
+  "engine/test-plugins/clap",
+]
 resolver = "3"
 
 # The browser build of crates/core-wasm (apps/web/scripts/build-core.mjs):
