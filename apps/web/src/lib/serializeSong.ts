@@ -3,7 +3,7 @@ import type { ChartLine, ChartSection, Part, Song } from './song';
 
 /**
  * Writes a song in canonical form: meta, then chart sections, then parts,
- * then the timeline's lines (tracks, then clips, then mixes, as written), blocks separated by one blank line, '\n' line endings, trailing newline
+ * then the timeline's lines (tracks, then clips, then mixes, then inserts, as written), blocks separated by one blank line, '\n' line endings, trailing newline
  * (empty string for an empty song).
  */
 export function serializeSong(song: Song): string {
@@ -47,7 +47,12 @@ export function serializeSong(song: Song): string {
   for (const part of song.parts) blocks.push(serializePart(part));
   const timeline = song.timeline;
   const lines = timeline
-    ? [...timeline.tracks, ...timeline.clips, ...timeline.mixes]
+    ? [
+        ...timeline.tracks,
+        ...timeline.clips,
+        ...timeline.mixes,
+        ...timeline.inserts,
+      ]
     : [];
   if (lines.length > 0) blocks.push(lines.map((t) => t.line).join('\n'));
 

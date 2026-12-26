@@ -9,6 +9,7 @@ import type {
 import {
   markDuplicates,
   readClip,
+  readInsert,
   readMix,
   readTrack,
   timelineLine,
@@ -106,7 +107,7 @@ export function parseSong(text: string): Song {
   const seenMeta = new Set<keyof SongMeta>();
   const chart: ChartSection[] = [];
   const parts: Part[] = [];
-  const timeline: Timeline = { tracks: [], clips: [], mixes: [] };
+  const timeline: Timeline = { tracks: [], clips: [], mixes: [], inserts: [] };
 
   let section: ChartSection | undefined; // explicit section being read
   let implicit: ChartSection | undefined; // current implicit section
@@ -181,14 +182,15 @@ export function parseSong(text: string): Song {
       implicit = undefined;
       continue;
     }
-    // A track / clip / mix line, like a meta line, leaves the implicit
+    // A track / clip / mix / insert line, like a meta line, leaves the implicit
     // section going (the Rust core cuts it out as its own block).
     const tl = d && timelineLine(d.name, d.value);
     if (tl && d.value !== undefined) {
       if (tl.kind === 'track') timeline.tracks.push(readTrack(d.value, line)!);
       else if (tl.kind === 'clip')
         timeline.clips.push(readClip(d.value, line)!);
-      else timeline.mixes.push(readMix(d.value, line)!);
+      else if (tl.kind === 'mix') timeline.mixes.push(readMix(d.value, line)!);
+      else timeline.inserts.push(readInsert(d.value, line)!);
       continue;
     }
     if (d && applyMeta(d)) continue;
@@ -196,8 +198,8 @@ export function parseSong(text: string): Song {
   }
   closePart();
 
-  const { tracks, clips, mixes } = timeline;
-  if (tracks.length + clips.length + mixes.length === 0) {
+  const { tracks, clips, mixes, inserts } = timeline;
+  if (tracks.length + clips.length + mixes.length + inserts.length === 0) {
     return { meta, chart, parts };
   }
   markDuplicates(timeline);

@@ -23,14 +23,19 @@
  * - `{x_mix: <channel> | gain: -3.5 | pan: L20 | send: rv -12, dl -18}`
  *   (D7-1) is one channel's mix; its channel (`isMixChannel`) is its id.
  *   A return is a track of kind `return`.
+ * - `{x_insert: <id> | <channel> | vst3:<class id> | <name> | state: <sha256>.state | bypass: 1}`
+ *   (D7-3) is one effect plugin on a channel; a channel's inserts run in
+ *   the order of their lines.
  */
 
 /** A track's or clip's id. The Rust core checks the same pattern. */
 export const TIMELINE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 /** A blob's file name: its SHA-256 in hex. Never open any other name. */
 export const BLOB_NAME = /^[0-9a-f]{64}\.wav$/;
+/** A plugin state's blob name (D7-3). Never open any other name. */
+export const STATE_NAME = /^[0-9a-f]{64}\.state$/;
 
-export type TimelineKind = 'track' | 'clip' | 'mix';
+export type TimelineKind = 'track' | 'clip' | 'mix' | 'insert';
 
 /** A place in the song as "bar.beat" (both from 1). */
 export interface BarBeat {
@@ -103,10 +108,35 @@ export interface TimelineMix {
   duplicate?: true;
 }
 
+/** Which plugin an insert holds: `vst3:<class id>` or `clap:<plugin id>`. */
+export interface PluginRef {
+  format: 'vst3' | 'clap';
+  id: string;
+}
+
+export interface TimelineInsert {
+  id: string;
+  /** Its channel as written (`isMixChannel` when it can be used). */
+  channel: string;
+  /** The plugin as written (`parsePluginRef` when it can be used). */
+  plugin: string;
+  /** The plugin's name when it was inserted (shown when it is not on this PC). */
+  name: string;
+  /** `state`: the blob of the plugin's state as written (`STATE_NAME` when it can be used). */
+  state?: string;
+  /** `bypass: 1`: the sound goes past it. */
+  bypass: boolean;
+  /** `[key, value]` after the fourth field, as written (keys lowercased). */
+  fields: [string, string][];
+  line: string;
+  duplicate?: true;
+}
+
 export interface Timeline {
   tracks: TimelineTrack[];
   clips: TimelineClip[];
   mixes: TimelineMix[];
+  inserts: TimelineInsert[];
 }
 
 /** The kind of a return track (D7-1): it takes sends, holds no clips. */
@@ -181,7 +211,9 @@ export function timelineLine(
         ? 'clip'
         : name === 'x_mix'
           ? 'mix'
-          : undefined;
+          : name === 'x_insert'
+            ? 'insert'
+            : undefined;
   if (!kind || value === undefined) return undefined;
   const id = value.split('|')[0].trim();
   const ok = kind === 'mix' ? isMixChannel(id) : TIMELINE_ID.test(id);
@@ -364,11 +396,84 @@ export function setMixFields(
   return mixLine({ ...mix, fields: changedFields(mix.fields, changes) });
 }
 
-/** Marks every track / clip / mix after the first of its id. */
+/** "vst3:0123…" / "clap:org.x.y" → the plugin; a VST3 class id is 32 hex digits. */
+export function parsePluginRef(text: string): PluginRef | undefined {
+  const m = /^(vst3|clap):(\S+)$/i.exec(text);
+  if (!m) return undefined;
+  const format = m[1].toLowerCase() as PluginRef['format'];
+  if (format === 'vst3' && !/^[0-9A-Fa-f]{32}$/.test(m[2])) return undefined;
+  return { format, id: format === 'vst3' ? m[2].toUpperCase() : m[2] };
+}
+
+export function formatPluginRef(plugin: PluginRef): string {
+  return `${plugin.format}:${plugin.id}`;
+}
+
+/** An insert from its directive's value (`line` = the whole line). */
+export function readInsert(
+  value: string,
+  line: string,
+): TimelineInsert | undefined {
+  const parts = value.split('|').map((f) => f.trim());
+  if (!TIMELINE_ID.test(parts[0])) return undefined;
+  const fields = settings(parts.slice(4));
+  const insert: TimelineInsert = {
+    id: parts[0],
+    channel: parts[1] ?? '',
+    plugin: parts[2] ?? '',
+    name: parts[3] ?? '',
+    bypass: false,
+    fields,
+    line,
+  };
+  const seen = new Set<string>();
+  for (const [key, v] of fields) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (key === 'state' && v !== '') insert.state = v;
+    else if (key === 'bypass') insert.bypass = v === '1';
+  }
+  return insert;
+}
+
+/** A new `{x_insert:}` line. `fields` in order; empty values are left out. */
+export function pluginInsertLine(insert: {
+  id: string;
+  channel: string;
+  plugin: string;
+  name: string;
+  fields: [string, string][];
+}): string {
+  const rest = insert.fields
+    .map(([k, v]) => [cleanField(k).replace(/:/g, ''), cleanField(v)])
+    .filter(([k, v]) => k !== '' && v !== '')
+    .map(([k, v]) => `${k}: ${v}`);
+  return `{x_insert: ${[insert.id, cleanField(insert.channel), cleanField(insert.plugin), cleanField(insert.name), ...rest].join(' | ')}}`;
+}
+
+/** The insert's line with several settings changed (`setClipFields`' rules) and, when given, another channel. */
+export function setInsertFields(
+  insert: TimelineInsert,
+  changes: Readonly<Record<string, string | undefined>>,
+  channel?: string,
+): string {
+  return pluginInsertLine({
+    ...insert,
+    channel: channel ?? insert.channel,
+    fields: changedFields(insert.fields, changes),
+  });
+}
+
+/** Marks every track / clip / mix / insert after the first of its id. */
 export function markDuplicates(timeline: Timeline): void {
   const idOf = (item: { id?: string; channel?: string }) =>
     item.id ?? item.channel ?? '';
-  for (const list of [timeline.tracks, timeline.clips, timeline.mixes]) {
+  for (const list of [
+    timeline.tracks,
+    timeline.clips,
+    timeline.mixes,
+    timeline.inserts,
+  ]) {
     const seen = new Set<string>();
     for (const item of list) {
       const id = idOf(item);

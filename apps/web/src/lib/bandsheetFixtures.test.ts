@@ -32,6 +32,8 @@ interface Summary {
   tracks?: { id: string; line: string }[];
   clips?: { id: string; line: string }[];
   mixes?: { channel: string; line: string }[];
+  /** Only when the song has insert lines (D7-3). */
+  inserts?: { id: string; line: string }[];
 }
 
 function lineText(line: ChartLine): string {
@@ -69,6 +71,12 @@ function summarize(text: string): Summary {
           ...(song.timeline.mixes.length > 0 && {
             mixes: song.timeline.mixes.map(({ channel, line }) => ({
               channel,
+              line,
+            })),
+          }),
+          ...(song.timeline.inserts.length > 0 && {
+            inserts: song.timeline.inserts.map(({ id, line }) => ({
+              id,
               line,
             })),
           }),
