@@ -172,6 +172,13 @@ export interface EngineMeters {
    */
   latency?: number;
   /**
+   * The song on the master (every project after the master gain, not the
+   * click): its short-term loudness (LUFS, the last 3 s) and its true peak
+   * since the last meters (dBTP), 0.1 dB, null for silence (D7-4,
+   * protocol 13).
+   */
+  loudness?: { shortTerm: number | null; truePeak: number | null };
+  /**
    * Each project's inserts that failed to load or were stopped (NaN), by
    * chain (`track:a1`, `master`, …) and insert id (D7-3, protocol 8).
    */

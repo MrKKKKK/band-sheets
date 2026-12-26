@@ -66,6 +66,7 @@ use std::time::Instant;
 
 use crate::clip::{ClipAudio, MAX_CLIPS};
 use crate::detect::CLICKS;
+use crate::loudness::{ShortTerm, TruePeak};
 use crate::synth::{Instrument, MAX_PARTS, Synth};
 
 /// Ticks per quarter note of the parts' events.
@@ -505,6 +506,12 @@ pub struct Shared {
     /// The longest render since the last [`Shared::take_cpu`], as a share
     /// of its buffer's duration (f32 bits).
     cpu: AtomicU32,
+    /// The song on the master (every project after the master gain, not
+    /// the click or the test tones): its short-term loudness in LUFS, the
+    /// latest (−∞ for silence), and its true peak since the last
+    /// [`Shared::take_loudness`] (linear), f32 bits (D7-4).
+    short_term: AtomicU32,
+    true_peak: AtomicU32,
     /// The clock both the output and the input stamp their callbacks with
     /// (nanoseconds since this, [`Shared::now_ns`]).
     pub epoch: Instant,
@@ -544,6 +551,8 @@ impl Default for Shared {
                 std::array::from_fn(|_| std::array::from_fn(|_| AtomicU32::new(0)))
             }),
             cpu: AtomicU32::new(0),
+            short_term: AtomicU32::new(f32::NEG_INFINITY.to_bits()),
+            true_peak: AtomicU32::new(0),
             epoch: Instant::now(),
             input_flowing: AtomicBool::new(false),
             input_peak: AtomicU32::new(0),
@@ -630,6 +639,22 @@ impl Shared {
     /// again.
     pub fn take_cpu(&self) -> f32 {
         f32::from_bits(self.cpu.swap(0, Ordering::Relaxed))
+    }
+
+    /// A new renderer measures from silence.
+    pub fn reset_loudness(&self) {
+        self.short_term
+            .store(f32::NEG_INFINITY.to_bits(), Ordering::Relaxed);
+        self.true_peak.store(0, Ordering::Relaxed);
+    }
+
+    /// The master's short-term loudness (LUFS, −∞ for silence) and its
+    /// true peak since the last call (linear), which starts again.
+    pub fn take_loudness(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.short_term.load(Ordering::Relaxed)),
+            f32::from_bits(self.true_peak.swap(0, Ordering::Relaxed)),
+        )
     }
 
     /// The peaks since the last call (0 … 1), and starts again from 0:
@@ -808,6 +833,9 @@ pub struct Renderer {
     direct_delays: [Option<Box<Delay>>; MAX_PROJECTS],
     dry_delays: [Option<Box<Delay>>; MAX_PROJECTS],
     click_delay: Option<Box<Delay>>,
+    /// The song's meters on the master (D7-4).
+    short_term: ShortTerm,
+    true_peak: TruePeak,
     blocks: Blocks,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
@@ -847,6 +875,8 @@ impl Renderer {
             direct_delays: std::array::from_fn(|_| None),
             dry_delays: std::array::from_fn(|_| None),
             click_delay: None,
+            short_term: ShortTerm::new(f64::from(sample_rate)),
+            true_peak: TruePeak::new(),
             blocks: Blocks::new(),
             arm: None,
             probe: None,
@@ -1342,6 +1372,8 @@ impl Renderer {
         }
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
+        let mut true_peak = 0.0f32;
+        let mut short_term = None;
         let mut done = 0;
         while done < frames {
             let n = (frames - done).min(BLOCK);
@@ -1350,14 +1382,22 @@ impl Renderer {
             self.mix(n, &mut peaks);
             let b = &self.blocks;
             for (i, chunk) in block.chunks_exact_mut(self.channels).enumerate() {
-                let mut mix = [b.direct[0][i], b.direct[1][i]];
+                let mut song = [0.0f32; 2];
                 for (slot, bus) in self.buses.iter().enumerate() {
                     if bus.on {
                         let at = slot * 2 * BLOCK + i;
-                        mix[0] += b.buses[at];
-                        mix[1] += b.buses[at + BLOCK];
+                        song[0] += b.buses[at];
+                        song[1] += b.buses[at + BLOCK];
                     }
                 }
+                // The song's meters: before the click and the clamp, so
+                // an over shows.
+                let [l, r] = song.map(|v| v * self.master_gain);
+                true_peak = true_peak.max(self.true_peak.push(l, r));
+                if let Some(v) = self.short_term.push(l, r) {
+                    short_term = Some(v);
+                }
+                let mut mix = [b.direct[0][i] + song[0], b.direct[1][i] + song[1]];
                 for (c, m) in mix.iter_mut().enumerate() {
                     *m = (*m * self.master_gain).clamp(-1.0, 1.0);
                     peaks[0][c] = peaks[0][c].max(m.abs());
@@ -1379,6 +1419,10 @@ impl Renderer {
             self.shared.hold(2 * i + 1, pair[1]);
         }
         let s = &self.shared;
+        hold_peak(&s.true_peak, true_peak);
+        if let Some(v) = short_term {
+            s.short_term.store((v as f32).to_bits(), Ordering::Relaxed);
+        }
         s.frame.store(self.frame, Ordering::Relaxed);
         s.playing.store(self.playing, Ordering::Relaxed);
         s.callbacks.fetch_add(1, Ordering::Relaxed);
@@ -1852,6 +1896,40 @@ mod tests {
         assert!(loud(1440..24_000) < 1e-6, "silent between clicks");
         assert!(loud(24_000..25_440) > 0.1);
         assert!(loud(25_440..48_000) < 1e-6);
+    }
+
+    #[test]
+    fn the_master_measures_the_song_without_the_click() {
+        let (mut r, mut tx, shared) = renderer(2);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut out = vec![0.0; 2 * 48_000];
+        r.render(&mut out);
+        assert!(out.iter().any(|v| v.abs() > 0.1), "the click sounds");
+        assert_eq!(shared.take_loudness(), (f32::NEG_INFINITY, 0.0));
+
+        let tone = BusSettings {
+            tone: true,
+            ..BusSettings::default()
+        };
+        tx.push(Command::Project { slot: 0, bus: tone }).unwrap();
+        let mut out = vec![0.0; 2 * 4 * 48_000];
+        r.render(&mut out);
+        let (short_term, true_peak) = shared.take_loudness();
+        // A 440 Hz sine of −18 dBFS on both sides: about −18.7 LUFS.
+        assert!((-19.5..-17.5).contains(&short_term), "{short_term}");
+        assert!((true_peak - TONE_LEVEL).abs() < 0.005, "{true_peak}");
+        assert_eq!(shared.take_loudness().1, 0.0, "the peak is taken");
+
+        tx.push(Command::MasterGain(0.5)).unwrap();
+        r.render(&mut out);
+        let (quieter, true_peak) = shared.take_loudness();
+        assert!((short_term - quieter - 6.02).abs() < 0.05, "{quieter}");
+        assert!((true_peak - TONE_LEVEL / 2.0).abs() < 0.005);
     }
 
     #[test]

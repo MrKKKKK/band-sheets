@@ -70,6 +70,11 @@
 //!   and `unsaved: {project: {"track:a1" | …: [<insert>, …]}}` (protocol
 //!   11, D7-3b): the plugins that said their state changed since it was
 //!   last saved (`insert.state`) or loaded.
+//! - The meters carry `loudness: {shortTerm, truePeak}` (protocol 13, D7-4,
+//!   [`crate::loudness`]): the song on the master (every project after the
+//!   master gain, without the click and the test tones), its short-term
+//!   loudness (LUFS, the last 3 s) and its true peak since the last meters
+//!   (dBTP), each 0.1 dB, null for silence or without an output.
 //! - `insert.editor {project, kind, id?, insert, open, title?}`: opens or
 //!   closes a running insert's editor in a window of the engine's own
 //!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
@@ -150,7 +155,7 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 12;
+pub const PROTOCOL: u32 = 13;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -650,6 +655,7 @@ impl Server {
         self.shared.playing.store(false, Ordering::Relaxed);
         let frame = (seconds * f64::from(self.info.sample_rate)).round() as u64;
         self.shared.frame.store(frame, Ordering::Relaxed);
+        self.shared.reset_loudness();
         // A new renderer has no delay lines: they go again below.
         self.delays_sent.clear();
         let mut replay = vec![
@@ -1389,6 +1395,14 @@ impl Server {
         let peaks = self.shared.take_peaks();
         let channel_peaks = self.shared.take_channel_peaks();
         let cpu = self.shared.take_cpu();
+        let (short_term, true_peak) = self.shared.take_loudness();
+        let tenth = |db: f64| {
+            (db.is_finite() && self.commands.is_some()).then(|| (db * 10.0).round() / 10.0)
+        };
+        let loudness = json!({
+            "shortTerm": tenth(f64::from(short_term)),
+            "truePeak": tenth(crate::loudness::db(f64::from(true_peak))),
+        });
         let pair = |p: [f32; 2]| json!([round(p[0]), round(p[1])]);
         let mut projects = Map::new();
         let mut parts = Map::new();
@@ -1472,6 +1486,7 @@ impl Server {
                 "channels": channels,
                 "cpu": round(cpu),
                 "latency": self.latency,
+                "loudness": loudness,
                 "inserts": inserts,
                 "unsaved": unsaved,
                 "input": input,
@@ -2668,6 +2683,36 @@ mod tests {
             Reply::Answer(v) => v,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_meters_carry_the_masters_loudness_and_true_peak() {
+        let (mut s, mut r) = engine();
+        let m = s.meters(Instant::now());
+        assert_eq!(
+            m["params"]["loudness"],
+            json!({ "shortTerm": null, "truePeak": null }),
+            "silence"
+        );
+        call(&mut s, "project.set", json!({ "id": "song", "tone": true }));
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 2 * 48_000];
+        for _ in 0..4 {
+            r.render(&mut out);
+        }
+        let m = s.meters(Instant::now());
+        let loudness = &m["params"]["loudness"];
+        let short_term = loudness["shortTerm"].as_f64().unwrap();
+        assert!((-19.5..-17.5).contains(&short_term), "{loudness}");
+        assert_eq!(loudness["truePeak"], -18.1, "a −18 dBFS sine");
+        let m = s.meters(Instant::now());
+        assert_eq!(m["params"]["loudness"]["truePeak"], Value::Null, "taken");
+        assert_eq!(m["params"]["loudness"]["shortTerm"], short_term, "kept");
+
+        // A new output measures from silence; none measures nothing.
+        s.attach(None, DeviceInfo::default());
+        let m = s.meters(Instant::now());
+        assert_eq!(m["params"]["loudness"]["shortTerm"], Value::Null);
     }
 
     #[test]

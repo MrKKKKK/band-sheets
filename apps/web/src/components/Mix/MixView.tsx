@@ -72,6 +72,7 @@ import {
 } from '../../lib/engine/inserts';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import type { MessageKey } from '../../lib/i18n/i18n';
+import { MasterLoudness } from './MasterLoudness';
 import { MixControl } from './MixControl';
 import styles from './MixView.module.css';
 
@@ -660,27 +661,34 @@ function Mix({
       data-testid="mix"
     >
       <div className={styles.body}>
-        <div className={styles.mixer} role="group" aria-label={t('mix.mixer')}>
-          <div className={styles.row}>
-            {model.strips.length === 0 ? (
-              <p className={styles.note}>{t('mix.noStrips')}</p>
-            ) : (
-              model.strips.map(strip)
-            )}
-            {model.returns.length > 0 ? (
-              <div
-                className={styles.group}
-                role="group"
-                aria-label={t('mix.returns')}
-              >
-                {model.returns.map(strip)}
-              </div>
+        <div className={styles.main}>
+          <div
+            className={styles.mixer}
+            role="group"
+            aria-label={t('mix.mixer')}
+          >
+            <div className={styles.row}>
+              {model.strips.length === 0 ? (
+                <p className={styles.note}>{t('mix.noStrips')}</p>
+              ) : (
+                model.strips.map(strip)
+              )}
+              {model.returns.length > 0 ? (
+                <div
+                  className={styles.group}
+                  role="group"
+                  aria-label={t('mix.returns')}
+                >
+                  {model.returns.map(strip)}
+                </div>
+              ) : null}
+              {strip(model.master)}
+            </div>
+            {model.returns.length === 0 ? (
+              <p className={styles.hint}>{t('mix.noReturns')}</p>
             ) : null}
-            {strip(model.master)}
           </div>
-          {model.returns.length === 0 ? (
-            <p className={styles.hint}>{t('mix.noReturns')}</p>
-          ) : null}
+          <MasterLoudness meters={meters} />
         </div>
         <aside
           className={styles.detail}
