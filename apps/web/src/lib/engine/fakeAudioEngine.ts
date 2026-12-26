@@ -71,6 +71,8 @@ export interface FakeAudioEngine extends EngineCommands {
   failNextSet(message: string): void;
   /** `recordStart` / `recordStop` calls, in order. */
   records: ('start' | 'stop')[];
+  /** The channel each `recordStart` asked for (undefined = none given). */
+  recordChannels: (number | undefined)[];
   /** What the next `recordStop` answers (else a take of the time played). */
   nextStop(answer: RecordStopped | Error): void;
   /** Ends the count-in of a take (the fake starts it counting in). */
@@ -137,6 +139,7 @@ export function createFakeAudioEngine(
   const calls: FakeAudioEngine['calls'] = [];
   const saved: AudioSettings[] = [];
   const records: FakeAudioEngine['records'] = [];
+  const recordChannels: FakeAudioEngine['recordChannels'] = [];
   let bpm = 120;
   let stopAnswer: RecordStopped | Error | null = null;
   let measureAnswer: LatencyMeasured | Error | null = null;
@@ -149,6 +152,7 @@ export function createFakeAudioEngine(
     calls,
     saved,
     records,
+    recordChannels,
     nextStop: (answer) => {
       stopAnswer = answer;
     },
@@ -217,13 +221,18 @@ export function createFakeAudioEngine(
       if (!r) return;
       setMeters({ playing: false, recording: { ...r, limited: true } });
     },
-    recordStart: async () => {
+    recordStart: async (channel) => {
       records.push('start');
+      recordChannels.push(channel);
       const m = meters();
       if (state.state !== 'running')
         throw new Error('the engine is not running');
       if (m.playing || m.recording) throw new Error('playing: stop first');
       const tick = Math.round(m.seconds * (bpm / 60) * 960);
+      const channels =
+        devices.inputs.find((d) => d.id === 'in-array')?.channels ?? 2;
+      const chosen = channel ?? 1;
+      const has = Number.isInteger(chosen) && chosen >= 1 && chosen <= channels;
       setMeters({
         recording: {
           tick,
@@ -239,7 +248,22 @@ export function createFakeAudioEngine(
         input: 'マイク配列 (内蔵)',
         inputId: 'in-array',
         fallback: false,
+        channel: has ? chosen : 1,
+        channelFallback: !has && chosen !== 1,
       };
+    },
+    setTrackInput: async (song, track, channel) => {
+      const kept = (settings.trackInputs ?? []).filter(
+        (t) => t.song !== song || t.track !== track,
+      );
+      settings = {
+        ...settings,
+        trackInputs:
+          channel !== null && channel > 1
+            ? [...kept, { song, track, channel }]
+            : kept,
+      };
+      return settings;
     },
     recordStop: async () => {
       records.push('stop');
@@ -301,7 +325,11 @@ export function createFakeAudioEngine(
         throw new Error(message);
       }
       // Only the measurement changes the offsets.
-      settings = { ...next, latencyOffsets: settings.latencyOffsets };
+      settings = {
+        ...next,
+        latencyOffsets: settings.latencyOffsets,
+        trackInputs: settings.trackInputs,
+      };
       saved.push(next);
       const m = meters();
       state = {

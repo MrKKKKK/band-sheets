@@ -7,7 +7,9 @@ import {
   meterPercent,
   peakDb,
   positionLabel,
+  trackInputFor,
 } from './engine';
+import { createFakeAudioEngine } from './fakeAudioEngine';
 import { createFakeEngine } from './fakeEngine';
 
 describe('engine helpers', () => {
@@ -68,6 +70,72 @@ describe('engine helpers', () => {
       ['engine_audio_settings', undefined],
       ['engine_set_audio', { settings }],
     ]);
+  });
+
+  it('sends the channel a take records and the one a track keeps', async () => {
+    const sent: unknown[] = [];
+    const engine = desktopEngine(async (cmd, args) => {
+      sent.push([cmd, args]);
+      return {};
+    });
+    await engine.recordStart();
+    await engine.recordStart(3);
+    await engine.setTrackInput('song-1', 'a1', 2);
+    await engine.setTrackInput('song-1', 'a1', null);
+    expect(sent).toEqual([
+      ['engine_record_start', { channel: null }],
+      ['engine_record_start', { channel: 3 }],
+      ['engine_set_track_input', { song: 'song-1', track: 'a1', channel: 2 }],
+      [
+        'engine_set_track_input',
+        { song: 'song-1', track: 'a1', channel: null },
+      ],
+    ]);
+  });
+
+  it('reads the channel a track records, 1 unless one is kept', () => {
+    const settings = {
+      ...DEFAULT_AUDIO_SETTINGS,
+      trackInputs: [
+        { song: 'song-1', track: 'a1', channel: 2 },
+        { song: 'song-2', track: 'a1', channel: 4 },
+      ],
+    };
+    expect(trackInputFor(settings, 'song-1', 'a1')).toBe(2);
+    expect(trackInputFor(settings, 'song-2', 'a1')).toBe(4);
+    expect(trackInputFor(settings, 'song-1', 'a2')).toBe(1);
+    expect(trackInputFor(DEFAULT_AUDIO_SETTINGS, 'song-1', 'a1')).toBe(1);
+  });
+});
+
+describe('fake audio engine', () => {
+  it('keeps track inputs like the desktop, and records the chosen channel', async () => {
+    const engine = createFakeAudioEngine();
+    await engine.setTrackInput('song-1', 'a1', 2);
+    await engine.setTrackInput('song-1', 'a2', 1);
+    let settings = await engine.setTrackInput('song-2', 'a1', 2);
+    expect(settings.trackInputs).toEqual([
+      { song: 'song-1', track: 'a1', channel: 2 },
+      { song: 'song-2', track: 'a1', channel: 2 },
+    ]);
+    settings = await engine.setTrackInput('song-2', 'a1', null);
+    expect(trackInputFor(settings, 'song-2', 'a1')).toBe(1);
+
+    await engine.start();
+    await engine.setAudio({ ...DEFAULT_AUDIO_SETTINGS, bufferFrames: 256 });
+    expect((await engine.audioSettings()).trackInputs).toEqual([
+      { song: 'song-1', track: 'a1', channel: 2 },
+    ]);
+
+    const two = await engine.recordStart(2);
+    expect([two.channel, two.channelFallback]).toEqual([2, false]);
+    await engine.recordStop();
+    const missing = await engine.recordStart(5);
+    expect([missing.channel, missing.channelFallback]).toEqual([1, true]);
+    await engine.recordStop();
+    const first = await engine.recordStart();
+    expect([first.channel, first.channelFallback]).toEqual([1, false]);
+    expect(engine.recordChannels).toEqual([2, 5, undefined]);
   });
 });
 

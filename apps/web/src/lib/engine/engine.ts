@@ -67,6 +67,30 @@ export interface AudioSettings {
    * (D6-2): only `measureLatency` changes them (`setAudio` keeps them).
    */
   latencyOffsets?: LatencyOffset[];
+  /**
+   * The input channel each song's track records (D6-3c), channel 1 left
+   * out: only `setTrackInput` changes them (`setAudio` keeps them).
+   */
+  trackInputs?: TrackInput[];
+}
+
+/** The input channel (from 1) a song's audio track records. */
+export interface TrackInput {
+  song: string;
+  track: string;
+  channel: number;
+}
+
+/** The channel `song`'s `track` records: the one kept, else 1. */
+export function trackInputFor(
+  settings: AudioSettings,
+  song: string,
+  track: string,
+): number {
+  return (
+    settings.trackInputs?.find((t) => t.song === song && t.track === track)
+      ?.channel ?? 1
+  );
 }
 
 /** How much later a sound comes in than the engine's clocks say (ms). */
@@ -194,10 +218,21 @@ export interface EngineCommands {
   ): Promise<unknown>;
   /**
    * Records a take where the transport stands (stopped): one bar of
-   * count-in once the input flows, then it plays (D6-2). Fails without a
-   * sync folder.
+   * count-in once the input flows, then it plays (D6-2). `channel` = the
+   * input channel from 1 (none = 1; D6-3c): one the input does not have
+   * records the first, with `channelFallback`. Fails without a sync folder.
    */
-  recordStart(): Promise<RecordStarted>;
+  recordStart(channel?: number): Promise<RecordStarted>;
+  /**
+   * Keeps the input channel `song`'s `track` records (null / 1 = the
+   * first) in this installation's audio settings; answers them as saved.
+   * Works while the engine is not running.
+   */
+  setTrackInput(
+    song: string,
+    track: string,
+    channel: number | null,
+  ): Promise<AudioSettings>;
   /** Stops the take and stores it as a blob in the sync folder. */
   recordStop(): Promise<RecordStopped>;
   /**
@@ -247,7 +282,16 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     setAudio: (settings) =>
       invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
-    recordStart: () => invoke('engine_record_start') as Promise<RecordStarted>,
+    recordStart: (channel) =>
+      invoke('engine_record_start', {
+        channel: channel ?? null,
+      }) as Promise<RecordStarted>,
+    setTrackInput: (song, track, channel) =>
+      invoke('engine_set_track_input', {
+        song,
+        track,
+        channel,
+      }) as Promise<AudioSettings>,
     recordStop: () => invoke('engine_record_stop') as Promise<RecordStopped>,
     measureLatency: () =>
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,

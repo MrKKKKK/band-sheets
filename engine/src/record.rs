@@ -1,5 +1,5 @@
 //! Takes (D6-2, docs/recording-design.md §3–§4), platform-free: the input
-//! callback's side ([`InputSink`]: the first channel into a ring of
+//! callback's side ([`InputSink`]: one channel (D6-3c: the chosen one) into a ring of
 //! [`RING_SECONDS`], each packet's place and time as a [`Mark`]) and the
 //! writer thread ([`Recorder`]) that drains it into a 32-bit float WAV,
 //! rewriting the header every second so a crash leaves a readable file.
@@ -112,7 +112,7 @@ pub fn input_ring(rate: u32, shared: Arc<Shared>) -> (InputSink, InputSource) {
 }
 
 impl InputSink {
-    /// One packet of the first channel, which arrived at `ns`. Frames the
+    /// One packet of the recorded channel, which arrived at `ns`. Frames the
     /// ring has no room for are dropped and counted (`input_dropped`).
     pub fn packet(&mut self, mono: impl Iterator<Item = f32>, ns: u64) {
         self.packet_captured(mono, ns, None);
@@ -154,6 +154,18 @@ impl InputSink {
         }
         s.hold_input(peak);
         s.input_flowing.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The input channel a take records (D6-3c, docs/arrange-design.md §6):
+/// `chosen` counts from 1; one the device does not have (or 0) gives its
+/// first. Returns the channel's index in a frame, the channel used (from 1),
+/// and whether that is not the one chosen.
+pub fn input_channel(chosen: u16, channels: u16) -> (usize, u16, bool) {
+    if chosen >= 1 && chosen <= channels {
+        (usize::from(chosen - 1), chosen, false)
+    } else {
+        (0, 1, chosen != 1)
     }
 }
 
@@ -572,5 +584,14 @@ mod tests {
         assert_eq!(take.start, None, "the count-in never ended");
         assert_eq!(wav::open(&path).unwrap().1.frames, 10);
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_take_records_the_chosen_channel_or_else_the_first() {
+        assert_eq!(input_channel(1, 2), (0, 1, false));
+        assert_eq!(input_channel(2, 2), (1, 2, false));
+        assert_eq!(input_channel(3, 2), (0, 1, true));
+        assert_eq!(input_channel(0, 2), (0, 1, true));
+        assert_eq!(input_channel(1, 0), (0, 1, false));
     }
 }

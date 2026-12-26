@@ -157,6 +157,8 @@ fn input_answer(info: &ice_engine::device::InputInfo) -> serde_json::Value {
         "input": info.device,
         "inputId": info.input_id,
         "fallback": info.fallback,
+        "channel": info.channel,
+        "channelFallback": info.channel_fallback,
     })
 }
 
@@ -169,7 +171,8 @@ fn listen(
 ) -> Result<(Listening, serde_json::Value), String> {
     #[cfg(feature = "device")]
     {
-        let (input, info, source) = ice_engine::device::open_input(settings, shared.clone())?;
+        // The level and a measurement listen to the first channel.
+        let (input, info, source) = ice_engine::device::open_input(settings, 1, shared.clone())?;
         let collector =
             ice_engine::record::Collector::start(source, info.sample_rate, keep_seconds);
         Ok((
@@ -187,17 +190,20 @@ fn listen(
     }
 }
 
-/// Opens the input and starts writing a take at `path`; the input's
-/// `{inputRate, input, fallback}`.
+/// Opens the input and starts writing a take of its channel `channel` at
+/// `path`; the input's `{inputRate, input, fallback, channel,
+/// channelFallback}`.
 fn start_take(
     settings: &AudioSettings,
+    channel: u16,
     path: &std::path::Path,
     shared: &Arc<Shared>,
     on_limit: impl FnOnce() + Send + 'static,
 ) -> Result<(Recording, serde_json::Value), String> {
     #[cfg(feature = "device")]
     {
-        let (input, info, source) = ice_engine::device::open_input(settings, shared.clone())?;
+        let (input, info, source) =
+            ice_engine::device::open_input(settings, channel, shared.clone())?;
         let recorder = ice_engine::record::Recorder::start(
             path,
             info.sample_rate,
@@ -216,7 +222,7 @@ fn start_take(
     }
     #[cfg(not(feature = "device"))]
     {
-        let _ = (settings, path, shared, on_limit);
+        let _ = (settings, channel, path, shared, on_limit);
         Err("built without the device feature".into())
     }
 }
@@ -412,7 +418,12 @@ fn main() {
                         }
                     }
                 }
-                Reply::RecordStart { id, path, tick } => {
+                Reply::RecordStart {
+                    id,
+                    path,
+                    tick,
+                    channel,
+                } => {
                     if let Some(open) = level.take() {
                         open.close();
                     }
@@ -430,7 +441,7 @@ fn main() {
                             write_line(&out, &notice);
                         }
                     };
-                    let answer = match start_take(&settings, &path, &shared, on_limit) {
+                    let answer = match start_take(&settings, channel, &path, &shared, on_limit) {
                         Err(why) => failure(&id, why),
                         Ok((take, mut input)) => {
                             let begun = server
