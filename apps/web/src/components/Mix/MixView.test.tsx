@@ -231,6 +231,55 @@ describe('MixView', () => {
     expect(detail).toHaveTextContent('D7-3 から');
   });
 
+  it('sends at most +12 dB, whatever the line says', () => {
+    const { props } = setup(
+      {},
+      TEXT.replace(
+        '{x_mix: track:a1 | gain: -3.5 | pan: L20 | send: rv -12}',
+        '{x_mix: track:a1 | gain: 20 | send: rv 15}',
+      ),
+    );
+    const pan = screen.getByRole('slider', { name: '歌のパン' });
+    fireEvent.keyDown(pan, { key: 'ArrowRight' });
+    expect(props.onPreview).toHaveBeenLastCalledWith({
+      kind: 'track',
+      id: 'a1',
+      gain: 12,
+      pan: 0.05,
+      sends: { rv: 12 },
+    });
+    // The slider says where it is within its range.
+    expect(
+      screen.getByRole('slider', { name: '歌のフェーダー' }),
+    ).toHaveAttribute('aria-valuenow', '12');
+  });
+
+  it('writes a value when the control loses focus mid-move', () => {
+    const { store } = setup();
+    const fader = screen.getByRole('slider', { name: '歌のフェーダー' });
+    fireEvent.keyDown(fader, { key: 'ArrowDown' });
+    fireEvent.blur(fader);
+    expect(lines(store.get())[0]).toBe(
+      '{x_mix: track:a1 | gain: -4 | pan: L20 | send: rv -12}',
+    );
+  });
+
+  it('reads a return named like an Object method as off and unmuted', () => {
+    setup(
+      {},
+      `{title: S}
+{x_track: a1 | 歌 | audio}
+{x_track: toString | リバーブ | return}
+`,
+    );
+    expect(
+      screen.getByRole('slider', { name: '歌からリバーブへのセンド' }),
+    ).toHaveAttribute('aria-valuetext', 'オフ');
+    expect(
+      screen.getByRole('button', { name: 'リバーブをミュート' }),
+    ).toHaveAttribute('aria-pressed', 'false');
+  });
+
   it('says a setlist has no mix', () => {
     setup({ isSet: true });
     expect(screen.getByTestId('mix')).toHaveTextContent(

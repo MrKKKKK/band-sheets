@@ -127,6 +127,24 @@ describe('stripLine', () => {
   });
 });
 
+describe('a return named like an Object method', () => {
+  it('has no send until one is written, and writes nothing for an off one', () => {
+    const text = `{title: S}
+{x_track: a1 | 歌 | audio}
+{x_track: toString | リバーブ | return}
+`;
+    const { model: m } = model(text);
+    const a1 = m.strips[0];
+    expect(a1.sends).toEqual({});
+    expect(
+      stripLine(a1, { ...valuesOf(a1), sends: { toString: -60 } }),
+    ).toBeUndefined();
+    expect(stripLine(a1, { ...valuesOf(a1), sends: { toString: -6 } })).toBe(
+      '{x_mix: track:a1 | send: toString -6}',
+    );
+  });
+});
+
 describe('addMixLine', () => {
   it('puts a new line after the last mix line, else after the timeline, else at the end', () => {
     const { song } = model();

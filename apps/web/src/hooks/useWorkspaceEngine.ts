@@ -761,9 +761,13 @@ export function useWorkspaceEngine(
           mutedReturns(),
         );
         channelsSent.current = result.sent;
+        channelFailure.current = result.failed
+          ? t('audio.callFailed', { error: result.failed })
+          : '';
+        if (result.failed) setMessage(channelFailure.current);
       });
     },
-    [enqueue, engine, mutedReturns],
+    [enqueue, engine, mutedReturns, t],
   );
   const setMasterMute = useCallback(
     (on: boolean) => {
@@ -793,7 +797,8 @@ export function useWorkspaceEngine(
           channelParams(
             SONG_PROJECT,
             target,
-            Boolean(returnMutesRef.current[target.id]),
+            Object.hasOwn(returnMutesRef.current, target.id) &&
+              Boolean(returnMutesRef.current[target.id]),
           ),
         );
       }
@@ -817,6 +822,10 @@ export function useWorkspaceEngine(
     },
     [engine, running, enqueue],
   );
+  // A stopped engine or another song forgets what was still to preview.
+  useEffect(() => {
+    previews.current.clear();
+  }, [running, songKey]);
   const takingRef = useRef(false);
   useEffect(() => {
     takingRef.current = taking;

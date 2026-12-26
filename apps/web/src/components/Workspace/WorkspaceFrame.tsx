@@ -145,6 +145,11 @@ export function WorkspaceFrame({
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   // The MIX view's chosen strip (the arrange view opens one).
   const [mixStrip, setMixStrip] = useState<string | null>(null);
+  const [mixStripFor, setMixStripFor] = useState(songId);
+  if (mixStripFor !== songId) {
+    setMixStripFor(songId);
+    setMixStrip(null);
+  }
   const meters = audio.status?.meters ?? null;
   const loopOn = Boolean(meters?.loop);
   const clickOn = Boolean(meters?.click);

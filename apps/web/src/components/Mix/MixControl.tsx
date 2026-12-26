@@ -81,7 +81,9 @@ export function MixControl(props: MixControlProps) {
     liveRef.current = null;
     setLive(null);
     if (v === null) return;
-    if (props.onCommit(v) && v !== value) setPending({ from: value, to: v });
+    setPending(
+      props.onCommit(v) && v !== value ? { from: value, to: v } : null,
+    );
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
@@ -111,7 +113,7 @@ export function MixControl(props: MixControlProps) {
       aria-label={props.label}
       aria-valuemin={min}
       aria-valuemax={max}
-      aria-valuenow={Math.round(shown * 100) / 100}
+      aria-valuenow={Math.round(clamp(shown) * 100) / 100}
       aria-valuetext={props.valueText(shown)}
       aria-orientation={
         props.orientation === 'horizontal' ? 'horizontal' : 'vertical'

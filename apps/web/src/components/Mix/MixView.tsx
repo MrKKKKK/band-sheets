@@ -22,7 +22,11 @@ import { useT } from '../../hooks/useT';
 import { useArrangeSong, type ArrangeSong } from '../../hooks/useArrangeSong';
 import { partKey, trackKey, type RowKey } from '../../lib/arrange';
 import { meterPercent, type EngineMeters } from '../../lib/engine/engine';
-import { SILENT_DB, type EngineChannel } from '../../lib/engine/mix';
+import {
+  MAX_CHANNEL_DB,
+  SILENT_DB,
+  type EngineChannel,
+} from '../../lib/engine/mix';
 import {
   SEND_MAX_DB,
   addMixLine,
@@ -31,6 +35,7 @@ import {
   faderPosition,
   maxDbOf,
   mixModel,
+  own,
   panLabel,
   sendOff,
   stripLine,
@@ -145,17 +150,22 @@ function Mix({
   const chosen = all.find((s) => s.key === selected) ?? null;
   const channelMeters = meters?.channels?.[project];
 
-  /** The engine's channel for a strip at `v` (not the master). */
+  /**
+   * The engine's channel for a strip at `v` (not the master), at most +12
+   * dB as the engine takes it (a line may say more), like `engineMix`.
+   */
   const engineChannel = (s: MixStrip, v: StripValues): EngineChannel => ({
     kind: s.kind as EngineChannel['kind'],
     id: s.id,
-    gain: v.gain,
+    gain: Math.min(MAX_CHANNEL_DB, v.gain),
     pan: v.pan,
     sends:
       s.kind === 'return'
         ? {}
         : Object.fromEntries(
-            Object.entries(v.sends).filter(([, db]) => !sendOff(db)),
+            Object.entries(v.sends)
+              .filter(([, db]) => !sendOff(db))
+              .map(([id, db]) => [id, Math.min(MAX_CHANNEL_DB, db)]),
           ),
   });
   const preview = (s: MixStrip, v: StripValues) =>
@@ -204,11 +214,11 @@ function Mix({
         : null;
   const mutedOf = (s: MixStrip): boolean =>
     s.kind === 'track'
-      ? Boolean(trackMutes[s.id])
+      ? Boolean(own(trackMutes, s.id))
       : s.kind === 'part'
-        ? Boolean(mutes[s.id])
+        ? Boolean(own(mutes, s.id))
         : s.kind === 'return'
-          ? Boolean(returnMutes[s.id])
+          ? Boolean(own(returnMutes, s.id))
           : masterMute;
   const toggleMute = (s: MixStrip) => {
     const on = !mutedOf(s);
@@ -264,7 +274,7 @@ function Mix({
         <div className={styles.sends}>
           {s.kind === 'track' || s.kind === 'part'
             ? model.returns.map((ret) => {
-                const db = s.sends[ret.id] ?? SILENT_DB;
+                const db = own(s.sends, ret.id) ?? SILENT_DB;
                 const retName = nameOf(ret);
                 const set = (v: number) => ({
                   ...valuesOf(s),
@@ -495,7 +505,7 @@ function Mix({
                 ) : null}
                 {chosen.kind === 'track' || chosen.kind === 'part'
                   ? model.returns.map((ret) => {
-                      const db = chosen.sends[ret.id];
+                      const db = own(chosen.sends, ret.id);
                       return [
                         <dt key={`t-${ret.id}`}>
                           {t('mix.detail.send', { ret: nameOf(ret) })}

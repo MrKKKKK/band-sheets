@@ -171,6 +171,14 @@ export const valuesOf = (s: MixStrip): StripValues => ({
   sends: s.sends,
 });
 
+/** `record[key]` only when it is the record's own (a track id may be `toString`). */
+export function own<T>(
+  record: Readonly<Record<string, T>>,
+  key: string,
+): T | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 /** Whether a send this low is off (not written, not sent). */
 export const sendOff = (db: number) => db <= SILENT_DB;
 
@@ -191,12 +199,14 @@ export function stripLine(
   // A send of `next` replaces the strip's; the others stay.
   const want: Record<string, number> = { ...strip.sends, ...next.sends };
   const off = (v: number | undefined) => v === undefined || sendOff(v);
-  const sendChanged = Object.keys(want).some(
-    (id) =>
-      off(strip.sends[id]) !== off(want[id]) ||
-      (!off(want[id]) &&
-        Math.round(strip.sends[id] * 10) !== Math.round(want[id] * 10)),
-  );
+  const sendChanged = Object.keys(want).some((id) => {
+    const was = own(strip.sends, id);
+    const now = own(want, id);
+    return (
+      off(was) !== off(now) ||
+      (!off(now) && Math.round(was! * 10) !== Math.round(now! * 10))
+    );
+  });
   if (sendChanged) {
     // The sends as written (those to other tracks too), the changed ones in
     // place, new ones last; an off send is left out.
@@ -206,7 +216,7 @@ export function stripLine(
       if (done.has(s.track)) continue;
       done.add(s.track);
       if (!Object.hasOwn(want, s.track)) out.push(s);
-      else if (!off(want[s.track]))
+      else if (!off(own(want, s.track)))
         out.push({ track: s.track, gain: want[s.track] });
     }
     for (const [track, v] of Object.entries(want))
