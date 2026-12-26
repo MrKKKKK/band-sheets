@@ -403,6 +403,9 @@ impl Engine {
             i.crashed_at = None;
             i.stopping = true;
             i.recording = None;
+            // The old engine's windows go with it (its reader, no longer
+            // current, does not clear them).
+            i.editors.clear();
             if let Some(mut child) = i.child.take() {
                 let _ = child.kill();
                 std::thread::spawn(move || child.wait());
@@ -1259,10 +1262,10 @@ pub fn insert_params(
                 order.push((id, LeftOut::State));
                 continue;
             };
-            insert.insert(
-                "state".into(),
-                Value::String(file.to_string_lossy().into_owned()),
-            );
+            let file = file
+                .to_str()
+                .ok_or_else(|| format!("{}: not UTF-8", file.display()))?;
+            insert.insert("state".into(), Value::String(file.to_string()));
         }
         insert.insert("path".into(), Value::String(path));
         insert.insert("plugin".into(), Value::String(plugin_id));
@@ -1554,6 +1557,13 @@ mod tests {
             )
             .unwrap();
         assert!(!engine.lock().wanted.inserts.contains_key(&key));
+        // Restarting by hand forgets the old engine's windows.
+        engine
+            .lock()
+            .editors
+            .push(json!({ "project": "song", "kind": "master", "insert": "fx1" }));
+        engine.restart().unwrap();
+        assert!(engine.status().editors.is_empty());
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
         let _ = std::fs::remove_dir_all(clap.parent().unwrap());

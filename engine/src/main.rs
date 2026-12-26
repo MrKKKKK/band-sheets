@@ -712,8 +712,8 @@ fn main() {
 fn write_state(path: &std::path::Path, bytes: &[u8]) -> Result<usize, String> {
     if bytes.len() > ice_engine::server::MAX_STATE_BYTES {
         return Err(format!(
-            "the plugin's state is {} MiB, more than {} MiB",
-            bytes.len() >> 20,
+            "the plugin's state is {} bytes, more than {} MiB",
+            bytes.len(),
             ice_engine::server::MAX_STATE_BYTES >> 20
         ));
     }

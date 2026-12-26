@@ -376,7 +376,9 @@ export function useWorkspaceEngine(
   useEffect(() => {
     if (keyLoaded.current === songKey) return;
     keyLoaded.current = songKey;
-    loaded.current = { ...loaded.current, fresh: true };
+    // Nothing of the last song is sent again meanwhile (a waiting clip or
+    // chain): the next load is the new song's.
+    loaded.current = { ...loaded.current, song: null, fresh: true };
   }, [songKey]);
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
@@ -443,7 +445,7 @@ export function useWorkspaceEngine(
   const resendInserts = useCallback(() => {
     const run = queue.current.then(async () => {
       const loadedSong = loaded.current.song;
-      if (loadedSong) await sendInserts(loadedSong);
+      if (loadedSong && !loaded.current.fresh) await sendInserts(loadedSong);
     });
     queue.current = run.catch(() => {});
     return run;
@@ -452,7 +454,7 @@ export function useWorkspaceEngine(
   const resendClips = useCallback(() => {
     const run = queue.current.then(async () => {
       const loadedSong = loaded.current.song;
-      if (loadedSong) await sendClips(loadedSong);
+      if (loadedSong && !loaded.current.fresh) await sendClips(loadedSong);
     });
     queue.current = run.catch(() => {});
     return run;
@@ -689,13 +691,20 @@ export function useWorkspaceEngine(
           (text) => withInsertState(text, who.insert, state) ?? text,
         );
       } catch (e) {
-        setMessage(t('audio.insertStateFailed', { error: String(e) }));
+        if (songKeyRef.current === song)
+          setMessage(t('audio.insertStateFailed', { error: String(e) }));
       }
     },
     [engine, songText, t],
   );
   const editorsNow = running ? status?.editors : undefined;
   useEffect(() => {
+    // A stopped (crashed) engine closed every window and has no state to
+    // give: nothing is saved.
+    if (!running) {
+      opened.current = new Map();
+      return;
+    }
     const open = new Set(
       (editorsNow ?? [])
         .filter((e) => e.project === SONG_PROJECT)
@@ -708,8 +717,7 @@ export function useWorkspaceEngine(
       }
       if (!entry.seen) continue;
       opened.current.delete(key);
-      // A stopped (crashed) engine has no state to give.
-      if (running) void saveState(entry.who, entry.song);
+      void saveState(entry.who, entry.song);
     }
   }, [editorsNow, running, saveState]);
   // Ctrl+S also stores the states of the windows still open (the editor's
@@ -1092,14 +1100,22 @@ export function useWorkspaceEngine(
       const key = editorKey(who);
       if (!opened.current.has(key))
         opened.current.set(key, { who, song: songKeyRef.current, seen: false });
-      await engine.call('insert.editor', {
-        project: SONG_PROJECT,
-        kind,
-        ...(kind === 'master' ? {} : { id }),
-        insert,
-        open: true,
-        title,
-      });
+      try {
+        await engine.call('insert.editor', {
+          project: SONG_PROJECT,
+          kind,
+          ...(kind === 'master' ? {} : { id }),
+          insert,
+          open: true,
+          title,
+        });
+      } catch (e) {
+        if (opened.current.get(key)?.seen === false) opened.current.delete(key);
+        throw e;
+      }
+      // The status lists the window at once, so closing it (or Ctrl+S)
+      // right after still stores its state.
+      setStatus(await engine.status());
     },
   };
 }

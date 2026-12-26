@@ -563,6 +563,68 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     );
   });
 
+  it("stores a window's state closed right after it opened, and none of a song left (D7-3b)", async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_insert: fx1 | track:t1 | clap:a.eq | EQ}
+`);
+    text.setEditor((change) => {
+      text.set(change(text.get()!));
+      return true;
+    });
+    const frameOf = (songId: string) => (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="mix"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId={songId}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const { rerender } = render(frameOf('s1'));
+    await user().click(screen.getByRole('button', { name: '再生' }));
+    const chip = () =>
+      screen.findByRole('button', { name: 'EQ（動作中）の画面を開く（録音）' });
+    await user().click(await chip());
+    const eq: InsertEditor = {
+      project: SONG_PROJECT,
+      kind: 'track',
+      id: 't1',
+      insert: 'fx1',
+    };
+    expect(engine.stateCalls).toEqual([]);
+    engine.closeEditor(eq);
+    await waitFor(() => expect(text.get()).toContain('EQ | state: '), {
+      timeout: 3000,
+    });
+
+    // Open again, then go to another song: its window closes unsaved and
+    // the engine's project is emptied before the next song loads.
+    await user().click(await chip());
+    await waitFor(() =>
+      expect(engine.calls.at(-1)?.method).toBe('insert.editor'),
+    );
+    const saved = engine.stateCalls.length;
+    const before = text.get();
+    engine.calls.length = 0;
+    rerender(frameOf('s2'));
+    engine.closeEditor(eq);
+    await user().click(screen.getByRole('button', { name: '停止' }));
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('project.remove'),
+    );
+    await new Promise((r) => setTimeout(r, 700));
+    expect(engine.stateCalls.length).toBe(saved);
+    expect(text.get()).toBe(before);
+  });
+
   it('sends the clips that play, and a waiting one again until its file comes', async () => {
     const missing = new Set([COMING]);
     const engine = withMissingBlobs(createFakeAudioEngine(), missing);
