@@ -47,11 +47,13 @@
 //!   every, peaks}` (`peaks` = base64, one byte per `every` frames, see
 //!   [`crate::peaks`]). The last [`MAX_PEAKS`] files' peaks are kept and
 //!   answered at once; an unreadable file is -32004. Needs no output.
-//! - `record.start {path, offsetMs?}` (D6-2, docs/recording-design.md §4; only while
+//! - `record.start {path, offsetMs?, channel?}` (D6-2, docs/recording-design.md §4; only while
 //!   stopped): the main loop opens the input ([`Reply::RecordStart`]), a
-//!   take is written to `path` from then on, and the transport counts in
-//!   one bar once the input flows, then plays. Answers `{tick, inputRate,
-//!   input, fallback}`. While recording, the transport (`transport.*`) and
+//!   take is written to `path` from then on (from input channel `channel`,
+//!   1 by default; one the device does not have records its first, D6-3c,
+//!   protocol 6), and the transport counts in one bar once the input flows,
+//!   then plays. Answers `{tick, inputRate, input, fallback, channel,
+//!   channelFallback}`. While recording, the transport (`transport.*`) and
 //!   `audio.open` are refused (-32005). `record.stop` ([`Reply::RecordStop`])
 //!   stops, closes the file and answers `{path, rate, channels, in, len,
 //!   tick, dropped, limited, measured}` (`in` = the frame heard at `tick`:
@@ -96,7 +98,9 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
+/// The highest input channel `record.start` takes (D6-3c).
+pub const MAX_INPUT_CHANNEL: u64 = 64;
 /// Files whose peaks are kept (`clip.peaks`).
 pub const MAX_PEAKS: usize = 32;
 /// Notes in one part at most.
@@ -192,7 +196,13 @@ pub enum Reply {
     Load(Load),
     /// Open the input and start a take at `path`, then
     /// [`Server::begin_recording`] at `tick` and answer.
-    RecordStart { id: Value, path: PathBuf, tick: u64 },
+    /// `channel` = the input channel to record (from 1, D6-3c).
+    RecordStart {
+        id: Value,
+        path: PathBuf,
+        tick: u64,
+        channel: u16,
+    },
     /// [`Server::end_recording`], finish the take and answer.
     RecordStop(Value),
     /// Open the input, [`Server::begin_measuring`], and answer when the
@@ -692,9 +702,14 @@ impl Server {
                 None => Reply::Answer(error(&id, -32602, "on must be true or false")),
             },
             "record.start" => match self.record_start(params) {
-                Ok((path, tick)) => {
+                Ok((path, tick, channel)) => {
                     self.recording_offset = params.get("offsetMs").and_then(Value::as_f64);
-                    Reply::RecordStart { id, path, tick }
+                    Reply::RecordStart {
+                        id,
+                        path,
+                        tick,
+                        channel,
+                    }
                 }
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
@@ -1074,15 +1089,23 @@ impl Server {
         })
     }
 
-    /// `record.start`'s checks: the take's path and the tick it starts at
-    /// (the transport's place now).
-    fn record_start(&self, p: &Map<String, Value>) -> Result<(PathBuf, u64), (i64, String)> {
+    /// `record.start`'s checks: the take's path, the tick it starts at (the
+    /// transport's place now) and the input channel (from 1).
+    fn record_start(&self, p: &Map<String, Value>) -> Result<(PathBuf, u64, u16), (i64, String)> {
         let path = p
             .get("path")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .ok_or_else(|| (-32602, "path is required".to_string()))?;
+        let channel = match p.get("channel") {
+            None | Some(Value::Null) => 1,
+            Some(v) => v
+                .as_u64()
+                .filter(|c| (1..=MAX_INPUT_CHANNEL).contains(c))
+                .map(|c| c as u16)
+                .ok_or_else(|| (-32602, format!("channel must be 1…{MAX_INPUT_CHANNEL}")))?,
+        };
         if self.commands.is_none() {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
@@ -1093,7 +1116,7 @@ impl Server {
         let rate = f64::from(self.info.sample_rate);
         let tick_frames = rate * 60.0 / (self.tempo.0 * f64::from(TICKS_PER_QUARTER));
         let frame = self.shared.frame.load(Ordering::Relaxed) as f64;
-        Ok((path, (frame / tick_frames).round() as u64))
+        Ok((path, (frame / tick_frames).round() as u64, channel))
     }
 
     /// The input is open and the take is being written: arm the transport
@@ -2004,8 +2027,13 @@ mod tests {
         let mut out = vec![0.0; 20];
         r.render(&mut out);
         match s.handle(&line("record.start", json!({ "path": "C:/takes/a.wav" }))) {
-            Reply::RecordStart { id, path, tick } => {
-                assert_eq!((id, tick), (json!(5), 3_840));
+            Reply::RecordStart {
+                id,
+                path,
+                tick,
+                channel,
+            } => {
+                assert_eq!((id, tick, channel), (json!(5), 3_840, 1));
                 assert_eq!(path, PathBuf::from("C:/takes/a.wav"));
             }
             other => panic!("{other:?}"),
@@ -2059,6 +2087,22 @@ mod tests {
             other => panic!("{other:?}"),
         };
         assert_eq!(start(&mut s, json!({})), -32602);
+        // The input channel: from 1 (D6-3c).
+        for bad in [json!(0), json!(65), json!("2"), json!(1.5)] {
+            assert_eq!(
+                start(&mut s, json!({ "path": "a.wav", "channel": bad })),
+                -32602,
+                "{bad}"
+            );
+        }
+        match s.handle(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "record.start",
+                     "params": { "path": "a.wav", "channel": 2 } })
+            .to_string(),
+        ) {
+            Reply::RecordStart { channel, .. } => assert_eq!(channel, 2),
+            other => panic!("{other:?}"),
+        }
         call(&mut s, "transport.play", json!({}));
         let mut out = vec![0.0; 20];
         r.render(&mut out);

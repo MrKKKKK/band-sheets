@@ -60,6 +60,9 @@ const CALL_TIMEOUT: Duration = Duration::from_secs(3);
 /// `clip.set` answers once the engine has read the file.
 pub const CLIP_TIMEOUT: Duration = Duration::from_secs(30);
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The highest input channel a track may record (the engine's
+/// `MAX_INPUT_CHANNEL`).
+pub const MAX_INPUT_CHANNEL: u16 = 64;
 /// No line from a running engine for this long = it hangs or is dying.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(1);
 const WATCH_EVERY: Duration = Duration::from_millis(100);
@@ -101,6 +104,21 @@ pub struct AudioSettings {
     /// `measure_latency` changes them; `set_audio` keeps them.
     #[serde(default)]
     pub latency_offsets: Vec<LatencyOffset>,
+    /// The input channel each song's tracks record (D6-3c,
+    /// docs/arrange-design.md §8 5: this installation's, by song id × track
+    /// id; none = channel 1). Only `set_track_input` changes them;
+    /// `set_audio` keeps them.
+    #[serde(default)]
+    pub track_inputs: Vec<TrackInput>,
+}
+
+/// The input channel (from 1) a song's track records on this installation.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackInput {
+    pub song: String,
+    pub track: String,
+    pub channel: u16,
 }
 
 /// How much later a sound comes in than the engine's clocks say, for one
@@ -149,6 +167,30 @@ impl AudioSettings {
                 != (&offset.output, &offset.input, offset.buffer_frames)
         });
         self.latency_offsets.push(offset);
+    }
+
+    /// The channel `song`'s `track` records (1 when none is kept); the
+    /// page reads `trackInputs` itself.
+    #[cfg(test)]
+    fn track_input(&self, song: &str, track: &str) -> u16 {
+        self.track_inputs
+            .iter()
+            .find(|t| t.song == song && t.track == track)
+            .map_or(1, |t| t.channel)
+    }
+
+    /// Keeps `channel` for `song`'s `track`; channel 1 (the default) or
+    /// `None` is not kept.
+    fn keep_track_input(&mut self, song: &str, track: &str, channel: Option<u16>) {
+        self.track_inputs
+            .retain(|t| !(t.song == song && t.track == track));
+        if let Some(channel) = channel.filter(|&c| c > 1) {
+            self.track_inputs.push(TrackInput {
+                song: song.to_string(),
+                track: track.to_string(),
+                channel,
+            });
+        }
     }
 
     fn load(file: &Path) -> Self {
@@ -706,7 +748,9 @@ impl Engine {
     /// them (the transport stops there). A failed open keeps the settings:
     /// the engine tries again by itself, and so does the next start.
     pub fn set_audio(&self, mut settings: AudioSettings) -> Result<(), String> {
-        settings.latency_offsets = self.audio_settings().latency_offsets;
+        let kept = self.audio_settings();
+        settings.latency_offsets = kept.latency_offsets;
+        settings.track_inputs = kept.track_inputs;
         if let Some(file) = &self.settings_file {
             settings.save(file)?;
         }
@@ -719,10 +763,31 @@ impl Engine {
         Ok(())
     }
 
-    /// Starts recording a take where the transport is (stopped): the
-    /// engine opens the input and counts in. Answers the engine's
-    /// `{tick, inputRate, input, fallback}`.
-    pub fn record_start(&self) -> Result<Value, String> {
+    /// Keeps the input channel `song`'s `track` records (`None` / 1 = the
+    /// first; at most `MAX_INPUT_CHANNEL`, as the engine's `record.start`)
+    /// in `audio.json`; the settings as saved.
+    pub fn set_track_input(
+        &self,
+        song: &str,
+        track: &str,
+        channel: Option<u16>,
+    ) -> Result<AudioSettings, String> {
+        if channel.is_some_and(|c| c == 0 || c > MAX_INPUT_CHANNEL) {
+            return Err(format!("a channel is 1…{MAX_INPUT_CHANNEL}"));
+        }
+        let mut settings = self.audio_settings();
+        settings.keep_track_input(song, track, channel);
+        if let Some(file) = &self.settings_file {
+            settings.save(file)?;
+        }
+        Ok(settings)
+    }
+
+    /// Starts recording a take of input channel `channel` (from 1, none
+    /// for the first) where the transport is (stopped): the engine opens
+    /// the input and counts in. Answers the engine's `{tick, inputRate,
+    /// input, fallback, channel, channelFallback}`.
+    pub fn record_start(&self, channel: Option<u16>) -> Result<Value, String> {
         let dir = self.takes_dir.as_ref().ok_or("no folder for takes")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let nanos = std::time::SystemTime::now()
@@ -733,7 +798,7 @@ impl Engine {
         let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let path = dir.join(format!("take-{nanos}-{}-{n}.wav", std::process::id()));
         let text = path.to_str().ok_or("the take's path is not UTF-8")?;
-        let mut params = json!({ "path": text });
+        let mut params = json!({ "path": text, "channel": channel.unwrap_or(1) });
         if let Some(ms) = self.audio_settings().latency_offset() {
             params["offsetMs"] = json!(ms);
         }
@@ -914,11 +979,23 @@ pub fn clip_path(
 pub fn engine_record_start(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
+    channel: Option<u16>,
 ) -> Result<Value, String> {
     if !sync.has_root()? {
         return Err("no sync folder: a take needs one".into());
     }
-    engine.record_start()
+    engine.record_start(channel)
+}
+
+/// The input channel a song's track records (D6-3c): kept in `audio.json`.
+#[tauri::command(async)]
+pub fn engine_set_track_input(
+    engine: State<'_, Engine>,
+    song: String,
+    track: String,
+    channel: Option<u16>,
+) -> Result<AudioSettings, String> {
+    engine.set_track_input(&song, &track, channel)
 }
 
 #[tauri::command(async)]
@@ -1255,6 +1332,57 @@ mod tests {
     }
 
     #[test]
+    fn a_track_records_the_channel_kept_for_it_else_the_first() {
+        let mut s = AudioSettings::default();
+        assert_eq!(s.track_input("song-1", "a1"), 1);
+        s.keep_track_input("song-1", "a1", Some(2));
+        s.keep_track_input("song-2", "a1", Some(3));
+        s.keep_track_input("song-1", "a1", Some(4));
+        assert_eq!(s.track_input("song-1", "a1"), 4, "chosen again: replaced");
+        assert_eq!(s.track_input("song-2", "a1"), 3, "per song");
+        assert_eq!(s.track_input("song-1", "a2"), 1);
+        s.keep_track_input("song-2", "a1", Some(1));
+        assert_eq!(s.track_inputs.len(), 1, "channel 1 is the default");
+        let read: AudioSettings =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(read, s);
+        assert!(
+            serde_json::to_string(&s)
+                .unwrap()
+                .contains("\"trackInputs\""),
+            "camelCase like the rest of audio.json"
+        );
+    }
+
+    #[test]
+    fn a_track_input_is_saved_and_outlives_other_audio_choices() {
+        let dir = std::env::temp_dir().join(format!("ice-track-input-{}", std::process::id()));
+        let file = dir.join("audio.json");
+        let _ = std::fs::remove_file(&file);
+        let mut engine = engine();
+        engine.settings_file = Some(file.clone());
+        for bad in [0, MAX_INPUT_CHANNEL + 1] {
+            assert!(engine.set_track_input("song-1", "a1", Some(bad)).is_err());
+        }
+        assert!(!file.exists(), "nothing saved");
+        let saved = engine.set_track_input("song-1", "a1", Some(2)).unwrap();
+        assert_eq!(saved.track_input("song-1", "a1"), 2);
+        // Stopped: set_audio only saves, and keeps the track's channel.
+        engine
+            .set_audio(AudioSettings {
+                buffer_frames: Some(256),
+                ..AudioSettings::default()
+            })
+            .unwrap();
+        let read = engine.audio_settings();
+        assert_eq!(read.buffer_frames, Some(256));
+        assert_eq!(read.track_input("song-1", "a1"), 2);
+        engine.set_track_input("song-1", "a1", None).unwrap();
+        assert!(engine.audio_settings().track_inputs.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn measuring_the_latency_answers_and_keeps_what_counts() {
         let dir = std::env::temp_dir().join(format!("ice-latency-test-{}", std::process::id()));
         let file = dir.join("audio.json");
@@ -1451,7 +1579,7 @@ mod tests {
             .call("transport.tempo", json!({ "bpm": 240, "beatsPerBar": 4 }))
             .unwrap();
         // Stopped during the count-in: nothing is kept.
-        match engine.record_start() {
+        match engine.record_start(None) {
             Err(e) if e.contains("no input device") => {
                 eprintln!("no input device: skipped");
                 engine.shutdown();
@@ -1473,7 +1601,7 @@ mod tests {
         assert!(!path.exists(), "the take is gone");
 
         // A take past the count-in (one bar at 240 bpm: 1 s).
-        engine.record_start().unwrap();
+        engine.record_start(None).unwrap();
         let path = engine.recording().unwrap();
         counted_in(&engine);
         std::thread::sleep(Duration::from_millis(500));
@@ -1499,7 +1627,7 @@ mod tests {
         std::fs::remove_file(&kept).unwrap();
 
         // A failed store keeps the take.
-        engine.record_start().unwrap();
+        engine.record_start(None).unwrap();
         counted_in(&engine);
         std::thread::sleep(Duration::from_millis(300));
         let path = engine.recording().unwrap();
@@ -1512,7 +1640,7 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
 
         // A crash while recording forgets it; the new engine does not record.
-        engine.record_start().unwrap();
+        engine.record_start(None).unwrap();
         let path = engine.recording().unwrap();
         engine.call("debug.crash", Value::Null).unwrap();
         wait_until(&engine, |s| {

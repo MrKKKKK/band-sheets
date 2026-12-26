@@ -28,6 +28,10 @@ export interface RecordStarted {
   inputId: string | null;
   /** The chosen input was missing: the default one records. */
   fallback: boolean;
+  /** The input channel recorded (from 1; D6-3c). */
+  channel: number;
+  /** The chosen channel is not on the input: channel 1 records. */
+  channelFallback: boolean;
 }
 
 /** `engine_record_stop`'s answer for a kept take. */
