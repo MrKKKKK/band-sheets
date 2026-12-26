@@ -1,6 +1,7 @@
 mod engine;
 mod mcp;
 mod midi;
+mod plugins;
 mod popout;
 mod sync;
 
@@ -31,6 +32,9 @@ pub fn run() {
                 app.path().app_config_dir().ok(),
                 app.path().app_local_data_dir().ok(),
             ));
+            app.manage(std::sync::Arc::new(plugins::state(
+                app.path().app_config_dir().ok(),
+            )));
             app.manage(popout::state(app.path().app_config_dir().ok()));
             Ok(())
         })
@@ -94,6 +98,11 @@ pub fn run() {
             engine::engine_measure_latency,
             engine::engine_monitor_input,
             engine::engine_peaks,
+            plugins::plugins_status,
+            plugins::plugins_scan,
+            plugins::plugins_retry,
+            plugins::plugins_add_path,
+            plugins::plugins_remove_path,
             popout::popout_open,
             popout::popout_close,
             popout::popout_is_open,

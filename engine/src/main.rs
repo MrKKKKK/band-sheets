@@ -4,6 +4,12 @@
 
 //! `ice-engine`: started by the desktop app (Tauri sidecar), optionally with
 //! `--audio <json>` (the saved audio settings, as `audio.open` takes them).
+//!
+//! Two other ways to run it, each answering one line on stdout and exiting
+//! (D7-2, docs/mix-design.md §3; the desktop runs them apart, as loading an
+//! unknown plugin may crash or hang): `--list <json array of folders>` lists
+//! the plugin files there without loading any (`plugin_files`), `--scan
+//! <file>` loads one and says what it offers (`plugin::scan_answer`).
 //! JSON-RPC on stdin / stdout, one message per line; logs on stderr. It
 //! exits when stdin closes, so it never outlives the app.
 //!
@@ -275,7 +281,46 @@ impl Output {
     }
 }
 
+/// `--list` / `--scan`: answers one line and exits; false for a normal run.
+fn plugin_command() -> bool {
+    let args: Vec<String> = std::env::args().collect();
+    let answer = match (args.get(1).map(String::as_str), args.get(2)) {
+        (Some("--list"), Some(json)) => {
+            let roots: Vec<PathBuf> = serde_json::from_str::<Vec<String>>(json)
+                .unwrap_or_default()
+                .into_iter()
+                .map(PathBuf::from)
+                .collect();
+            ice_engine::plugin_files::list_answer(&roots)
+        }
+        (Some("--scan"), Some(path)) => scan_answer(std::path::Path::new(path)),
+        _ => return false,
+    };
+    let mut out = std::io::stdout();
+    let _ = writeln!(out, "{answer}").and_then(|()| out.flush());
+    true
+}
+
+#[cfg(all(feature = "plugins", windows))]
+fn scan_answer(path: &std::path::Path) -> serde_json::Value {
+    // A plugin that crashes while scanned ends this process at once: no
+    // Windows Error Reporting box or wait (the desktop reads the exit code).
+    use windows_sys::Win32::System::Diagnostics::Debug::{
+        SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+    };
+    unsafe { SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX) };
+    ice_engine::plugin::scan_answer(path)
+}
+
+#[cfg(not(all(feature = "plugins", windows)))]
+fn scan_answer(_path: &std::path::Path) -> serde_json::Value {
+    serde_json::json!({ "error": "this engine has no plugin support" })
+}
+
 fn main() {
+    if plugin_command() {
+        return;
+    }
     let mut settings = settings_from_args();
     let shared = Arc::new(Shared::default());
     let mut output = Output {

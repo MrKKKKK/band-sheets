@@ -41,6 +41,7 @@ impl Plugin for TestGain {
 
 impl DefaultPluginFactory for TestGain {
     fn get_descriptor() -> PluginDescriptor {
+        common::scan_fault();
         PluginDescriptor::new(PLUGIN_ID, "ICE Test Gain")
             .with_vendor("ICE tests")
             .with_features([c"audio-effect", c"stereo"])

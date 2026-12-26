@@ -16,6 +16,8 @@
 //! - [`guard`]: crumbs that tell which plugin crashed, silence for NaN (D7).
 //! - `plugin` (feature `plugins`, Windows): VST3 and CLAP effects in this
 //!   process, their editors in windows of their own (D7-0 spike).
+//! - [`plugin_files`]: the plugin files in the folders to search, found
+//!   without loading them (`--list`, D7-2).
 
 pub mod clip;
 pub mod detect;
@@ -26,6 +28,7 @@ pub mod mix;
 pub mod peaks;
 #[cfg(all(feature = "plugins", windows))]
 pub mod plugin;
+pub mod plugin_files;
 pub mod record;
 pub mod server;
 pub mod synth;

@@ -116,10 +116,12 @@ fn a_scan_finds_the_test_plugins() {
     assert_eq!(vst3[0].name, "ICE Test Gain");
     assert_eq!(vst3[0].vendor, "ICE tests");
     assert_eq!(vst3[0].id.len(), 32);
+    assert_eq!(vst3[0].kind, plugin::Kind::Effect);
     let clap = plugin::scan(path_of(Format::Clap)).unwrap();
     assert_eq!(clap.len(), 1);
     assert_eq!(clap[0].id, "io.github.mrkkkkk.ice-test-gain");
     assert_eq!(clap[0].name, "ICE Test Gain");
+    assert_eq!(clap[0].kind, plugin::Kind::Effect);
     // Loading by the id the scan gave.
     for (format, info) in [(Format::Vst3, &vst3[0]), (Format::Clap, &clap[0])] {
         let (p, q) = plugin::load(path_of(format), Some(&info.id), RATE, BLOCK).unwrap();
@@ -127,6 +129,10 @@ fn a_scan_finds_the_test_plugins() {
     }
     let answer = plugin::scan_answer(Path::new("nothing.dll"));
     assert!(answer["error"].is_string());
+    assert_eq!(
+        plugin::scan_answer(path_of(Format::Clap))["plugins"][0]["kind"],
+        "effect"
+    );
 }
 
 #[test]

@@ -102,6 +102,8 @@ import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
+import { PluginSettingsPage } from './components/PluginSettings/PluginSettingsPage';
+import { desktopPlugins, type PluginCommands } from './lib/plugins/plugins';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { createSongTextStore } from './lib/engine/songText';
@@ -161,6 +163,8 @@ export type RootProps = {
   midi?: MidiCommands | null;
   /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
   mcp?: McpCommands | null;
+  /** The desktop app's plugin search (D7-2). Default: Tauri's in the desktop app, else none. */
+  plugins?: PluginCommands | null;
   /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
   engine?: EngineCommands | null;
   /** The pop-out performance panel's window (D5-3c). Default: Tauri's in the desktop app, else none. */
@@ -319,6 +323,7 @@ export function Root({
   desktop: desktopProp,
   midi: midiProp,
   mcp: mcpProp,
+  plugins: pluginsProp,
   engine: engineProp,
   popout: popoutProp,
 }: RootProps) {
@@ -682,6 +687,11 @@ export function Root({
     if (mcpProp !== undefined) return mcpProp;
     const invoke = tauriInvoke();
     return invoke ? desktopMcp(invoke) : null;
+  });
+  const [plugins] = useState(() => {
+    if (pluginsProp !== undefined) return pluginsProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopPlugins(invoke) : null;
   });
   const [engine] = useState(() => {
     if (engineProp !== undefined) return engineProp;
@@ -1352,6 +1362,7 @@ export function Root({
           midi={midi ? <MidiSettingsPage midi={midi} /> : null}
           ai={mcp ? <AiSettingsPage mcp={mcp} /> : null}
           audio={engine ? <AudioSettingsPage engine={engine} /> : null}
+          plugins={plugins ? <PluginSettingsPage plugins={plugins} /> : null}
         />
       ) : null}
       {listShown && settingsOpen && !desktopApp.commands ? (
