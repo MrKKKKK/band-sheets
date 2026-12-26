@@ -66,7 +66,10 @@
 //!   until its line changes. A new output loads every insert again from
 //!   the state of the instance it replaces. An insert that gives NaN or
 //!   infinity is passed by (`stopped`). The meters carry `inserts:
-//!   {project: {"track:a1" | "master" | …: {<insert>: failed | stopped}}}`.
+//!   {project: {"track:a1" | "master" | …: {<insert>: failed | stopped}}}`
+//!   and `unsaved: {project: {"track:a1" | …: [<insert>, …]}}` (protocol
+//!   11, D7-3b): the plugins that said their state changed since it was
+//!   last saved (`insert.state`) or loaded.
 //! - `insert.editor {project, kind, id?, insert, open, title?}`: opens or
 //!   closes a running insert's editor in a window of the engine's own
 //!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
@@ -146,7 +149,7 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -515,6 +518,8 @@ pub struct Server {
     measuring: bool,
     /// The input is open for its level (the settings page).
     monitoring: bool,
+    /// The serials whose plugin says its state is not saved (D7-3b).
+    unsaved: std::collections::BTreeSet<u64>,
     /// The last files' peaks, the latest used last.
     peaks: VecDeque<(PathBuf, Peaks)>,
     /// `insert.set` by project and (kind, id) (the bus = master, "").
@@ -574,6 +579,7 @@ impl Server {
             recording_offset: None,
             measuring: false,
             monitoring: false,
+            unsaved: std::collections::BTreeSet::new(),
             peaks: VecDeque::new(),
             insert_wants: std::array::from_fn(|_| BTreeMap::new()),
             chains_sent: vec![Vec::new(); MAX_PROJECTS * (MAX_CHANNELS + 1)],
@@ -1365,6 +1371,7 @@ impl Server {
         let mut parts = Map::new();
         let mut channels = Map::new();
         let mut inserts = Map::new();
+        let mut unsaved = Map::new();
         for (slot, id) in self.slots.iter().enumerate() {
             if let Some(id) = id {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
@@ -1404,6 +1411,10 @@ impl Server {
                 if !troubled.is_empty() {
                     inserts.insert(id.clone(), Value::Object(troubled));
                 }
+                let changed = self.unsaved_inserts(slot);
+                if !changed.is_empty() {
+                    unsaved.insert(id.clone(), Value::Object(changed));
+                }
             }
         }
         let underruns10m = self.underruns_in_window(now);
@@ -1438,6 +1449,7 @@ impl Server {
                 "channels": channels,
                 "cpu": round(cpu),
                 "inserts": inserts,
+                "unsaved": unsaved,
                 "input": input,
                 "recording": recording,
             }
@@ -2092,6 +2104,35 @@ impl Server {
                 sent.stopped = true;
             }
         }
+    }
+
+    /// What [`Host::unsaved`](crate::host::Host::unsaved) said, for the
+    /// main loop to give after every idle.
+    pub fn set_unsaved(&mut self, serials: std::collections::BTreeSet<u64>) {
+        self.unsaved = serials;
+    }
+
+    /// The project's running inserts whose state is not saved, by channel:
+    /// the meters' `unsaved` (`{"track:a1" | "master" | …: [insert, …]}`).
+    fn unsaved_inserts(&self, project: usize) -> Map<String, Value> {
+        let mut out = Map::new();
+        if self.unsaved.is_empty() {
+            return out;
+        }
+        for chain in 0..=MAX_CHANNELS {
+            let ids: Vec<Value> = self.chains_sent[Self::chain_at(project, chain)]
+                .iter()
+                .filter(|s| s.failed.is_none() && self.unsaved.contains(&s.serial))
+                .map(|s| json!(s.want.id))
+                .collect();
+            if ids.is_empty() {
+                continue;
+            }
+            if let Some((kind, id)) = self.target_of(project, chain) {
+                out.insert(channel_label(kind, &id), Value::Array(ids));
+            }
+        }
+        out
     }
 
     /// The meters' `inserts` of `project`: `{"track:a1": {"fx1": "failed"
@@ -3692,6 +3733,18 @@ mod tests {
             m["params"]["inserts"],
             json!({ "song": { "master": { "fx3": "failed" } } })
         );
+        // The host's unsaved instances show by insert, the running ones only.
+        assert_eq!(m["params"]["unsaved"], json!({}));
+        let mut dirty: std::collections::BTreeSet<u64> = s.live_serials().into_iter().collect();
+        dirty.insert(u64::MAX);
+        s.set_unsaved(dirty);
+        let m = s.meters(Instant::now());
+        assert_eq!(
+            m["params"]["unsaved"],
+            json!({ "song": { "master": ["fx1"] } })
+        );
+        s.set_unsaved(Default::default());
+        assert_eq!(s.meters(Instant::now())["params"]["unsaved"], json!({}));
         // The same again changes nothing (the failed one is not retried).
         let v = set_inserts(
             &mut s,

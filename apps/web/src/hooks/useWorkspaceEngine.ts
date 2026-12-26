@@ -61,6 +61,7 @@ import {
   type InsertEditor,
 } from '../lib/engine/engine';
 import { isSaveShortcut } from '../lib/saveShortcut';
+import { SAVE_MAX_MS } from '../lib/sync/saveCadence';
 import { parseSong } from '../lib/parseSong';
 import {
   channelKey,
@@ -75,6 +76,7 @@ import {
   engineInserts,
   chainKey,
   loadInserts,
+  unsavedInserts,
   withInsertState,
   type InsertChannelKind,
   type InsertState,
@@ -178,6 +180,12 @@ export type WorkspaceEngine = {
   preview(target: EngineChannel | { kind: 'master'; gain: number }): void;
   /** How each insert runs (the last `insert.set` answer), by strip key. */
   insertStates: Readonly<Record<string, readonly InsertState[]>>;
+  /**
+   * The open song's inserts whose plugin state changed since it was last
+   * written into the song (D7-3b): written within `SAVE_MAX_MS`, on Ctrl+S
+   * and when their window closes.
+   */
+  unsavedInserts: readonly InsertEditor[];
   /** Opens an insert's plugin window (titled `title`). */
   openEditor(
     kind: InsertChannelKind,
@@ -354,6 +362,15 @@ export function useWorkspaceEngine(
     ids: string[];
     fresh: boolean;
   }>({ song: null, ids: [], fresh: true });
+  // The song whose plugins the engine's project holds (its key), once the
+  // last song's were removed (D7-3b: their unsaved changes are not this one's).
+  const [projectSong, setProjectSong] = useState<string | null>(null);
+  const songKeyRef = useRef(songKey);
+  useEffect(() => {
+    songKeyRef.current = songKey;
+  }, [songKey]);
+  // The unsaved inserts as last read (below), for the saves.
+  const unsavedRef = useRef<InsertEditor[]>([]);
   const queue = useRef<Promise<void>>(Promise.resolve());
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
@@ -467,6 +484,13 @@ export function useWorkspaceEngine(
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
           loaded.current = { ...loaded.current, ids: [], fresh: false };
+          // The last song's plugins are gone: none of them is unsaved in
+          // this one (not even in a status read before the removal).
+          setProjectSong(songKeyRef.current);
+          unsavedRef.current = [];
+          setStatus((s) =>
+            s?.meters ? { ...s, meters: { ...s.meters, unsaved: {} } } : s,
+          );
           clipsSent.current = new Map();
           channelsSent.current = new Map();
           insertsSent.current = new Map();
@@ -655,10 +679,6 @@ export function useWorkspaceEngine(
   const takeSong = useRef<string | null>(null);
   // The armed track the take goes on (null = the 「録音」 track).
   const takeTrack = useRef<string | null>(null);
-  const songKeyRef = useRef(songKey);
-  useEffect(() => {
-    songKeyRef.current = songKey;
-  }, [songKey]);
   // Plugin windows opened in this song (D7-3b): when one closes (`seen` =
   // the status listed it), its plugin's state is stored and its line names
   // it. Only these: a plugin nobody opened keeps the state its line names.
@@ -698,6 +718,48 @@ export function useWorkspaceEngine(
     },
     [engine, songText, t],
   );
+  // One save of an insert at a time (a window closing while its state is
+  // being written at the autosave's time asks once).
+  const saving = useRef(new Set<string>());
+  const saveOnce = useCallback(
+    (who: InsertEditor, song: string | null) => {
+      const key = editorKey(who);
+      if (saving.current.has(key)) return;
+      saving.current.add(key);
+      void saveState(who, song).finally(() => saving.current.delete(key));
+    },
+    [saveState],
+  );
+  // Plugins changed since their state was written (D7-3b, the meters'
+  // `unsaved`): written at the autosave's time — `SAVE_MAX_MS` after the
+  // first change, so turning a knob writes at most that often — and on
+  // Ctrl+S. Kept as text, so a status read that changes nothing changes
+  // nothing.
+  const unsavedText =
+    running && projectSong === songKey
+      ? JSON.stringify(unsavedInserts(status?.meters, SONG_PROJECT))
+      : '[]';
+  const unsaved = useMemo(
+    () => JSON.parse(unsavedText) as InsertEditor[],
+    [unsavedText],
+  );
+  useEffect(() => {
+    unsavedRef.current = unsaved;
+  }, [unsaved]);
+  const saveUnsaved = useCallback(() => {
+    // Until the song is loaded again the engine holds the last song's
+    // plugins: nothing of theirs goes into this one.
+    if (loaded.current.fresh) return;
+    for (const who of unsavedRef.current) saveOnce(who, songKeyRef.current);
+  }, [saveOnce]);
+  // Every `SAVE_MAX_MS` while something is unsaved (a knob turned on
+  // between two status reads keeps the list as it was: still written).
+  const hasUnsaved = unsaved.length > 0;
+  useEffect(() => {
+    if (!hasUnsaved) return;
+    const timer = setInterval(saveUnsaved, SAVE_MAX_MS);
+    return () => clearInterval(timer);
+  }, [hasUnsaved, saveUnsaved, songKey]);
   // Plugins' faults (D7-3b): the desktop stops an insert that took the
   // engine down twice in a minute, or runs it without plugins after a death
   // while it was given everything back. Every chain is sent again when that
@@ -770,6 +832,15 @@ export function useWorkspaceEngine(
       notes.push(t('audio.pluginCrashed', { name: nameOf(crashedHere) }));
     return notes.join(' · ');
   }, [faults, crashedHere, songText, t]);
+  const unsavedNotice = useMemo(() => {
+    if (unsaved.length === 0) return '';
+    const inserts = parseSong(songText?.get() ?? '').timeline?.inserts ?? [];
+    const names = unsaved.map((who) => {
+      const insert = inserts.find((i) => i.id === who.insert && !i.duplicate);
+      return insert?.name || insert?.plugin || who.insert;
+    });
+    return t('audio.pluginUnsaved', { name: [...new Set(names)].join('・') });
+  }, [unsaved, songText, t]);
   const editorsNow = running ? status?.editors : undefined;
   useEffect(() => {
     // A stopped (crashed) engine closed every window and has no state to
@@ -790,22 +861,24 @@ export function useWorkspaceEngine(
       }
       if (!entry.seen) continue;
       opened.current.delete(key);
-      void saveState(entry.who, entry.song);
+      saveOnce(entry.who, entry.song);
     }
-  }, [editorsNow, running, saveState]);
-  // Ctrl+S also stores the states of the windows still open (the editor's
-  // own handler saves the song first; these lines go with the next save).
+  }, [editorsNow, running, saveOnce]);
+  // Ctrl+S also stores the states of the windows still open and of every
+  // plugin changed since (the editor's own handler saves the song first;
+  // these lines go with the next save).
   useEffect(() => {
     if (!running) return;
     const onKey = (e: KeyboardEvent) => {
       if (!isSaveShortcut(e)) return;
       for (const entry of opened.current.values()) {
-        if (entry.seen) void saveState(entry.who, entry.song);
+        if (entry.seen) saveOnce(entry.who, entry.song);
       }
+      saveUnsaved();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [running, saveState]);
+  }, [running, saveOnce, saveUnsaved]);
   const recordingMeters = status?.meters?.recording ?? null;
   const stopTake = useCallback(async () => {
     if (!engine) return;
@@ -1107,7 +1180,7 @@ export function useWorkspaceEngine(
     bpm,
     beats,
     song: engineSong,
-    message: [faultNotice, message].filter(Boolean).join(' · '),
+    message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
     play: () => {
       if (!taking) void send('transport.play');
     },
@@ -1162,6 +1235,7 @@ export function useWorkspaceEngine(
     preview,
     // A stopped engine runs no insert (a restarted one answers again).
     insertStates: running ? shownStates : NO_STATES,
+    unsavedInserts: unsaved,
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
       const who: InsertEditor = {

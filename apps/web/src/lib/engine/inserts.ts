@@ -22,7 +22,7 @@ import {
   type TimelineInsert,
 } from '../timeline';
 import type { PluginsStatus } from '../plugins/plugins';
-import type { EngineCommands } from './engine';
+import type { EngineCommands, EngineMeters, InsertEditor } from './engine';
 import type { EngineSong } from './songParts';
 
 export type InsertChannelKind = 'part' | 'track' | 'return' | 'master';
@@ -367,4 +367,31 @@ export function filterChoices(
   return choices.filter(
     (c) => fold(c.name).includes(q) || fold(c.vendor).includes(q),
   );
+}
+
+/**
+ * The inserts of `project` whose plugin state changed since it was last
+ * saved or loaded (the meters' `unsaved`, D7-3b), by chain and in the
+ * order the engine gives; a chain key it cannot read is left out.
+ */
+export function unsavedInserts(
+  meters: EngineMeters | null | undefined,
+  project: string,
+): InsertEditor[] {
+  const chains = meters?.unsaved?.[project] ?? {};
+  const out: InsertEditor[] = [];
+  for (const [key, ids] of Object.entries(chains)) {
+    const colon = key.indexOf(':');
+    const kind = colon < 0 ? key : key.slice(0, colon);
+    if (kind === 'master' && colon < 0) {
+      for (const insert of ids) out.push({ project, kind, insert });
+    } else if (
+      colon > 0 &&
+      (kind === 'part' || kind === 'track' || kind === 'return')
+    ) {
+      const id = key.slice(colon + 1);
+      for (const insert of ids) out.push({ project, kind, id, insert });
+    }
+  }
+  return out;
 }

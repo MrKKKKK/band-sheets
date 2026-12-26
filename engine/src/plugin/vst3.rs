@@ -5,21 +5,22 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use vst3::Steinberg::Vst::{
     BusDirections_, Event, IAudioProcessor, IAudioProcessorTrait, IComponent, IComponentHandler,
-    IComponentHandlerTrait, IComponentTrait, IConnectionPoint, IConnectionPointTrait,
-    IEditController, IEditControllerTrait, IEventList, IEventListTrait, IHostApplication,
-    IHostApplicationTrait, IParamValueQueue, IParameterChanges, IParameterChangesTrait,
-    MediaTypes_, ParamID, ParamValue, ProcessContext, ProcessData, ProcessModes_, ProcessSetup,
-    SpeakerArr, String128, SymbolicSampleSizes_,
+    IComponentHandler2, IComponentHandler2Trait, IComponentHandlerTrait, IComponentTrait,
+    IConnectionPoint, IConnectionPointTrait, IEditController, IEditControllerTrait, IEventList,
+    IEventListTrait, IHostApplication, IHostApplicationTrait, IParamValueQueue, IParameterChanges,
+    IParameterChangesTrait, MediaTypes_, ParamID, ParamValue, ProcessContext, ProcessData,
+    ProcessModes_, ProcessSetup, SpeakerArr, String128, SymbolicSampleSizes_,
 };
 use vst3::Steinberg::{
-    FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait, IPlugView,
-    IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo, TUID,
-    ViewRect, int32, int64, kInvalidArgument, kNoInterface, kPlatformTypeHWND, kResultFalse,
-    kResultOk, tresult,
+    FIDString, FUnknown, IBStream, IBStream_, IBStreamTrait, IPlugFrame, IPlugFrameTrait,
+    IPlugView, IPlugViewTrait, IPluginBaseTrait, IPluginFactory, IPluginFactoryTrait, PClassInfo,
+    TBool, TUID, ViewRect, int32, int64, kInvalidArgument, kNoInterface, kNotImplemented,
+    kPlatformTypeHWND, kResultFalse, kResultOk, tresult,
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
@@ -212,11 +213,15 @@ impl IHostApplicationTrait for Host {
     }
 }
 
-/// The controller's edits; noted, not yet used (D7-3: automation).
-struct Handler;
+/// The controller's edits: each marks the state changed (D7-3b, so the
+/// page knows it is not saved); the values are not passed on yet (D7:
+/// parameters and automation).
+struct Handler {
+    dirty: Arc<AtomicBool>,
+}
 
 impl Class for Handler {
-    type Interfaces = (IComponentHandler,);
+    type Interfaces = (IComponentHandler, IComponentHandler2);
 }
 
 impl IComponentHandlerTrait for Handler {
@@ -224,12 +229,30 @@ impl IComponentHandlerTrait for Handler {
         kResultOk
     }
     unsafe fn performEdit(&self, _id: ParamID, _value: ParamValue) -> tresult {
+        self.dirty.store(true, Ordering::Relaxed);
         kResultOk
     }
     unsafe fn endEdit(&self, _id: ParamID) -> tresult {
         kResultOk
     }
     unsafe fn restartComponent(&self, _flags: int32) -> tresult {
+        self.dirty.store(true, Ordering::Relaxed);
+        kResultOk
+    }
+}
+
+impl IComponentHandler2Trait for Handler {
+    unsafe fn setDirty(&self, state: TBool) -> tresult {
+        self.dirty.store(state != 0, Ordering::Relaxed);
+        kResultOk
+    }
+    unsafe fn requestOpenEditor(&self, _name: FIDString) -> tresult {
+        kNotImplemented
+    }
+    unsafe fn startGroupEdit(&self) -> tresult {
+        kResultOk
+    }
+    unsafe fn finishGroupEdit(&self) -> tresult {
         kResultOk
     }
 }
@@ -407,6 +430,8 @@ pub struct Vst3 {
     component: ComPtr<IComponent>,
     _host: ComWrapper<Host>,
     _handler: ComWrapper<Handler>,
+    /// The controller said the state changed since it was last saved.
+    dirty: Arc<AtomicBool>,
     module: Arc<Module>,
 }
 
@@ -492,7 +517,10 @@ pub fn load(
                 }
             }
         };
-        let handler = ComWrapper::new(Handler);
+        let dirty = Arc::new(AtomicBool::new(false));
+        let handler = ComWrapper::new(Handler {
+            dirty: dirty.clone(),
+        });
         let mut connections = None;
         if let Some(controller) = &controller {
             if let Some(h) = handler.to_com_ptr::<IComponentHandler>() {
@@ -547,6 +575,8 @@ pub fn load(
         // Some plugins answer false here and still process: not a failure.
         processor.setProcessing(1);
         partial.done = true;
+        // What starting made it say is no change of the person's.
+        dirty.store(false, Ordering::Relaxed);
 
         let plugin = Vst3 {
             editor: None,
@@ -557,6 +587,7 @@ pub fn load(
             component,
             _host: host,
             _handler: handler,
+            dirty,
             module: module.clone(),
         };
         let processor = Processor {
@@ -629,6 +660,17 @@ impl Vst3 {
     /// The state: the component's and the controller's, each with its
     /// length first (u32, little endian).
     pub fn save_state(&self) -> Result<Vec<u8>, String> {
+        // Taken before the state is read, so a change while it is read
+        // stays unsaved; put back when there is no state.
+        let was = self.dirty.swap(false, Ordering::Relaxed);
+        let read = self.read_state();
+        if read.is_err() && was {
+            self.mark_state_dirty();
+        }
+        read
+    }
+
+    fn read_state(&self) -> Result<Vec<u8>, String> {
         let component = Stream::new(Vec::new());
         let c = component.to_com_ptr::<IBStream>().ok_or("no stream")?;
         if unsafe { self.component.getState(c.as_ptr()) } != kResultOk {
@@ -673,7 +715,20 @@ impl Vst3 {
                 separate.setState(sp.as_ptr());
             }
         }
+        // What loading made it say is no change of the person's.
+        self.dirty.store(false, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// The controller said its state changed since it was last saved.
+    pub fn state_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
+    /// Counts the state as not saved (a reload carried a change over, or
+    /// the state read could not be stored).
+    pub fn mark_state_dirty(&self) {
+        self.dirty.store(true, Ordering::Relaxed);
     }
 
     /// Opens the editor in a window of its own titled `title`.

@@ -15,11 +15,11 @@ use clack_extensions::audio_ports::{
 use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiSize, PluginGui, PluginGuiImpl, Window,
 };
-use clack_extensions::state::{PluginState, PluginStateImpl};
+use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
 
-use common::{Fault, STATE_LEN, Settings};
+use common::{Fault, MainOnly, STATE_LEN, Settings};
 
 /// The plugin id the host's tests look for.
 pub const PLUGIN_ID: &str = "io.github.mrkkkkk.ice-test-gain";
@@ -54,9 +54,19 @@ impl DefaultPluginFactory for TestGain {
     }
 
     fn new_main_thread<'a>(
-        _host: HostMainThreadHandle<'a>,
+        host: HostMainThreadHandle<'a>,
         shared: &'a Shared,
     ) -> Result<MainThread<'a>, PluginError> {
+        // The editor's change marks the state dirty. The handle is used
+        // only while the editor is open, inside the plugin's lifetime.
+        if let Some(state) = host.get_extension::<HostState>() {
+            let host: HostMainThreadHandle<'static> = unsafe { host.with_arbitrary_lifetime() };
+            let host = MainOnly::new((state, host));
+            shared.settings.set_on_change(Some(Box::new(move || {
+                let (state, host) = host.get();
+                state.mark_dirty(host);
+            })));
+        }
         Ok(MainThread {
             shared,
             window: Cell::new(0),
