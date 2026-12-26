@@ -22,7 +22,7 @@ export type Activity = {
 export const ACTIVITIES: readonly Activity[] = [
   { view: 'arrange', label: 'workspace.view.arrange' },
   { view: 'score', label: 'workspace.view.score' },
-  { view: 'mix', label: 'workspace.view.mix', stage: 'workspace.stage.d7' },
+  { view: 'mix', label: 'workspace.view.mix' },
   { view: 'inbox', label: 'workspace.view.inbox' },
   {
     view: 'browser',

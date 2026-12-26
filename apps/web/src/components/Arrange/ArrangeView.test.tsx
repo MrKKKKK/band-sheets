@@ -289,7 +289,17 @@ describe('ArrangeView', () => {
     expect(inspector).toHaveTextContent('合わなくなっています');
     await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
     expect(inspector).toHaveTextContent('クリップ1 個');
-    expect(inspector).toHaveTextContent('インサートD7 から');
+    expect(inspector).not.toHaveTextContent('D7 から');
+    // 「MIX で開く」 opens the track's channel (D7-1).
+    expect(screen.queryByTestId('arrange-open-mix')).toBeNull();
+  });
+
+  it('opens a track or part channel in the MIX view (D7-1)', async () => {
+    const onOpenMix = vi.fn();
+    const { user } = setup({ onOpenMix });
+    await user.click(screen.getByRole('button', { name: /^歌\s*音声$/ }));
+    await user.click(screen.getByRole('button', { name: 'MIX で開く' }));
+    expect(onOpenMix).toHaveBeenLastCalledWith('track:a1');
   });
 
   it('follows the playhead while playing until scrolled by hand', async () => {

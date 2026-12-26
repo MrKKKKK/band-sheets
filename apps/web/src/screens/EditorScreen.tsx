@@ -99,9 +99,9 @@ export type EditorScreenProps = {
    * so nothing shows here (the frame says so) while the sync keeps running;
    * `arrange` (D6-3a): the frame shows the arrange view over the hidden
    * editor, whose text it reads and edits through `onSongText` /
-   * `onSongEditor`.
+   * `onSongEditor`; `mix` (D7-1): the same with the MIX view.
    */
-  panel?: 'inbox' | 'popout' | 'arrange';
+  panel?: 'inbox' | 'popout' | 'arrange' | 'mix';
   /** The open song's tempo / time / key, whenever they change (#216). */
   onSongInfo?: (info: TransportInfo) => void;
   /**
