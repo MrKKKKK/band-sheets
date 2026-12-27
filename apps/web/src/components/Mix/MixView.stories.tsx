@@ -214,14 +214,17 @@ export const Picker: Story = {
   },
 };
 
-/** A move remakes the insert under a new id (so the mainline takes it). */
+/** A move keeps the insert's line and id: the core takes the new order (#269). */
 export const MovingAnInsert: Story = {
   args: Inserts.args,
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
+    const before = c.getAllByTestId(/^insert-item-/);
+    await expect(before[0]).toHaveTextContent('EQ');
     await userEvent.click(c.getByRole('button', { name: 'EQを下へ' }));
-    await expect(c.getByTestId('insert-item-fx6')).toHaveTextContent('EQ');
-    await expect(c.queryByTestId('insert-item-fx1')).toBeNull();
+    const after = c.getAllByTestId(/^insert-item-/);
+    await expect(after[1]).toHaveTextContent('EQ');
+    await expect(after[1]).toHaveAttribute('data-testid', 'insert-item-fx1');
   },
 };
 

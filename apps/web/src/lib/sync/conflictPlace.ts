@@ -12,6 +12,28 @@ function mixChannel(channel: string): string {
   return `パート ${target.id}`;
 }
 
+/** Which order an order item (#269) changes, in the user's words. */
+function orderPlace(group: string | undefined, part: string): string {
+  switch (group) {
+    case 'form':
+      return '曲の構成（セクションの順番）';
+    case 'parts':
+      return 'パートの並び';
+    case 'part':
+      return part
+        ? `パート ${part} のセクションの順番`
+        : 'パートのセクションの順番';
+    case 'tracks':
+      return 'トラックの並び';
+    case 'inserts':
+      return `インサートの順番（${mixChannel(part)}）`;
+    case 'songs':
+      return 'セットリストの曲順';
+    default:
+      return '並び順';
+  }
+}
+
 /** Where a conflicting block is, in the user's words. */
 export function conflictPlace(c: SyncConflict): string {
   switch (c.place) {
@@ -38,5 +60,7 @@ export function conflictPlace(c: SyncConflict): string {
     case 'trivia':
     case 'line':
       return 'その他の行';
+    case 'order':
+      return orderPlace(c.label, c.part ?? '');
   }
 }

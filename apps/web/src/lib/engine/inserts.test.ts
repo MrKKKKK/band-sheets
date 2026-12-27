@@ -327,22 +327,18 @@ describe('insert lines', () => {
     );
   });
 
-  it('moves a line by writing it again under a new id at its new place', () => {
+  it('moves a line as it is to its new place', () => {
     const { song } = read();
     const [fx1, fx2] = insertsByChannel(song.timeline).get('track:a1')!;
-    const up = moveInsertLine(SONG, fx2, fx1, 'up', 'fx8')!.split('\n');
-    expect(up).not.toContain(fx2.line);
-    expect(up[up.indexOf(fx1.line) - 1]).toBe(
-      '{x_insert: fx8 | track:a1 | clap:com.x.comp | Comp | bypass: 1}',
-    );
+    const up = moveInsertLine(SONG, fx2, fx1, 'up')!.split('\n');
+    expect(up[up.indexOf(fx1.line) - 1]).toBe(fx2.line);
+    expect(up.filter((l) => l === fx2.line)).toHaveLength(1);
 
-    const remade = moveInsertLine(SONG, fx1, fx2, 'down', 'fx9')!;
-    const after = remade.split('\n');
-    expect(after).not.toContain(fx1.line);
-    const at = after.indexOf(fx2.line);
-    expect(after[at + 1]).toBe(`{x_insert: fx9 | track:a1 | vst3:${CID} | EQ}`);
+    const down = moveInsertLine(SONG, fx1, fx2, 'down')!.split('\n');
+    expect(down[down.indexOf(fx2.line) + 1]).toBe(fx1.line);
+    expect(down.filter((l) => l === fx1.line)).toHaveLength(1);
 
-    expect(moveInsertLine('{title: S}\n', fx1, fx2, 'down', 'fx9')).toBeNull();
+    expect(moveInsertLine('{title: S}\n', fx1, fx2, 'down')).toBeNull();
   });
 
   it('turns the bypass on and off', () => {

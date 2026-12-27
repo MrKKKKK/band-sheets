@@ -16,9 +16,8 @@
  *   plugin's window), ＋ = the plugin picker (the effects 設定 › プラグイン
  *   found). The right panel lists the chosen strip's inserts with their
  *   state and 画面を開く / バイパス / 上へ / 下へ / 外す, each one edit of the
- *   text. A move rewrites the insert under a new id at its new place (an
- *   add and a remove, which the mainline takes and a member can propose;
- *   a reorder alone reaches neither, decided 2026-12-26).
+ *   text. A move moves the line as it is (the plugin keeps running): the
+ *   core takes the channel's new order as one order item (#269).
  * - Above the strips, 「初期バランスをそろえる」 (D7-4, `BalanceBand`): the
  *   engine measures each channel and the faders go to a template's ratios
  *   per role, as one edit.
@@ -404,9 +403,8 @@ function Mix({
     const insert = s.inserts[at];
     const neighbour = s.inserts[direction === 'up' ? at - 1 : at + 1];
     if (!insert || !neighbour) return;
-    const remakeAs = newInsertId(allInserts);
     editInserts(
-      (text) => moveInsertLine(text, insert, neighbour, direction, remakeAs),
+      (text) => moveInsertLine(text, insert, neighbour, direction),
       t('mix.said.insertMoved', {
         plugin: nameOfInsert(insert),
         n: String(direction === 'up' ? at : at + 2),
@@ -837,9 +835,6 @@ function Mix({
                   })}
                 </ol>
               )}
-              {chosen.inserts.length > 1 ? (
-                <p className={styles.hint}>{t('mix.insert.moveHint')}</p>
-              ) : null}
               <p className={styles.hint}>{t('mix.detail.hint')}</p>
             </>
           ) : (

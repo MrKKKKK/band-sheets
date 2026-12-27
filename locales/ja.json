@@ -392,7 +392,6 @@
   "mix.insert.remove": "{plugin}を外す",
   "mix.insert.removeShort": "外す",
   "mix.insert.none": "インサートはまだありません。ストリップの ＋ で足せます。",
-  "mix.insert.moveHint": "並べ替えたインサートは、新しい行に作り直されます（本線に入れられる形にするため）。そのたびにプラグインを読み込み直します。",
   "mix.insert.state.running": "動作中",
   "mix.insert.state.bypassed": "バイパス中",
   "mix.insert.state.stopped": "止まりました（音が壊れたため）",
