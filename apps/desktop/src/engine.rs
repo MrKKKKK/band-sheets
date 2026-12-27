@@ -420,8 +420,11 @@ pub struct Engine {
     /// Where takes are written (`<local data>/takes`); none = no recording.
     takes_dir: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
-    /// Held while `audio.json` is read, changed and written.
+    /// Held while `audio.json` is read, or read, changed and written.
     settings_lock: Arc<Mutex<()>>,
+    /// Held through a whole `set_send`: the engine must hear of 「オフ」
+    /// after the 「オン」 before it, never the other way round.
+    send_lock: Arc<Mutex<()>>,
     /// The crumbs' slots (Windows), made once and kept open, so they
     /// outlive a crashed engine.
     #[cfg(windows)]
@@ -516,6 +519,7 @@ impl Engine {
                 send_changes: 0,
             })),
             settings_lock: Arc::default(),
+            send_lock: Arc::default(),
             #[cfg(windows)]
             crumbs: {
                 // One name per engine of this process (tests make several).
@@ -1142,6 +1146,12 @@ impl Engine {
 
     /// The saved audio settings (the default when none are saved).
     pub fn audio_settings(&self) -> AudioSettings {
+        let _held = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_settings()
+    }
+
+    /// [`Self::audio_settings`] for who holds `settings_lock`.
+    fn read_settings(&self) -> AudioSettings {
         self.settings_file
             .as_deref()
             .map(AudioSettings::load)
@@ -1155,7 +1165,7 @@ impl Engine {
         change: impl FnOnce(&mut AudioSettings),
     ) -> Result<AudioSettings, String> {
         let _held = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut settings = self.audio_settings();
+        let mut settings = self.read_settings();
         change(&mut settings);
         if let Some(file) = &self.settings_file {
             settings.save(file)?;
@@ -1175,26 +1185,42 @@ impl Engine {
         on: bool,
     ) -> Result<Value, String> {
         settings.check()?;
+        let _held = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
         self.change_settings(|s| s.send = settings.clone())?;
-        let (used, running, params) = {
+        let (before, used, told, params) = {
             let mut i = self.lock();
+            let had = i.send_use() == SendUse::On;
+            let before = i.send.take();
             i.send = on.then_some(SendOn { settings, bridge });
             i.send_changes += 1;
+            let used = i.send_use();
             let running = i.state == EngineState::Running;
-            (i.send_use(), running, i.send_params())
+            // Nothing to take off, nothing to put on: it need not know.
+            let told = running && (had || used == SendUse::On);
+            (before, used, told, i.send_params())
         };
-        // Also when it cannot be used: another bridge may still run.
-        let answer = if running {
-            self.request("send.set", params, CLIP_TIMEOUT)?
-        } else {
-            Value::Null
+        let answer = match told.then(|| self.request("send.set", params, CLIP_TIMEOUT)) {
+            None => None,
+            Some(Ok(answer)) => Some(answer),
+            // It died (it gets it once it is back) or never answered (it
+            // may still do it): what was asked for stands.
+            Some(Err(e)) if e.starts_with("the engine ") => {
+                log::warn!("ice-engine: send.set: {e}");
+                None
+            }
+            // Refused (the latency is being measured): as it was.
+            Some(Err(e)) => {
+                let mut i = self.lock();
+                i.send = before;
+                i.send_changes += 1;
+                return Err(e);
+            }
         };
         Ok(match used {
             SendUse::Off => json!({ "bridge": null }),
             SendUse::Missing => json!({ "bridge": "missing" }),
             SendUse::Crashed => json!({ "bridge": "crashed" }),
-            SendUse::On if !running => json!({ "bridge": "loading" }),
-            SendUse::On => answer,
+            SendUse::On => answer.unwrap_or_else(|| json!({ "bridge": "loading" })),
         })
     }
 
@@ -2057,8 +2083,25 @@ mod tests {
         assert_eq!(gone, json!({ "bridge": "missing" }));
         assert_eq!(engine.status().send, SendUse::Missing);
         wait_until(&engine, |s| sends(s).is_some_and(|v| v.is_null()));
-        engine.set_send(settings, bridge(), false).unwrap();
+        engine.set_send(settings.clone(), bridge(), false).unwrap();
         assert_eq!(engine.status().send, SendUse::Off);
+
+        // Asked from several threads at once, what the engine does is what
+        // the status says.
+        for last in [false, true, false] {
+            std::thread::scope(|scope| {
+                for on in [!last, last, !last, last] {
+                    let (engine, settings) = (&engine, settings.clone());
+                    let bridge = bridge();
+                    scope.spawn(move || engine.set_send(settings, bridge, on).unwrap());
+                }
+            });
+            let on = engine.status().send == SendUse::On;
+            // Meters sent before the last answer do not count.
+            std::thread::sleep(Duration::from_millis(100));
+            let meters = sends(&engine.status()).unwrap();
+            assert_eq!(meters.is_object(), on, "{meters}");
+        }
         engine.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
     }
