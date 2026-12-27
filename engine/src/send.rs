@@ -18,6 +18,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::limiter::Limiter;
 use crate::live::{LIVE_CHANNELS, LiveReader};
 use crate::mix::{BLOCK, ChannelSettings, Effect, Shared, Trash};
 use crate::server::{PluginLoad, StateFrom};
@@ -31,6 +32,16 @@ const SAME: f32 = 1e-6;
 const RAMP_SECONDS: f64 = 0.015;
 /// The return must pass the sound through this long to be called so.
 const THROUGH_SECONDS: f64 = 0.5;
+
+/// What is sent comes up from [`FADE_FROM`] in this long once the bridge is
+/// connected, so nobody is startled. Not from silence, which would not tell
+/// a connected bridge from one that passes through.
+const FADE_SECONDS: f64 = 2.0;
+const FADE_FROM: f32 = 1e-3;
+/// Instruments played live at most, and the live channel after them: the
+/// microphone to talk into.
+pub const MAX_INPUTS: usize = 2;
+const TALK: usize = MAX_INPUTS;
 
 /// What a bridge's sound says about it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,12 +115,25 @@ impl Link {
 }
 
 /// What the bus sends ([`SendDesk`] works it out).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SendSettings {
-    /// Each live channel's left and right gain.
+    /// Each live channel's left and right gain (the last one's, the talk
+    /// microphone's, is 0 while it is shut).
     pub inputs: [[f32; 2]; LIVE_CHANNELS],
     /// The song goes in too.
     pub backing: bool,
+    /// The gain of it all, before the limiter.
+    pub level: f32,
+}
+
+impl Default for SendSettings {
+    fn default() -> Self {
+        Self {
+            inputs: [[0.0; 2]; LIVE_CHANNELS],
+            backing: false,
+            level: 1.0,
+        }
+    }
 }
 
 /// A bridge for the audio thread.
@@ -134,6 +158,9 @@ struct Running {
     /// The gains into it and out of it (0 … 1, ramped).
     gate: f32,
     back: f32,
+    /// The fade-in ([`FADE_FROM`] … 1), held at its start while the bridge
+    /// is known to pass through.
+    fade: f32,
 }
 
 /// The audio thread's side.
@@ -142,9 +169,13 @@ pub struct SendBus {
     /// The gains the last block ended with.
     gains: [[f32; 2]; LIVE_CHANNELS],
     backing: f32,
+    level: f32,
+    limiter: Limiter,
     live: Option<Box<LiveReader>>,
     running: Option<Running>,
     ramp: f32,
+    /// The fade-in's factor a frame (even in dB).
+    fade_step: f32,
     through_frames: f64,
     /// `BLOCK` frames each, allocated once.
     input: Vec<[f32; LIVE_CHANNELS]>,
@@ -165,9 +196,12 @@ impl SendBus {
             settings: SendSettings::default(),
             gains: [[0.0; 2]; LIVE_CHANNELS],
             backing: 0.0,
+            level: 1.0,
+            limiter: Limiter::new(sample_rate),
             live: None,
             running: None,
             ramp: (1.0 / (RAMP_SECONDS * sample_rate)) as f32,
+            fade_step: f64::from(FADE_FROM).powf(-1.0 / (FADE_SECONDS * sample_rate)) as f32,
             through_frames: THROUGH_SECONDS * sample_rate,
             input: vec![[0.0; LIVE_CHANNELS]; BLOCK],
             sent: [block(), block()],
@@ -198,6 +232,7 @@ impl SendBus {
             // What waited meanwhile would only be late.
             live.restart();
         }
+        self.limiter.reset();
         self.shared
             .send_link
             .store(LINK_CHECKING, Ordering::Relaxed);
@@ -208,6 +243,7 @@ impl SendBus {
             leaving: false,
             gate: 0.0,
             back: 0.0,
+            fade: FADE_FROM,
         });
         old.map(|r| Trash::Effect(r.bridge.effect))
     }
@@ -248,9 +284,11 @@ impl SendBus {
         let [sl, sr] = &mut self.sent;
         let (sl, sr) = (&mut sl[..n], &mut sr[..n]);
         let backing = if self.settings.backing { 1.0 } else { 0.0 };
-        let mut peak = 0.0f32;
+        let through = r.link.said == LINK_THROUGH;
+        let (mut peak, mut lowest) = (0.0f32, 1.0f32);
         for (i, frame) in input.iter().enumerate() {
             self.backing = step(self.backing, backing, self.ramp);
+            self.level = step(self.level, self.settings.level, self.ramp);
             r.gate = step(r.gate, if open { 1.0 } else { 0.0 }, self.ramp);
             let mut mix = [sl[i] * self.backing, sr[i] * self.backing];
             for (c, v) in frame.iter().enumerate() {
@@ -260,11 +298,18 @@ impl SendBus {
                     *m += v * *g;
                 }
             }
-            sl[i] = mix[0] * r.gate;
-            sr[i] = mix[1] * r.gate;
+            r.fade = if through {
+                FADE_FROM
+            } else {
+                (r.fade * self.fade_step).min(1.0)
+            };
+            let ([l, r_], gain) = self.limiter.frame(mix.map(|v| v * self.level));
+            lowest = lowest.min(gain);
+            sl[i] = l * r.gate * r.fade;
+            sr[i] = r_ * r.gate * r.fade;
             peak = peak.max(sl[i].abs()).max(sr[i].abs());
         }
-        self.shared.hold_send(peak);
+        self.shared.hold_send(peak, 1.0 - lowest);
         let [bl, br] = &mut self.back;
         let (bl, br) = (&mut bl[..n], &mut br[..n]);
         bl.fill(0.0);
@@ -346,12 +391,34 @@ pub struct LiveWant {
     pub output: u64,
 }
 
+/// What `send.set` sends, besides the bridge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SendMix {
+    pub inputs: Vec<InputWant>,
+    pub backing: bool,
+    pub level: f32,
+    /// The microphone to talk into (its `pan` and `mute` are not used).
+    pub talk: Option<InputWant>,
+}
+
+impl Default for SendMix {
+    fn default() -> Self {
+        Self {
+            inputs: Vec::new(),
+            backing: false,
+            level: 1.0,
+            talk: None,
+        }
+    }
+}
+
 /// The server's side.
 #[derive(Debug, Default)]
 pub struct SendDesk {
     pub want: Option<BridgeWant>,
-    pub inputs: Vec<InputWant>,
-    pub backing: bool,
+    pub mix: SendMix,
+    /// `send.talk` opened the microphone.
+    talking: bool,
     /// The bridge the audio thread runs.
     pub running: Option<u64>,
     /// One told to go, not known to be closed.
@@ -366,9 +433,8 @@ pub struct SendDesk {
 impl SendDesk {
     /// What `send.set` asked for. A bridge that failed or stopped is loaded
     /// again only for another plugin (or after it was taken off).
-    pub fn set(&mut self, want: Option<BridgeWant>, inputs: Vec<InputWant>, backing: bool) {
-        self.inputs = inputs;
-        self.backing = backing;
+    pub fn set(&mut self, want: Option<BridgeWant>, mix: SendMix) {
+        self.mix = mix;
         let same = match (&self.want, &want) {
             (Some(a), Some(b)) => a.path == b.path && a.plugin == b.plugin,
             (None, None) => true,
@@ -379,14 +445,35 @@ impl SendDesk {
             self.failed = None;
             self.changed = true;
         }
+        self.set_talk(self.talking);
+    }
+
+    /// Opens or shuts the talk microphone; it stays shut without a bridge
+    /// wanted or a channel to talk into.
+    pub fn set_talk(&mut self, on: bool) {
+        self.talking = on && self.want.is_some() && self.mix.talk.is_some();
+    }
+
+    pub fn talking(&self) -> bool {
+        self.talking
+    }
+
+    /// The channel being talked into now (from 1).
+    pub fn talk_channel(&self) -> Option<u16> {
+        self.mix
+            .talk
+            .as_ref()
+            .filter(|_| self.talking)
+            .map(|t| t.channel)
     }
 
     pub fn settings(&self) -> SendSettings {
         let mut out = SendSettings {
-            backing: self.backing,
+            backing: self.mix.backing,
+            level: self.mix.level,
             ..Default::default()
         };
-        for (gains, input) in out.inputs.iter_mut().zip(&self.inputs) {
+        for (gains, input) in out.inputs.iter_mut().zip(&self.mix.inputs) {
             *gains = ChannelSettings {
                 gain: input.gain,
                 pan: input.pan,
@@ -394,6 +481,13 @@ impl SendDesk {
                 ..Default::default()
             }
             .gains();
+        }
+        if let Some(talk) = self.mix.talk.as_ref().filter(|_| self.talking) {
+            // Sung into and sent already: not twice.
+            let sent = |i: &InputWant| i.channel == talk.channel && !i.mute && i.gain > 0.0;
+            if !self.mix.inputs.iter().any(sent) {
+                out.inputs[TALK] = [talk.gain; 2];
+            }
         }
         out
     }
@@ -466,13 +560,15 @@ impl SendDesk {
 
     /// The live input to read, while a bridge runs.
     pub fn live(&self, rate: u32, output: u64) -> Option<LiveWant> {
-        if self.running.is_none() || self.inputs.is_empty() {
+        if self.running.is_none() || (self.mix.inputs.is_empty() && self.mix.talk.is_none()) {
             return None;
         }
         let mut channels = [None; LIVE_CHANNELS];
-        for (c, input) in channels.iter_mut().zip(&self.inputs) {
+        for (c, input) in channels.iter_mut().zip(&self.mix.inputs) {
             *c = Some(input.channel);
         }
+        // Also while it is shut: opening it must not start the reader over.
+        channels[TALK] = self.mix.talk.as_ref().map(|t| t.channel);
         Some(LiveWant {
             channels,
             rate,
@@ -514,6 +610,28 @@ mod tests {
         })
     }
 
+    /// Connected while the flag is on.
+    struct Flip(Arc<std::sync::atomic::AtomicBool>, Echo);
+    impl Effect for Flip {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
+            if self.0.load(Ordering::Relaxed) {
+                self.1.process(input, output, playing);
+            } else {
+                let [l, r] = output;
+                l.copy_from_slice(input[0]);
+                r.copy_from_slice(input[1]);
+            }
+        }
+    }
+
+    fn flip(on: &Arc<std::sync::atomic::AtomicBool>) -> Flip {
+        let echo = Echo {
+            line: vec![[0.0; 2]; 512].into(),
+            gain: 0.8,
+        };
+        Flip(on.clone(), echo)
+    }
+
     struct Rig {
         bus: SendBus,
         shared: Arc<Shared>,
@@ -530,6 +648,8 @@ mod tests {
                 backing: true,
                 ..Default::default()
             });
+            // No fade-in, but where it is the test's matter.
+            bus.fade_step = 2.0 / FADE_FROM;
             Self {
                 bus,
                 shared,
@@ -597,28 +717,11 @@ mod tests {
 
     #[test]
     fn a_bridge_that_loses_syncroom_falls_silent_and_comes_back() {
-        /// Connected while the flag is on.
-        struct Flip(Arc<std::sync::atomic::AtomicBool>, Echo);
-        impl Effect for Flip {
-            fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
-                if self.0.load(Ordering::Relaxed) {
-                    self.1.process(input, output, playing);
-                } else {
-                    let [l, r] = output;
-                    l.copy_from_slice(input[0]);
-                    r.copy_from_slice(input[1]);
-                }
-            }
-        }
         let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let mut rig = Rig::new();
-        let inner = Echo {
-            line: vec![[0.0; 2]; 512].into(),
-            gain: 0.8,
-        };
         rig.bus.set_bridge(Some(Bridge {
             serial: 1,
-            effect: Box::new(Flip(on.clone(), inner)),
+            effect: Box::new(flip(&on)),
         }));
         assert!(peak(&rig.run(20, 0.5)) > 0.39);
         on.store(false, Ordering::Relaxed);
@@ -662,24 +765,120 @@ mod tests {
     fn the_live_input_goes_to_its_side_and_the_song_only_when_asked() {
         let mut rig = Rig::new();
         rig.bus.set(SendSettings {
-            inputs: [[0.5, 0.0], [0.0, 1.0]],
+            inputs: [[0.5, 0.0], [0.0, 1.0], [0.0; 2]],
             backing: false,
+            level: 1.0,
         });
-        let (mut sink, reader) = live_ring(48_000, 48_000, [Some(0), Some(1)]);
+        let (mut sink, reader) = live_ring(48_000, 48_000, [Some(0), Some(1), None]);
         assert!(rig.bus.set_live(Some(Box::new(reader))).is_none());
         rig.bus.set_bridge(echo(1, 512, 2.0));
         for _ in 0..20 {
             for _ in 0..480 {
-                sink.push([0.2, 0.3]);
+                sink.push([0.2, 0.3, 0.0]);
             }
             rig.run(1, 0.9);
         }
         // Not the song (0.9, sent on neither side).
         assert!((rig.bus.back(0)[479] - 0.2).abs() < 1e-3);
         assert!((rig.bus.back(1)[479] - 0.6).abs() < 1e-3);
-        assert!((rig.shared.take_send_peak() - 0.3).abs() < 1e-3);
+        assert!((rig.shared.take_send_peak().0 - 0.3).abs() < 1e-3);
         // Another reader: the first goes back to be freed.
         assert!(matches!(rig.bus.set_live(None), Some(Trash::Live(_))));
+    }
+
+    #[test]
+    fn what_is_sent_is_limited_and_comes_up_over_two_seconds() {
+        let mut rig = Rig::new();
+        rig.bus.fade_step = SendBus::new(48_000.0, rig.shared.clone()).fade_step;
+        rig.bus.set(SendSettings {
+            backing: true,
+            level: 2.0,
+            ..Default::default()
+        });
+        let on = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        rig.bus.set_bridge(Some(Bridge {
+            serial: 1,
+            effect: Box::new(flip(&on)),
+        }));
+        let sent = |rig: &mut Rig, blocks| {
+            rig.shared.take_send_peak();
+            rig.run(blocks, 0.8);
+            rig.shared.take_send_peak().0
+        };
+        // −60 dB, half way (in dB) after a second, then the ceiling.
+        assert!(sent(&mut rig, 2) < 0.002);
+        let half = sent(&mut rig, 98);
+        assert!((0.02..0.04).contains(&half), "{half}");
+        assert_eq!(rig.link(), LINK_RUNNING, "told from the faint sound");
+        sent(&mut rig, 110);
+        let ceiling = 10f32.powf(-1.0 / 20.0);
+        assert!((sent(&mut rig, 1) - ceiling).abs() < 1e-3);
+        rig.run(1, 0.8);
+        let (_, cut) = rig.shared.take_send_peak();
+        assert!((1.0 - cut - ceiling / 1.6).abs() < 1e-3, "{cut}");
+
+        // Not connected: held down, so that it comes up again from there.
+        on.store(false, Ordering::Relaxed);
+        rig.run(60, 0.8);
+        assert_eq!(rig.link(), LINK_THROUGH);
+        assert!(sent(&mut rig, 10) < 0.002);
+        on.store(true, Ordering::Relaxed);
+        assert!(sent(&mut rig, 5) < 0.002);
+        assert_eq!(rig.link(), LINK_RUNNING);
+        sent(&mut rig, 210);
+        assert!((sent(&mut rig, 1) - ceiling).abs() < 1e-3);
+    }
+
+    #[test]
+    fn talk_opens_its_channel_only_when_it_is_not_sent_already() {
+        let input = |channel, gain, mute| InputWant {
+            channel,
+            gain,
+            pan: 0.0,
+            mute,
+        };
+        let mix = |inputs: Vec<InputWant>, talk| SendMix {
+            inputs,
+            talk,
+            ..Default::default()
+        };
+        let bridge = || {
+            Some(BridgeWant {
+                path: "a".into(),
+                plugin: None,
+                crumb: 0,
+            })
+        };
+        let talk = Some(input(2, 0.5, false));
+        let mut d = SendDesk::default();
+        d.set_talk(true);
+        assert!(!d.talking(), "nowhere to talk to");
+        d.set(bridge(), mix(vec![input(1, 1.0, false)], talk));
+        d.running = Some(1);
+        assert_eq!(
+            d.live(48_000, 1).unwrap().channels,
+            [Some(1), None, Some(2)]
+        );
+        assert_eq!(d.settings().inputs[TALK], [0.0; 2], "shut");
+        assert_eq!(d.talk_channel(), None);
+        d.set_talk(true);
+        assert_eq!(d.settings().inputs[TALK], [0.5; 2]);
+        assert_eq!(d.talk_channel(), Some(2));
+        // Another setting while it is held: it stays open. The same channel
+        // sent as an instrument is not added again, unless that is muted.
+        d.set(bridge(), mix(vec![input(2, 1.0, false)], talk));
+        assert_eq!(d.settings().inputs[TALK], [0.0; 2]);
+        assert_eq!(d.talk_channel(), Some(2), "still talked into");
+        d.set(bridge(), mix(vec![input(2, 1.0, true)], talk));
+        assert_eq!(d.settings().inputs[TALK], [0.5; 2]);
+        // Its channel or the bridge taken off shuts it, for good.
+        d.set(bridge(), mix(Vec::new(), None));
+        assert!(!d.talking() && d.live(48_000, 1).is_none());
+        d.set(bridge(), mix(Vec::new(), talk));
+        assert!(!d.talking() && d.live(48_000, 1).is_some());
+        d.set_talk(true);
+        d.set(None, mix(Vec::new(), talk));
+        assert!(!d.talking());
     }
 
     #[test]
@@ -713,9 +912,13 @@ mod tests {
                 crumb: 9,
             })
         };
+        let mix = |backing: bool| SendMix {
+            backing,
+            ..Default::default()
+        };
         let mut d = SendDesk::default();
         assert!(!d.waits() && d.state(0).is_none());
-        d.set(want("a"), Vec::new(), false);
+        d.set(want("a"), mix(false));
         assert!(d.waits());
         assert_eq!(d.state(0), Some("loading"));
         let job = d.job(Some(48_000), 1);
@@ -725,10 +928,10 @@ mod tests {
         d.running = Some(1);
         assert_eq!(d.state(LINK_THROUGH), Some("through"));
         // Only the inputs change: the bridge stays.
-        d.set(want("a"), Vec::new(), true);
+        d.set(want("a"), mix(true));
         assert!(!d.waits());
         // Another one, or another output: first the old one.
-        d.set(want("b"), Vec::new(), true);
+        d.set(want("b"), mix(true));
         assert_eq!(d.job(Some(48_000), 2).old, Some(1));
         d.closed();
         d.running = Some(2);
@@ -739,7 +942,7 @@ mod tests {
         d.output_changed();
         assert_eq!(d.job(Some(96_000), 3).load, None);
         assert_eq!(d.state(0), Some("failed"));
-        d.set(None, Vec::new(), false);
+        d.set(None, mix(false));
         assert!(d.waits() && d.state(0).is_none());
     }
 }

@@ -17,8 +17,9 @@
 
 use std::f64::consts::PI;
 
-/// Channels a live input has at most.
-pub const LIVE_CHANNELS: usize = 2;
+/// Channels a live input has at most (two instruments and the microphone
+/// to talk into, `send`).
+pub const LIVE_CHANNELS: usize = 3;
 /// What the ring holds at most (never reached while both sides run).
 const RING_SECONDS: f64 = 0.5;
 /// The samples each output frame is made of, and the places between two
@@ -287,20 +288,20 @@ mod tests {
         (packet, read): (usize, usize),
         hz: f64,
         seconds: f64,
-    ) -> (Vec<[f32; 2]>, LiveReader, Vec<f64>) {
-        let (mut sink, mut reader) = live_ring(in_rate, out_rate, [Some(0), Some(1)]);
+    ) -> (Vec<[f32; 3]>, LiveReader, Vec<f64>) {
+        let (mut sink, mut reader) = live_ring(in_rate, out_rate, [Some(0), Some(1), None]);
         let (mut out, mut held) = (Vec::new(), Vec::new());
         let mut sent = 0usize;
         // The packets come half a packet before the reads.
         let ahead = packet as f64 / 2.0;
-        let mut buffer = vec![[0.0; 2]; read];
+        let mut buffer = vec![[0.0; 3]; read];
         let reads = (seconds * f64::from(out_rate) / read as f64) as usize;
         for i in 0..reads {
             let now = (i * read) as f64 / f64::from(out_rate);
             while (sent + packet) as f64 <= now * real_in + ahead {
                 for _ in 0..packet {
                     let v = (2.0 * PI * hz * sent as f64 / f64::from(in_rate)).sin() as f32 * 0.5;
-                    sink.push([v, v * 0.5]);
+                    sink.push([v, v * 0.5, 0.0]);
                     sent += 1;
                 }
             }
@@ -313,7 +314,7 @@ mod tests {
 
     /// How far `out` is from the best sine of `hz` (dB below it), on the
     /// left channel.
-    fn noise_db(out: &[[f32; 2]], hz: f64, rate: f64) -> f64 {
+    fn noise_db(out: &[[f32; 3]], hz: f64, rate: f64) -> f64 {
         let (mut s, mut c) = (0.0, 0.0);
         for (i, v) in out.iter().enumerate() {
             let a = 2.0 * PI * hz * i as f64 / rate;
@@ -398,9 +399,9 @@ mod tests {
 
     #[test]
     fn a_stall_is_skipped_and_an_input_that_stops_falls_silent() {
-        let (mut sink, mut reader) = live_ring(48_000, 48_000, [Some(0), None]);
-        let mut buffer = [[0.0; 2]; 480];
-        let packet = |sink: &mut LiveSink| (0..480).for_each(|_| sink.push([0.25, 0.0]));
+        let (mut sink, mut reader) = live_ring(48_000, 48_000, [Some(0), None, None]);
+        let mut buffer = [[0.0; 3]; 480];
+        let packet = |sink: &mut LiveSink| (0..480).for_each(|_| sink.push([0.25, 0.0, 0.0]));
         for _ in 0..200 {
             packet(&mut sink);
             reader.read(&mut buffer);
@@ -440,7 +441,7 @@ mod tests {
         for _ in 0..10 {
             reader.read(&mut buffer);
         }
-        assert!(buffer.iter().all(|v| *v == [0.0; 2]));
+        assert!(buffer.iter().all(|v| *v == [0.0; 3]));
         // It comes back.
         for _ in 0..20 {
             packet(&mut sink);

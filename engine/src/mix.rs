@@ -549,6 +549,8 @@ pub struct Shared {
     /// seconds waiting to be read (f32 bits) and the times none were.
     pub send_link: AtomicU32,
     send_peak: AtomicU32,
+    send_cut: AtomicU32,
+    take_cuts: std::sync::Mutex<Vec<(u64, bool)>>,
     pub live_held: AtomicU32,
     pub live_gaps: AtomicU64,
     /// Armed and counting in (no transport yet).
@@ -588,6 +590,8 @@ impl Default for Shared {
             input_lost: AtomicBool::new(false),
             send_link: AtomicU32::new(0),
             send_peak: AtomicU32::new(0),
+            send_cut: AtomicU32::new(0),
+            take_cuts: Default::default(),
             live_held: AtomicU32::new(0),
             live_gaps: AtomicU64::new(0),
             counting_in: AtomicBool::new(false),
@@ -641,14 +645,32 @@ impl Shared {
         )
     }
 
-    /// Each block's peak into the bridge.
-    pub fn hold_send(&self, peak: f32) {
+    /// Each block's peak into the bridge, and the most the limiter took off
+    /// in it.
+    pub fn hold_send(&self, peak: f32, cut: f32) {
         hold_peak(&self.send_peak, peak);
+        hold_peak(&self.send_cut, cut);
     }
 
-    /// The peak sent since the last call.
-    pub fn take_send_peak(&self) -> f32 {
-        f32::from_bits(self.send_peak.swap(0, Ordering::Relaxed))
+    /// The peak sent since the last call, and the most the limiter took
+    /// off (1 − its gain).
+    pub fn take_send_peak(&self) -> (f32, f32) {
+        let take = |a: &AtomicU32| f32::from_bits(a.swap(0, Ordering::Relaxed));
+        (take(&self.send_peak), take(&self.send_cut))
+    }
+
+    /// From now on the take is silent, or sounds again (push to talk on the
+    /// recorded channel, D8-2). Never called by the audio threads.
+    pub fn cut_take(&self, on: bool) {
+        let mut cuts = self.take_cuts.lock().unwrap_or_else(|e| e.into_inner());
+        // Stamped under the lock: who has the lock later knows every cut
+        // before now.
+        cuts.push((self.now_ns(), on));
+    }
+
+    /// What [`cut_take`](Self::cut_take) said since the last call.
+    pub fn take_cuts(&self) -> Vec<(u64, bool)> {
+        std::mem::take(&mut *self.take_cuts.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
     /// Before a recording: nothing started, nothing dropped, the input not
@@ -659,6 +681,7 @@ impl Shared {
         self.counting_in.store(false, Ordering::Relaxed);
         self.record_started.store(false, Ordering::Relaxed);
         self.probe_done.store(false, Ordering::Relaxed);
+        self.take_cuts();
     }
 
     /// Each project's channels' peaks (L/R, after the fader and pan) since

@@ -198,7 +198,7 @@ mod tests {
         assert_eq!(shared.take_input_peak().0, 0.1);
         assert!(!shared.input_flowing.load(Ordering::Relaxed));
 
-        let (live, mut reader) = live_ring(48_000, 48_000, [Some(1), Some(7)]);
+        let (live, mut reader) = live_ring(48_000, 48_000, [Some(1), Some(7), None]);
         assert!(controls.live(Some(live)));
         let (sink, source) = input_ring(48_000, shared.clone());
         assert!(controls.capture(sink, 1));
@@ -209,7 +209,7 @@ mod tests {
         assert!(shared.input_flowing.load(Ordering::Relaxed));
         assert_eq!(shared.take_input_peak().0, 0.2, "the captured channel's");
         // The device lacks channel 8: silent.
-        let mut out = [[0.0; 2]; 960];
+        let mut out = [[0.0; 3]; 960];
         reader.read(&mut out);
         assert!((out[959][0] - 0.2).abs() < 1e-3 && out[959][1] == 0.0);
 

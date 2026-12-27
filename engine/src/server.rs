@@ -144,21 +144,28 @@
 //!   take or a measurement ends it. All of them share one stream
 //!   (`crate::input`, D8-1).
 //! - `send.set {plugin: {path, plugin?, crumb?} | null, inputs?:
-//!   [{channel, gain?, pan?, mute?}], backing?}` (protocol 15, D8-1,
+//!   [{channel, gain?, pan?, mute?}], backing?, gain?, talk?: {channel,
+//!   gain?} | null}` (protocol 15, D8-1; `gain`, `talk`: 16, D8-2;
 //!   docs/syncroom-design.md): the send bus into the SYNCROOM bridge
 //!   ([`crate::send`]), the whole setting each time and kept for the next
 //!   output. `inputs` = the channels of the input played live (from 1, at
 //!   most 2; gain in dB as `channel.set`), `backing` = the song is sent
-//!   too. Another plugin (or none) closes the bridge that runs before it
+//!   too, `gain` = the dB of it all (≤ −60 = silence, ≤ +12) before the
+//!   limiter (−1 dBFS), `talk` = the microphone `send.talk` opens. Another plugin (or none) closes the bridge that runs before it
 //!   loads the new one (SYNCROOM takes one; [`Reply::Send`]); anything else
 //!   changes only the gains. Answers `{bridge, error?, latency?}`, `bridge`
 //!   = `loading` (also without an output) | `checking` (nothing sounded
 //!   yet) | `running` | `through` (not connected to SYNCROOM: it gives back
 //!   what it gets, which is not heard) | `stopped` | `failed`, null for
-//!   none; the meters' `send` = `{bridge, error, peak, liveMs, liveGaps}`
+//!   none; the meters' `send` = `{bridge, error, peak, reduction,
+//!   talk, liveMs, liveGaps}`
 //!   (the live input's wait before it is read, the times it ran dry). While
 //!   a bridge is set `latency.measure` is refused, and `send.set` during
 //!   one (-32005).
+//! - `send.talk {on}` (protocol 16, D8-2): opens or shuts the talk channel
+//!   (held down by the app); answers `{talk}`, false without a bridge or a
+//!   talk channel. A channel sent as an instrument already is not sent
+//!   twice; a take of that channel is silent while it is open.
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -179,17 +186,18 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
-use crate::live::LIVE_CHANNELS;
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note,
     PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
-use crate::send::{Bridge, BridgeWant, InputWant, LiveWant, SendDesk, SendJob};
+use crate::send::{
+    Bridge, BridgeWant, InputWant, LiveWant, MAX_INPUTS, SendDesk, SendJob, SendMix,
+};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 15;
+pub const PROTOCOL: u32 = 16;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -589,6 +597,9 @@ pub struct Server {
     loudness_jobs: usize,
     /// The send bus (D8-1).
     desk: SendDesk,
+    /// The channel the take records, and whether it is cut now (D8-2).
+    recorded: Option<u16>,
+    cut: bool,
     /// Counts the outputs attached (each renderer needs its own live
     /// input), and whether this one was given one.
     output: u64,
@@ -677,6 +688,8 @@ impl Server {
             latency: 0,
             loudness_jobs: 0,
             desk: SendDesk::default(),
+            recorded: None,
+            cut: false,
             output: 0,
             live: false,
         }
@@ -1153,6 +1166,10 @@ impl Server {
             "latency.measure" if self.desk.want.is_some() => {
                 Reply::Answer(error(&id, -32005, "the SYNCROOM bridge is on"))
             }
+            "send.talk" => match self.send_talk(params) {
+                Ok(v) => Reply::Answer(result(&id, v)),
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
             "send.set" => match self.send_set(params) {
                 Ok(()) => Reply::Send(id),
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
@@ -1659,10 +1676,12 @@ impl Server {
                 "dropped": self.shared.input_dropped.load(Ordering::Relaxed),
             })
         });
-        let send_peak = self.shared.take_send_peak();
+        let (send_peak, send_cut) = self.shared.take_send_peak();
         let send = self.send_state().map(|mut send| {
             let held = f32::from_bits(self.shared.live_held.load(Ordering::Relaxed));
             send["peak"] = round(send_peak).into();
+            let db = -20.0 * f64::from(1.0 - send_cut).max(1e-6).log10();
+            send["reduction"] = json!((db * 10.0).round().abs() / 10.0);
             send["liveMs"] = json!(self.live.then(|| (f64::from(held) * 1e4).round() / 10.0));
             send["liveGaps"] = self.shared.live_gaps.load(Ordering::Relaxed).into();
             send
@@ -1736,13 +1755,13 @@ impl Server {
             None | Some(Value::Null) => &[][..],
             Some(v) => v.as_array().ok_or_else(|| invalid("inputs is a list"))?,
         };
-        if list.len() > LIVE_CHANNELS {
-            return Err(invalid(&format!("at most {LIVE_CHANNELS} inputs")));
+        if list.len() > MAX_INPUTS {
+            return Err(invalid(&format!("at most {MAX_INPUTS} inputs")));
         }
-        for item in list {
+        let input = |item: &Value| {
             let item = item
                 .as_object()
-                .ok_or_else(|| invalid("each input is {channel, gain?, pan?, mute?}"))?;
+                .ok_or_else(|| invalid("an input is {channel, gain?, pan?, mute?}"))?;
             let number = |name: &str| match item.get(name) {
                 None | Some(Value::Null) => Ok(0.0),
                 Some(v) => v
@@ -1754,7 +1773,7 @@ impl Server {
             if gain > MAX_CHANNEL_DB || !(-1.0..=1.0).contains(&pan) {
                 return Err(invalid("an input's gain is at most 12 dB, its pan −1…1"));
             }
-            inputs.push(InputWant {
+            Ok(InputWant {
                 channel: item
                     .get("channel")
                     .and_then(Value::as_u64)
@@ -1764,14 +1783,59 @@ impl Server {
                 gain: db_gain(gain),
                 pan: pan as f32,
                 mute: flag(item, "mute")?,
-            });
+            })
+        };
+        for item in list {
+            inputs.push(input(item)?);
         }
-        let backing = flag(p, "backing")?;
-        self.desk.set(want, inputs, backing);
+        let level = match p.get("gain") {
+            None | Some(Value::Null) => 0.0,
+            Some(v) => v
+                .as_f64()
+                .filter(|v| v.is_finite() && *v <= MAX_CHANNEL_DB)
+                .ok_or_else(|| invalid("gain is at most 12 dB"))?,
+        };
+        let mix = SendMix {
+            inputs,
+            backing: flag(p, "backing")?,
+            level: db_gain(level),
+            talk: p
+                .get("talk")
+                .filter(|t| !t.is_null())
+                .map(input)
+                .transpose()?,
+        };
+        self.desk.set(want, mix);
+        self.sync_send()
+    }
+
+    /// `send.talk`: opens or shuts the microphone.
+    fn send_talk(&mut self, p: &Map<String, Value>) -> Result<Value, (i64, String)> {
+        let on = p
+            .get("on")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| (-32602, "on must be true or false".to_string()))?;
+        self.desk.set_talk(on);
+        self.sync_send()?;
+        Ok(json!({ "talk": self.desk.talking() }))
+    }
+
+    /// Tells the take, then the audio thread what the send bus is set to.
+    fn sync_send(&mut self) -> Result<(), (i64, String)> {
+        self.sync_cut();
         if self.commands.is_some() {
             self.send(Command::Send(self.desk.settings()))?;
         }
         Ok(())
+    }
+
+    /// A take of the channel being talked into is silent meanwhile.
+    fn sync_cut(&mut self) {
+        let cut = self.recorded.is_some() && self.recorded == self.desk.talk_channel();
+        if cut != self.cut {
+            self.cut = cut;
+            self.shared.cut_take(cut);
+        }
     }
 
     /// The bridge to close and the one to load, when the one that runs is
@@ -1827,6 +1891,7 @@ impl Server {
         let state = self.desk.state(link)?;
         Some(json!({
             "bridge": state,
+            "talk": self.desk.talking(),
             "error": self.desk.failed,
             "latency": self.desk.running.map(|_| self.desk.latency),
         }))
@@ -1891,11 +1956,13 @@ impl Server {
 
     /// The input is open and the take is being written: arm the transport
     /// (one bar of count-in once the input flows).
-    pub fn begin_recording(&mut self, tick: u64) -> Result<(), (i64, String)> {
+    pub fn begin_recording(&mut self, tick: u64, channel: u16) -> Result<(), (i64, String)> {
         self.send(Command::Arm {
             count_in_beats: self.tempo.1,
         })?;
         self.recording = Some(tick);
+        self.recorded = Some(channel);
+        self.sync_cut();
         self.recording_limited = false;
         self.monitoring = false;
         Ok(())
@@ -1906,6 +1973,8 @@ impl Server {
     pub fn end_recording(&mut self) -> Option<(u64, Option<f64>)> {
         let _ = self.send(Command::Disarm);
         self.recording_limited = false;
+        // A cut stays on for the take's last frames.
+        (self.recorded, self.cut) = (None, false);
         let offset = self.recording_offset.take();
         self.recording.take().map(|tick| (tick, offset))
     }
@@ -3074,6 +3143,8 @@ mod tests {
             json!({ "plugin": null, "inputs": [{ "channel": 1, "pan": 2 }] }),
             json!({ "plugin": null, "inputs": [{ "channel": 1, "gain": 13 }] }),
             json!({ "plugin": null, "backing": 1 }),
+            json!({ "plugin": null, "gain": 13 }),
+            json!({ "plugin": null, "talk": {} }),
             json!({ "plugin": null, "inputs": [{"channel": 1}, {"channel": 2}, {"channel": 3}] }),
         ] {
             assert!(
@@ -3096,15 +3167,16 @@ mod tests {
         s.send_ready(first.serial, loaded);
         assert!(s.is_live(first.serial) && s.live_serials().contains(&first.serial));
         assert_eq!(send(&mut s)["bridge"], "checking");
-        assert_eq!(s.live_want().unwrap().channels, [Some(2), None]);
+        assert_eq!(s.live_want().unwrap().channels, [Some(2), None, None]);
         assert!(s.meters(Instant::now())["params"]["input"].is_object());
         assert!(s.take_send_job().is_none());
 
-        // The song goes in; half of it comes back and is heard with it. The
-        // click stays here, and the song's meters see only the song.
+        // The song goes in (faded in over 2 s); half of it comes back, the
+        // limiter's look-ahead later, and is heard with it. The click stays
+        // here, and the song's meters see only the song.
         call(&mut s, "project.set", json!({ "id": "p", "tone": true }));
         call(&mut s, "transport.play", json!({}));
-        for _ in 0..20 {
+        for _ in 0..210 {
             r.render(&mut out);
         }
         s.meters(Instant::now());
@@ -3112,12 +3184,16 @@ mod tests {
         let m = s.meters(Instant::now());
         let p = &m["params"];
         assert_eq!(p["send"]["bridge"], "running");
+        assert_eq!(p["send"]["reduction"], 0.0);
         assert_eq!(p["send"]["peak"], p["projects"]["p"][0]);
         let (song, heard) = (
             p["projects"]["p"][0].as_f64().unwrap(),
             p["master"][0].as_f64().unwrap(),
         );
-        assert!((heard - song * 1.5).abs() < 2e-3, "{heard} of {song}");
+        // A 440 Hz sine and half of it 1.5 ms later.
+        let late = 0.0015 * 440.0 * std::f64::consts::TAU;
+        let both = (1.25 + late.cos()).sqrt();
+        assert!((heard - song * both).abs() < 2e-3, "{heard} of {song}");
         call(&mut s, "transport.click", json!({ "on": true, "gain": 1 }));
         call(&mut s, "transport.seek", json!({ "seconds": 0 }));
         r.render(&mut out);
@@ -3170,6 +3246,48 @@ mod tests {
         assert_eq!((job.old, job.load), (Some(load.serial), None));
         assert!(send(&mut s).is_null());
         assert!(s.send_answer(&json!(1))["result"]["bridge"].is_null());
+    }
+
+    #[test]
+    fn push_to_talk_opens_the_microphone_and_silences_a_take_of_it() {
+        let (mut s, _r) = engine();
+        let set = |s: &mut Server, p: Value| {
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "send.set", "params": p });
+            assert!(matches!(s.handle(&line.to_string()), Reply::Send(_)));
+        };
+        let talk = |s: &mut Server, on: bool| {
+            call(s, "send.talk", json!({ "on": on }))["result"]["talk"].clone()
+        };
+        let cuts = |s: &Server| -> Vec<bool> {
+            s.shared.take_cuts().into_iter().map(|(_, on)| on).collect()
+        };
+        assert_eq!(talk(&mut s, true), false, "no bridge");
+        set(
+            &mut s,
+            json!({ "plugin": { "path": "a" }, "gain": -3, "talk": { "channel": 2, "gain": 6 } }),
+        );
+        assert_eq!(talk(&mut s, true), true);
+        assert_eq!(s.meters(Instant::now())["params"]["send"]["talk"], true);
+        assert!((s.desk.settings().level - 0.708).abs() < 1e-3);
+        assert!(cuts(&s).is_empty(), "no take");
+        // Another channel is recorded: nothing to cut.
+        s.begin_recording(0, 1).unwrap();
+        assert!(cuts(&s).is_empty());
+        s.end_recording();
+        // The same one, already open: silent from the start.
+        s.begin_recording(0, 2).unwrap();
+        assert_eq!(cuts(&s), [true]);
+        talk(&mut s, true);
+        assert!(cuts(&s).is_empty(), "said once");
+        talk(&mut s, false);
+        talk(&mut s, true);
+        assert_eq!(cuts(&s), [false, true]);
+        // The bridge taken off shuts it.
+        set(&mut s, json!({ "plugin": null }));
+        assert_eq!(cuts(&s), [false]);
+        s.end_recording();
+        assert_eq!(talk(&mut s, true), false);
+        assert!(cuts(&s).is_empty());
     }
 
     #[test]
@@ -3838,7 +3956,7 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
-        s.begin_recording(3_840).unwrap();
+        s.begin_recording(3_840, 1).unwrap();
         for m in [
             "transport.play",
             "transport.seek",
@@ -4024,7 +4142,7 @@ mod tests {
         assert!(s.meters(Instant::now())["params"]["input"].is_object());
         assert!(s.meters(Instant::now())["params"]["recording"].is_null());
         // A take takes the input over.
-        s.begin_recording(0).unwrap();
+        s.begin_recording(0, 1).unwrap();
         match s.handle(&line("input.monitor", json!({ "on": false }))) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),
@@ -4312,7 +4430,7 @@ mod tests {
         s.loudness_done();
         assert!(matches!(record(&mut s), Reply::RecordStart { .. }));
         // While recording, no measurement.
-        s.begin_recording(0).unwrap();
+        s.begin_recording(0, 1).unwrap();
         match ask(&mut s, json!({ "project": "p" })) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),
