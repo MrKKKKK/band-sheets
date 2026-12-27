@@ -169,6 +169,50 @@ describe('applyBalance', () => {
   });
 });
 
+describe('applyBalance and the last mix line', () => {
+  it('adds new lines after the last mix line even when that line changes too', () => {
+    const text = SONG.replace(
+      '{x_mix: track:rv | gain: -6}',
+      '{x_mix: track:a1 | gain: -3}\n{x_insert: fx1 | master | clap:a.lim | Lim}',
+    ).replace('{x_mix: track:a1 | gain: -3 | pan: L20 | x: y}\n', '');
+    const { song, model } = setup({}, text);
+    const next = applyBalance(
+      text,
+      song,
+      model.strips,
+      new Map([
+        ['track:a1', -1],
+        ['track:k', -6],
+      ]),
+    )!;
+    const lines = next.split('\n');
+    const at = lines.indexOf('{x_mix: track:a1 | gain: -1}');
+    expect(lines.slice(at, at + 3)).toEqual([
+      '{x_mix: track:a1 | gain: -1}',
+      '{x_mix: track:k | gain: -6}',
+      '{x_insert: fx1 | master | clap:a.lim | Lim}',
+    ]);
+  });
+});
+
+describe('currentOffsets limits', () => {
+  it('keeps a ratio within what a template holds, and a fader within its travel', () => {
+    const quiet = setup(
+      { tracks: { a1: -60 } },
+      SONG.replace('gain: -3 |', 'gain: -50 |'),
+    );
+    expect(currentOffsets(quiet.channels, BAND_STANDARD.offsets).vocal).toBe(
+      -60,
+    );
+    // A line saying +20 counts as the +12 the engine takes.
+    const loud = setup(
+      { tracks: { a1: -30 } },
+      SONG.replace('gain: -3 |', 'gain: 20 |'),
+    );
+    expect(currentOffsets(loud.channels, BAND_STANDARD.offsets).vocal).toBe(2);
+  });
+});
+
 describe('templates', () => {
   it('ships one, keeps the ones saved here by name, and skips broken entries', () => {
     const storage = createMemoryStorage();
@@ -192,6 +236,15 @@ describe('templates', () => {
         { name: 'ok', offsets: BAND_STANDARD.offsets },
         null,
       ]),
+    );
+    expect(loadTemplates(storage).map((t) => t.id)).toEqual([
+      'band',
+      'user:ok',
+    ]);
+    // No name, or ratios out of range: nothing is saved.
+    expect(saveTemplate(storage, '  ', offsets).saved).toBe(false);
+    expect(saveTemplate(storage, 'far', { ...offsets, bass: -70 }).saved).toBe(
+      false,
     );
     expect(loadTemplates(storage).map((t) => t.id)).toEqual([
       'band',

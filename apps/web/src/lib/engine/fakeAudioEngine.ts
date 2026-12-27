@@ -429,6 +429,10 @@ export function createFakeAudioEngine(
       if (method === 'transport.tempo') bpm = Number(p.bpm ?? bpm);
       // A removed project's plugins go, with their changes.
       if (method === 'project.remove') {
+        const prefix = `${String(p.id)}\u0000`;
+        for (const key of [...partsSet])
+          if (key.startsWith(prefix)) partsSet.delete(key);
+        clipTracks.clear();
         for (const [key, who] of unsaved) {
           if (who.project === p.id) unsaved.delete(key);
         }

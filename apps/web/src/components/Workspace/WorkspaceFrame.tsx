@@ -648,6 +648,7 @@ export function WorkspaceFrame({
             onOpenEditor={running ? audio.openEditor : undefined}
             onMeasure={engine ? audio.measureLoudness : null}
             storage={storage}
+            songKey={songId}
           />
         ) : null}
         {children}

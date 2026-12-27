@@ -6,7 +6,7 @@
  * otherwise) and 「今の比率をテンプレートに保存」 (measured again, kept on
  * this device under a name).
  */
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react';
 import { useT } from '../../hooks/useT';
 import {
   TEMPLATE_NAME_MAX,
@@ -39,11 +39,14 @@ export type BalanceBandProps = {
   /** A take is being recorded: nothing is measured or written. */
   recording: boolean;
   storage: KeyValueStorage | null;
+  /** The open song: a measurement that ends in another song is dropped. */
+  songKey: string | null;
   /** Says it in the view's one live region. */
   say(message: string): void;
 };
 
-type Undo = { before: string; after: string };
+/** `seen` = the view showed `after` once (then `before` is a new change). */
+type Undo = { before: string; after: string; seen: boolean };
 
 export function BalanceBand({
   songText,
@@ -51,6 +54,7 @@ export function BalanceBand({
   measure = null,
   recording,
   storage,
+  songKey,
   say,
 }: BalanceBandProps) {
   const t = useT();
@@ -63,7 +67,22 @@ export function BalanceBand({
   const [undo, setUndo] = useState<Undo | null>(null);
   // Another change of the text ends it (the one written, or the text
   // before it while the view catches up, keep it).
-  if (undo && text !== undo.after && text !== undo.before) setUndo(null);
+  if (undo && text === undo.after && !undo.seen)
+    setUndo({ ...undo, seen: true });
+  if (undo && text !== undo.after && (undo.seen || text !== undo.before))
+    setUndo(null);
+  // The song and the band now, for a measurement that ends later.
+  const live = useRef({ songKey, mounted: false });
+  useEffect(() => {
+    live.current.songKey = songKey;
+  }, [songKey]);
+  useEffect(() => {
+    const now = live.current;
+    now.mounted = true;
+    return () => {
+      now.mounted = false;
+    };
+  }, []);
 
   const label = (tpl: BalanceTemplate) =>
     tpl.name ?? t('mix.balance.bandStandard');
@@ -91,14 +110,23 @@ export function BalanceBand({
 
   const run = async (job: (measured: LoudnessMeasured) => void) => {
     if (off || !measure) return;
+    const started = songKey;
     setBusy(true);
     setResult(t('mix.balance.measuring'));
+    // Gone (another view) or another song: nothing is written or said.
+    const stale = () =>
+      !live.current.mounted || live.current.songKey !== started;
     try {
-      job(await measure());
+      const measured = await measure();
+      if (stale()) return;
+      job(measured);
     } catch (e) {
-      tell(t('mix.said.balanceFailed', { error: String(e) }));
+      if (!stale()) tell(t('mix.said.balanceFailed', { error: String(e) }));
     } finally {
-      setBusy(false);
+      if (live.current.mounted) {
+        setBusy(false);
+        if (live.current.songKey !== started) setResult('');
+      }
     }
   };
 
@@ -121,15 +149,19 @@ export function BalanceBand({
         );
         return after ?? now;
       });
+      if (!taken) {
+        tell(t('arrange.edit.failed'));
+        return;
+      }
       if (count === 0) {
         tell(t('mix.said.balanceNothing') + unreadable(measured));
         return;
       }
-      if (!taken || after === null) {
+      if (after === null) {
         tell(t('arrange.edit.failed'));
         return;
       }
-      if (after !== before) setUndo({ before, after });
+      if (after !== before) setUndo({ before, after, seen: false });
       tell(
         t('mix.said.balanceApplied', {
           n: String(count),
@@ -161,7 +193,10 @@ export function BalanceBand({
         setChoice(saved);
         saveChoice(storage, saved.id);
       }
-      tell(t('mix.said.templateSaved', { name: name.trim() }));
+      tell(
+        t('mix.said.templateSaved', { name: name.trim() }) +
+          unreadable(measured),
+      );
     });
   };
 

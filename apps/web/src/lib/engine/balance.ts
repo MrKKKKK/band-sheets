@@ -17,6 +17,9 @@ import { TRACK_ROLES, partRole, trackRole, type TrackRole } from './roles';
 import type { EngineSong } from './songParts';
 import type { KeyValueStorage } from '../storage';
 
+/** The furthest a role's offset goes either way (a template keeps no more). */
+export const OFFSET_MAX = 60;
+
 /** Where a role at 0 LU lands on its own (a channel's level before the master). */
 export const BALANCE_ANCHOR_LUFS = -20;
 
@@ -125,12 +128,16 @@ export function currentOffsets(
   const power = new Map<TrackRole, number>();
   for (const c of channels) {
     if (c.strip.gain <= SILENT_DB) continue;
-    const p = 10 ** ((c.lufs + c.strip.gain) / 10);
+    // A line may say more than the fader goes (the engine takes +12).
+    const gain = Math.min(MAX_CHANNEL_DB, c.strip.gain);
+    const p = 10 ** ((c.lufs + gain) / 10);
     power.set(c.role, (power.get(c.role) ?? 0) + p);
   }
   const out = { ...base };
-  for (const [role, p] of power)
-    out[role] = tenth(10 * Math.log10(p) - BALANCE_ANCHOR_LUFS);
+  for (const [role, p] of power) {
+    const lu = 10 * Math.log10(p) - BALANCE_ANCHOR_LUFS;
+    out[role] = tenth(Math.max(-OFFSET_MAX, Math.min(OFFSET_MAX, lu)));
+  }
   return out;
 }
 
@@ -155,14 +162,14 @@ export function applyBalance(
     if (s.mix) replaced.push([s.mix.line, line]);
     else added.push(line);
   }
-  let next: string | null = text;
-  if (replaced.length > 0) next = replaceLines(text, replaced);
-  if (next === null) return null;
+  // New lines first: they go after the last mix line as it is written
+  // now, before a replace changes it.
+  let next = text;
   if (added.length > 0) {
-    const eol = next.includes('\r\n') ? '\r\n' : '\n';
-    next = addMixLine(next, song.timeline, added.join(eol));
+    const eol = text.includes('\r\n') ? '\r\n' : '\n';
+    next = addMixLine(text, song.timeline, added.join(eol));
   }
-  return next;
+  return replaced.length > 0 ? replaceLines(next, replaced) : next;
 }
 
 // Templates saved on this device.
@@ -177,7 +184,11 @@ function readOffsets(v: unknown): RoleOffsets | null {
   const out = {} as RoleOffsets;
   for (const role of TRACK_ROLES) {
     const n = (v as Record<string, unknown>)[role];
-    if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > 60)
+    if (
+      typeof n !== 'number' ||
+      !Number.isFinite(n) ||
+      Math.abs(n) > OFFSET_MAX
+    )
       return null;
     out[role] = n;
   }
@@ -217,6 +228,8 @@ export function saveTemplate(
   offsets: RoleOffsets,
 ): { templates: BalanceTemplate[]; saved: boolean } {
   const trimmed = name.trim().slice(0, TEMPLATE_NAME_MAX);
+  if (!trimmed || !readOffsets(offsets))
+    return { templates: loadTemplates(storage), saved: false };
   const saved = loadTemplates(storage).filter(
     (t) => t.name !== null && t.name !== trimmed,
   );

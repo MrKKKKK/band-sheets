@@ -123,6 +123,8 @@ export type MixViewProps = {
   onMeasure?: (() => Promise<LoudnessMeasured>) | null;
   /** Where the initial balance's templates are kept (this device). */
   storage?: KeyValueStorage | null;
+  /** The open song (a measurement that ends in another is dropped). */
+  songKey?: string | null;
 };
 
 export function MixView(props: MixViewProps) {
@@ -206,6 +208,7 @@ function Mix({
   onOpenEditor,
   onMeasure = null,
   storage = null,
+  songKey = null,
 }: MixViewProps & { read: ArrangeSong }) {
   const t = useT();
   const [said, setSaid] = useState('');
@@ -680,6 +683,7 @@ function Mix({
             measure={onMeasure}
             recording={recording}
             storage={storage}
+            songKey={songKey}
             say={say}
           />
           <div

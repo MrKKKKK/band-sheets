@@ -557,6 +557,31 @@ describe('MixView', () => {
       );
     });
 
+    it('drops a measurement that ends in another song, and says when the editor did not take it', async () => {
+      let finish: (m: LoudnessMeasured) => void = () => {};
+      const onMeasure = vi.fn(
+        () => new Promise<LoudnessMeasured>((r) => (finish = r)),
+      );
+      const { user, store, props, view } = setup({ onMeasure, songKey: 's1' });
+      const before = store.get();
+      await user.click(screen.getByRole('button', { name: '測って適用' }));
+      expect(
+        screen.getByRole('button', { name: '測っています…' }),
+      ).toBeDisabled();
+      view.rerender(<MixView {...props} songKey="s2" />);
+      await act(async () => finish(measured));
+      expect(store.get()).toBe(before);
+      expect(screen.getByTestId('mix-live')).toHaveTextContent('');
+      expect(screen.getByRole('button', { name: '測って適用' })).toBeEnabled();
+      // An editor that takes nothing: said as such, not as silence.
+      store.setEditor(() => false);
+      onMeasure.mockResolvedValueOnce(measured);
+      await user.click(screen.getByRole('button', { name: '測って適用' }));
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '曲が変わったため、直せませんでした。',
+      );
+    });
+
     it('is off without an engine and while a take is being recorded', () => {
       setup();
       expect(screen.getByRole('button', { name: '測って適用' })).toBeDisabled();

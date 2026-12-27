@@ -1250,7 +1250,8 @@ export function useWorkspaceEngine(
       if (!song) throw new Error('no song');
       return (await engine.call('loudness.measure', {
         project: SONG_PROJECT,
-        bpm: song.tempo,
+        // As `loadSong` sends it (the engine takes 20–400).
+        bpm: Math.max(20, Math.min(400, song.tempo)),
         clips: (song.clips ?? []).filter((c) => !c.mute).map((c) => c.id),
       })) as LoudnessMeasured;
     },
