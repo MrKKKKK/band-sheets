@@ -126,6 +126,8 @@ export const SONG_PROJECT = 'workspace';
 
 export type WorkspaceEngine = {
   status: EngineStatus | null;
+  /** Reads the status now (after a call made elsewhere). */
+  refresh(): Promise<void>;
   playing: boolean;
   /** The tempo the engine plays at (the song's, at the practice speed). */
   bpm: number;
@@ -597,6 +599,8 @@ export function useWorkspaceEngine(
     );
   }, [running, engineSong, load, t]);
 
+  // The sending to SYNCROOM (D8-4) has a level to show too.
+  const lively = playing || Boolean(running && status?.meters?.send);
   useEffect(() => {
     if (!engine) return;
     let cancelled = false;
@@ -610,13 +614,16 @@ export function useWorkspaceEngine(
     void read();
     const timer = window.setInterval(
       () => void read(),
-      playing ? PLAYING_EVERY_MS : IDLE_EVERY_MS,
+      lively ? PLAYING_EVERY_MS : IDLE_EVERY_MS,
     );
     return () => {
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [engine, playing]);
+  }, [engine, lively]);
+  const refresh = useCallback(async () => {
+    if (engine) setStatus(await engine.status());
+  }, [engine]);
 
   // The open song's tempo, whenever the engine runs or the song changes.
   useEffect(() => {
@@ -1183,6 +1190,7 @@ export function useWorkspaceEngine(
 
   return {
     status,
+    refresh,
     playing,
     bpm,
     beats,

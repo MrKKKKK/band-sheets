@@ -3,6 +3,10 @@ import { useState } from 'react';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import type { EngineCommands } from '../../lib/engine/engine';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
+import {
+  DEFAULT_AUDIO_SETTINGS,
+  type SendMeters,
+} from '../../lib/engine/engine';
 import type { SongEntry } from '../../lib/syncTypes';
 import type { WorkspaceView } from '../../lib/workspace';
 import { ProjectSideView } from './ProjectSideView';
@@ -266,5 +270,83 @@ export const PoppedOut: Story = {
     ).toBeVisible();
     await userEvent.click(c.getByRole('button', { name: 'この窓に戻す' }));
     await expect(c.queryByTestId('popped-out')).toBeNull();
+  },
+};
+
+/** An engine that sends to SYNCROOM (D8-4), its bridge as given. */
+const sendingEngine = (
+  bridge: SendMeters['bridge'],
+  send: 'off' | 'on' | 'missing' | 'crashed' = 'on',
+) => {
+  const engine = createFakeAudioEngine({
+    status: { state: 'running', send },
+    bridge: send === 'missing' ? null : 'C:\\VST3\\syncroom_vst_bridge2.vst3',
+    settings: {
+      ...DEFAULT_AUDIO_SETTINGS,
+      send: {
+        gain: 0,
+        backing: false,
+        inputs: [
+          { channel: 1, gain: 0, pan: 0, mute: false },
+          { channel: 2, gain: 0, pan: 0, mute: false },
+        ],
+        talk: { channel: 2, gain: 0 },
+      },
+    },
+  });
+  engine.setSending({ bridge, peak: 0.24, reduction: 2.1 });
+  void engine.start();
+  return engine;
+};
+
+/** Before it starts (canvas SyncroomStart). */
+export const SyncroomStart: Story = {
+  args: { engine: sendingEngine('running', 'off'), initialMode: 'session' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(
+      c.getByRole('switch', { name: 'SYNCROOM と併用する' }),
+    );
+    const dialog = within(document.body).getByRole('dialog');
+    await expect(
+      await within(dialog).findByText(/見つかりました/),
+    ).toBeVisible();
+    await expect(
+      within(dialog).getByRole('button', { name: '併用を始める' }),
+    ).toBeEnabled();
+  },
+};
+
+/** 「自分の送出」 (canvas SessionMode). */
+export const Syncroom: Story = {
+  args: { engine: sendingEngine('running'), initialMode: 'session' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const panel = await c.findByRole('region', { name: '自分の送出' });
+    await expect(panel).toHaveTextContent('つながっています');
+    await expect(await c.findByTestId('talk')).toBeEnabled();
+  },
+};
+
+/** The bridge's troubles (canvas SyncroomBridge). */
+export const SyncroomThrough: Story = {
+  args: { engine: sendingEngine('through'), initialMode: 'session' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(
+      await c.findByRole('button', { name: 'もう一度つなぐ' }),
+    ).toBeVisible();
+  },
+};
+
+export const SyncroomMissing: Story = {
+  args: {
+    engine: sendingEngine('running', 'missing'),
+    initialMode: 'session',
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByRole('button', { name: '詳しく' }));
+    await expect(c.getByTestId('talk')).toBeDisabled();
   },
 };

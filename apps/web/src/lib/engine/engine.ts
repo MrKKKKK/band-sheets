@@ -174,6 +174,22 @@ export const DEFAULT_AUDIO_SETTINGS: AudioSettings = {
   bufferFrames: null,
 };
 
+/** How the sending to SYNCROOM is doing (`EngineMeters.send`). */
+export interface SendMeters {
+  /**
+   * `checking` = loaded, nothing sounded yet that would tell whether
+   * SYNCROOM listens; `through` = it does not; `stopped` = it gave NaN.
+   */
+  bridge: 'loading' | 'checking' | 'running' | 'through' | 'stopped' | 'failed';
+  error?: string | null;
+  /** Push to talk is open. */
+  talk?: boolean;
+  /** What is sent, after the limiter (0 … 1). */
+  peak: number;
+  /** What the limiter takes off (dB, ≥ 0). */
+  reduction?: number;
+}
+
 /** `engine.meters`: peaks (0 … 1) since the last one, and the transport. */
 export interface EngineMeters {
   playing: boolean;
@@ -238,6 +254,10 @@ export interface EngineMeters {
     /** Each of its first 8 channels' peaks (D8-4, protocol 17). */
     channels?: number[];
   } | null;
+  /**
+   * The sending to SYNCROOM (D8-1 … D8-4, protocol 17); null while it is off.
+   */
+  send?: SendMeters | null;
   /** A take being recorded (D6-2): counting in, or started (playing). */
   recording?: {
     tick: number;
@@ -315,6 +335,7 @@ export type EngineMethod =
   | 'insert.set'
   | 'insert.editor'
   | 'loudness.measure'
+  | 'send.talk'
   | 'debug.crash';
 
 export interface EngineCommands {

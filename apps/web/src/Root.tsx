@@ -104,6 +104,7 @@ import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { PluginSettingsPage } from './components/PluginSettings/PluginSettingsPage';
 import { desktopPlugins, type PluginCommands } from './lib/plugins/plugins';
+import type { DesktopSettingsPage } from './lib/desktopSettingsPages';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { createSongTextStore } from './lib/engine/songText';
@@ -704,7 +705,7 @@ export function Root({
     return invoke ? desktopPopout(invoke) : null;
   });
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
-    false | { register: DesktopDevice | null }
+    false | { register: DesktopDevice | null; page?: DesktopSettingsPage }
   >(false);
   const desktopDevices = useDesktopDevices(
     desktop,
@@ -1284,7 +1285,10 @@ export function Root({
         }}
         inboxCount={inboxWaiting}
         plugins={plugins}
-        onOpenSettings={() => setDesktopSettingsOpen({ register: null })}
+        onOpenSettings={(page) =>
+          setDesktopSettingsOpen({ register: null, page })
+        }
+        settingsOpen={desktopSettingsOpen !== false}
         engine={engine}
         popout={popout}
         poppedOut={poppedOut}
@@ -1340,6 +1344,7 @@ export function Root({
       desktopApp.settings ? (
         <DesktopSettingsDialog
           open
+          initialPage={desktopSettingsOpen.page}
           onClose={() => {
             setDesktopSettingsOpen(false);
             // Registering changes the songs' writers: read the folder again.

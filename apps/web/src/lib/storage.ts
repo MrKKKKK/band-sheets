@@ -596,6 +596,19 @@ export function markFirstRunDone(storage: KeyValueStorage | null): boolean {
 }
 
 /**
+ * 「SYNCROOM と併用」 starts without asking on this device (D8-4): '1'.
+ */
+export const SYNCROOM_NO_ASK_KEY = `${PREFIX}syncroom-no-ask`;
+
+export function loadSyncroomNoAsk(storage: KeyValueStorage | null): boolean {
+  return read(storage, SYNCROOM_NO_ASK_KEY) === '1';
+}
+
+export function saveSyncroomNoAsk(storage: KeyValueStorage | null): boolean {
+  return write(storage, SYNCROOM_NO_ASK_KEY, '1');
+}
+
+/**
  * The input-latency "remainder" (ms) of each microphone, per device: JSON `{v:1, devices: {[deviceId]: ms}}`
  * (docs/mic-recording-plan.md §2.4). The key is the REAL `deviceId` of the opened track. The remainder may be
  * negative. Broken values read as "not measured yet".
