@@ -57,6 +57,7 @@ use std::hash::{Hash, Hasher};
 use automerge::{AutoCommit, Change, ChangeHash, LoadOptions};
 use serde::{Deserialize, Serialize};
 
+use crate::order::{self, Entry};
 use crate::song_doc::{SongDoc, validate_device, validate_writer};
 use crate::store::ProjectStore;
 use crate::{DocKind, Error};
@@ -153,9 +154,14 @@ pub enum ChangeKind {
     Added,
     Changed,
     Removed,
+    /// An order item (#269, docs/block-groups-design.md): the id is
+    /// `order:<group>` and the text the group's heads in the proposed
+    /// order, one a line (the blocks both have only).
+    Reordered,
 }
 
-/// One block a personal layer changes against the latest mainline.
+/// One block a personal layer changes against the latest mainline, or the
+/// order of one of its groups ([`ChangeKind::Reordered`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlockChange {
@@ -358,6 +364,9 @@ pub struct Project<S: ProjectStore> {
     /// (#142), decoded up to the mainline heads `history_heads`.
     history: HashSet<(String, String)>,
     history_heads: Vec<ChangeHash>,
+    /// My changes read for [`Self::my_order_changes`] (up to this seq) and
+    /// those of them that touched the order, oldest first (#269).
+    order_scan: (u64, Vec<ChangeHash>),
 }
 
 /// Loads a whole device file into `pool`. Unlike `load_incremental`, a file
@@ -474,6 +483,7 @@ impl<S: ProjectStore> Project<S> {
             built: Vec::new(),
             history: HashSet::new(),
             history_heads: Vec::new(),
+            order_scan: (0, Vec::new()),
         };
         if let Some(bytes) = project.store.read(device)? {
             load_file(&mut project.pool, &bytes)?;
@@ -608,7 +618,9 @@ impl<S: ProjectStore> Project<S> {
         if self.base == Base::Latest {
             self.update_history();
             let before = self.view.doc.get_heads();
-            if self.view.settle_absorbed(&self.mainline, &self.history)? > 0 {
+            let settled =
+                self.view.settle_absorbed(&self.mainline, &self.history)? + self.settle_orders()?;
+            if settled > 0 {
                 let changes =
                     new_changes(&mut self.pool, &mut self.view.doc, &self.device, &before);
                 self.pool.apply_changes(changes)?;
@@ -708,6 +720,129 @@ impl<S: ProjectStore> Project<S> {
         let new = self.mainline.doc.get_changes(&self.history_heads);
         add_history(&mut self.history, &new);
         self.history_heads = self.mainline.doc.get_heads();
+    }
+
+    /// Settles the groups whose order in my view differs from the
+    /// mainline's only because the mainline moved on (#269). For each such
+    /// group, take the order my last change to it left (on the blocks the
+    /// mainline has now): when the mainline had that order, either on the
+    /// heads that change was made on or in a later mainline change (my
+    /// order was adopted), the mainline then moved on, and my view takes
+    /// its order. An order I made against another mainline order and that
+    /// the mainline never took stays: it is mine, to propose. Returns how
+    /// many groups.
+    fn settle_orders(&mut self) -> Result<usize, Error> {
+        let mine = self.view.entries();
+        let main_seqs = order::sequences(&self.mainline.entries());
+        let differ = order::differences(&mine, &self.mainline.entries());
+        if differ.is_empty() {
+            return Ok(0);
+        }
+        let changes = self.my_order_changes();
+        let mut work = mine;
+        let mut settled = 0;
+        for (group, _, _) in differ {
+            let Some(theirs) = main_seqs.get(&group) else {
+                continue;
+            };
+            let Some((last, left)) = self.last_change_to(&group, &changes) else {
+                continue;
+            };
+            let (target, _) = order::common(&left, theirs);
+            if target.len() < 2 {
+                continue;
+            }
+            let seen = self.mainline_seen_by(last);
+            let mut heads: Vec<Vec<ChangeHash>> = vec![seen.clone()];
+            heads.extend(
+                self.mainline
+                    .doc
+                    .get_changes(&seen)
+                    .into_iter()
+                    .filter(touches_order)
+                    .map(|c| vec![c.hash()]),
+            );
+            let had = heads.iter().any(|h| {
+                order::sequences(&self.mainline.entries_at(h))
+                    .get(&group)
+                    .is_some_and(|s| order::holds_in_order(s, &target))
+            });
+            if had {
+                work = order::reseat(&work, &group, theirs);
+                settled += 1;
+            }
+        }
+        if settled > 0 {
+            write_work(&mut self.view, work, &[], &[])?;
+        }
+        Ok(settled)
+    }
+
+    /// My changes that touched the block order, oldest first (only my
+    /// changes not read before are decoded).
+    fn my_order_changes(&mut self) -> Vec<ChangeHash> {
+        let device = self.device.clone();
+        let scanned = self.order_scan.0;
+        let mut mine: Vec<Change> = self
+            .pool
+            .get_changes(&[])
+            .into_iter()
+            .filter(|c| writer_of(c) == device && c.seq() > scanned)
+            .collect();
+        mine.sort_by_key(Change::seq);
+        if let Some(top) = mine.last().map(Change::seq) {
+            self.order_scan.0 = top;
+            self.order_scan
+                .1
+                .extend(mine.iter().filter(|c| touches_order(c)).map(Change::hash));
+        }
+        self.order_scan.1.clone()
+    }
+
+    /// The latest of `changes` (mine, oldest first) that changed `group`'s
+    /// order in my view, with the order it left.
+    fn last_change_to(
+        &mut self,
+        group: &str,
+        changes: &[ChangeHash],
+    ) -> Option<(ChangeHash, Vec<String>)> {
+        for h in changes.iter().rev() {
+            let Some(change) = self.pool.get_change_by_hash(h) else {
+                continue;
+            };
+            let seq_at = |heads: &[ChangeHash]| {
+                order::sequences(&self.view.entries_at(heads))
+                    .remove(group)
+                    .unwrap_or_default()
+            };
+            let after = seq_at(&[*h]);
+            if after != seq_at(change.deps()) {
+                return Some((*h, after));
+            }
+        }
+        None
+    }
+
+    /// The mainline heads change `of` (one of mine) was made on: the
+    /// mainline changes among its dependencies, through my own changes.
+    fn mainline_seen_by(&mut self, of: ChangeHash) -> Vec<ChangeHash> {
+        let mut seen = Vec::new();
+        let mut stack = vec![of];
+        let mut visited = HashSet::new();
+        while let Some(h) = stack.pop() {
+            if !visited.insert(h) {
+                continue;
+            }
+            let Some(change) = self.pool.get_change_by_hash(&h) else {
+                continue;
+            };
+            if writer_of(&change) == self.device {
+                stack.extend(change.deps().iter().copied());
+            } else if self.mainline.doc.get_change_by_hash(&h).is_some() {
+                seen.push(h);
+            }
+        }
+        seen
     }
 
     fn build_view(
@@ -950,34 +1085,54 @@ impl<S: ProjectStore> Project<S> {
         if chosen.is_empty() {
             return Ok(0);
         }
-        let main: Vec<(String, String, String)> = self.mainline.entries();
+        let main = self.mainline.entries();
         let main_value = |id: &str| main.iter().find(|(m, _, _)| m == id);
-        let mut order = self.view.block_ids();
-        let mut put = Vec::new();
+        let before = self.view.entries();
+        let mut work = before.clone();
         let mut delete = Vec::new();
+        // Removals first, then values, then orders, then what comes back.
         for change in &chosen {
-            match change.kind {
-                ChangeKind::Added => {
-                    order.retain(|id| *id != change.id);
-                    delete.push(change.id.clone());
-                }
-                ChangeKind::Changed | ChangeKind::Removed => {
-                    let Some((id, key, text)) = main_value(&change.id) else {
-                        continue;
-                    };
-                    put.push((id.clone(), key.clone(), text.clone()));
-                    if change.kind == ChangeKind::Removed && !order.contains(id) {
-                        let at = main.iter().position(|(m, _, _)| m == id).unwrap_or(0);
-                        let after = main[..at]
-                            .iter()
-                            .rev()
-                            .find_map(|(prev, _, _)| order.iter().position(|o| o == prev));
-                        order.insert(after.map_or(0, |i| i + 1), id.clone());
-                    }
-                }
+            if change.kind == ChangeKind::Added {
+                work.retain(|(id, _, _)| *id != change.id);
+                delete.push(change.id.clone());
             }
         }
-        self.edit(|v| v.write_blocks(&put, &delete, &order, &[]))?;
+        for change in &chosen {
+            if change.kind == ChangeKind::Changed
+                && let Some(m) = main_value(&change.id)
+                && let Some(w) = work.iter_mut().find(|(id, _, _)| *id == change.id)
+            {
+                *w = m.clone();
+            }
+        }
+        let main_seqs = order::sequences(&main);
+        for change in &chosen {
+            if change.kind == ChangeKind::Reordered
+                && let Some(group) = order::group_of_item(&change.id)
+                && let Some(seq) = main_seqs.get(group)
+            {
+                work = order::reseat(&work, group, seq);
+            }
+        }
+        for change in &chosen {
+            if change.kind != ChangeKind::Removed {
+                continue;
+            }
+            let Some(m) = main_value(&change.id) else {
+                continue;
+            };
+            if work.iter().any(|(id, _, _)| *id == m.0) {
+                continue;
+            }
+            // After the nearest block before it that my layer has.
+            let at = main.iter().position(|(id, _, _)| *id == m.0).unwrap_or(0);
+            let after = main[..at]
+                .iter()
+                .rev()
+                .find_map(|(prev, _, _)| work.iter().position(|(id, _, _)| id == prev));
+            work.insert(after.map_or(0, |i| i + 1), m.clone());
+        }
+        self.edit(|v| write_work(v, work, &delete, &[]))?;
         Ok(chosen.len())
     }
 
@@ -1141,35 +1296,56 @@ impl<S: ProjectStore> Project<S> {
         if chosen.is_empty() {
             return Ok(0);
         }
-        let mut order = self.mainline.block_ids();
-        let mut put = Vec::new();
+        let mut work = self.mainline.entries();
         let mut delete = Vec::new();
-        for (change, key) in chosen {
-            match change.kind {
-                ChangeKind::Removed => {
-                    order.retain(|id| *id != change.id);
-                    delete.push(change.id.clone());
-                }
-                ChangeKind::Changed | ChangeKind::Added => {
-                    let text = change.text.clone().unwrap_or_default();
-                    put.push((change.id.clone(), key.clone(), text));
-                    if change.kind == ChangeKind::Added {
-                        // After the nearest block before it that the
-                        // mainline has (added blocks come in proposal order).
-                        let at = proposal_order
-                            .iter()
-                            .position(|id| *id == change.id)
-                            .unwrap_or(0);
-                        let after = proposal_order[..at]
-                            .iter()
-                            .rev()
-                            .find_map(|prev| order.iter().position(|id| id == prev));
-                        order.insert(after.map_or(0, |i| i + 1), change.id.clone());
-                    }
-                }
+        // Removals, then values, then orders (on the blocks as they are
+        // now), then the added blocks (placed in the new order).
+        for (change, _) in chosen {
+            if change.kind == ChangeKind::Removed {
+                work.retain(|(id, _, _)| *id != change.id);
+                delete.push(change.id.clone());
             }
         }
-        self.edit_mainline(|m| m.write_blocks(&put, &delete, &order, notes))?;
+        for (change, key) in chosen {
+            if change.kind == ChangeKind::Changed
+                && let Some(w) = work.iter_mut().find(|(id, _, _)| *id == change.id)
+            {
+                *w = (
+                    change.id.clone(),
+                    key.clone(),
+                    change.text.clone().unwrap_or_default(),
+                );
+            }
+        }
+        for (change, _) in chosen {
+            if change.kind == ChangeKind::Reordered
+                && let Some(group) = order::group_of_item(&change.id)
+            {
+                let want = order::item_seq(change.text.as_deref().unwrap_or_default());
+                work = order::reseat(&work, group, &want);
+            }
+        }
+        for (change, key) in chosen {
+            if change.kind != ChangeKind::Added {
+                continue;
+            }
+            // After the nearest block before it that the mainline has
+            // (added blocks come in proposal order).
+            let at = proposal_order
+                .iter()
+                .position(|id| *id == change.id)
+                .unwrap_or(0);
+            let after = proposal_order[..at]
+                .iter()
+                .rev()
+                .find_map(|prev| work.iter().position(|(id, _, _)| id == prev));
+            let text = change.text.clone().unwrap_or_default();
+            work.insert(
+                after.map_or(0, |i| i + 1),
+                (change.id.clone(), key.clone(), text),
+            );
+        }
+        self.edit_mainline(|m| write_work(m, work, &delete, notes))?;
         Ok(chosen.len())
     }
 
@@ -1177,13 +1353,25 @@ impl<S: ProjectStore> Project<S> {
     /// Returns how many blocks were adopted.
     pub fn adopt_own(&mut self) -> Result<usize, Error> {
         let device = self.device.clone();
-        let ids: Vec<String> = self
-            .proposal_changes(&device)?
-            .into_iter()
-            .map(|c| c.id)
-            .collect();
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        self.adopt(&device, &ids)
+        let mut adopted = 0;
+        let mut last: Vec<String> = Vec::new();
+        // A second round for an order the first one's values made (an
+        // insert moved to another channel and ordered there); never for
+        // what the first round could not change.
+        for _ in 0..2 {
+            let ids: Vec<String> = self
+                .proposal_changes(&device)?
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            if ids.is_empty() || ids == last {
+                break;
+            }
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            adopted += self.adopt(&device, &refs)?;
+            last = ids;
+        }
+        Ok(adopted)
     }
 
     /// Settles a block with 案A/案B in my view to `text`, one of its
@@ -1329,6 +1517,41 @@ impl<S: ProjectStore> Project<S> {
     }
 }
 
+/// Writes `work` (the blocks as they should be, in order) to `doc` in one
+/// change: the values that differ, the order, `delete` and `notes`. Every
+/// block but the last ends with a line break ([`order::close_lines`]).
+fn write_work(
+    doc: &mut SongDoc,
+    mut work: Vec<Entry>,
+    delete: &[String],
+    notes: &[(String, String)],
+) -> Result<(), Error> {
+    order::close_lines(&mut work);
+    let before: HashMap<String, (String, String)> = doc
+        .entries()
+        .into_iter()
+        .map(|(id, key, text)| (id, (key, text)))
+        .collect();
+    let put: Vec<(String, String, String)> = work
+        .iter()
+        .filter(|(id, key, text)| before.get(id).is_none_or(|(k, t)| k != key || t != text))
+        .cloned()
+        .collect();
+    let ids: Vec<String> = work.into_iter().map(|(id, _, _)| id).collect();
+    doc.write_blocks(&put, delete, &ids, notes)
+}
+
+/// Whether `change` touched the block order (the document's only list).
+fn touches_order(change: &Change) -> bool {
+    use automerge::legacy::Key;
+    change
+        .clone()
+        .decode()
+        .operations
+        .iter()
+        .any(|op| matches!(op.key, Key::Seq(_)))
+}
+
 fn verdict_of(id: &str, v: &VerdictNote) -> Verdict {
     Verdict {
         id: id.to_string(),
@@ -1377,17 +1600,29 @@ fn diff(
             ));
         }
     }
-    for (id, key, _) in mainline.entries() {
-        if !listed.contains(&id) {
+    let main_entries = mainline.entries();
+    for (id, key, _) in &main_entries {
+        if !listed.contains(id) {
             out.push((
                 BlockChange {
-                    id,
+                    id: id.clone(),
                     kind: ChangeKind::Removed,
                     text: None,
                 },
-                key,
+                key.clone(),
             ));
         }
+    }
+    for (group, proposed, _) in order::differences(&proposal.entries(), &main_entries) {
+        let id = order::item_id(&group);
+        out.push((
+            BlockChange {
+                id: id.clone(),
+                kind: ChangeKind::Reordered,
+                text: Some(order::item_text(&proposed)),
+            },
+            id,
+        ));
     }
     out
 }

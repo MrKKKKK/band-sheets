@@ -25,6 +25,7 @@ mod devices;
 mod library;
 pub mod mcp;
 pub mod midi;
+mod order;
 mod project;
 pub mod report;
 mod song_doc;

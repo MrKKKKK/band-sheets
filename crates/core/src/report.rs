@@ -6,9 +6,11 @@
 use serde::Serialize;
 
 use crate::blocks::BlockKind;
+use crate::order;
 use crate::project::{ChangeKind, DraftInfo, MainlineWriter, Project, SendState, Verdict};
 use crate::song_doc::{Conflict, SongDoc};
 use crate::store::ProjectStore;
+use crate::syntax::section_header_label;
 use crate::{DocKind, Error};
 
 /// `SyncStatus`.
@@ -155,6 +157,14 @@ pub struct ProposalBlock {
     pub mainline: Option<String>,
     /// The proposed text (`None`: a removal).
     pub proposed: Option<String>,
+    /// An order item (`kind` `reordered`, `place` `order`): the group's
+    /// blocks both have, by name, in the mainline's order and in the
+    /// proposed one. `mainline` / `proposed` hold the same names, one a
+    /// line.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mainline_order: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proposed_order: Option<Vec<String>>,
 }
 
 /// `SyncInboxEntry`: one layer's blocks waiting for a decision.
@@ -179,12 +189,88 @@ pub struct MyProposalView {
     pub verdict: Option<Verdict>,
 }
 
+/// Where an order item is: `("order", part or channel, group)`, the group
+/// being `form` / `parts` / `part` / `tracks` / `inserts` / `songs`. A
+/// part's name is read from the first of `docs` that has it.
+fn order_place(
+    docs: &[&SongDoc],
+    id: &str,
+) -> Option<(&'static str, Option<String>, Option<String>)> {
+    let group = order::group_of_item(id)?;
+    let (name, rest) = group.split_once(':').unwrap_or((group, ""));
+    let part = match name {
+        "part" => docs
+            .iter()
+            .find_map(|d| text_of(d, rest).and_then(|t| place_of(d.kind(), Some(&t)).1)),
+        "inserts" => Some(rest.to_string()),
+        _ => None,
+    };
+    Some(("order", part, Some(name.to_string())))
+}
+
+fn text_of(doc: &SongDoc, id: &str) -> Option<String> {
+    doc.entries()
+        .into_iter()
+        .find(|(m, _, _)| m == id)
+        .map(|(_, _, text)| text)
+}
+
+/// A block's name in an order item: its label, else its part, else its id.
+/// A part's section is read by its `\\section` line (on its own, the
+/// splitter would take it for an unnamed chart section).
+fn name_of(doc: &SongDoc, id: &str) -> String {
+    let text = text_of(doc, id);
+    let is_section = doc
+        .entries()
+        .iter()
+        .any(|(m, key, _)| m == id && key.starts_with("section "));
+    if is_section {
+        let label = text
+            .as_deref()
+            .and_then(|t| t.lines().find_map(section_header_label));
+        return label
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| id.to_string());
+    }
+    let (_, part, label) = place_of(doc.kind(), text.as_deref());
+    label
+        .filter(|l| !l.is_empty())
+        .or(part.filter(|p| !p.is_empty()))
+        .unwrap_or_else(|| id.to_string())
+}
+
+fn order_block<S: ProjectStore>(project: &Project<S>, id: &str, proposed: &str) -> ProposalBlock {
+    let main = project.mainline();
+    let (place, part, label) = order_place(&[main], id).unwrap_or(("order", None, None));
+    let proposed_seq = order::item_seq(proposed);
+    let main_seq = order::group_of_item(id)
+        .and_then(|g| order::sequences(&main.entries()).remove(g))
+        .unwrap_or_default();
+    let (_, main_seq) = order::common(&proposed_seq, &main_seq);
+    let names = |seq: &[String]| -> Vec<String> { seq.iter().map(|i| name_of(main, i)).collect() };
+    let (mainline_order, proposed_order) = (names(&main_seq), names(&proposed_seq));
+    ProposalBlock {
+        id: id.to_string(),
+        kind: ChangeKind::Reordered,
+        place,
+        part,
+        label,
+        mainline: Some(mainline_order.join("\n")),
+        proposed: Some(proposed_order.join("\n")),
+        mainline_order: Some(mainline_order),
+        proposed_order: Some(proposed_order),
+    }
+}
+
 fn block_of<S: ProjectStore>(
     project: &Project<S>,
     id: &str,
     kind: ChangeKind,
     proposed: Option<String>,
 ) -> ProposalBlock {
+    if kind == ChangeKind::Reordered {
+        return order_block(project, id, proposed.as_deref().unwrap_or_default());
+    }
     let mainline = project
         .mainline()
         .entries()
@@ -201,6 +287,8 @@ fn block_of<S: ProjectStore>(
         label,
         mainline,
         proposed,
+        mainline_order: None,
+        proposed_order: None,
     }
 }
 
@@ -252,19 +340,15 @@ pub struct ResultView {
 /// The verdicts on what I sent, each with its block's place (from my view,
 /// else the mainline: an adopted block is no longer one of my proposals).
 pub fn my_results<S: ProjectStore>(project: &mut Project<S>) -> Vec<ResultView> {
-    let text_of = |doc: &SongDoc, id: &str| {
-        doc.entries()
-            .into_iter()
-            .find(|(m, _, _)| m == id)
-            .map(|(_, _, text)| text)
-    };
     let results = project.my_results();
     results
         .into_iter()
         .map(|verdict| {
             let text = text_of(project.view(), &verdict.id)
                 .or_else(|| text_of(project.mainline(), &verdict.id));
-            let (place, part, label) = place_of(project.kind(), text.as_deref());
+            let (place, part, label) =
+                order_place(&[project.mainline(), project.view()], &verdict.id)
+                    .unwrap_or_else(|| place_of(project.kind(), text.as_deref()));
             ResultView {
                 verdict,
                 place,
