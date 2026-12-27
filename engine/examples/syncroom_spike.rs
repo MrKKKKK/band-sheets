@@ -13,9 +13,12 @@
 //! - `… -- two <file.vst3>`: two bridges at once, 10 s, the same report.
 //! - `… -- passthrough [seconds] [--hear]`: the default input into the
 //!   default output through a ring, as the engine's live input would be
-//!   (docs/syncroom-design.md §2): how late a frame is heard, from the
-//!   input's capture time and the output's playback time. Silent unless
-//!   `--hear` (headphones only: speakers and a mic feed back).
+//!   (docs/syncroom-design.md §2): from a frame's capture time to the
+//!   output's callback that reads it, then cpal's guess of the output's
+//!   own delay (its playback time is off by tens of ms in cpal 0.17.1,
+//!   docs/recording-design.md §5: a loopback measures the real one).
+//!   Silent unless `--hear` (headphones only: speakers and a mic feed
+//!   back).
 
 #[cfg(all(windows, feature = "plugins", feature = "device"))]
 fn main() {
@@ -132,11 +135,18 @@ mod spike {
             .build_input_stream(
                 &config.config(),
                 move |data: &[f32], info: &cpal::InputCallbackInfo| {
-                    let _ = marks.push((frame, info.timestamp().capture));
+                    // Frames count only what got into the ring, so a full
+                    // ring never puts the marks out of step.
+                    let first = frame;
                     for f in data.chunks(channels) {
-                        let _ = samples.push(f[0]);
+                        if samples.push(f[0]).is_err() {
+                            break;
+                        }
+                        frame += 1;
                     }
-                    frame += (data.len() / channels) as u64;
+                    if frame > first {
+                        let _ = marks.push((first, info.timestamp().capture));
+                    }
                 },
                 |e| eprintln!("input error: {e}"),
                 None,
@@ -176,28 +186,30 @@ mod spike {
                 move |data: &mut [f32], _| {
                     let frames = (data.len() / channels).min(MAX_FRAMES);
                     source(&mut send[..frames]);
-                    for &s in &send[..frames] {
-                        Stats::peak(&stats.sent, s);
-                    }
-                    let start = Instant::now();
+                    let sent = send[..frames].iter().fold(0f32, |m, s| m.max(s.abs()));
+                    Stats::peak(&stats.sent, sent);
                     for side in &mut sum {
                         side[..frames].fill(0.0);
                     }
+                    let mut ns = 0;
                     if let Ok(mut processors) = slot.try_lock() {
                         for (n, p) in processors.iter_mut().enumerate() {
+                            let start = Instant::now();
                             p.process(
                                 [&send[..frames], &send[..frames]],
                                 [&mut ol[..frames], &mut or[..frames]],
                                 true,
                             );
+                            ns += start.elapsed().as_nanos() as u64;
+                            let mut back = 0f32;
                             for i in 0..frames {
-                                Stats::peak(&stats.back[n.min(1)], ol[i].abs().max(or[i].abs()));
+                                back = back.max(ol[i].abs()).max(or[i].abs());
                                 sum[0][i] += ol[i];
                                 sum[1][i] += or[i];
                             }
+                            Stats::peak(&stats.back[n.min(1)], back);
                         }
                     }
-                    let ns = start.elapsed().as_nanos() as u64;
                     stats.callbacks.fetch_add(1, Ordering::Relaxed);
                     stats.frames.fetch_add(frames as u64, Ordering::Relaxed);
                     stats.max_ns.fetch_max(ns, Ordering::Relaxed);
@@ -276,6 +288,13 @@ mod spike {
     }
 
     fn run(stats: &Stats, plugins: &mut [plugin::Plugin], seconds: u64) {
+        // What came while loading is not part of the first report.
+        for at in [&stats.callbacks, &stats.frames, &stats.max_ns] {
+            at.store(0, Ordering::Relaxed);
+        }
+        for at in [&stats.sent, &stats.back[0], &stats.back[1]] {
+            at.store(0, Ordering::Relaxed);
+        }
         let start = Instant::now();
         let mut last = Instant::now();
         while start.elapsed() < Duration::from_secs(seconds) {
@@ -366,11 +385,16 @@ mod spike {
         }
     }
 
-    /// The latest lateness (µs) and how many were taken, for the main
-    /// thread to collect.
+    /// What the output's callback measured, for the main thread: the
+    /// latest of each (µs) with a count, and the frames dropped or missing.
     #[derive(Default)]
     struct Late {
-        latest_us: AtomicU64,
+        /// The input's capture time of the frame read first → the output's
+        /// callback time (reliable on WASAPI, docs/recording-design.md §5).
+        to_callback_us: AtomicU64,
+        /// The output's playback time − its callback time: cpal's guess of
+        /// the output's own delay (off by tens of ms in cpal 0.17.1).
+        playback_us: AtomicU64,
         count: AtomicU64,
         dropped: AtomicU64,
         short: AtomicU64,
@@ -404,7 +428,8 @@ mod spike {
                 move |data: &mut [f32], info: &cpal::OutputCallbackInfo| {
                     let frames = data.len() / channels;
                     // Wait for one block's worth first, then keep at most
-                    // two blocks waiting.
+                    // two blocks waiting (the engine's live input would
+                    // bound it the same way).
                     if !started {
                         if read.slots() < frames {
                             data.fill(0.0);
@@ -427,15 +452,23 @@ mod spike {
                         mark = Some(*m);
                         let _ = marks.pop();
                     }
-                    if let Some((at, captured)) = mark {
+                    // Only when there is a frame to read (an underrun has no
+                    // frame to time).
+                    if read.slots() > 0
+                        && let Some((at, captured)) = mark
+                    {
+                        let times = info.timestamp();
                         let captured =
                             captured.add(Duration::from_secs_f64((next - at) as f64 / rate));
-                        if let Some(d) =
-                            captured.and_then(|c| info.timestamp().playback.duration_since(&c))
-                        {
-                            seen.latest_us
+                        if let Some(d) = captured.and_then(|c| times.callback.duration_since(&c)) {
+                            seen.to_callback_us
                                 .store(d.as_micros() as u64, Ordering::Relaxed);
-                            seen.count.fetch_add(1, Ordering::Relaxed);
+                            let p = times
+                                .playback
+                                .duration_since(&times.callback)
+                                .map_or(0, |p| p.as_micros() as u64);
+                            seen.playback_us.store(p, Ordering::Relaxed);
+                            seen.count.fetch_add(1, Ordering::Release);
                         }
                     }
                     for frame in data.chunks_mut(channels) {
@@ -462,29 +495,45 @@ mod spike {
             if hear { ", heard" } else { ", silent" }
         );
         let start = Instant::now();
-        let mut values = Vec::new();
+        let (mut to_callback, mut playback) = (Vec::new(), Vec::new());
         let mut count = 0;
+        // Every 10 ms (about one output callback): a reading per callback,
+        // or close to it.
         while start.elapsed() < Duration::from_secs(seconds) {
-            std::thread::sleep(Duration::from_millis(50));
-            let now = late.count.load(Ordering::Relaxed);
+            std::thread::sleep(Duration::from_millis(10));
+            let now = late.count.load(Ordering::Acquire);
             if now != count {
                 count = now;
-                values.push(late.latest_us.load(Ordering::Relaxed));
+                to_callback.push(late.to_callback_us.load(Ordering::Relaxed));
+                playback.push(late.playback_us.load(Ordering::Relaxed));
             }
         }
         drop(stream);
-        values.sort_unstable();
-        if values.is_empty() {
+        if to_callback.is_empty() {
             println!("nothing measured (no input?)");
             return;
         }
-        let ms = |us: u64| us as f64 / 1000.0;
+        let summary = |values: &mut Vec<u64>| {
+            values.sort_unstable();
+            let ms = |us: u64| us as f64 / 1000.0;
+            format!(
+                "median {:.1} ms, min {:.1} ms, max {:.1} ms",
+                ms(values[values.len() / 2]),
+                ms(values[0]),
+                ms(values[values.len() - 1])
+            )
+        };
         println!(
-            "input to heard: median {:.1} ms, min {:.1} ms, max {:.1} ms ({} readings); dropped {} frames, short {} frames",
-            ms(values[values.len() / 2]),
-            ms(values[0]),
-            ms(values[values.len() - 1]),
-            values.len(),
+            "input captured to the output's callback: {} ({} readings of {count} callbacks)",
+            summary(&mut to_callback),
+            to_callback.len()
+        );
+        println!(
+            "then cpal's guess of the output's own delay (unreliable): {}",
+            summary(&mut playback)
+        );
+        println!(
+            "dropped {} frames, short {} frames; the output's real delay is what a loopback measures (settings › audio)",
             late.dropped.load(Ordering::Relaxed),
             late.short.load(Ordering::Relaxed),
         );
