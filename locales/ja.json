@@ -270,6 +270,7 @@
   "syncroom.missing.addPlace": "設定 › プラグインで場所を足す",
   "syncroom.crashed.title": "ブリッジが 2 回続けて落ちたので止めました",
   "syncroom.stopped.title": "ブリッジの音が壊れたので止めました",
+  "syncroom.down.title": "エンジンが何度も落ちたので止まっています",
   "syncroom.failed.title": "ブリッジを読み込めませんでした（{error}）",
   "syncroom.crashed.note": "ICE と曲はそのままです。SYNCROOM を閉じてから試すと直ることがあります。",
   "syncroom.retry": "もう一度試す",

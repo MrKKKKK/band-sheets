@@ -58,6 +58,10 @@ export function SyncroomSwitch({
       setAsking('start');
     }
   };
+  // Once it is starting it cannot be called off here.
+  const cancelStart = () => {
+    if (!busy) setAsking(null);
+  };
   const start = async () => {
     if (!(await syncroom.start())) return;
     if (noAsk) saveSyncroomNoAsk(storage);
@@ -67,7 +71,12 @@ export function SyncroomSwitch({
   const inputs = send?.inputs ?? [];
   const same = inputs.findIndex((i) => i.channel === send?.talk?.channel);
   const change = onOpenAudio ? (
-    <button type="button" className={styles.link} onClick={onOpenAudio}>
+    <button
+      type="button"
+      className={styles.link}
+      disabled={busy}
+      onClick={onOpenAudio}
+    >
       {t('syncroom.start.change')}
     </button>
   ) : null;
@@ -101,12 +110,12 @@ export function SyncroomSwitch({
 
       <Dialog
         open={asking === 'start'}
-        onClose={() => setAsking(null)}
+        onClose={cancelStart}
         title={t('syncroom.start.title')}
         initialFocusRef={first}
         footer={
           <>
-            <Button onClick={() => setAsking(null)}>
+            <Button disabled={busy} onClick={cancelStart}>
               {t('syncroom.start.cancel')}
             </Button>
             <Button

@@ -37,6 +37,7 @@ describe('syncroomState', () => {
     expect(syncroomState(status({ state: 'restarting' }, 'running'))).toBe(
       'loading',
     );
+    expect(syncroomState(status({ state: 'down' }))).toBe('down');
   });
 
   it('says the rate is wrong before anything of the bridge', () => {

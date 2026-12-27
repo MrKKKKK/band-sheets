@@ -106,6 +106,7 @@ function Notice(props: SendPanelProps) {
             >
               {t('syncroom.missing.more')}
             </button>
+            {again(t('syncroom.retry'))}
           </div>
           {more ? (
             <>
@@ -143,6 +144,7 @@ function Notice(props: SendPanelProps) {
     case 'crashed':
     case 'stopped':
     case 'failed':
+    case 'down':
       return (
         <div className={styles.notice} data-tone="bad" role="alert">
           <strong>
@@ -150,9 +152,11 @@ function Notice(props: SendPanelProps) {
               ? t('syncroom.crashed.title')
               : state === 'stopped'
                 ? t('syncroom.stopped.title')
-                : t('syncroom.failed.title', {
-                    error: props.meters?.send?.error ?? '—',
-                  })}
+                : state === 'down'
+                  ? t('syncroom.down.title')
+                  : t('syncroom.failed.title', {
+                      error: props.meters?.send?.error ?? '—',
+                    })}
           </strong>
           <span>{t('syncroom.crashed.note')}</span>
           <div className={styles.actions}>

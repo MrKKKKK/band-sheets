@@ -28,6 +28,9 @@ import { useT } from './useT';
 /** Shutting the microphone is tried this often when a call fails. */
 const SHUT_TRIES = 3;
 
+/** A failure whose message is the whole thing to say. */
+class Said extends Error {}
+
 export type Syncroom = {
   state: SyncroomState;
   /** The settings as last read; null before. */
@@ -73,7 +76,7 @@ export function useSyncroom(
   const [error, setError] = useState('');
 
   const read = useCallback(async () => {
-    if (!engine) return DEFAULT_SEND;
+    if (!engine) return { now: DEFAULT_SEND, path: null };
     const [audio, found] = await Promise.all([
       engine.audioSettings(),
       engine.sendBridge(),
@@ -81,14 +84,18 @@ export function useSyncroom(
     const now = audio.send ?? DEFAULT_SEND;
     setSend(now);
     setBridge(found.path);
-    return now;
+    return { now, path: found.path };
   }, [engine]);
   useEffect(() => {
     if (!engine || !active || settingsOpen) return;
-    void Promise.resolve()
-      .then(read)
-      .catch(() => {});
-  }, [engine, active, settingsOpen, read]);
+    void (async () => {
+      const { now, path } = await read();
+      // Found since (its place was added in the settings): put it on.
+      if (state !== 'missing' || !path) return;
+      await engine.setSend(now);
+      await refresh();
+    })().catch(() => {});
+  }, [engine, active, settingsOpen, read, state, refresh]);
 
   const run = async (work: (e: EngineCommands) => Promise<void>) => {
     if (!engine || busyRef.current) return false;
@@ -99,7 +106,11 @@ export function useSyncroom(
       await work(engine);
       return true;
     } catch (e) {
-      setError(t('syncroom.failed', { error: String(e) }));
+      setError(
+        e instanceof Said
+          ? e.message
+          : t('syncroom.failed', { error: String(e) }),
+      );
       return false;
     } finally {
       await refresh().catch(() => {});
@@ -141,8 +152,14 @@ export function useSyncroom(
 
   // Push to talk: what is wanted, and one loop that brings the engine to
   // it, so a quick press and release never ends open.
-  const usable = !isDead(state) && send?.talk != null;
-  const canTalk = usable && session;
+  // A restarted engine has it shut; so has a bridge being loaded again.
+  const canTalk =
+    session &&
+    !settingsOpen &&
+    !busy &&
+    status?.state === 'running' &&
+    !isDead(state) &&
+    send?.talk != null;
   const holders = useRef(new Set<string>());
   const [talking, setTalking] = useState(false);
   const told = useRef(false);
@@ -229,32 +246,31 @@ export function useSyncroom(
     error,
     start: () =>
       run(async (e) => {
-        const settings = await read();
+        const { now } = await read();
         const s = await e.start();
         if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
-        await e.setSend(settings, true);
+        await e.setSend(now, true);
       }),
     stop: () =>
       run(async (e) => {
-        await e.setSend(await read(), false);
+        await e.setSend((await read()).now, false);
       }),
     retry: () =>
       run(async (e) => {
         // A crashed one stays out until the engine is started again, which
         // also gets the sending back.
-        if (state === 'crashed') await e.restart();
+        if (state === 'crashed' || state === 'down') await e.restart();
         else {
-          const settings = await read();
-          await e.setSend(settings, false);
-          await e.setSend(settings, true);
+          const { now } = await read();
+          await e.setSend(now, false);
+          await e.setSend(now, true);
         }
       }),
     pickBridge: () =>
       run(async (e) => {
         await e.pickBridge();
         // One already on takes the file chosen.
-        const settings = await read();
-        await e.setSend(settings);
+        await e.setSend((await read()).now);
       }),
     toRate: () =>
       run(async (e) => {
@@ -264,7 +280,7 @@ export function useSyncroom(
         });
         const rate = s.hello?.sampleRate;
         if (rate !== undefined && !SEND_RATES.includes(rate))
-          throw new Error(t('syncroom.rate.windows'));
+          throw new Said(t('syncroom.rate.windows'));
       }),
     talking,
     canTalk,

@@ -49,7 +49,9 @@ function Frame({
   engine,
   storage,
   onOpenSettings,
+  settingsOpen,
 }: {
+  settingsOpen?: boolean;
   engine: FakeAudioEngine;
   storage: KeyValueStorage;
   onOpenSettings?: (page?: string) => void;
@@ -69,6 +71,7 @@ function Frame({
       onMode={setMode}
       storage={storage}
       onOpenSettings={onOpenSettings}
+      settingsOpen={settingsOpen}
     >
       <p>view</p>
     </WorkspaceFrame>
@@ -95,7 +98,7 @@ async function on(
   );
   await userEvent.click(theSwitch());
   await waitFor(() => expect(theSwitch()).toBeChecked());
-  return view;
+  return { ...view, storage };
 }
 
 describe('playing with SYNCROOM (#283 D8-4)', () => {
@@ -239,6 +242,83 @@ describe('playing with SYNCROOM (#283 D8-4)', () => {
     await open();
     view.unmount();
     await shut();
+  });
+
+  it('lets go when the engine restarts, and when the settings open', async () => {
+    const engine = fake();
+    const view = await on(engine);
+    const talk = screen.getByTestId('talk');
+    await waitFor(() => expect(talk).toBeEnabled());
+    const down = () =>
+      fireEvent.keyDown(document.body, { code: 'KeyT', key: 't' });
+    down();
+    await waitFor(() => expect(talk).toHaveAttribute('aria-pressed', 'true'));
+    engine.set({ state: 'restarting' });
+    await waitFor(() => expect(talk).toHaveAttribute('aria-pressed', 'false'));
+    expect(talk).toBeDisabled();
+    engine.set({ state: 'running' });
+    await waitFor(() => expect(talk).toBeEnabled());
+    // Back, but not open by itself; a new press opens it.
+    expect(talk).toHaveAttribute('aria-pressed', 'false');
+    down();
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(true));
+    view.rerender(
+      <Frame engine={engine} storage={view.storage} settingsOpen />,
+    );
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(false));
+  });
+
+  it('offers to start an engine that gave up again', async () => {
+    const engine = fake();
+    await on(engine);
+    engine.set({ state: 'down' });
+    expect(
+      await screen.findByText('エンジンが何度も落ちたので止まっています'),
+    ).toBeVisible();
+    await userEvent.click(screen.getByRole('button', { name: 'もう一度試す' }));
+    await waitFor(() => expect(header()).toHaveTextContent('併用中'));
+  });
+
+  it('puts on a bridge found while the settings were open', async () => {
+    const engine = fake({ bridge: null });
+    const view = await on(engine);
+    expect(screen.getByRole('alert')).toBeVisible();
+    const show = (settingsOpen: boolean) =>
+      view.rerender(
+        <Frame
+          engine={engine}
+          storage={view.storage}
+          settingsOpen={settingsOpen}
+        />,
+      );
+    show(true);
+    engine.nextPick(BRIDGE);
+    await engine.pickBridge();
+    show(false);
+    await waitFor(() => expect(header()).toHaveTextContent('併用中'));
+  });
+
+  it('cannot call off a start under way', async () => {
+    const engine = fake();
+    let go = () => {};
+    const setSend = engine.setSend;
+    engine.setSend = async (settings, use) => {
+      await new Promise<void>((done) => {
+        go = done;
+      });
+      return setSend(settings, use);
+    };
+    render(<Frame engine={engine} storage={createMemoryStorage()} />);
+    await userEvent.click(theSwitch());
+    const start = screen.getByRole('button', { name: '併用を始める' });
+    await waitFor(() => expect(start).toBeEnabled());
+    await userEvent.click(start);
+    expect(screen.getByRole('button', { name: 'やめておく' })).toBeDisabled();
+    await userEvent.keyboard('{Escape}');
+    expect(screen.getByRole('dialog')).toBeVisible();
+    act(() => go());
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(theSwitch()).toBeChecked();
   });
 
   it('holds the button by pointer', async () => {

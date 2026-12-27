@@ -270,6 +270,7 @@
   "syncroom.missing.addPlace": "Playing with SYNCROOM (keep the name): panel notice: opens Settings › Plugins",
   "syncroom.crashed.title": "Playing with SYNCROOM (keep the name): panel notice",
   "syncroom.stopped.title": "Playing with SYNCROOM (keep the name): panel notice: the bridge gave broken samples (NaN)",
+  "syncroom.down.title": "Playing with SYNCROOM (keep the name): panel notice: the audio engine crashed too often and is stopped",
   "syncroom.failed.title": "Playing with SYNCROOM (keep the name): panel notice: {error} = the engine's message",
   "syncroom.crashed.note": "Playing with SYNCROOM (keep the name): panel notice. ICE is the app",
   "syncroom.retry": "Playing with SYNCROOM (keep the name): panel notice: loads the bridge again",

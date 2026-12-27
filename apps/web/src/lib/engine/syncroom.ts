@@ -23,12 +23,15 @@ export type SyncroomState =
   | 'stopped'
   /** It did not load. */
   | 'failed'
+  /** The engine itself gave up (it crashed too often). */
+  | 'down'
   /** The output runs at a rate SYNCROOM cannot use. */
   | 'rate';
 
 export function syncroomState(status: EngineStatus | null): SyncroomState {
   const use = status?.send ?? 'off';
   if (use !== 'on') return use;
+  if (status?.state === 'down') return 'down';
   if (status?.state !== 'running') return 'loading';
   const hello = status.hello;
   if (hello && !hello.error && !SEND_RATES.includes(hello.sampleRate))
@@ -55,6 +58,7 @@ export const SYNCROOM_TONE: Record<
   crashed: 'bad',
   stopped: 'bad',
   failed: 'bad',
+  down: 'bad',
   rate: 'bad',
 };
 
@@ -67,6 +71,7 @@ export const SYNCROOM_HEADER: Record<SyncroomState, MessageKey> = {
   crashed: 'syncroom.header.stopped',
   stopped: 'syncroom.header.stopped',
   failed: 'syncroom.header.stopped',
+  down: 'syncroom.header.stopped',
   rate: 'syncroom.header.rate',
 };
 
@@ -82,6 +87,7 @@ export const SYNCROOM_FOOTER: Record<
   crashed: 'syncroom.footer.stopped',
   stopped: 'syncroom.footer.stopped',
   failed: 'syncroom.footer.stopped',
+  down: 'syncroom.footer.stopped',
   rate: 'syncroom.footer.rate',
 };
 
