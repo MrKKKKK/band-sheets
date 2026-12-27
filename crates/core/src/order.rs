@@ -212,10 +212,13 @@ pub(crate) fn reseat(entries: &[Entry], group: &str, want: &[String]) -> Vec<Ent
             None => out.push(e.clone()),
         }
     }
-    // A part without its end must stay last, or it would take in what
-    // follows: leave such an order as it is.
-    let ends_open = moving.iter().any(|u| {
-        !u.closed && out.last().map(|e| e.0.as_str()) != u.members.last().map(String::as_str)
+    // A part without its end takes in what follows it, unless that is the
+    // end of the text or another part: leave such an order as it is.
+    let ends_open = moving.iter().filter(|u| !u.closed).any(|u| {
+        let last = u.members.last().map(String::as_str);
+        let at = out.iter().position(|e| Some(e.0.as_str()) == last);
+        at.and_then(|i| out.get(i + 1))
+            .is_some_and(|next| category(&next.1) != "part")
     });
     if ends_open {
         return entries.to_vec();
@@ -331,6 +334,19 @@ mod tests {
         ];
         let moved = reseat(&entries, "parts", &["q".into(), "p".into()]);
         assert_eq!(ids(&moved), ids(&entries));
+    }
+
+    #[test]
+    fn a_part_without_its_end_may_be_followed_by_another_part() {
+        let entries = [
+            e("p", "part \"Lead\"", "{start_of_part: Lead}\n"),
+            e("q", "part \"Bass\"", "{start_of_part: Bass}\n"),
+            e("qe", "end \"Bass\"", "{end_of_part}\n"),
+        ];
+        let moved = reseat(&entries, "parts", &["q".into(), "p".into()]);
+        assert_eq!(ids(&moved), ["q", "qe", "p"]);
+        let back = reseat(&moved, "parts", &["p".into(), "q".into()]);
+        assert_eq!(ids(&back), ["p", "q", "qe"]);
     }
 
     #[test]

@@ -235,7 +235,7 @@ fn name_of(doc: &SongDoc, id: &str) -> String {
     let (_, part, label) = place_of(doc.kind(), text.as_deref());
     label
         .filter(|l| !l.is_empty())
-        .or(part)
+        .or(part.filter(|p| !p.is_empty()))
         .unwrap_or_else(|| id.to_string())
 }
 
