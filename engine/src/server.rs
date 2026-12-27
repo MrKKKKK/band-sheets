@@ -157,7 +157,8 @@
 //!   what it gets, which is not heard) | `stopped` | `failed`, null for
 //!   none; the meters' `send` = `{bridge, error, peak, liveMs, liveGaps}`
 //!   (the live input's wait before it is read, the times it ran dry). While
-//!   a bridge is set `latency.measure` is refused (-32005).
+//!   a bridge is set `latency.measure` is refused, and `send.set` during
+//!   one (-32005).
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -1139,7 +1140,8 @@ impl Server {
                     || m == "audio.open"
                     || m == "record.start"
                     || m == "latency.measure"
-                    || m == "loudness.measure") =>
+                    || m == "loudness.measure"
+                    || m == "send.set") =>
             {
                 Reply::Answer(error(&id, -32005, "measuring the latency"))
             }
@@ -3974,6 +3976,7 @@ mod tests {
             "audio.open",
             "record.start",
             "latency.measure",
+            "send.set",
         ] {
             match s.handle(&line(m, json!({ "path": "a.wav" }))) {
                 Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005, "{m}"),

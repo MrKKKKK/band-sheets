@@ -287,8 +287,10 @@ impl SendBus {
         }
         // A bridge just found to pass through is cut at once, not faded:
         // the block would give one's own voice back.
-        let heard = open && r.link.heard == Heard::Linked;
-        if r.link.vote == Heard::Through {
+        // The way back up starts from silence, after it.
+        let through = r.link.vote == Heard::Through;
+        let heard = open && !through && r.link.heard == Heard::Linked;
+        if through {
             bl.fill(0.0);
             br.fill(0.0);
             r.back = 0.0;
@@ -400,6 +402,7 @@ impl SendDesk {
     pub fn output_changed(&mut self) {
         self.closing = self.running.take().or(self.closing);
         self.failed = None;
+        self.stopped = false;
         self.changed = self.want.is_some() || self.closing.is_some();
     }
 
@@ -624,6 +627,35 @@ mod tests {
         on.store(true, Ordering::Relaxed);
         assert!(peak(&rig.run(20, 0.5)) > 0.39);
         assert_eq!(rig.link(), LINK_RUNNING);
+    }
+
+    #[test]
+    fn one_block_that_passes_through_is_followed_by_a_ramp_not_a_step() {
+        /// Gives back its input in block `.0`, else a steady level.
+        struct Once(usize);
+        impl Effect for Once {
+            fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _: bool) {
+                for (i, o) in input.into_iter().zip(output) {
+                    if self.0 == 0 {
+                        o.copy_from_slice(i);
+                    } else {
+                        o.fill(0.4);
+                    }
+                }
+                self.0 = self.0.wrapping_sub(1);
+            }
+        }
+        let mut rig = Rig::new();
+        rig.bus.set_bridge(Some(Bridge {
+            serial: 1,
+            effect: Box::new(Once(20)),
+        }));
+        assert!(peak(&rig.run(20, 0.5)) > 0.39);
+        assert_eq!(peak(&rig.run(1, 0.5)), 0.0);
+        let back = rig.run(4, 0.5);
+        assert!(back[0] < 0.01, "{}", back[0]);
+        assert!(back.windows(2).all(|w| (w[1] - w[0]).abs() < 0.01));
+        assert!(peak(&back) > 0.39);
     }
 
     #[test]

@@ -312,7 +312,8 @@ impl Input {
         let mut server = server.lock().unwrap_or_else(|e| e.into_inner());
         let want = server.live_want();
         let Some(line) = &mut self.line else {
-            if want.is_none() && server.has_live() {
+            // Also while the input is away: the old reader would only run dry.
+            if server.has_live() {
                 server.set_live(None);
             }
             return;
@@ -892,6 +893,9 @@ fn main() {
                 write_line(&out, &notice);
                 reload(loads);
                 run_jobs(&server, &mut host);
+                for who in run_send(&server, &mut host) {
+                    write_line(&out, &editor_notice(&who));
+                }
             }
         }
     }
