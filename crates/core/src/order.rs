@@ -34,6 +34,9 @@ pub(crate) type Entry = (String, String, String);
 struct Unit {
     head: String,
     members: Vec<String>,
+    /// False for a part without its end line: what comes after it in the
+    /// text would be read as part of it.
+    closed: bool,
 }
 
 /// The group's id inside an order item's id.
@@ -65,6 +68,7 @@ fn groups(entries: &[Entry]) -> BTreeMap<String, Vec<Unit>> {
         out.entry(group).or_default().push(Unit {
             head: id.to_string(),
             members: vec![id.to_string()],
+            closed: true,
         });
     };
     let mut i = 0;
@@ -81,28 +85,32 @@ fn groups(entries: &[Entry]) -> BTreeMap<String, Vec<Unit>> {
                 }
             }
             "part" => {
-                // `part "<name>"`: its sections and end follow it.
-                let quoted = &key["part ".len()..];
-                let section = format!("section {quoted} ");
-                let end = format!("end {quoted}");
+                // Its sections and end follow it. By category, not by the
+                // part's name: a renamed part's sections keep their old
+                // kind key in a document until their text changes.
                 let mut members = vec![id.clone()];
+                let mut closed = false;
                 let inner = format!("part:{id}");
                 while let Some((next, next_key, _)) = entries.get(i) {
-                    if next_key.starts_with(&section) {
-                        members.push(next.clone());
-                        single(&mut out, inner.clone(), next);
-                        i += 1;
-                    } else if *next_key == end {
-                        members.push(next.clone());
-                        i += 1;
-                        break;
-                    } else {
-                        break;
+                    match category(next_key) {
+                        "section" => {
+                            members.push(next.clone());
+                            single(&mut out, inner.clone(), next);
+                            i += 1;
+                        }
+                        "end" => {
+                            members.push(next.clone());
+                            closed = true;
+                            i += 1;
+                            break;
+                        }
+                        _ => break,
                     }
                 }
                 out.entry("parts".into()).or_default().push(Unit {
                     head: id.clone(),
                     members,
+                    closed,
                 });
             }
             _ => {}
@@ -132,12 +140,6 @@ pub(crate) fn common(a: &[String], b: &[String]) -> (Vec<String>, Vec<String>) {
     let in_a: HashSet<&str> = a.iter().map(String::as_str).collect();
     let in_b: HashSet<&str> = b.iter().map(String::as_str).collect();
     (only(a, &in_b), only(b, &in_a))
-}
-
-/// Whether two orders of a group agree on the blocks both have.
-pub(crate) fn same_order(a: &[String], b: &[String]) -> bool {
-    let (a, b) = common(a, b);
-    a == b
 }
 
 /// The groups whose order differs: `(group, proposed, mainline)`, each the
@@ -210,7 +212,21 @@ pub(crate) fn reseat(entries: &[Entry], group: &str, want: &[String]) -> Vec<Ent
             None => out.push(e.clone()),
         }
     }
+    // A part without its end must stay last, or it would take in what
+    // follows: leave such an order as it is.
+    let ends_open = moving.iter().any(|u| {
+        !u.closed && out.last().map(|e| e.0.as_str()) != u.members.last().map(String::as_str)
+    });
+    if ends_open {
+        return entries.to_vec();
+    }
     out
+}
+
+/// Whether `seq` holds every id of `target`, in that order.
+pub(crate) fn holds_in_order(seq: &[String], target: &[String]) -> bool {
+    let mut rest = seq.iter();
+    target.iter().all(|t| rest.any(|s| s == t))
 }
 
 /// Gives every block but the last a final line break, so that a block
@@ -221,7 +237,8 @@ pub(crate) fn close_lines(entries: &mut [Entry]) {
         return;
     };
     for e in &mut entries[..last] {
-        if !e.2.is_empty() && !e.2.ends_with('\n') {
+        // The BOM is a block of its own: it never gets a line.
+        if !e.2.is_empty() && !e.2.ends_with('\n') && e.2 != "\u{FEFF}" {
             e.2.push('\n');
         }
     }
@@ -290,6 +307,53 @@ mod tests {
     }
 
     #[test]
+    fn a_renamed_part_keeps_its_sections() {
+        let entries = [
+            e("p", "part \"Vo\"", "{start_of_part: Vo}\n"),
+            e("pa", "section \"Lead\" \"A\"", "\\section \"A\"\n"),
+            e("pe", "end \"Lead\"", "{end_of_part}\n"),
+            e("q", "part \"Bass\"", "{start_of_part: Bass}\n"),
+            e("qe", "end \"Bass\"", "{end_of_part}\n"),
+        ];
+        let moved = reseat(&entries, "parts", &["q".into(), "p".into()]);
+        assert_eq!(ids(&moved), ["q", "qe", "p", "pa", "pe"]);
+        assert_eq!(sequences(&entries)["part:p"], ["pa"]);
+    }
+
+    #[test]
+    fn a_part_without_its_end_is_not_moved_off_the_end() {
+        let entries = [
+            e("p", "part \"Lead\"", "{start_of_part: Lead}\n"),
+            e("pe", "end \"Lead\"", "{end_of_part}\n"),
+            e("t", "track \"t1\"", "{x_track: t1 | Vo | audio}\n"),
+            e("q", "part \"Bass\"", "{start_of_part: Bass}\n"),
+            e("qa", "section \"Bass\" \"A\"", "\\section \"A\"\n"),
+        ];
+        let moved = reseat(&entries, "parts", &["q".into(), "p".into()]);
+        assert_eq!(ids(&moved), ids(&entries));
+    }
+
+    #[test]
+    fn the_bom_gets_no_line() {
+        let mut entries = vec![
+            e("bom", "trivia", "\u{FEFF}"),
+            e("t", "meta Title", "{title: x}"),
+            e("a", "chart \"verse\" \"A\"", "{start_of_verse: A}\n"),
+        ];
+        close_lines(&mut entries);
+        assert_eq!(entries[0].2, "\u{FEFF}");
+        assert_eq!(entries[1].2, "{title: x}\n");
+    }
+
+    #[test]
+    fn an_order_is_held_in_order() {
+        let seq: Vec<String> = ["a", "x", "b", "c"].map(String::from).to_vec();
+        assert!(holds_in_order(&seq, &["a".into(), "c".into()]));
+        assert!(!holds_in_order(&seq, &["c".into(), "a".into()]));
+        assert!(!holds_in_order(&seq, &["a".into(), "z".into()]));
+    }
+
+    #[test]
     fn an_insert_with_another_channel_has_no_order() {
         let entries = [e("f", "insert \"f\"", "{x_insert: f | nowhere | clap:a}\n")];
         assert!(sequences(&entries).is_empty());
@@ -332,9 +396,11 @@ mod tests {
     fn orders_are_compared_on_common_blocks() {
         let a: Vec<String> = ["x", "a", "b"].map(String::from).to_vec();
         let b: Vec<String> = ["a", "y", "b"].map(String::from).to_vec();
-        assert!(same_order(&a, &b));
+        let (x, y) = common(&a, &b);
+        assert_eq!(x, y);
         let c: Vec<String> = ["b", "a"].map(String::from).to_vec();
-        assert!(!same_order(&a, &c));
+        let (x, y) = common(&a, &c);
+        assert_ne!(x, y);
         let main = song();
         let mut mine = main.clone();
         mine.swap(1, 3);

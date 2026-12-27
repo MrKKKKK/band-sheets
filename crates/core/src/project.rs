@@ -364,9 +364,9 @@ pub struct Project<S: ProjectStore> {
     /// (#142), decoded up to the mainline heads `history_heads`.
     history: HashSet<(String, String)>,
     history_heads: Vec<ChangeHash>,
-    /// My changes read for [`Self::last_order_change`] (up to this seq) and
-    /// the latest of them that touched the order (#269).
-    order_scan: (u64, Option<ChangeHash>),
+    /// My changes read for [`Self::my_order_changes`] (up to this seq) and
+    /// those of them that touched the order, oldest first (#269).
+    order_scan: (u64, Vec<ChangeHash>),
 }
 
 /// Loads a whole device file into `pool`. Unlike `load_incremental`, a file
@@ -483,7 +483,7 @@ impl<S: ProjectStore> Project<S> {
             built: Vec::new(),
             history: HashSet::new(),
             history_heads: Vec::new(),
-            order_scan: (0, None),
+            order_scan: (0, Vec::new()),
         };
         if let Some(bytes) = project.store.read(device)? {
             load_file(&mut project.pool, &bytes)?;
@@ -723,51 +723,52 @@ impl<S: ProjectStore> Project<S> {
     }
 
     /// Settles the groups whose order in my view differs from the
-    /// mainline's only because the mainline moved on (#269): my order was
-    /// adopted (the mainline had it in a change made after my last order
-    /// change, so concurrent with it), and the mainline then ordered the
-    /// group again. My view takes the mainline's order of those groups.
-    /// An order I made after seeing the mainline's is never settled: it is
-    /// a new one, to propose. Returns how many groups.
+    /// mainline's only because the mainline moved on (#269). For each such
+    /// group, take the order my last change to it left (on the blocks the
+    /// mainline has now): when the mainline had that order, either on the
+    /// heads that change was made on or in a later mainline change (my
+    /// order was adopted), the mainline then moved on, and my view takes
+    /// its order. An order I made against another mainline order and that
+    /// the mainline never took stays: it is mine, to propose. Returns how
+    /// many groups.
     fn settle_orders(&mut self) -> Result<usize, Error> {
         let mine = self.view.entries();
+        let main_seqs = order::sequences(&self.mainline.entries());
         let differ = order::differences(&mine, &self.mainline.entries());
         if differ.is_empty() {
             return Ok(0);
         }
-        let Some(last) = self.last_order_change() else {
-            return Ok(0);
-        };
-        // The mainline changes my last order change did not see.
-        let seen = self.mainline_seen_by(last);
-        let unseen: Vec<ChangeHash> = self
-            .mainline
-            .doc
-            .get_changes(&seen)
-            .into_iter()
-            .filter(touches_order)
-            .map(|c| c.hash())
-            .collect();
-        if unseen.is_empty() {
-            return Ok(0);
-        }
-        let had: Vec<_> = unseen
-            .iter()
-            .map(|h| order::sequences(&self.mainline.entries_at(&[*h])))
-            .collect();
-        let mine_seqs = order::sequences(&mine);
+        let changes = self.my_order_changes();
         let mut work = mine;
         let mut settled = 0;
-        for (group, _, theirs) in differ {
-            let Some(my_seq) = mine_seqs.get(&group) else {
+        for (group, _, _) in differ {
+            let Some(theirs) = main_seqs.get(&group) else {
                 continue;
             };
-            let adopted = had.iter().any(|seqs| {
-                seqs.get(&group)
-                    .is_some_and(|s| order::same_order(s, my_seq))
+            let Some((last, left)) = self.last_change_to(&group, &changes) else {
+                continue;
+            };
+            let (target, _) = order::common(&left, theirs);
+            if target.len() < 2 {
+                continue;
+            }
+            let seen = self.mainline_seen_by(last);
+            let mut heads: Vec<Vec<ChangeHash>> = vec![seen.clone()];
+            heads.extend(
+                self.mainline
+                    .doc
+                    .get_changes(&seen)
+                    .into_iter()
+                    .filter(touches_order)
+                    .map(|c| vec![c.hash()]),
+            );
+            let had = heads.iter().any(|h| {
+                order::sequences(&self.mainline.entries_at(h))
+                    .get(&group)
+                    .is_some_and(|s| order::holds_in_order(s, &target))
             });
-            if adopted {
-                work = order::reseat(&work, &group, &theirs);
+            if had {
+                work = order::reseat(&work, &group, theirs);
                 settled += 1;
             }
         }
@@ -777,11 +778,11 @@ impl<S: ProjectStore> Project<S> {
         Ok(settled)
     }
 
-    /// This device's latest change that touched the block order (only my
+    /// My changes that touched the block order, oldest first (only my
     /// changes not read before are decoded).
-    fn last_order_change(&mut self) -> Option<ChangeHash> {
+    fn my_order_changes(&mut self) -> Vec<ChangeHash> {
         let device = self.device.clone();
-        let (scanned, found) = self.order_scan;
+        let scanned = self.order_scan.0;
         let mut mine: Vec<Change> = self
             .pool
             .get_changes(&[])
@@ -789,16 +790,37 @@ impl<S: ProjectStore> Project<S> {
             .filter(|c| writer_of(c) == device && c.seq() > scanned)
             .collect();
         mine.sort_by_key(Change::seq);
-        let Some(top) = mine.last().map(Change::seq) else {
-            return found;
-        };
-        let latest = mine
-            .iter()
-            .rev()
-            .find(|c| touches_order(c))
-            .map(Change::hash);
-        self.order_scan = (top, latest.or(found));
-        self.order_scan.1
+        if let Some(top) = mine.last().map(Change::seq) {
+            self.order_scan.0 = top;
+            self.order_scan
+                .1
+                .extend(mine.iter().filter(|c| touches_order(c)).map(Change::hash));
+        }
+        self.order_scan.1.clone()
+    }
+
+    /// The latest of `changes` (mine, oldest first) that changed `group`'s
+    /// order in my view, with the order it left.
+    fn last_change_to(
+        &mut self,
+        group: &str,
+        changes: &[ChangeHash],
+    ) -> Option<(ChangeHash, Vec<String>)> {
+        for h in changes.iter().rev() {
+            let Some(change) = self.pool.get_change_by_hash(h) else {
+                continue;
+            };
+            let seq_at = |heads: &[ChangeHash]| {
+                order::sequences(&self.view.entries_at(heads))
+                    .remove(group)
+                    .unwrap_or_default()
+            };
+            let after = seq_at(&[*h]);
+            if after != seq_at(change.deps()) {
+                return Some((*h, after));
+            }
+        }
+        None
     }
 
     /// The mainline heads change `of` (one of mine) was made on: the
@@ -1331,13 +1353,25 @@ impl<S: ProjectStore> Project<S> {
     /// Returns how many blocks were adopted.
     pub fn adopt_own(&mut self) -> Result<usize, Error> {
         let device = self.device.clone();
-        let ids: Vec<String> = self
-            .proposal_changes(&device)?
-            .into_iter()
-            .map(|c| c.id)
-            .collect();
-        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        self.adopt(&device, &ids)
+        let mut adopted = 0;
+        let mut last: Vec<String> = Vec::new();
+        // A second round for an order the first one's values made (an
+        // insert moved to another channel and ordered there); never for
+        // what the first round could not change.
+        for _ in 0..2 {
+            let ids: Vec<String> = self
+                .proposal_changes(&device)?
+                .into_iter()
+                .map(|c| c.id)
+                .collect();
+            if ids.is_empty() || ids == last {
+                break;
+            }
+            let refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+            adopted += self.adopt(&device, &refs)?;
+            last = ids;
+        }
+        Ok(adopted)
     }
 
     /// Settles a block with 案A/案B in my view to `text`, one of its

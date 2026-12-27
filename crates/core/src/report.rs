@@ -10,6 +10,7 @@ use crate::order;
 use crate::project::{ChangeKind, DraftInfo, MainlineWriter, Project, SendState, Verdict};
 use crate::song_doc::{Conflict, SongDoc};
 use crate::store::ProjectStore;
+use crate::syntax::section_header_label;
 use crate::{DocKind, Error};
 
 /// `SyncStatus`.
@@ -189,12 +190,18 @@ pub struct MyProposalView {
 }
 
 /// Where an order item is: `("order", part or channel, group)`, the group
-/// being `form` / `parts` / `part` / `tracks` / `inserts` / `songs`.
-fn order_place(doc: &SongDoc, id: &str) -> Option<(&'static str, Option<String>, Option<String>)> {
+/// being `form` / `parts` / `part` / `tracks` / `inserts` / `songs`. A
+/// part's name is read from the first of `docs` that has it.
+fn order_place(
+    docs: &[&SongDoc],
+    id: &str,
+) -> Option<(&'static str, Option<String>, Option<String>)> {
     let group = order::group_of_item(id)?;
     let (name, rest) = group.split_once(':').unwrap_or((group, ""));
     let part = match name {
-        "part" => text_of(doc, rest).and_then(|t| place_of(doc.kind(), Some(&t)).1),
+        "part" => docs
+            .iter()
+            .find_map(|d| text_of(d, rest).and_then(|t| place_of(d.kind(), Some(&t)).1)),
         "inserts" => Some(rest.to_string()),
         _ => None,
     };
@@ -209,14 +216,32 @@ fn text_of(doc: &SongDoc, id: &str) -> Option<String> {
 }
 
 /// A block's name in an order item: its label, else its part, else its id.
+/// A part's section is read by its `\\section` line (on its own, the
+/// splitter would take it for an unnamed chart section).
 fn name_of(doc: &SongDoc, id: &str) -> String {
-    let (_, part, label) = place_of(doc.kind(), text_of(doc, id).as_deref());
-    label.or(part).unwrap_or_else(|| id.to_string())
+    let text = text_of(doc, id);
+    let is_section = doc
+        .entries()
+        .iter()
+        .any(|(m, key, _)| m == id && key.starts_with("section "));
+    if is_section {
+        let label = text
+            .as_deref()
+            .and_then(|t| t.lines().find_map(section_header_label));
+        return label
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| id.to_string());
+    }
+    let (_, part, label) = place_of(doc.kind(), text.as_deref());
+    label
+        .filter(|l| !l.is_empty())
+        .or(part)
+        .unwrap_or_else(|| id.to_string())
 }
 
 fn order_block<S: ProjectStore>(project: &Project<S>, id: &str, proposed: &str) -> ProposalBlock {
     let main = project.mainline();
-    let (place, part, label) = order_place(main, id).unwrap_or(("order", None, None));
+    let (place, part, label) = order_place(&[main], id).unwrap_or(("order", None, None));
     let proposed_seq = order::item_seq(proposed);
     let main_seq = order::group_of_item(id)
         .and_then(|g| order::sequences(&main.entries()).remove(g))
@@ -321,8 +346,9 @@ pub fn my_results<S: ProjectStore>(project: &mut Project<S>) -> Vec<ResultView> 
         .map(|verdict| {
             let text = text_of(project.view(), &verdict.id)
                 .or_else(|| text_of(project.mainline(), &verdict.id));
-            let (place, part, label) = order_place(project.mainline(), &verdict.id)
-                .unwrap_or_else(|| place_of(project.kind(), text.as_deref()));
+            let (place, part, label) =
+                order_place(&[project.mainline(), project.view()], &verdict.id)
+                    .unwrap_or_else(|| place_of(project.kind(), text.as_deref()));
             ResultView {
                 verdict,
                 place,
