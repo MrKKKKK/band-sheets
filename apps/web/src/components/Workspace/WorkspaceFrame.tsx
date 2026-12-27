@@ -646,6 +646,8 @@ export function WorkspaceFrame({
             plugins={plugins}
             insertStates={audio.insertStates}
             onOpenEditor={running ? audio.openEditor : undefined}
+            onMeasure={engine ? audio.measureLoudness : null}
+            storage={storage}
           />
         ) : null}
         {children}

@@ -19,6 +19,9 @@
  *   text. A move rewrites the insert under a new id at its new place (an
  *   add and a remove, which the mainline takes and a member can propose;
  *   a reorder alone reaches neither, decided 2026-12-26).
+ * - Above the strips, 「初期バランスをそろえる」 (D7-4, `BalanceBand`): the
+ *   engine measures each channel and the faders go to a template's ratios
+ *   per role, as one edit.
  * - Right: the chosen strip's channel (its values and inserts).
  *
  * Drawn from the editor's text at once (`useArrangeSong`), like the
@@ -72,6 +75,9 @@ import {
 } from '../../lib/engine/inserts';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import type { MessageKey } from '../../lib/i18n/i18n';
+import type { LoudnessMeasured } from '../../lib/engine/balance';
+import type { KeyValueStorage } from '../../lib/storage';
+import { BalanceBand } from './BalanceBand';
 import { MasterLoudness } from './MasterLoudness';
 import { MixControl } from './MixControl';
 import styles from './MixView.module.css';
@@ -113,6 +119,10 @@ export type MixViewProps = {
     insert: string,
     title: string,
   ): Promise<void>;
+  /** Measures the song's channels (D7-4); none = no engine. */
+  onMeasure?: (() => Promise<LoudnessMeasured>) | null;
+  /** Where the initial balance's templates are kept (this device). */
+  storage?: KeyValueStorage | null;
 };
 
 export function MixView(props: MixViewProps) {
@@ -194,6 +204,8 @@ function Mix({
   plugins = null,
   insertStates = {},
   onOpenEditor,
+  onMeasure = null,
+  storage = null,
 }: MixViewProps & { read: ArrangeSong }) {
   const t = useT();
   const [said, setSaid] = useState('');
@@ -662,6 +674,14 @@ function Mix({
     >
       <div className={styles.body}>
         <div className={styles.main}>
+          <BalanceBand
+            songText={songText}
+            text={read.text}
+            measure={onMeasure}
+            recording={recording}
+            storage={storage}
+            say={say}
+          />
           <div
             className={styles.mixer}
             role="group"

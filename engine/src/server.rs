@@ -76,11 +76,11 @@
 //!   loudness (LUFS, the last 3 s) and its true peak since the last meters
 //!   (dBTP), each 0.1 dB, null for silence (a loudness under −70 LUFS) or
 //!   without an output.
-//! - `loudness.measure {project, bpm?}` (protocol 14, D7-4,
+//! - `loudness.measure {project, bpm?, clips?}` (protocol 14, D7-4,
 //!   [`crate::measure`]): the integrated loudness of each of the project's
 //!   parts (rendered by the synth, without the scene's mute and gain) and
-//!   of each track that has clips (its unmuted ones, at their gains, read
-//!   from their files), before inserts and faders, at `bpm` (none = the
+//!   of each track that has clips (its unmuted ones, or those `clips`
+//!   names whatever their mute, at their gains, read from their files), before inserts and faders, at `bpm` (none = the
 //!   transport's tempo). Measured on a thread of its own
 //!   ([`Reply::Loudness`]), faster than it plays; refused while recording
 //!   or measuring the latency, which are refused while it runs (-32005).
@@ -963,6 +963,22 @@ impl Server {
                 .filter(|b| (20.0..=400.0).contains(b))
                 .ok_or_else(|| (-32602, "bpm must be 20-400".to_string()))?,
         };
+        // The clips named, else the unmuted ones: the page's mutes also
+        // carry M / S and the practice speed, which a balance ignores.
+        let named: Option<std::collections::BTreeSet<&str>> = match p.get("clips") {
+            None | Some(Value::Null) => None,
+            Some(Value::Array(list)) => Some(
+                list.iter()
+                    .map(|v| v.as_str())
+                    .collect::<Option<_>>()
+                    .ok_or_else(|| (-32602, "clips are clip ids".to_string()))?,
+            ),
+            Some(_) => return Err((-32602, "clips are clip ids".to_string())),
+        };
+        let counts = |c: &StoredClip| match &named {
+            Some(ids) => ids.contains(c.id.as_str()),
+            None => !c.place.mute,
+        };
         let parts = self.parts[project]
             .iter()
             .flatten()
@@ -983,7 +999,7 @@ impl Server {
             }
             let sources = on_it
                 .into_iter()
-                .filter(|c| !c.place.mute)
+                .filter(|c| counts(c))
                 .map(|c| {
                     (
                         c.id.clone(),
@@ -3893,6 +3909,22 @@ mod tests {
         assert_eq!((source.start, source.len, source.tick), (0, 48_000, 1920));
         assert!((source.gain - 0.5).abs() < 1e-4);
         assert_eq!(job.tracks[1], ("gt".to_string(), Vec::new()));
+        // Named clips count whatever their mute; the others do not.
+        let Reply::Loudness(_, named) =
+            ask(&mut s, json!({ "project": "p", "clips": ["c2", "c3"] }))
+        else {
+            panic!("expected a measurement");
+        };
+        let ids = |t: &(String, Vec<(String, crate::measure::ClipSource)>)| {
+            t.1.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&named.tracks[0]), ["c2"]);
+        assert_eq!(ids(&named.tracks[1]), ["c3"]);
+        s.loudness_done();
+        match ask(&mut s, json!({ "project": "p", "clips": [1] })) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
         let answer = loudness_answer(&id, &job.run());
         let r = &answer["result"];
         // A 0.5 DC file at −6 dB is nearly nothing once K-weighted (a high

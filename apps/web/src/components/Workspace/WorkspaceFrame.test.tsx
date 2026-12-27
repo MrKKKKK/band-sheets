@@ -748,6 +748,53 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
     }
   });
 
+  it('measures the song for the initial balance and writes the faders (D7-4)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(`${WITH_CLIPS}{x_clip: c4 | t1 | ${HERE} | bar: 3.1 | in: 0 | len: 10 | mute: 1}
+`);
+    text.setEditor((change) => {
+      text.set(change(text.get()!));
+      return true;
+    });
+    render(
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="mix"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId="s1"
+        storage={createMemoryStorage()}
+      >
+        <p>view</p>
+      </WorkspaceFrame>,
+    );
+    // The engine starts for it, with the song loaded first.
+    await user().click(
+      await screen.findByRole('button', { name: '測って適用' }),
+    );
+    await waitFor(() =>
+      expect(engine.calls.map((c) => c.method)).toContain('loudness.measure'),
+    );
+    const methods = engine.calls.map((c) => c.method);
+    expect(methods.indexOf('clip.set')).toBeLessThan(
+      methods.indexOf('loudness.measure'),
+    );
+    // The song's tempo and the clips its lines leave unmuted.
+    expect(
+      engine.calls.find((c) => c.method === 'loudness.measure')?.params,
+    ).toEqual({ project: SONG_PROJECT, bpm: 120, clips: ['c1', 'c2'] });
+    // 「録音」 is other (−7 LU) at −18 LUFS: −20 − 7 + 18.
+    await waitFor(() =>
+      expect(text.get()).toContain('{x_mix: track:t1 | gain: -9}'),
+    );
+  });
+
   it('says how late the plugins make the song in the MIX view (D7-3c)', async () => {
     const engine = createFakeAudioEngine();
     const text = createSongTextStore();

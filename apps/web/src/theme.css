@@ -132,6 +132,10 @@
   --arrange-solo-text: #1a1300;
   --arrange-arm-bg: #c9302c; /* R (D6-3c): white on it ~5.3:1 */
   --arrange-arm-text: #ffffff;
+  /* The MIX view's initial balance band (D7-4, the canvas' colours). */
+  --mix-balance-bg: #1f2a40;
+  --mix-balance-title: #c9d8fb; /* ~10:1 on --mix-balance-bg */
+  --frame-on-accent: #0d1220; /* ~8:1 on --frame-accent */
   --frame-top-h: 48px;
   --frame-status-h: 26px;
 }

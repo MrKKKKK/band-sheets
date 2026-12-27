@@ -23,6 +23,7 @@ import {
   type LatencyMeasured,
 } from './engine';
 import type { RecordStopped } from './takes';
+import type { LoudnessMeasured } from './balance';
 
 export const FAKE_DEVICES: EngineDevices = {
   outputs: [
@@ -103,6 +104,11 @@ export interface FakeAudioEngine extends EngineCommands {
    * it until `insertState` stores it (D7-3b).
    */
   changeInsert(who: InsertEditor): void;
+  /**
+   * What the next `loudness.measure` answers (D7-4; else −24 LUFS for
+   * every part set and −18 for the track of every clip named).
+   */
+  nextLoudness(answer: LoudnessMeasured | Error): void;
 }
 
 export function createFakeAudioEngine(
@@ -115,6 +121,9 @@ export function createFakeAudioEngine(
   const devices = options.devices ?? FAKE_DEVICES;
   let settings = options.settings ?? DEFAULT_AUDIO_SETTINGS;
   let failSet: string | null = null;
+  let loudness: LoudnessMeasured | Error | null = null;
+  const partsSet = new Set<string>();
+  const clipTracks = new Map<string, string>();
   let state: EngineStatus = {
     state: 'stopped',
     hello: null,
@@ -209,6 +218,9 @@ export function createFakeAudioEngine(
       });
     },
     monitors,
+    nextLoudness: (answer) => {
+      loudness = answer;
+    },
     nextMeasure: (answer) => {
       measureAnswer = answer;
     },
@@ -441,6 +453,35 @@ export function createFakeAudioEngine(
             state: i.bypass ? 'bypassed' : 'running',
           })),
         };
+      }
+      if (method === 'part.set' || method === 'part.remove') {
+        const key = `${String(p.project)}\u0000${String(p.id)}`;
+        if (method === 'part.set') partsSet.add(key);
+        else partsSet.delete(key);
+      }
+      if (method === 'clip.set' && typeof p.track === 'string')
+        clipTracks.set(String(p.id), p.track);
+      if (method === 'clip.remove') clipTracks.delete(String(p.id));
+      if (method === 'loudness.measure') {
+        const answer = loudness;
+        loudness = null;
+        if (answer instanceof Error) throw answer;
+        if (answer) return answer;
+        const prefix = `${String(p.project)}\u0000`;
+        const tracks: Record<string, number> = {};
+        for (const id of (p.clips ?? []) as string[]) {
+          const track = clipTracks.get(id);
+          if (track) tracks[track] = -18;
+        }
+        return {
+          parts: Object.fromEntries(
+            [...partsSet]
+              .filter((k) => k.startsWith(prefix))
+              .map((k) => [k.slice(prefix.length), -24]),
+          ),
+          tracks,
+          errors: [],
+        } satisfies LoudnessMeasured;
       }
       if (method === 'insert.editor') {
         const who = editorOf(p);

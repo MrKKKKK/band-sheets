@@ -87,6 +87,7 @@ import {
   type EngineSong,
 } from '../lib/engine/songParts';
 import type { SongTextSource } from '../lib/engine/songText';
+import type { LoudnessMeasured } from '../lib/engine/balance';
 import {
   engineClips,
   loadClips,
@@ -186,6 +187,12 @@ export type WorkspaceEngine = {
    * and when their window closes.
    */
   unsavedInserts: readonly InsertEditor[];
+  /**
+   * Measures the song's channels (D7-4, `loudness.measure`): starts the
+   * engine and loads the song first, at the song's own tempo, with the
+   * clips its lines leave unmuted (not this device's M / S).
+   */
+  measureLoudness(): Promise<LoudnessMeasured>;
   /** Opens an insert's plugin window (titled `title`). */
   openEditor(
     kind: InsertChannelKind,
@@ -1236,6 +1243,17 @@ export function useWorkspaceEngine(
     // A stopped engine runs no insert (a restarted one answers again).
     insertStates: running ? shownStates : NO_STATES,
     unsavedInserts: unsaved,
+    measureLoudness: async () => {
+      if (!engine) throw new Error('no engine');
+      await prepare();
+      const song = loaded.current.song;
+      if (!song) throw new Error('no song');
+      return (await engine.call('loudness.measure', {
+        project: SONG_PROJECT,
+        bpm: song.tempo,
+        clips: (song.clips ?? []).filter((c) => !c.mute).map((c) => c.id),
+      })) as LoudnessMeasured;
+    },
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
       const who: InsertEditor = {

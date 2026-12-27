@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { expect, fireEvent, userEvent, within } from 'storybook/test';
 import { MixView, type MixViewProps } from './MixView';
 import { createSongTextStore } from '../../lib/engine/songText';
+import { createMemoryStorage } from '../../lib/storage';
 import type { RowKey } from '../../lib/arrange';
 import type { EngineMeters } from '../../lib/engine/engine';
 import type { PartMutes } from '../../lib/engine/session';
@@ -221,5 +222,37 @@ export const MovingAnInsert: Story = {
     await userEvent.click(c.getByRole('button', { name: 'EQを下へ' }));
     await expect(c.getByTestId('insert-item-fx6')).toHaveTextContent('EQ');
     await expect(c.queryByTestId('insert-item-fx1')).toBeNull();
+  },
+};
+
+/**
+ * 「初期バランスをそろえる」 (D7-4): the engine's measurement (here made
+ * up) and the shipped template put the faders as one edit; 元に戻す puts
+ * them back.
+ */
+export const InitialBalance: Story = {
+  args: {
+    storage: createMemoryStorage(),
+    onMeasure: async () => ({
+      parts: { Bass: -24, Drums: -16, 'chart:chords': -30 },
+      tracks: { vo: -19, gt: -21 },
+      errors: [],
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const band = c.getByRole('region', { name: '初期バランス' });
+    await userEvent.click(
+      within(band).getByRole('button', { name: '測って適用' }),
+    );
+    await expect(band).toHaveTextContent(
+      '5 個のチャンネルのフェーダーを「バンド標準（4リズム＋歌）」の比率で置きました',
+    );
+    await expect(
+      c.getByRole('slider', { name: 'Voのフェーダー' }),
+    ).toHaveAttribute('aria-valuetext', '−1.0 dB');
+    await expect(
+      within(band).getByRole('button', { name: '元に戻す' }),
+    ).toBeVisible();
   },
 };
