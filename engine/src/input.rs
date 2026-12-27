@@ -158,12 +158,12 @@ impl Splitter {
         }
         match &mut self.capture {
             // The sink tells the level too.
-            Some(Capture { sink, index }) => sink.packet_captured(
+            Some(Capture { sink, index }) if *index < channels => sink.packet_captured(
                 (0..frames).map(|f| sample(f * channels + *index)),
                 callback,
                 capture,
             ),
-            None => {
+            _ => {
                 let peak = (0..frames).fold(0.0f32, |m, f| m.max(sample(f * channels).abs()));
                 self.shared.hold_input(peak);
             }

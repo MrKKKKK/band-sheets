@@ -150,18 +150,18 @@ impl LiveReader {
     /// Fills `out` (at the output's rate): silence until the ring holds
     /// this read and the margin.
     pub fn read(&mut self, out: &mut [[f32; LIVE_CHANNELS]]) {
-        let step = self.ratio * (1.0 + self.adjust);
         let fade = (1.0 / (FADE_SECONDS * self.out_rate)) as f32;
         if self.waiting {
-            let needed = out.len() as f64 * step + self.margin;
+            let needed = out.len() as f64 * self.ratio + self.margin;
             if self.gain > 0.0 || (self.frames.slots() as f64) < needed {
                 self.fade_out(out, fade);
                 return;
             }
             // Older frames than needed only add delay.
-            self.skip(self.frames.slots() - needed.ceil() as usize);
+            self.skip(self.frames.slots().saturating_sub(needed.ceil() as usize));
             self.start();
         }
+        let step = self.ratio * (1.0 + self.adjust);
         for i in 0..out.len() {
             while self.place >= 1.0 {
                 let Ok(frame) = self.frames.pop() else {
@@ -211,6 +211,9 @@ impl LiveReader {
         self.waiting = false;
         self.gain = 0.0;
         self.restart_window();
+        // Reading faster was for what is gone now: it would eat the margin
+        // before the first window ends.
+        self.adjust = self.adjust.min(0.0);
     }
 
     fn restart_window(&mut self) {
@@ -397,11 +400,31 @@ mod tests {
             packet(&mut sink);
         }
         assert!(reader.held_seconds() > 0.19);
+        let dry = reader.dry;
         for _ in 0..250 {
             packet(&mut sink);
             reader.read(&mut buffer);
         }
         assert!(reader.held_seconds() < 0.02, "{}", reader.held_seconds());
+        assert_eq!(reader.dry, dry, "it ran dry after the skip");
+        // A shorter stall is read away a little faster; when the ring then
+        // runs dry, that speed goes with it.
+        for _ in 0..2 {
+            packet(&mut sink);
+        }
+        for _ in 0..210 {
+            packet(&mut sink);
+            reader.read(&mut buffer);
+        }
+        assert!(reader.adjust > 0.0);
+        while !reader.waiting {
+            reader.read(&mut buffer);
+        }
+        for _ in 0..3 {
+            packet(&mut sink);
+            reader.read(&mut buffer);
+        }
+        assert!(!reader.waiting && reader.adjust <= 0.0);
         // Nothing more comes: it dies away, then stays silent.
         for _ in 0..10 {
             reader.read(&mut buffer);

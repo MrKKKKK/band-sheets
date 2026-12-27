@@ -779,7 +779,7 @@ fn main() {
         if recording.is_none() && measuring.is_none() {
             if monitoring {
                 input.keep_open(&settings);
-            } else if input.line.is_some() {
+            } else {
                 input.close();
             }
         }
