@@ -23,7 +23,7 @@ another loose line
 {end_of_part}
 
 {x_track: t1 | 歌（録音） | audio}
-{x_track: t2 | ギター | audio}
+{x_track: t2 | ギター | audio | role: lead}
 {x_track: t9 | 未来の種類 | midi}
 {X_TRACK:  spaced_id  |  name with spaces  |  AUDIO  }
 {x_clip: c1 | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav | at: サビ#1 1.1 | bar: 33.1 | in: 0 | len: 384000}

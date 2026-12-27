@@ -64,7 +64,7 @@
     },
     {
       "id": "t2",
-      "line": "{x_track: t2 | ギター | audio}"
+      "line": "{x_track: t2 | ギター | audio | role: lead}"
     },
     {
       "id": "t9",
