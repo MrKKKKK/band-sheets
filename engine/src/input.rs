@@ -6,17 +6,19 @@
 //!   channel at the input's rate, `record`),
 //! - live input ([`LiveSink`], up to three channels, `live`),
 //! - the level of the captured channel, else the device's first
-//!   ([`Shared::hold_input`]).
+//!   ([`Shared::hold_input`]), and each channel's own
+//!   ([`Shared::hold_input_channel`]).
 //!
 //! The main thread puts them in and takes them out through
 //! [`InputControls`] while the stream runs; what leaves comes back through
 //! a second ring, so the callback never locks, allocates or frees.
 
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::live::{LIVE_CHANNELS, LiveSink};
-use crate::mix::Shared;
+use crate::mix::{INPUT_PEAKS, Shared};
 use crate::record::InputSink;
 
 /// Changes waiting for the callback at most (one packet takes them all).
@@ -62,6 +64,9 @@ pub fn splitter(channels: u16, shared: Arc<Shared>) -> (InputControls, Splitter)
     // A change takes out one at most, and `push` empties this ring first:
     // it holds what a full ring of changes takes out twice over.
     let (left_tx, left_rx) = rtrb::RingBuffer::new(2 * RING);
+    shared
+        .input_channel_count
+        .store(u32::from(channels.max(1)), Ordering::Relaxed);
     (
         InputControls {
             changes: changes_tx,
@@ -144,6 +149,11 @@ impl Splitter {
     ) {
         self.take_changes();
         let channels = self.channels;
+        let peak_of =
+            |c: usize| (0..frames).fold(0.0f32, |m, f| m.max(sample(f * channels + c).abs()));
+        for c in 0..channels.min(INPUT_PEAKS) {
+            self.shared.hold_input_channel(c, peak_of(c));
+        }
         if let Some(live) = &mut self.live {
             let from = live.channels;
             for f in 0..frames {
@@ -163,18 +173,13 @@ impl Splitter {
                 callback,
                 capture,
             ),
-            _ => {
-                let peak = (0..frames).fold(0.0f32, |m, f| m.max(sample(f * channels).abs()));
-                self.shared.hold_input(peak);
-            }
+            _ => self.shared.hold_input(peak_of(0)),
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::Ordering;
-
     use super::*;
     use crate::live::live_ring;
     use crate::record::{Collector, input_ring};
@@ -196,6 +201,8 @@ mod tests {
         // Nobody captures: the first channel's level only.
         packet(&mut input, 480);
         assert_eq!(shared.take_input_peak().0, 0.1);
+        assert_eq!(shared.take_input_channels(), [0.1, 0.2]);
+        assert_eq!(shared.take_input_channels(), [0.0, 0.0]);
         assert!(!shared.input_flowing.load(Ordering::Relaxed));
 
         let (live, mut reader) = live_ring(48_000, 48_000, [Some(1), Some(7), None]);

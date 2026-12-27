@@ -70,7 +70,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::send::{SendSettings, SendUse};
 
@@ -141,6 +141,10 @@ pub struct AudioSettings {
     /// `set_audio` keeps it.
     #[serde(default)]
     pub send: SendSettings,
+    /// The SYNCROOM bridge's file chosen by hand (D8-4; `None` = the one
+    /// found). Only `engine_pick_bridge` changes it; `set_audio` keeps it.
+    #[serde(default)]
+    pub bridge_path: Option<String>,
 }
 
 /// The input channel (from 1) a song's track records on this installation.
@@ -1173,23 +1177,32 @@ impl Engine {
         Ok(settings)
     }
 
+    /// Keeps the bridge's file chosen by hand.
+    fn set_bridge_path(&self, path: String) -> Result<(), String> {
+        self.change_settings(|s| s.bridge_path = Some(path))?;
+        Ok(())
+    }
+
     /// Keeps what this PC sends to SYNCROOM, and starts or stops sending it
     /// through `bridge` (the file and id of the plugin found; none = not on
     /// this PC). Answers the engine's `send.set` (`{bridge, talk, error,
     /// latency}`), or `{bridge}` alone: null when off, `missing`, `crashed`,
     /// or `loading` while the engine is not running (it gets it once it is).
+    /// `on` = `None` leaves it on or off as it is.
     pub fn set_send(
         &self,
         settings: SendSettings,
         bridge: Option<(String, String)>,
-        on: bool,
+        on: Option<bool>,
     ) -> Result<Value, String> {
         settings.check()?;
         let _held = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.change_settings(|s| s.send = settings.clone())?;
+        let mut kept = SendSettings::default();
+        self.change_settings(|s| kept = std::mem::replace(&mut s.send, settings.clone()))?;
         let (before, used, told, params) = {
             let mut i = self.lock();
             let had = i.send_use() == SendUse::On;
+            let on = on.unwrap_or(i.send.is_some());
             let before = i.send.take();
             i.send = on.then_some(SendOn { settings, bridge });
             i.send_changes += 1;
@@ -1213,6 +1226,8 @@ impl Engine {
                 let mut i = self.lock();
                 i.send = before;
                 i.send_changes += 1;
+                drop(i);
+                self.change_settings(|s| s.send = kept)?;
                 return Err(e);
             }
         };
@@ -1233,6 +1248,7 @@ impl Engine {
                 latency_offsets: std::mem::take(&mut kept.latency_offsets),
                 track_inputs: std::mem::take(&mut kept.track_inputs),
                 send: std::mem::take(&mut kept.send),
+                bridge_path: kept.bridge_path.take(),
                 ..settings
             }
         })?;
@@ -1464,16 +1480,51 @@ pub fn engine_set_audio(
     Ok(engine.status())
 }
 
-/// Keeps what is sent to SYNCROOM and turns it on or off
+/// The bridge this PC would use: `{path}` (null = not found).
+#[tauri::command(async)]
+pub fn engine_send_bridge(
+    engine: State<'_, Engine>,
+    plugins: State<'_, Arc<crate::plugins::Plugins>>,
+) -> Value {
+    let picked = engine.audio_settings().bridge_path;
+    json!({ "path": plugins.bridge(picked.as_deref()).map(|(path, _)| path) })
+}
+
+/// Opens the OS folder picker for the bridge (a `.vst3` is a folder; one
+/// that holds it does too) and keeps it once it was found to be the bridge.
+/// Answers as [`engine_send_bridge`]; cancelled = no change.
+#[tauri::command(async)]
+pub fn engine_pick_bridge(
+    app: AppHandle,
+    engine: State<'_, Engine>,
+    plugins: State<'_, Arc<crate::plugins::Plugins>>,
+) -> Result<Value, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let picked = app
+        .dialog()
+        .file()
+        .set_title(
+            "SYNCROOM のブリッジ（syncroom_vst_bridge2.vst3）か、それが入っているフォルダを選ぶ",
+        )
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok());
+    if let Some(path) = picked {
+        engine.set_bridge_path(plugins.check_bridge(&path.display().to_string())?)?;
+    }
+    Ok(engine_send_bridge(engine, plugins))
+}
+
+/// Keeps what is sent to SYNCROOM and turns it on or off, `None` = as it is
 /// ([`Engine::set_send`]).
 #[tauri::command(async)]
 pub fn engine_set_send(
     engine: State<'_, Engine>,
     plugins: State<'_, Arc<crate::plugins::Plugins>>,
     settings: SendSettings,
-    on: bool,
+    on: Option<bool>,
 ) -> Result<Value, String> {
-    engine.set_send(settings, plugins.find(crate::send::BRIDGE), on)
+    let picked = engine.audio_settings().bridge_path;
+    engine.set_send(settings, plugins.bridge(picked.as_deref()), on)
 }
 
 /// `clip.set`'s params from the page (`blob` = the blob's name) as the
@@ -2028,23 +2079,40 @@ mod tests {
         };
         let mut bad = settings.clone();
         bad.gain = 40.0;
-        assert!(engine.set_send(bad, bridge(), true).is_err());
+        assert!(engine.set_send(bad, bridge(), Some(true)).is_err());
         assert!(!file.exists(), "nothing saved");
 
         // Turned on before the engine runs: it gets it when it starts.
-        let answer = engine.set_send(settings.clone(), bridge(), true).unwrap();
+        let answer = engine
+            .set_send(settings.clone(), bridge(), Some(true))
+            .unwrap();
         assert_eq!(answer, json!({ "bridge": "loading" }));
         engine.start().unwrap();
         assert_eq!(engine.status().send, SendUse::On);
         let sends = |s: &EngineStatus| s.meters.as_ref().map(|m| m["send"].clone());
         let up = |s: &EngineStatus| sends(s).is_some_and(|v| v["bridge"] == "checking");
         wait_until(&engine, up);
+        // Only the settings: it stays on.
+        let answer = engine.set_send(settings.clone(), bridge(), None).unwrap();
+        assert_eq!(answer["bridge"], "checking");
+        engine.set_bridge_path("D:/b.vst3".into()).unwrap();
+        // Refused by the engine: nothing changes, in the file either.
+        let mut other = settings.clone();
+        other.gain = -9.0;
+        let nowhere = Some((String::new(), "x".to_string()));
+        assert!(engine.set_send(other, nowhere, None).is_err());
+        assert_eq!(engine.audio_settings().send, settings);
+        assert_eq!(engine.status().send, SendUse::On);
         // The page opens the microphone; other audio choices keep it all.
         let talk = engine.call("send.talk", json!({ "on": true })).unwrap();
         assert_eq!(talk["talk"], true);
         assert!(engine.call("send.set", json!({ "plugin": null })).is_err());
         engine.set_audio(AudioSettings::default()).unwrap();
         assert_eq!(engine.audio_settings().send, settings);
+        assert_eq!(
+            engine.audio_settings().bridge_path.as_deref(),
+            Some("D:/b.vst3")
+        );
         wait_until(&engine, up);
 
         // It took the engine down (twice): back once, then stopped.
@@ -2073,18 +2141,24 @@ mod tests {
         });
         assert_eq!(status.send, SendUse::Crashed);
         assert_eq!(status.stopped, [bridge_who()]);
-        let again = engine.set_send(settings.clone(), bridge(), true).unwrap();
+        let again = engine
+            .set_send(settings.clone(), bridge(), Some(true))
+            .unwrap();
         assert_eq!(again, json!({ "bridge": "crashed" }));
         engine.restart().unwrap();
         wait_until(&engine, up);
 
         // Not found on this PC, then off: the engine lets it go.
-        let gone = engine.set_send(settings.clone(), None, true).unwrap();
+        let gone = engine.set_send(settings.clone(), None, Some(true)).unwrap();
         assert_eq!(gone, json!({ "bridge": "missing" }));
         assert_eq!(engine.status().send, SendUse::Missing);
         wait_until(&engine, |s| sends(s).is_some_and(|v| v.is_null()));
-        engine.set_send(settings.clone(), bridge(), false).unwrap();
+        engine
+            .set_send(settings.clone(), bridge(), Some(false))
+            .unwrap();
         assert_eq!(engine.status().send, SendUse::Off);
+        let still = engine.set_send(settings.clone(), bridge(), None).unwrap();
+        assert_eq!(still, json!({ "bridge": null }));
 
         // Asked from several threads at once, what the engine does is what
         // the status says.
@@ -2093,7 +2167,7 @@ mod tests {
                 for on in [!last, last, !last, last] {
                     let (engine, settings) = (&engine, settings.clone());
                     let bridge = bridge();
-                    scope.spawn(move || engine.set_send(settings, bridge, on).unwrap());
+                    scope.spawn(move || engine.set_send(settings, bridge, Some(on)).unwrap());
                 }
             });
             let on = engine.status().send == SendUse::On;

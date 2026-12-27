@@ -539,6 +539,11 @@ pub struct Shared {
     /// bits), and whether it reached full scale.
     input_peak: AtomicU32,
     input_clipped: AtomicBool,
+    /// Each input channel's peak since the last
+    /// [`Shared::take_input_channels`] (f32 bits), and how many the open
+    /// input has.
+    input_channels: [AtomicU32; INPUT_PEAKS],
+    pub input_channel_count: AtomicU32,
     /// Input frames the take's ring had no room for.
     pub input_dropped: AtomicU64,
     /// The open input went away (unplugged).
@@ -586,6 +591,8 @@ impl Default for Shared {
             input_flowing: AtomicBool::new(false),
             input_peak: AtomicU32::new(0),
             input_clipped: AtomicBool::new(false),
+            input_channels: std::array::from_fn(|_| AtomicU32::new(0)),
+            input_channel_count: AtomicU32::new(0),
             input_dropped: AtomicU64::new(0),
             input_lost: AtomicBool::new(false),
             send_link: AtomicU32::new(0),
@@ -603,6 +610,9 @@ impl Default for Shared {
         }
     }
 }
+
+/// The input channels whose own levels the meters carry.
+pub const INPUT_PEAKS: usize = 8;
 
 fn hold_peak(cell: &AtomicU32, value: f32) {
     let mut seen = cell.load(Ordering::Relaxed);
@@ -635,6 +645,24 @@ impl Shared {
         if peak >= 0.999 {
             self.input_clipped.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Called by the input with each packet's peak on `channel` (from 0;
+    /// one past [`INPUT_PEAKS`] is not kept).
+    pub fn hold_input_channel(&self, channel: usize, peak: f32) {
+        if let Some(cell) = self.input_channels.get(channel) {
+            hold_peak(cell, peak);
+        }
+    }
+
+    /// Each channel's peak since the last call.
+    pub fn take_input_channels(&self) -> Vec<f32> {
+        let count = self.input_channel_count.load(Ordering::Relaxed) as usize;
+        let all = self
+            .input_channels
+            .each_ref()
+            .map(|c| f32::from_bits(c.swap(0, Ordering::Relaxed)));
+        all[..count.min(INPUT_PEAKS)].to_vec()
     }
 
     /// The input's peak since the last call and whether it clipped.

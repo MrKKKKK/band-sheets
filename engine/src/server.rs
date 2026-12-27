@@ -139,7 +139,8 @@
 //!   another measurement are refused (-32005).
 //! - `input.monitor {on}` (D6-2, §6): opens or closes the input for its
 //!   level only ([`Reply::Monitor`]); the meters carry `input` while it is
-//!   open (`{peak, clipped, lost}`; `lost` = it went away and is tried
+//!   open (`{peak, clipped, lost, channels}`; `channels` (protocol 17,
+//!   D8-4) = the peak of each of its first 8 channels, `lost` = it went away and is tried
 //!   again every second, but not during a take: that keeps what came). A
 //!   take or a measurement ends it. All of them share one stream
 //!   (`crate::input`, D8-1).
@@ -151,8 +152,9 @@
 //!   output. `inputs` = the channels of the input played live (from 1, at
 //!   most 2; gain in dB as `channel.set`), `backing` = the song is sent
 //!   too, `gain` = the dB of it all (≤ −60 = silence, ≤ +12) before the
-//!   limiter (−1 dBFS), `talk` = the microphone `send.talk` opens. Another plugin (or none) closes the bridge that runs before it
-//!   loads the new one (SYNCROOM takes one; [`Reply::Send`]); anything else
+//!   limiter (−1 dBFS), `talk` = the microphone `send.talk` opens.
+//!   Another plugin (or none) closes the bridge that runs (it fades out in
+//!   0.3 s) before it loads the new one (SYNCROOM takes one; [`Reply::Send`]); anything else
 //!   changes only the gains. Answers `{bridge, error?, latency?}`, `bridge`
 //!   = `loading` (also without an output) | `checking` (nothing sounded
 //!   yet) | `running` | `through` (not connected to SYNCROOM: it gives back
@@ -197,7 +199,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 16;
+pub const PROTOCOL: u32 = 17;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -1656,6 +1658,9 @@ impl Server {
         }
         let underruns10m = self.underruns_in_window(now);
         let (input_peak, clipped) = self.shared.take_input_peak();
+        let channel_peaks: Vec<_> = (self.shared.take_input_channels().into_iter())
+            .map(round)
+            .collect();
         let input = (self.recording.is_some()
             || self.measuring
             || self.monitoring
@@ -1664,6 +1669,7 @@ impl Server {
             json!({
                 "peak": round(input_peak),
                 "clipped": clipped,
+                "channels": channel_peaks,
                 "lost": self.shared.input_lost.load(Ordering::Relaxed),
             })
         });
@@ -3224,7 +3230,8 @@ mod tests {
         let job = s.take_send_job().unwrap();
         assert_eq!(job.old, Some(first.serial));
         assert!(!s.is_live(first.serial));
-        for _ in 0..3 {
+        // It fades out in 0.3 s.
+        for _ in 0..=48_000 * 3 / 10 / (out.len() / 2) + 1 {
             r.render(&mut out);
         }
         s.empty_trash();

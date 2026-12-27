@@ -272,7 +272,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     },
     audioSettings: async () => audio,
     setAudio: async (settings) => {
-      audio = { ...settings, trackInputs: audio.trackInputs };
+      audio = { ...settings, trackInputs: audio.trackInputs, send: audio.send };
       if (state.state === 'running')
         state = { ...state, hello: helloFor(audio) };
       return state;
@@ -293,6 +293,12 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       };
       return audio;
     },
+    setSend: async (send) => {
+      audio = { ...audio, send };
+      return { bridge: null };
+    },
+    sendBridge: async () => ({ path: null }),
+    pickBridge: async () => ({ path: null }),
     recordStop: async () => ({ cancelled: true }),
     measureLatency: async () => ({ failed: 'noInput' }),
     monitorInput: async () => {

@@ -11,6 +11,7 @@ import {
   sampleRateLabel,
 } from '../../lib/engine/audioSettings';
 import {
+  DEFAULT_SEND,
   dbLabel,
   latencyOffsetFor,
   meterPercent,
@@ -21,6 +22,7 @@ import {
   type LatencyFault,
 } from '../../lib/engine/engine';
 import type { MessageKey } from '../../lib/i18n/i18n';
+import { SyncroomSettings } from './SyncroomSettings';
 import styles from './AudioSettings.module.css';
 
 /** What to say when a loopback measurement does not count. */
@@ -47,7 +49,8 @@ export type AudioSettingsPageProps = {
  * 「エンジンを再起動」, the test tone, and (D6-2) the input's level and the
  * loopback measurement of the recording latency, kept per output / input /
  * buffer (`latencyOffsets`). Every choice is applied at once
- * (`engine_set_audio` saves it and reopens the output). WASAPI shared only:
+ * (`engine_set_audio` saves it and reopens the output). Last, what this PC
+ * sends to SYNCROOM (`SyncroomSettings`, D8-4). WASAPI shared only:
  * exclusive mode and ASIO are shown but cannot be chosen yet. Replaces the
  * D4 trial page in the desktop settings' `audio` slot.
  */
@@ -114,7 +117,10 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
     };
   }, [engine, needDevices, t]);
 
-  const every = level || measuring ? LEVEL_EVERY_MS : STATUS_EVERY_MS;
+  // Also while it is open for a take or for SYNCROOM.
+  const inputOpen = Boolean(status?.meters?.input);
+  const every =
+    level || measuring || inputOpen ? LEVEL_EVERY_MS : STATUS_EVERY_MS;
   useEffect(() => {
     let cancelled = false;
     const timer = window.setInterval(() => {
@@ -562,6 +568,18 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
         </p>
         <p className={styles.hint}>{t('audio.test.howTo')}</p>
       </section>
+
+      {settings ? (
+        <SyncroomSettings
+          engine={engine}
+          initial={settings.send ?? DEFAULT_SEND}
+          input={input}
+          sampleRate={running && !hello?.error ? hello?.sampleRate : undefined}
+          levels={running ? meters?.input?.channels : undefined}
+          disabled={measuring}
+          say={say}
+        />
+      ) : null}
     </>
   );
 }
