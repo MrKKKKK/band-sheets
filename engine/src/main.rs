@@ -514,6 +514,13 @@ fn main() {
                 Reply::Peaks(id, path) => {
                     let _ = peaks.send((id, path));
                 }
+                Reply::Loudness(id, job) => {
+                    // Seconds for a long song: never in the way of a line.
+                    let out = out.clone();
+                    std::thread::spawn(move || {
+                        write_line(&out, &ice_engine::server::loudness_answer(&id, &job.run()));
+                    });
+                }
                 Reply::Monitor(id, on) => {
                     if let Some(open) = level.take() {
                         open.close();

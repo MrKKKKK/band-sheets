@@ -76,6 +76,16 @@
 //!   loudness (LUFS, the last 3 s) and its true peak since the last meters
 //!   (dBTP), each 0.1 dB, null for silence (a loudness under −70 LUFS) or
 //!   without an output.
+//! - `loudness.measure {project, bpm?}` (protocol 14, D7-4,
+//!   [`crate::measure`]): the integrated loudness of each of the project's
+//!   parts (rendered by the synth, without the scene's mute and gain) and
+//!   of each track that has clips (its unmuted ones, at their gains, read
+//!   from their files), before inserts and faders, at `bpm` (none = the
+//!   transport's tempo). Measured on a thread of its own
+//!   ([`Reply::Loudness`]), faster than it plays. Answers
+//!   `{parts: {<id>: LUFS}, tracks: {<id>: LUFS}, errors: [{track, clip,
+//!   message}]}` (0.1 dB, null for silence; a track's clips that cannot be
+//!   read are in `errors` and the track is measured from the others).
 //! - `insert.editor {project, kind, id?, insert, open, title?}`: opens or
 //!   closes a running insert's editor in a window of the engine's own
 //!   ([`Reply::Editor`]); answers `{open}`. When it closes by its × or
@@ -156,7 +166,7 @@ use crate::mix::{
 use crate::peaks::{self, Peaks};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -304,6 +314,9 @@ pub enum Reply {
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
     /// asked twice is done once), then [`Server::peaks_read`] answers.
     Peaks(Value, PathBuf),
+    /// Measure a project's channels on a thread of their own
+    /// ([`crate::measure::Job::run`]), then answer with [`loudness_answer`].
+    Loudness(Value, crate::measure::Job),
 }
 
 /// A clip to read off the main thread.
@@ -557,6 +570,30 @@ pub fn result(id: &Value, value: Value) -> Value {
 /// A failed answer (for the main loop's own replies).
 pub fn failure(id: &Value, message: impl Into<String>) -> Value {
     error(id, -32000, message)
+}
+
+/// The answer to `loudness.measure`: `{parts: {id: LUFS}, tracks: {id:
+/// LUFS}, errors: [{track, clip, message}]}`, 0.1 dB, null for silence.
+pub fn loudness_answer(id: &Value, measured: &crate::measure::Measured) -> Value {
+    let tenth = |v: &Option<f64>| v.map(|db| (db * 10.0).round() / 10.0);
+    let map = |list: &[(String, Option<f64>)]| {
+        list.iter()
+            .map(|(id, v)| (id.clone(), json!(tenth(v))))
+            .collect::<Map<String, Value>>()
+    };
+    let errors: Vec<Value> = measured
+        .errors
+        .iter()
+        .map(|(track, clip, why)| json!({ "track": track, "clip": clip, "message": why }))
+        .collect();
+    result(
+        id,
+        json!({
+            "parts": map(&measured.parts),
+            "tracks": map(&measured.tracks),
+            "errors": errors,
+        }),
+    )
 }
 
 fn round(v: f32) -> f64 {
@@ -904,6 +941,56 @@ impl Server {
             })
     }
 
+    /// What `loudness.measure` measures: the project's parts and the
+    /// unmuted clips of each track that has a clip.
+    fn measure_job(&self, p: &Map<String, Value>) -> Result<crate::measure::Job, (i64, String)> {
+        let project = self.project(p)?;
+        let bpm = match p.get("bpm") {
+            None | Some(Value::Null) => self.tempo.0,
+            Some(v) => v
+                .as_f64()
+                .filter(|b| (20.0..=400.0).contains(b))
+                .ok_or_else(|| (-32602, "bpm must be 20-400".to_string()))?,
+        };
+        let parts = self.parts[project]
+            .iter()
+            .flatten()
+            .map(|part| (part.id.clone(), part.data.clone()))
+            .collect();
+        let mut tracks: Vec<(String, Vec<(String, crate::measure::ClipSource)>)> = Vec::new();
+        for slot in 0..TRACK_CHANNELS {
+            let Some(track) = &self.tracks[project][slot] else {
+                continue;
+            };
+            let on_it: Vec<&StoredClip> = self.clips[project]
+                .iter()
+                .flatten()
+                .filter(|c| c.place.channel == Some(slot as u8))
+                .collect();
+            if on_it.is_empty() {
+                continue;
+            }
+            let sources = on_it
+                .into_iter()
+                .filter(|c| !c.place.mute)
+                .map(|c| {
+                    (
+                        c.id.clone(),
+                        crate::measure::ClipSource {
+                            path: c.path.clone(),
+                            start: c.start,
+                            len: c.len,
+                            tick: c.place.tick,
+                            gain: c.place.gain,
+                        },
+                    )
+                })
+                .collect();
+            tracks.push((track.clone(), sources));
+        }
+        Ok(crate::measure::Job { bpm, parts, tracks })
+    }
+
     fn part_slot(&self, project: usize, id: &str) -> Option<usize> {
         self.parts[project]
             .iter()
@@ -1028,6 +1115,10 @@ impl Server {
             "audio.open" => match AudioSettings::from_json(params) {
                 Ok(settings) => Reply::Open(id, settings),
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
+            },
+            "loudness.measure" => match self.measure_job(params) {
+                Ok(job) => Reply::Loudness(id, job),
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "clip.peaks" => {
                 let Some(path) = params
@@ -3732,6 +3823,72 @@ mod tests {
         );
         call(&mut s, "project.remove", json!({ "id": "song-a" }));
         assert!(s.channel_wants[0].is_empty());
+    }
+
+    #[test]
+    fn loudness_measure_takes_the_parts_and_each_tracks_unmuted_clips() {
+        let (mut s, _r) = engine();
+        let ask = |s: &mut Server, p: Value| {
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 9, "method": "loudness.measure", "params": p })
+                    .to_string(),
+            )
+        };
+        match ask(&mut s, json!({ "project": "p" })) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+        call(&mut s, "project.set", json!({ "id": "p" }));
+        call(
+            &mut s,
+            "part.set",
+            json!({ "project": "p", "id": "chart:bass", "instrument": "bass",
+                    "notes": [[0, 960, 40, 100]] }),
+        );
+        let path = wav_file("measure", 48_000, 48_000);
+        let clip = |s: &mut Server, id: &str, track: &str, extra: Value| {
+            let mut p = json!({ "project": "p", "id": id, "path": path, "in": 0, "len": 48_000,
+                                "tick": 1920, "track": track });
+            p.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            set_clip(s, p);
+        };
+        clip(&mut s, "c1", "vox", json!({ "gain": -6.0206 }));
+        clip(&mut s, "c2", "vox", json!({ "mute": true }));
+        clip(&mut s, "c3", "gt", json!({ "mute": true }));
+        let Reply::Loudness(id, job) = ask(&mut s, json!({ "project": "p", "bpm": 90 })) else {
+            panic!("expected a measurement");
+        };
+        assert_eq!(job.bpm, 90.0);
+        assert_eq!(job.parts.len(), 1);
+        assert_eq!(job.parts[0].0, "chart:bass");
+        assert_eq!(job.tracks.len(), 2);
+        assert_eq!(job.tracks[0].0, "vox");
+        assert_eq!(job.tracks[0].1.len(), 1, "the muted clip is left out");
+        let (c1, source) = &job.tracks[0].1[0];
+        assert_eq!(c1, "c1");
+        assert_eq!((source.start, source.len, source.tick), (0, 48_000, 1920));
+        assert!((source.gain - 0.5).abs() < 1e-4);
+        assert_eq!(job.tracks[1], ("gt".to_string(), Vec::new()));
+        let answer = loudness_answer(&id, &job.run());
+        let r = &answer["result"];
+        // A 0.5 DC file at −6 dB is nearly nothing once K-weighted (a high
+        // pass): silence, past the click of its start.
+        assert!(r["parts"]["chart:bass"].as_f64().unwrap() < -3.0);
+        assert!(r["tracks"].get("vox").is_some());
+        assert_eq!(r["tracks"]["gt"], Value::Null);
+        assert_eq!(r["errors"], json!([]));
+        // Without bpm, the transport's tempo; a wrong one is refused.
+        let Reply::Loudness(_, job) = ask(&mut s, json!({ "project": "p" })) else {
+            panic!("expected a measurement");
+        };
+        assert_eq!(job.bpm, s.tempo.0);
+        match ask(&mut s, json!({ "project": "p", "bpm": 5 })) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

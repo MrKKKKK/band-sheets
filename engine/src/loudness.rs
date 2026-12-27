@@ -60,6 +60,10 @@ impl Biquad {
         self.y = [y, self.y[0]];
         y
     }
+
+    fn is_quiet(&self) -> bool {
+        self.x == [0.0; 2] && self.y == [0.0; 2]
+    }
 }
 
 /// The K-weighting of one channel: BS.1770's pre-filter (a high shelf of
@@ -103,6 +107,11 @@ impl KWeighting {
 
     pub fn run(&mut self, x: f64) -> f64 {
         self.high_pass.run(self.shelf.run(x))
+    }
+
+    /// Nothing rings in it (silence in gives silence out).
+    pub fn is_quiet(&self) -> bool {
+        self.shelf.is_quiet() && self.high_pass.is_quiet()
     }
 }
 
