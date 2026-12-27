@@ -30,6 +30,11 @@
  *   (`audio.preview`). The arrange inspector's 「MIX で開く」 opens it on that
  *   channel. The status line adds the engine's CPU there.
  *
+ * - Playing with SYNCROOM (D8-4, #283): 「SYNCROOM と併用」 in the top band
+ *   (in 制作 only while on), and while it is on 「自分の送出」 in place of
+ *   パートとシーン. The sending is not the song's: another song or 制作 keeps
+ *   it (push to talk is let go of).
+ *
  * The view itself is `children`; it gets `--app-height` (the room left
  * between the bands), which the screens use instead of the window height.
  */
@@ -39,6 +44,9 @@ import { ArrangeView } from '../Arrange/ArrangeView';
 import { MixView } from '../Mix/MixView';
 import { SessionPanel } from '../Session/SessionPanel';
 import { SessionStrip } from '../Session/SessionStrip';
+import { SendPanel } from '../Syncroom/SendPanel';
+import { SyncroomSwitch } from '../Syncroom/SyncroomSwitch';
+import { useSyncroom } from '../../hooks/useSyncroom';
 import { useT } from '../../hooks/useT';
 import {
   SONG_PROJECT,
@@ -50,6 +58,8 @@ import {
   sampleRateLabel,
 } from '../../lib/engine/audioSettings';
 import type { EngineCommands } from '../../lib/engine/engine';
+import { SYNCROOM_FOOTER } from '../../lib/engine/syncroom';
+import type { DesktopSettingsPage } from '../../lib/desktopSettingsPages';
 import type { SongTextSource } from '../../lib/engine/songText';
 import {
   numberKeyIndex,
@@ -97,7 +107,9 @@ export type WorkspaceFrameProps = {
    * 「アプリの設定」 at the foot of the activity bar (#216 D1-2; not 「設定」:
    * the viewer's toolbar has its own).
    */
-  onOpenSettings?: () => void;
+  onOpenSettings?: (page?: DesktopSettingsPage) => void;
+  /** The settings are open over the frame (read again when they close). */
+  settingsOpen?: boolean;
   /** The audio engine (desktop app); none = the transport stays off. */
   engine?: EngineCommands | null;
   /** The open song's text, which the engine plays (D5-2). */
@@ -131,6 +143,7 @@ export function WorkspaceFrame({
   plugins = null,
   side,
   onOpenSettings,
+  settingsOpen = false,
   engine = null,
   songText = null,
   songId = null,
@@ -146,6 +159,18 @@ export function WorkspaceFrame({
   const t = useT();
   const audio = useWorkspaceEngine(engine, transport, songText, songId);
   const session = mode === 'session';
+  const syncroom = useSyncroom(
+    engine,
+    audio.status,
+    audio.refresh,
+    session,
+    settingsOpen,
+  );
+  const sending = syncroom.state !== 'off';
+  const stopSending = () => {
+    if (audio.playing) audio.stop();
+    void syncroom.stop();
+  };
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   // The MIX view's chosen strip (the arrange view opens one).
   const [mixStrip, setMixStrip] = useState<string | null>(null);
@@ -448,10 +473,16 @@ export function WorkspaceFrame({
           <span className={styles.readout} data-testid="transport-tempo">
             {transport.tempo !== undefined ? `♩${transport.tempo}` : '♩—'}
           </span>
-          <span className={styles.readout} data-testid="transport-time">
+          <span
+            className={`${styles.readout} ${styles.readoutExtra}`}
+            data-testid="transport-time"
+          >
             {transport.timeSig ?? '—/—'}
           </span>
-          <span className={styles.readout} data-testid="transport-key">
+          <span
+            className={`${styles.readout} ${styles.readoutExtra}`}
+            data-testid="transport-key"
+          >
             {t('workspace.transport.key', { key: transport.key ?? '—' })}
           </span>
         </div>
@@ -480,11 +511,18 @@ export function WorkspaceFrame({
             {t('workspace.mode.session')}
           </button>
         </div>
-        {session ? (
-          <span className={styles.sessionBadge}>{t('session.badge')}</span>
-        ) : (
-          <span className={styles.place}>{place}</span>
-        )}
+        {!off && (session || sending) ? (
+          <SyncroomSwitch
+            syncroom={syncroom}
+            recording={recording !== null}
+            onStop={stopSending}
+            onOpenAudio={
+              onOpenSettings ? () => onOpenSettings('audio') : undefined
+            }
+            storage={storage}
+          />
+        ) : null}
+        {session ? null : <span className={styles.place}>{place}</span>}
       </header>
       {session ? (
         <>
@@ -513,25 +551,37 @@ export function WorkspaceFrame({
             />
           </div>
           <div className={styles.sessionPanel}>
-            <SessionPanel
-              parts={engineSong?.parts ?? null}
-              skipped={engineSong?.skipped.length ?? 0}
-              mutes={audio.mutes}
-              onMutes={audio.setMutes}
-              click={clickOn}
-              onClick={audio.setClick}
-              mine={mine}
-              onMine={(part) => {
-                setMine(part);
-                if (songId) saveSessionPart(storage, songId, part);
-              }}
-              speed={audio.speed}
-              onSpeed={audio.setSpeed}
-              disabled={off}
-              transportLocked={recording !== null}
-              live={live}
-              onSay={say}
-            />
+            {sending ? (
+              <SendPanel
+                syncroom={syncroom}
+                meters={running ? meters : null}
+                sampleRate={hello && !hello.error ? hello.sampleRate : null}
+                recording={recording !== null}
+                onStop={stopSending}
+                onOpenSettings={onOpenSettings}
+                live={live}
+              />
+            ) : (
+              <SessionPanel
+                parts={engineSong?.parts ?? null}
+                skipped={engineSong?.skipped.length ?? 0}
+                mutes={audio.mutes}
+                onMutes={audio.setMutes}
+                click={clickOn}
+                onClick={audio.setClick}
+                mine={mine}
+                onMine={(part) => {
+                  setMine(part);
+                  if (songId) saveSessionPart(storage, songId, part);
+                }}
+                speed={audio.speed}
+                onSpeed={audio.setSpeed}
+                disabled={off}
+                transportLocked={recording !== null}
+                live={live}
+                onSay={say}
+              />
+            )}
           </div>
         </>
       ) : null}
@@ -568,7 +618,7 @@ export function WorkspaceFrame({
           <button
             type="button"
             className={`${styles.activityButton} ${styles.settings}`}
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings()}
           >
             {t('workspace.appSettings')}
           </button>
@@ -654,7 +704,14 @@ export function WorkspaceFrame({
         {children}
       </div>
       <footer className={styles.status} data-testid="workspace-status">
-        <span aria-live="polite">{popoutError || statusLine}</span>
+        <span aria-live="polite">
+          {popoutError || syncroom.error || statusLine}
+        </span>
+        {syncroom.state !== 'off' ? (
+          <span className={styles.sending} data-testid="workspace-syncroom">
+            {t(SYNCROOM_FOOTER[syncroom.state])}
+          </span>
+        ) : null}
         {cpu ? (
           <span className={styles.cpu} data-testid="workspace-cpu">
             {cpu}

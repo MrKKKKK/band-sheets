@@ -21,6 +21,7 @@ import {
   type EngineStatus,
   type InsertEditor,
   type LatencyMeasured,
+  type SendMeters,
   type SendSettings,
 } from './engine';
 import type { RecordStopped } from './takes';
@@ -98,6 +99,8 @@ export interface FakeAudioEngine extends EngineCommands {
   monitors: boolean[];
   /** `setSend` calls, in order (D8-4). */
   sends: { settings: SendSettings; on?: boolean }[];
+  /** How the bridge is doing once on (else `checking`). */
+  setSending(over: Partial<SendMeters>): void;
   /** Makes the next `setSend` fail with this message. */
   failNextSend(message: string): void;
   /** What the next `pickBridge` gives (else cancelled). */
@@ -133,6 +136,12 @@ export function createFakeAudioEngine(
   let bridge = options.bridge ?? null;
   let picked: string | Error | null = null;
   let failSend: string | null = null;
+  let sending: SendMeters = { bridge: 'checking', peak: 0, reduction: 0 };
+  /** The status with the sending in its meters, while it is on. */
+  const answer = (s: EngineStatus): EngineStatus =>
+    s.send === 'on' && s.state === 'running' && s.meters
+      ? { ...s, meters: { ...s.meters, send: { ...sending } } }
+      : s;
   const sends: FakeAudioEngine['sends'] = [];
   let loudness: LoudnessMeasured | Error | null = null;
   const partsSet = new Set<string>();
@@ -278,6 +287,9 @@ export function createFakeAudioEngine(
       return fakeBlobPeaks(blob);
     },
     sends,
+    setSending: (over) => {
+      sending = { ...sending, ...over };
+    },
     failNextSend: (message) => {
       failSend = message;
     },
@@ -416,13 +428,15 @@ export function createFakeAudioEngine(
     },
     start: async () => {
       if (state.state !== 'down') state = running();
-      return state;
+      return answer(state);
     },
+    // Gives a stopped bridge another go, like the desktop's.
     restart: async () => {
       state = running();
-      return state;
+      if (state.send === 'crashed') state = { ...state, send: 'on' };
+      return answer(state);
     },
-    status: async () => state,
+    status: async () => answer(state),
     // Like the desktop's: the device list and a change need a running engine.
     devices: async () => {
       if (state.state !== 'running') {
@@ -466,6 +480,10 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       }
       const p = params ?? {};
+      if (method === 'send.talk') {
+        sending = { ...sending, talk: Boolean(p.on) };
+        return { talk: Boolean(p.on) };
+      }
       if (method === 'transport.play') setMeters({ playing: true });
       if (method === 'transport.stop') setMeters({ playing: false });
       if (method === 'transport.seek') {

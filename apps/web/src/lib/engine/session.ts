@@ -152,6 +152,26 @@ export function songProgress(tick: number, endTick: number): number {
 }
 
 /**
+ * A key meant for something else: IME input, typed into a field, or pressed
+ * inside a dialog (the settings over the session).
+ */
+export function typedElsewhere(e: {
+  key: string;
+  isComposing?: boolean;
+  target: EventTarget | null;
+}): boolean {
+  if (e.isComposing || e.key === 'Process') return true;
+  const el = e.target as HTMLElement | null;
+  return Boolean(
+    el &&
+    typeof el.closest === 'function' &&
+    el.closest(
+      'input, textarea, select, [contenteditable="true"], [role="dialog"], dialog',
+    ),
+  );
+}
+
+/**
  * The part a number key toggles (Digit1–9 / Numpad1–9 → 0–8), or null for
  * any other key, a key with a modifier, a held key, IME input, a key typed
  * into a field or pressed inside a dialog (the settings over the session).
@@ -168,16 +188,7 @@ export function numberKeyIndex(e: {
   target: EventTarget | null;
 }): number | null {
   if (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || e.repeat) return null;
-  if (e.isComposing || e.key === 'Process') return null;
-  const el = e.target as HTMLElement | null;
-  if (
-    el &&
-    typeof el.closest === 'function' &&
-    el.closest(
-      'input, textarea, select, [contenteditable="true"], [role="dialog"], dialog',
-    )
-  )
-    return null;
+  if (typedElsewhere(e)) return null;
   const m = /^(?:Digit|Numpad)([1-9])$/.exec(e.code);
   return m ? Number(m[1]) - 1 : null;
 }

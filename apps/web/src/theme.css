@@ -110,6 +110,10 @@
   --frame-muted-bg: #3a3220; /* a muted part (session mode) */
   --frame-muted-text: #f0b450; /* ~7:1 on --frame-muted-bg */
   --frame-progress: #3fb96b;
+  /* SYNCROOM's state (D8-4; canvas SyncroomBridge) */
+  --frame-good-bg: #173626;
+  --frame-good-text: #8fe0ad; /* ~8:1 on --frame-good-bg */
+  --frame-error-bg: #3b1f22; /* --frame-error on it ~7:1 */
   /* The arrange view (D6-3a; canvas Arrange): clips and parts by kind. */
   --arrange-grid: #20242c;
   --arrange-audio-bg: #2b3d66;
