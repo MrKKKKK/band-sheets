@@ -34,12 +34,15 @@ use std::time::{Duration, Instant};
 
 use ice_engine::host::{Host, run_loads};
 use ice_engine::mix::{Controls, Shared};
+use ice_engine::send::LiveWant;
 use ice_engine::server::{
     AudioSettings, DeviceInfo, Load, Reply, Server, editor_notice, failure, measure_answer, result,
     take_answer,
 };
 
 const RING: usize = 1024;
+/// How long the audio thread has to let the SYNCROOM bridge go.
+const BRIDGE_CLOSE: Duration = Duration::from_secs(1);
 const REOPEN_EVERY: Duration = Duration::from_secs(1);
 /// How often the main loop idles while plugins are loaded (their editors'
 /// windows, their main-thread callbacks).
@@ -61,6 +64,44 @@ fn run_jobs(server: &Mutex<Server>, host: &mut Host) {
                 .chain_ready(job, loaded);
         }
     }
+}
+
+/// Closes the SYNCROOM bridge that is to go, then loads the one wanted
+/// (D8-1): never two at once. Holds no lock while it waits or loads.
+fn run_send(server: &Mutex<Server>, host: &mut Host) -> Vec<serde_json::Value> {
+    let lock = || server.lock().unwrap_or_else(|e| e.into_inner());
+    let mut closed = Vec::new();
+    let Some(job) = lock().take_send_job() else {
+        return closed;
+    };
+    if let Some(old) = job.old {
+        // The audio thread fades it out, then gives it back.
+        let until = Instant::now() + BRIDGE_CLOSE;
+        loop {
+            let live = {
+                let mut s = lock();
+                s.empty_trash();
+                s.live_serials()
+            };
+            closed.extend(host.collect(&|serial| live.contains(&serial)));
+            if !host.holds(old) {
+                lock().send_closed();
+                break;
+            }
+            if Instant::now() >= until {
+                if let Some(load) = job.load {
+                    lock().send_ready(load.serial, Err("the last bridge did not close".into()));
+                }
+                return closed;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    if let Some(load) = job.load {
+        let loaded = host.load(&load, job.rate);
+        lock().send_ready(load.serial, loaded);
+    }
+    closed
 }
 
 fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
@@ -191,6 +232,8 @@ struct Output {
 
 /// The input's one stream, open while something listens to it.
 struct InputLine {
+    /// The live input the audio thread reads from this stream.
+    live: Option<LiveWant>,
     #[cfg(feature = "device")]
     _stream: cpal::Stream,
     controls: ice_engine::input::InputControls,
@@ -231,8 +274,8 @@ impl Input {
     /// While something listens: opens the stream again when it went away
     /// (or could not be opened), every [`REOPEN_EVERY`].
     fn keep_open(&mut self, settings: &AudioSettings) {
-        let gone = self.line.is_none() || self.shared.input_lost.load(Ordering::Relaxed);
-        if !gone || self.last_try.elapsed() < REOPEN_EVERY {
+        let lost = self.shared.input_lost.load(Ordering::Relaxed);
+        if self.line.is_some() && !lost || lost && self.last_try.elapsed() < REOPEN_EVERY {
             return;
         }
         if let Err(why) = self.open(settings) {
@@ -263,6 +306,38 @@ impl Input {
         Ok((source, line.rate, info))
     }
 
+    /// Gives the audio thread the live input it should have from the open
+    /// stream (another one, another output or other channels: a new ring).
+    fn sync_live(&mut self, server: &Mutex<Server>) {
+        let mut server = server.lock().unwrap_or_else(|e| e.into_inner());
+        let want = server.live_want();
+        let Some(line) = &mut self.line else {
+            // Also while the input is away: the old reader would only run dry.
+            if server.has_live() {
+                server.set_live(None);
+            }
+            return;
+        };
+        if want == line.live {
+            return;
+        }
+        let Some(live) = want else {
+            line.controls.live(None);
+            server.set_live(None);
+            line.live = None;
+            return;
+        };
+        // A channel the device does not have stays silent.
+        let channels = live.channels.map(|c| {
+            c.filter(|c| *c <= line.channels)
+                .map(|c| usize::from(c) - 1)
+        });
+        let (sink, reader) = ice_engine::live::live_ring(line.rate, live.rate, channels);
+        if server.set_live(Some(reader)) && line.controls.live(Some(sink)) {
+            line.live = want;
+        }
+    }
+
     /// Ends the capture: nothing more comes into its ring after this.
     fn end_capture(&mut self) {
         if let Some(line) = &mut self.line
@@ -277,6 +352,7 @@ impl Input {
 fn open_line(settings: &AudioSettings, shared: &Arc<Shared>) -> Result<InputLine, String> {
     let (stream, info, controls) = ice_engine::device::open_input(settings, shared.clone())?;
     Ok(InputLine {
+        live: None,
         _stream: stream,
         controls,
         rate: info.sample_rate,
@@ -540,6 +616,16 @@ fn main() {
                         .insert_answer(&id, &project, kind, &name);
                     write_line(&out, &answer);
                 }
+                Reply::Send(id) => {
+                    for who in run_send(&server, &mut host) {
+                        write_line(&out, &editor_notice(&who));
+                    }
+                    let answer = server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send_answer(&id);
+                    write_line(&out, &answer);
+                }
                 Reply::Editor {
                     id,
                     serial,
@@ -705,14 +791,10 @@ fn main() {
                 Reply::Open(id, wanted) => {
                     let input_changed = wanted.input != settings.input;
                     settings = wanted;
-                    // What listens gets the input chosen now (refused while
-                    // a take or a measurement runs).
+                    // What listens gets the input chosen now, opened below
+                    // (refused while a take or a measurement runs).
                     if input_changed {
                         input.close();
-                        if monitoring && let Err(why) = input.open(&settings) {
-                            eprintln!("ice-engine: input: {why}");
-                            shared.input_lost.store(true, Ordering::Relaxed);
-                        }
                     }
                     let (tx, info) = output.open(&settings);
                     let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
@@ -729,6 +811,9 @@ fn main() {
             // A line may have changed what a chain runs (a part set, a
             // channel removed).
             run_jobs(&server, &mut host);
+        }
+        for who in run_send(&server, &mut host) {
+            write_line(&out, &editor_notice(&who));
         }
         // Plugins: their editors and callbacks, and the ones done with.
         let mut closed = host.idle();
@@ -777,12 +862,18 @@ fn main() {
         // went away — not under a take, whose times a new stream would
         // break: it keeps what came.
         if recording.is_none() && measuring.is_none() {
-            if monitoring {
+            let live = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .live_want()
+                .is_some();
+            if monitoring || live {
                 input.keep_open(&settings);
             } else {
                 input.close();
             }
         }
+        input.sync_live(&server);
         // An output that went away (or never opened) is tried again.
         let lost = shared.lost.load(Ordering::Relaxed)
             || server
@@ -802,6 +893,9 @@ fn main() {
                 write_line(&out, &notice);
                 reload(loads);
                 run_jobs(&server, &mut host);
+                for who in run_send(&server, &mut host) {
+                    write_line(&out, &editor_notice(&who));
+                }
             }
         }
     }

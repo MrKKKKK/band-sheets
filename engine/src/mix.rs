@@ -54,6 +54,12 @@
 //! take's first beat is stamped when it is heard: the click's delay after
 //! it was rendered.
 //!
+//! The send bus (D8-1, docs/syncroom-design.md, [`crate::send`]): while a
+//! SYNCROOM bridge runs, the live input (and the song, when it is sent)
+//! goes through it every block, and what it gives back is heard with the
+//! song and the click, under the master gain but outside the song's
+//! meters. The bridge's latency moves nothing else.
+//!
 //! A part's notes and a clip's samples come in a `Box` built off the audio
 //! thread; the box it replaces goes back through the trash ring
 //! ([`Controls::empty_trash`]) so the audio thread never frees memory
@@ -66,7 +72,9 @@ use std::time::Instant;
 
 use crate::clip::{ClipAudio, MAX_CLIPS};
 use crate::detect::CLICKS;
+use crate::live::LiveReader;
 use crate::loudness::{ShortTerm, TruePeak};
+use crate::send::{Bridge, SendBus, SendSettings};
 use crate::synth::{Instrument, MAX_PARTS, Synth};
 
 /// Ticks per quarter note of the parts' events.
@@ -392,6 +400,13 @@ pub enum Command {
         at: DelayAt,
         delay: Option<Box<Delay>>,
     },
+    /// What goes into the send bus (D8-1).
+    Send(SendSettings),
+    /// The live input for the send bus (none = off).
+    Live(Option<Box<LiveReader>>),
+    /// The send bus's bridge; none = the one running fades out and goes to
+    /// the trash.
+    Bridge(Option<Bridge>),
 }
 
 /// What the audio thread gives back to free.
@@ -403,6 +418,7 @@ pub enum Trash {
     /// The insert with this serial gave NaN or infinity and was stopped.
     Stopped(u64),
     Delay(Box<Delay>),
+    Live(Box<LiveReader>),
 }
 
 impl std::fmt::Debug for Trash {
@@ -413,6 +429,7 @@ impl std::fmt::Debug for Trash {
             Trash::Effect(_) => f.write_str("Effect"),
             Trash::Stopped(serial) => write!(f, "Stopped({serial})"),
             Trash::Delay(_) => f.write_str("Delay"),
+            Trash::Live(_) => f.write_str("Live"),
         }
     }
 }
@@ -526,6 +543,14 @@ pub struct Shared {
     pub input_dropped: AtomicU64,
     /// The open input went away (unplugged).
     pub input_lost: AtomicBool,
+    /// The send bus (D8-1): what its bridge's sound says of it
+    /// (`send::LINK_*`), the peak sent since the last
+    /// [`Shared::take_send_peak`] (f32 bits), and the live input: the
+    /// seconds waiting to be read (f32 bits) and the times none were.
+    pub send_link: AtomicU32,
+    send_peak: AtomicU32,
+    pub live_held: AtomicU32,
+    pub live_gaps: AtomicU64,
     /// Armed and counting in (no transport yet).
     pub counting_in: AtomicBool,
     /// The recording's first transport frame was rendered: at
@@ -561,6 +586,10 @@ impl Default for Shared {
             input_clipped: AtomicBool::new(false),
             input_dropped: AtomicU64::new(0),
             input_lost: AtomicBool::new(false),
+            send_link: AtomicU32::new(0),
+            send_peak: AtomicU32::new(0),
+            live_held: AtomicU32::new(0),
+            live_gaps: AtomicU64::new(0),
             counting_in: AtomicBool::new(false),
             record_started: AtomicBool::new(false),
             record_start_frame: AtomicU64::new(0),
@@ -610,6 +639,16 @@ impl Shared {
             f32::from_bits(self.input_peak.swap(0, Ordering::Relaxed)),
             self.input_clipped.swap(false, Ordering::Relaxed),
         )
+    }
+
+    /// Each block's peak into the bridge.
+    pub fn hold_send(&self, peak: f32) {
+        hold_peak(&self.send_peak, peak);
+    }
+
+    /// The peak sent since the last call.
+    pub fn take_send_peak(&self) -> f32 {
+        f32::from_bits(self.send_peak.swap(0, Ordering::Relaxed))
     }
 
     /// Before a recording: nothing started, nothing dropped, the input not
@@ -840,6 +879,7 @@ pub struct Renderer {
     short_term: ShortTerm,
     true_peak: TruePeak,
     blocks: Blocks,
+    send: SendBus,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
     probe: Option<Probe>,
@@ -881,6 +921,7 @@ impl Renderer {
             short_term: ShortTerm::new(f64::from(sample_rate)),
             true_peak: TruePeak::new(),
             blocks: Blocks::new(),
+            send: SendBus::new(f64::from(sample_rate), shared.clone()),
             arm: None,
             probe: None,
             synth: Synth::new(f64::from(sample_rate)),
@@ -1205,6 +1246,17 @@ impl Renderer {
             Command::Loop(bars) => self.loop_bars = bars.filter(|(a, b)| *a >= 1 && b > a),
             Command::Click { on, gain } => self.click = on.then_some(gain),
             Command::TestTone(on) => self.test_tone = on,
+            Command::Send(settings) => self.send.set(settings),
+            Command::Live(live) => {
+                if let Some(old) = self.send.set_live(live) {
+                    self.discard(old);
+                }
+            }
+            Command::Bridge(bridge) => {
+                if let Some(old) = self.send.set_bridge(bridge) {
+                    self.discard(old);
+                }
+            }
         }
     }
 
@@ -1383,6 +1435,22 @@ impl Renderer {
             let block = &mut out[done * self.channels..(done + n) * self.channels];
             self.sources(done, n);
             self.mix(n, &mut peaks);
+            let sending = self.send.active();
+            if sending {
+                for side in 0..2 {
+                    let song = &mut self.send.song(side)[..n];
+                    song.fill(0.0);
+                    for (slot, bus) in self.buses.iter().enumerate() {
+                        if bus.on {
+                            let at = (slot * 2 + side) * BLOCK;
+                            for (o, v) in song.iter_mut().zip(&self.blocks.buses[at..at + n]) {
+                                *o += v;
+                            }
+                        }
+                    }
+                }
+                self.send.run(n, self.playing, &mut self.feed.trash);
+            }
             let b = &self.blocks;
             for (i, chunk) in block.chunks_exact_mut(self.channels).enumerate() {
                 let mut song = [0.0f32; 2];
@@ -1401,6 +1469,10 @@ impl Renderer {
                     short_term = Some(v);
                 }
                 let mut mix = [b.direct[0][i] + song[0], b.direct[1][i] + song[1]];
+                if sending {
+                    mix[0] += self.send.back(0)[i];
+                    mix[1] += self.send.back(1)[i];
+                }
                 for (c, m) in mix.iter_mut().enumerate() {
                     *m = (*m * self.master_gain).clamp(-1.0, 1.0);
                     peaks[0][c] = peaks[0][c].max(m.abs());

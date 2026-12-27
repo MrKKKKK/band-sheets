@@ -143,6 +143,22 @@
 //!   again every second, but not during a take: that keeps what came). A
 //!   take or a measurement ends it. All of them share one stream
 //!   (`crate::input`, D8-1).
+//! - `send.set {plugin: {path, plugin?, crumb?} | null, inputs?:
+//!   [{channel, gain?, pan?, mute?}], backing?}` (protocol 15, D8-1,
+//!   docs/syncroom-design.md): the send bus into the SYNCROOM bridge
+//!   ([`crate::send`]), the whole setting each time and kept for the next
+//!   output. `inputs` = the channels of the input played live (from 1, at
+//!   most 2; gain in dB as `channel.set`), `backing` = the song is sent
+//!   too. Another plugin (or none) closes the bridge that runs before it
+//!   loads the new one (SYNCROOM takes one; [`Reply::Send`]); anything else
+//!   changes only the gains. Answers `{bridge, error?, latency?}`, `bridge`
+//!   = `loading` (also without an output) | `checking` (nothing sounded
+//!   yet) | `running` | `through` (not connected to SYNCROOM: it gives back
+//!   what it gets, which is not heard) | `stopped` | `failed`, null for
+//!   none; the meters' `send` = `{bridge, error, peak, liveMs, liveGaps}`
+//!   (the live input's wait before it is read, the times it ran dry). While
+//!   a bridge is set `latency.measure` is refused, and `send.set` during
+//!   one (-32005).
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -163,15 +179,17 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
+use crate::live::LIVE_CHANNELS;
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note,
     PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
+use crate::send::{Bridge, BridgeWant, InputWant, LiveWant, SendDesk, SendJob};
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -290,6 +308,9 @@ pub enum Reply {
     /// Open (true) or close the input for its level, then
     /// [`Server::set_monitoring`] and answer.
     Monitor(Value, bool),
+    /// `send.set`: do [`Server::take_send_job`] (as after every line), then
+    /// answer with [`Server::send_answer`].
+    Send(Value),
     /// `insert.set`: run [`Server::take_jobs`] (as after every line), then
     /// answer with [`Server::insert_answer`] for this channel.
     Insert {
@@ -448,6 +469,8 @@ pub struct PluginLoad {
     /// The plugin's id in the file (none = its first).
     pub plugin: Option<String>,
     pub state: StateFrom,
+    /// Run silence through it first (the SYNCROOM bridge, D8-1).
+    pub warm_up: bool,
 }
 
 /// A channel's inserts to put in place once their plugins are loaded
@@ -564,6 +587,12 @@ pub struct Server {
     latency: u64,
     /// `loudness.measure` jobs not answered yet ([`Server::loudness_done`]).
     loudness_jobs: usize,
+    /// The send bus (D8-1).
+    desk: SendDesk,
+    /// Counts the outputs attached (each renderer needs its own live
+    /// input), and whether this one was given one.
+    output: u64,
+    live: bool,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -647,6 +676,9 @@ impl Server {
             delays_sent: BTreeMap::new(),
             latency: 0,
             loudness_jobs: 0,
+            desk: SendDesk::default(),
+            output: 0,
+            live: false,
         }
     }
 
@@ -763,6 +795,10 @@ impl Server {
         // the instance it replaces. Without an output the old instances
         // stay (live) until one comes.
         self.jobs.clear();
+        // The bridge went with the old output; the next job loads it again.
+        self.output += 1;
+        self.live = false;
+        self.desk.output_changed();
         if self.commands.is_some() {
             for project in 0..MAX_PROJECTS {
                 if self.slots[project].is_some() {
@@ -1104,7 +1140,8 @@ impl Server {
                     || m == "audio.open"
                     || m == "record.start"
                     || m == "latency.measure"
-                    || m == "loudness.measure") =>
+                    || m == "loudness.measure"
+                    || m == "send.set") =>
             {
                 Reply::Answer(error(&id, -32005, "measuring the latency"))
             }
@@ -1112,6 +1149,14 @@ impl Server {
             "record.start" | "latency.measure" if self.loudness_jobs > 0 => {
                 Reply::Answer(error(&id, -32005, "measuring the loudness"))
             }
+            // Its clicks would come back from the room.
+            "latency.measure" if self.desk.want.is_some() => {
+                Reply::Answer(error(&id, -32005, "the SYNCROOM bridge is on"))
+            }
+            "send.set" => match self.send_set(params) {
+                Ok(()) => Reply::Send(id),
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
             "latency.measure" => {
                 if self.recording.is_some() {
                     Reply::Answer(error(&id, -32005, "recording: record.stop first"))
@@ -1594,7 +1639,11 @@ impl Server {
         }
         let underruns10m = self.underruns_in_window(now);
         let (input_peak, clipped) = self.shared.take_input_peak();
-        let input = (self.recording.is_some() || self.measuring || self.monitoring).then(|| {
+        let input = (self.recording.is_some()
+            || self.measuring
+            || self.monitoring
+            || self.live_want().is_some())
+        .then(|| {
             json!({
                 "peak": round(input_peak),
                 "clipped": clipped,
@@ -1609,6 +1658,14 @@ impl Server {
                 "limited": self.recording_limited,
                 "dropped": self.shared.input_dropped.load(Ordering::Relaxed),
             })
+        });
+        let send_peak = self.shared.take_send_peak();
+        let send = self.send_state().map(|mut send| {
+            let held = f32::from_bits(self.shared.live_held.load(Ordering::Relaxed));
+            send["peak"] = round(send_peak).into();
+            send["liveMs"] = json!(self.live.then(|| (f64::from(held) * 1e4).round() / 10.0));
+            send["liveGaps"] = self.shared.live_gaps.load(Ordering::Relaxed).into();
+            send
         });
         json!({
             "jsonrpc": "2.0",
@@ -1634,8 +1691,172 @@ impl Server {
                 "unsaved": unsaved,
                 "input": input,
                 "recording": recording,
+                "send": send,
             }
         })
+    }
+
+    /// `send.set`: keeps what it asks for; the gains go at once, a bridge
+    /// waits for [`Server::take_send_job`].
+    fn send_set(&mut self, p: &Map<String, Value>) -> Result<(), (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let flag = |p: &Map<String, Value>, name: &str| match p.get(name) {
+            None | Some(Value::Null) => Ok(false),
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid(&format!("{name} must be true or false"))),
+        };
+        let want = match p.get("plugin") {
+            Some(Value::Null) => None,
+            Some(Value::Object(o)) => {
+                let text = |name: &str| match o.get(name) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(Value::String(s)) => Ok(Some(s.clone())),
+                    Some(_) => Err(invalid(&format!("plugin.{name} is a string"))),
+                };
+                Some(BridgeWant {
+                    path: text("path")?
+                        .filter(|s| !s.is_empty())
+                        .ok_or_else(|| invalid("plugin.path is required"))?
+                        .into(),
+                    plugin: text("plugin")?,
+                    crumb: match o.get("crumb") {
+                        None | Some(Value::Null) => 0,
+                        Some(c) => c
+                            .as_u64()
+                            .and_then(|c| u32::try_from(c).ok())
+                            .ok_or_else(|| invalid("crumb is a number"))?,
+                    },
+                })
+            }
+            _ => return Err(invalid("plugin is {path, plugin?, crumb?} or null")),
+        };
+        let mut inputs = Vec::new();
+        let list = match p.get("inputs") {
+            None | Some(Value::Null) => &[][..],
+            Some(v) => v.as_array().ok_or_else(|| invalid("inputs is a list"))?,
+        };
+        if list.len() > LIVE_CHANNELS {
+            return Err(invalid(&format!("at most {LIVE_CHANNELS} inputs")));
+        }
+        for item in list {
+            let item = item
+                .as_object()
+                .ok_or_else(|| invalid("each input is {channel, gain?, pan?, mute?}"))?;
+            let number = |name: &str| match item.get(name) {
+                None | Some(Value::Null) => Ok(0.0),
+                Some(v) => v
+                    .as_f64()
+                    .filter(|v| v.is_finite())
+                    .ok_or_else(|| invalid(&format!("an input's {name} is a number"))),
+            };
+            let (gain, pan) = (number("gain")?, number("pan")?);
+            if gain > MAX_CHANNEL_DB || !(-1.0..=1.0).contains(&pan) {
+                return Err(invalid("an input's gain is at most 12 dB, its pan −1…1"));
+            }
+            inputs.push(InputWant {
+                channel: item
+                    .get("channel")
+                    .and_then(Value::as_u64)
+                    .filter(|c| (1..=MAX_INPUT_CHANNEL).contains(c))
+                    .map(|c| c as u16)
+                    .ok_or_else(|| invalid(&format!("channel must be 1…{MAX_INPUT_CHANNEL}")))?,
+                gain: db_gain(gain),
+                pan: pan as f32,
+                mute: flag(item, "mute")?,
+            });
+        }
+        let backing = flag(p, "backing")?;
+        self.desk.set(want, inputs, backing);
+        if self.commands.is_some() {
+            self.send(Command::Send(self.desk.settings()))?;
+        }
+        Ok(())
+    }
+
+    /// The bridge to close and the one to load, when the one that runs is
+    /// not the one wanted: the main loop waits until the old one is closed
+    /// ([`Server::send_closed`]), then loads the new one and gives it to
+    /// [`Server::send_ready`]. None when nothing is to do (or the audio
+    /// thread is busy: again after the next line).
+    pub fn take_send_job(&mut self) -> Option<SendJob> {
+        if !self.desk.waits() {
+            return None;
+        }
+        if self.desk.running.is_some() {
+            self.send(Command::Bridge(None)).ok()?;
+        }
+        self.serial += 1;
+        let rate = self.commands.is_some().then_some(self.info.sample_rate);
+        Some(self.desk.job(rate, self.serial))
+    }
+
+    pub fn send_closed(&mut self) {
+        self.desk.closed();
+    }
+
+    /// The bridge of a [`SendJob`] is loaded, or failed.
+    pub fn send_ready(&mut self, serial: u64, loaded: Result<Loaded, String>) {
+        let put = loaded.and_then(|l| {
+            self.shared
+                .send_link
+                .store(crate::send::LINK_CHECKING, Ordering::Relaxed);
+            // A new renderer has not heard of these.
+            self.send(Command::Send(self.desk.settings()))
+                .and_then(|()| {
+                    self.send(Command::Bridge(Some(Bridge {
+                        serial,
+                        effect: l.effect,
+                    })))
+                })
+                .map_err(|(_, why)| why)?;
+            Ok(l.latency)
+        });
+        match put {
+            Ok(latency) => {
+                self.desk.running = Some(serial);
+                self.desk.latency = latency;
+            }
+            Err(why) => self.desk.failed = Some(why),
+        }
+    }
+
+    /// `{bridge, error, latency}`; none without a bridge wanted.
+    fn send_state(&self) -> Option<Value> {
+        let link = self.shared.send_link.load(Ordering::Relaxed);
+        let state = self.desk.state(link)?;
+        Some(json!({
+            "bridge": state,
+            "error": self.desk.failed,
+            "latency": self.desk.running.map(|_| self.desk.latency),
+        }))
+    }
+
+    /// `send.set`'s answer.
+    pub fn send_answer(&self, id: &Value) -> Value {
+        result(id, self.send_state().unwrap_or(json!({ "bridge": null })))
+    }
+
+    /// The live input the audio thread should have now.
+    pub fn live_want(&self) -> Option<LiveWant> {
+        self.commands.as_ref()?;
+        self.desk.live(self.info.sample_rate, self.output)
+    }
+
+    /// The audio thread has a live input.
+    pub fn has_live(&self) -> bool {
+        self.live
+    }
+
+    /// Gives the audio thread its live input (none = takes it away); false
+    /// when it is busy.
+    pub fn set_live(&mut self, reader: Option<crate::live::LiveReader>) -> bool {
+        let on = reader.is_some();
+        let sent = self.send(Command::Live(reader.map(Box::new))).is_ok();
+        if sent {
+            self.live = on;
+        }
+        sent
     }
 
     /// `record.start`'s checks: the take's path, the tick it starts at (the
@@ -2145,6 +2366,7 @@ impl Server {
                         path: want.path.clone(),
                         plugin: want.plugin.clone(),
                         state,
+                        warm_up: false,
                     });
                     plan.push(InsertSent {
                         want,
@@ -2341,6 +2563,7 @@ impl Server {
             .iter()
             .flatten()
             .any(|s| s.serial == serial && s.failed.is_none())
+            || self.desk.running == Some(serial)
     }
 
     /// Lets go of the audio thread's ring (the engine ends: the output is
@@ -2367,6 +2590,7 @@ impl Server {
             .flatten()
             .filter(|s| s.failed.is_none())
             .map(|s| s.serial)
+            .chain(self.desk.running)
             .collect()
     }
 
@@ -2378,6 +2602,9 @@ impl Server {
             if serials.contains(&sent.serial) {
                 sent.stopped = true;
             }
+        }
+        if self.desk.running.is_some_and(|s| serials.contains(&s)) {
+            self.desk.stopped = true;
         }
     }
 
@@ -2826,6 +3053,123 @@ mod tests {
             Reply::Answer(v) => v,
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn the_bridge_is_sent_to_heard_and_replaced_only_after_it_closed() {
+        let (mut s, mut r) = engine();
+        let mut out = vec![0.0; 2 * 480];
+        let set = |s: &mut Server, p: Value| {
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 1, "method": "send.set", "params": p })
+                    .to_string(),
+            )
+        };
+        let send = |s: &mut Server| s.meters(Instant::now())["params"]["send"].clone();
+        assert!(send(&mut s).is_null());
+        for bad in [
+            json!({}),
+            json!({ "plugin": {} }),
+            json!({ "plugin": null, "inputs": [{ "channel": 0 }] }),
+            json!({ "plugin": null, "inputs": [{ "channel": 1, "pan": 2 }] }),
+            json!({ "plugin": null, "inputs": [{ "channel": 1, "gain": 13 }] }),
+            json!({ "plugin": null, "backing": 1 }),
+            json!({ "plugin": null, "inputs": [{"channel": 1}, {"channel": 2}, {"channel": 3}] }),
+        ] {
+            assert!(
+                matches!(set(&mut s, bad.clone()), Reply::Answer(v) if v["error"]["code"] == -32602),
+                "{bad}"
+            );
+        }
+
+        let on = |path: &str, backing: bool| {
+            json!({ "plugin": { "path": path, "crumb": 7 }, "backing": backing,
+                    "inputs": [{ "channel": 2, "gain": -6 }] })
+        };
+        assert!(matches!(set(&mut s, on("a", true)), Reply::Send(_)));
+        assert_eq!(s.send_answer(&json!(1))["result"]["bridge"], "loading");
+        assert_eq!(s.live_want(), None, "nothing to read it yet");
+        let job = s.take_send_job().unwrap();
+        let first = job.load.unwrap();
+        assert_eq!((job.old, first.crumb, first.warm_up), (None, 7, true));
+        let (loaded, dropped) = times(0.5);
+        s.send_ready(first.serial, loaded);
+        assert!(s.is_live(first.serial) && s.live_serials().contains(&first.serial));
+        assert_eq!(send(&mut s)["bridge"], "checking");
+        assert_eq!(s.live_want().unwrap().channels, [Some(2), None]);
+        assert!(s.meters(Instant::now())["params"]["input"].is_object());
+        assert!(s.take_send_job().is_none());
+
+        // The song goes in; half of it comes back and is heard with it. The
+        // click stays here, and the song's meters see only the song.
+        call(&mut s, "project.set", json!({ "id": "p", "tone": true }));
+        call(&mut s, "transport.play", json!({}));
+        for _ in 0..20 {
+            r.render(&mut out);
+        }
+        s.meters(Instant::now());
+        r.render(&mut out);
+        let m = s.meters(Instant::now());
+        let p = &m["params"];
+        assert_eq!(p["send"]["bridge"], "running");
+        assert_eq!(p["send"]["peak"], p["projects"]["p"][0]);
+        let (song, heard) = (
+            p["projects"]["p"][0].as_f64().unwrap(),
+            p["master"][0].as_f64().unwrap(),
+        );
+        assert!((heard - song * 1.5).abs() < 2e-3, "{heard} of {song}");
+        call(&mut s, "transport.click", json!({ "on": true, "gain": 1 }));
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        r.render(&mut out);
+        let m = s.meters(Instant::now());
+        assert!(m["params"]["master"][0].as_f64().unwrap() > 0.2);
+        assert!(m["params"]["send"]["peak"].as_f64().unwrap() < 0.13);
+
+        // No loopback measurement meanwhile.
+        call(&mut s, "transport.stop", json!({}));
+        r.render(&mut out);
+        let refused = answer(
+            &mut s,
+            r#"{"jsonrpc":"2.0","id":1,"method":"latency.measure"}"#,
+        );
+        assert_eq!(refused["error"]["code"], -32005);
+
+        // Only a gain: the bridge stays. Another plugin: the first one is
+        // given back before the next is loaded.
+        set(&mut s, on("a", false));
+        assert!(s.take_send_job().is_none());
+        set(&mut s, on("b", false));
+        let job = s.take_send_job().unwrap();
+        assert_eq!(job.old, Some(first.serial));
+        assert!(!s.is_live(first.serial));
+        for _ in 0..3 {
+            r.render(&mut out);
+        }
+        s.empty_trash();
+        assert!(dropped.load(Ordering::Relaxed));
+        s.send_closed();
+        s.send_ready(job.load.unwrap().serial, Err("no such file".into()));
+        assert_eq!(send(&mut s)["bridge"], "failed");
+        assert_eq!(send(&mut s)["error"], "no such file");
+        set(&mut s, on("b", true));
+        assert!(s.take_send_job().is_none(), "not tried again by itself");
+
+        // A new output loads it again; NaN stops it.
+        let (tx, rx) = crate::mix::channel(256);
+        let mut r = Renderer::new(48_000, 2, rx, s.shared.clone());
+        s.attach(Some(tx), info());
+        let load = s.take_send_job().unwrap().load.unwrap();
+        s.send_ready(load.serial, times(f32::NAN).0);
+        r.render(&mut out);
+        assert_eq!(send(&mut s)["bridge"], "stopped");
+        assert!(matches!(
+            set(&mut s, json!({ "plugin": null })),
+            Reply::Send(_)
+        ));
+        let job = s.take_send_job().unwrap();
+        assert_eq!((job.old, job.load), (Some(load.serial), None));
+        assert!(send(&mut s).is_null());
+        assert!(s.send_answer(&json!(1))["result"]["bridge"].is_null());
     }
 
     #[test]
@@ -3632,6 +3976,7 @@ mod tests {
             "audio.open",
             "record.start",
             "latency.measure",
+            "send.set",
         ] {
             match s.handle(&line(m, json!({ "path": "a.wav" }))) {
                 Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005, "{m}"),
@@ -4368,6 +4713,7 @@ mod tests {
             path: PathBuf::from("C:/eq.vst3"),
             plugin: None,
             state: StateFrom::Instance(first),
+            warm_up: false,
         }));
         assert!(s.live_serials().is_disjoint(&held));
 
