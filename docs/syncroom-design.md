@@ -182,7 +182,10 @@ SYNCROOM の VST モードでは、SYNCROOM の入力はプラグインに入れ
 
 - D8-1 は 2 つの PR に分ける（2026-12-27）。
   - 1 つ目: 入力を 1 本にまとめる（`input.rs`）、ライブ入力を読む部品（`live.rs`）。
-  - 2 つ目: 送出のバス、ブリッジ、素通しの見分け、`send.set`、ライブ入力をつなぐ。
+  - 2 つ目: 送出のバス（`send.rs`）、ブリッジ、素通しの見分け、`send.set`、ライブ入力をつなぐ。
+    - `send.set {plugin: {path, plugin?, crumb?} | null, inputs, backing}`。`on` は作らず、`plugin` が null なら切。`gain` と `talk` は D8-2 で足す。
+    - メーターの `send.bridge`: `loading`（読み込み中）・`checking`（まだ分からない）・`running`（動作中）・`through`（つながっていない）・`stopped`・`failed`。画面では `checking` も「読み込み中」と出す。
+    - 聞こえない音を入れて確かめる案（§3）は試していない。本物のブリッジで気になれば足す。
 - 時計のずれを追うとき、余裕（リングに残す量）は 3 ms から始め、足りなくなるたびに足りなかった分を足す。別々の時計で動く機器では、パケットの届く位置がずれていって 1 パケット分（約 10 ms）の段差が出るので、最初の 1〜2 回だけ短く途切れ、そのあとは途切れない。
 - D8-0 は、この PC に SYNCROOM Ver.2 を入れて、ユーザーが手順書（docs/manual-checks/283-*.md）で確かめる。確かめること:
   - 置き場所: マニュアルは、ダウンロードした ZIP の `VSTPlugins` から手で写す（例は `C:\Program Files\Steinberg\VSTPlugins`）。標準の探す場所の外なら「場所を足す」で足す。

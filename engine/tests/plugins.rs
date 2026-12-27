@@ -314,6 +314,7 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
             path: path_of(format).to_path_buf(),
             plugin: None,
             state,
+            warm_up: serial == 1,
         };
         let mut host = Host::new();
         let Loaded {

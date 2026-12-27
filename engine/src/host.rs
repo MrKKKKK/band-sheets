@@ -29,6 +29,7 @@ mod imp {
     use std::cell::UnsafeCell;
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use serde_json::Value;
 
@@ -60,6 +61,31 @@ mod imp {
     fn mark(crumb: u32, doing: Doing) -> crate::guard::Mark<'static> {
         crumbs().mark(Thread::Main, crumb, doing)
     }
+
+    /// Runs silence through a plugin whose first blocks take long (the
+    /// SYNCROOM bridge: 0.4 s, then 25 ms, D8-0) here, not on the audio
+    /// thread: [`WARM_BLOCKS`] at least, until one is quick or
+    /// [`WARM_LIMIT`] passed.
+    fn warm_up(crumb: u32, processor: &mut Processor) {
+        let silence = [0.0f32; BLOCK];
+        let (mut l, mut r) = ([0.0f32; BLOCK], [0.0f32; BLOCK]);
+        let began = Instant::now();
+        for block in 1.. {
+            let at = Instant::now();
+            {
+                let _mark = mark(crumb, Doing::Process);
+                processor.process([&silence, &silence], [&mut l, &mut r], false);
+            }
+            let quick = at.elapsed() < WARM_ENOUGH;
+            if (quick && block >= WARM_BLOCKS) || began.elapsed() >= WARM_LIMIT {
+                return;
+            }
+        }
+    }
+
+    const WARM_BLOCKS: u32 = 3;
+    const WARM_ENOUGH: Duration = Duration::from_millis(5);
+    const WARM_LIMIT: Duration = Duration::from_secs(1);
 
     struct Hosted {
         plugin: Plugin,
@@ -108,6 +134,10 @@ mod imp {
                 eprintln!("ice-engine: {}: state: {why}", load.path.display());
             } else if carried {
                 plugin.mark_state_dirty();
+            }
+            let mut processor = processor;
+            if load.warm_up {
+                warm_up(load.crumb, &mut processor);
             }
             // Asked once it holds its state (a setting may change it).
             let latency = plugin.latency();
@@ -239,6 +269,10 @@ mod imp {
                 .get(&serial)
                 .is_some_and(|h| h.plugin.editor_open())
         }
+
+        pub fn holds(&self, serial: u64) -> bool {
+            self.plugins.contains_key(&serial)
+        }
     }
 }
 
@@ -293,6 +327,10 @@ mod imp {
         }
 
         pub fn editor_open(&self, _serial: u64) -> bool {
+            false
+        }
+
+        pub fn holds(&self, _serial: u64) -> bool {
             false
         }
     }
@@ -365,6 +403,11 @@ impl Host {
     /// The state of the plugin with `serial` (its own bytes).
     pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
         self.0.save_state(serial)
+    }
+
+    /// The plugin with `serial` is not closed yet.
+    pub fn holds(&self, serial: u64) -> bool {
+        self.0.holds(serial)
     }
 
     /// The editor of `serial` is open.

@@ -55,6 +55,12 @@ impl LiveSink {
     }
 }
 
+impl std::fmt::Debug for LiveReader {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "LiveReader({} frames held)", self.frames.slots())
+    }
+}
+
 /// The audio thread's end.
 pub struct LiveReader {
     frames: rtrb::Consumer<[f32; LIVE_CHANNELS]>,
@@ -185,6 +191,11 @@ impl LiveReader {
             self.place += step;
         }
         self.follow(out.len());
+    }
+
+    /// Nobody read for a while: start again from the latest frames.
+    pub fn restart(&mut self) {
+        self.waiting = true;
     }
 
     /// The frame at `place`, from the history.
