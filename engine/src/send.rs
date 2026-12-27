@@ -284,7 +284,9 @@ impl SendBus {
         let [sl, sr] = &mut self.sent;
         let (sl, sr) = (&mut sl[..n], &mut sr[..n]);
         let backing = if self.settings.backing { 1.0 } else { 0.0 };
-        let through = r.link.said == LINK_THROUGH;
+        // As soon as it is heard, not when it is said: it may connect again
+        // before that.
+        let through = r.link.heard == Heard::Through;
         let (mut peak, mut lowest) = (0.0f32, 1.0f32);
         for (i, frame) in input.iter().enumerate() {
             self.backing = step(self.backing, backing, self.ramp);
@@ -449,7 +451,9 @@ impl SendDesk {
     }
 
     /// Opens or shuts the talk microphone; it stays shut without a bridge
-    /// wanted or a channel to talk into.
+    /// wanted or a channel to talk into. A bridge that failed or stopped
+    /// does not shut it: nobody hears it then, but what is said is still
+    /// talk, and no part of a take.
     pub fn set_talk(&mut self, on: bool) {
         self.talking = on && self.want.is_some() && self.mix.talk.is_some();
     }
@@ -817,11 +821,14 @@ mod tests {
         let (_, cut) = rig.shared.take_send_peak();
         assert!((1.0 - cut - ceiling / 1.6).abs() < 1e-3, "{cut}");
 
-        // Not connected: held down, so that it comes up again from there.
+        // Not connected: held down from the third block (two decide), so
+        // that it comes up again from there, also when it connects at once.
         on.store(false, Ordering::Relaxed);
+        rig.run(2, 0.8);
+        assert!(sent(&mut rig, 1) < 0.002);
+        assert_eq!(rig.link(), LINK_RUNNING, "not said yet");
         rig.run(60, 0.8);
         assert_eq!(rig.link(), LINK_THROUGH);
-        assert!(sent(&mut rig, 10) < 0.002);
         on.store(true, Ordering::Relaxed);
         assert!(sent(&mut rig, 5) < 0.002);
         assert_eq!(rig.link(), LINK_RUNNING);

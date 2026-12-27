@@ -1815,8 +1815,14 @@ impl Server {
             .get("on")
             .and_then(Value::as_bool)
             .ok_or_else(|| (-32602, "on must be true or false".to_string()))?;
+        let was = self.desk.talking();
         self.desk.set_talk(on);
-        self.sync_send()?;
+        if let Err(e) = self.sync_send() {
+            // The audio thread did not hear of it.
+            self.desk.set_talk(was);
+            self.sync_cut();
+            return Err(e);
+        }
         Ok(json!({ "talk": self.desk.talking() }))
     }
 

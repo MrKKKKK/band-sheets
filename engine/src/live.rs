@@ -1,5 +1,5 @@
 //! Live input (D8-1, docs/syncroom-design.md §2), platform-free: the input
-//! callback's side ([`LiveSink`]) pushes up to two channels into a ring,
+//! callback's side ([`LiveSink`]) pushes up to three channels into a ring,
 //! the audio thread's side ([`LiveReader`]) reads them at the output's
 //! rate.
 //!

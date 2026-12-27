@@ -4,7 +4,7 @@
 //!
 //! - the capture: a take or the loopback measurement ([`InputSink`], one
 //!   channel at the input's rate, `record`),
-//! - live input ([`LiveSink`], up to two channels, `live`),
+//! - live input ([`LiveSink`], up to three channels, `live`),
 //! - the level of the captured channel, else the device's first
 //!   ([`Shared::hold_input`]).
 //!
