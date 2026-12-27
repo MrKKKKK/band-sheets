@@ -82,7 +82,9 @@
 //!   of each track that has clips (its unmuted ones, at their gains, read
 //!   from their files), before inserts and faders, at `bpm` (none = the
 //!   transport's tempo). Measured on a thread of its own
-//!   ([`Reply::Loudness`]), faster than it plays. Answers
+//!   ([`Reply::Loudness`]), faster than it plays; refused while recording
+//!   or measuring the latency, which are refused while it runs (-32005).
+//!   Answers
 //!   `{parts: {<id>: LUFS}, tracks: {<id>: LUFS}, errors: [{track, clip,
 //!   message}]}` (0.1 dB, null for silence; a track's clips that cannot be
 //!   read are in `errors` and the track is measured from the others).
@@ -314,8 +316,9 @@ pub enum Reply {
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
     /// asked twice is done once), then [`Server::peaks_read`] answers.
     Peaks(Value, PathBuf),
-    /// Measure a project's channels on a thread of their own
-    /// ([`crate::measure::Job::run`]), then answer with [`loudness_answer`].
+    /// Measure a project's channels on the measuring thread
+    /// ([`crate::measure::Job::run`]), answer with [`loudness_answer`],
+    /// then [`Server::loudness_done`].
     Loudness(Value, crate::measure::Job),
 }
 
@@ -556,6 +559,8 @@ pub struct Server {
     /// late the song is (D7-3c).
     delays_sent: BTreeMap<DelayAt, u64>,
     latency: u64,
+    /// `loudness.measure` jobs not answered yet ([`Server::loudness_done`]).
+    loudness_jobs: usize,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -638,6 +643,7 @@ impl Server {
             jobs: Vec::new(),
             delays_sent: BTreeMap::new(),
             latency: 0,
+            loudness_jobs: 0,
         }
     }
 
@@ -941,6 +947,11 @@ impl Server {
             })
     }
 
+    /// A `loudness.measure` job was answered.
+    pub fn loudness_done(&mut self) {
+        self.loudness_jobs = self.loudness_jobs.saturating_sub(1);
+    }
+
     /// What `loudness.measure` measures: the project's parts and the
     /// unmuted clips of each track that has a clip.
     fn measure_job(&self, p: &Map<String, Value>) -> Result<crate::measure::Job, (i64, String)> {
@@ -1062,7 +1073,10 @@ impl Server {
             "debug.hang" => Reply::Hang,
             "engine.devices" => Reply::Devices(id),
             m if self.recording.is_some()
-                && (m.starts_with("transport.") || m == "audio.open" || m == "record.start") =>
+                && (m.starts_with("transport.")
+                    || m == "audio.open"
+                    || m == "record.start"
+                    || m == "loudness.measure") =>
             {
                 Reply::Answer(error(&id, -32005, "recording: record.stop first"))
             }
@@ -1070,9 +1084,14 @@ impl Server {
                 && (m.starts_with("transport.")
                     || m == "audio.open"
                     || m == "record.start"
-                    || m == "latency.measure") =>
+                    || m == "latency.measure"
+                    || m == "loudness.measure") =>
             {
                 Reply::Answer(error(&id, -32005, "measuring the latency"))
+            }
+            // A take or the loopback wants every core it can get.
+            "record.start" | "latency.measure" if self.loudness_jobs > 0 => {
+                Reply::Answer(error(&id, -32005, "measuring the loudness"))
             }
             "latency.measure" => {
                 if self.recording.is_some() {
@@ -1117,7 +1136,10 @@ impl Server {
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
             },
             "loudness.measure" => match self.measure_job(params) {
-                Ok(job) => Reply::Loudness(id, job),
+                Ok(job) => {
+                    self.loudness_jobs += 1;
+                    Reply::Loudness(id, job)
+                }
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "clip.peaks" => {
@@ -3886,6 +3908,28 @@ mod tests {
         assert_eq!(job.bpm, s.tempo.0);
         match ask(&mut s, json!({ "project": "p", "bpm": 5 })) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
+            other => panic!("{other:?}"),
+        }
+        // While a measurement runs, a take and the loopback wait.
+        let record = |s: &mut Server| {
+            s.handle(
+                &json!({ "jsonrpc": "2.0", "id": 10, "method": "record.start",
+                         "params": { "path": "take.wav" } })
+                .to_string(),
+            )
+        };
+        match record(&mut s) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
+            other => panic!("{other:?}"),
+        }
+        s.loudness_done();
+        assert!(matches!(record(&mut s), Reply::Answer(_)), "one still runs");
+        s.loudness_done();
+        assert!(matches!(record(&mut s), Reply::RecordStart { .. }));
+        // While recording, no measurement.
+        s.begin_recording(0).unwrap();
+        match ask(&mut s, json!({ "project": "p" })) {
+            Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),
         }
         std::fs::remove_file(path).unwrap();

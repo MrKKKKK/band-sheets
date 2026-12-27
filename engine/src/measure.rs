@@ -16,6 +16,7 @@
 //! are 400 ms, every 100 ms (75 % overlap).
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::loudness::{KWeighting, SILENCE_LUFS, lufs};
 use crate::mix::{MAX_PROJECTS, PartData, TICKS_PER_QUARTER};
@@ -117,14 +118,14 @@ pub struct Feed<'a> {
 
 impl Feed<'_> {
     pub fn push(&mut self, left: f32, right: f32) {
-        let l = self.weights[0].run(f64::from(left));
-        let r = self.weights[1].run(f64::from(right));
+        let l = self.weights[0].run(finite(left));
+        let r = self.weights[1].run(finite(right));
         self.add(l * l + r * r);
     }
 
     /// The same frame on both sides (one filter does for both).
     pub fn push_both(&mut self, v: f32) {
-        let x = self.weights[0].run(f64::from(v));
+        let x = self.weights[0].run(finite(v));
         self.add(2.0 * x * x);
     }
 
@@ -135,19 +136,19 @@ impl Feed<'_> {
         self.frame += 1;
     }
 
-    /// Frames of silence (the filters still ring).
+    /// Silence up to `frame` of a source pushed with [`Feed::push_both`]:
+    /// pushed while its filter still rings, then skipped.
     fn skip_to(&mut self, frame: u64) {
-        while self.frame < frame {
-            self.push(0.0, 0.0);
-            if self.weights_quiet() {
-                self.frame = frame;
-            }
+        while self.frame < frame && !self.weights[0].is_quiet() {
+            self.push_both(0.0);
         }
+        self.frame = self.frame.max(frame);
     }
+}
 
-    fn weights_quiet(&self) -> bool {
-        self.weights.iter().all(KWeighting::is_quiet)
-    }
+/// A sample that is not a number (a broken float file) counts as silence.
+fn finite(v: f32) -> f64 {
+    if v.is_finite() { f64::from(v) } else { 0.0 }
 }
 
 /// Renders a part's notes at `bpm` (quarters a minute) into `cells`, the
@@ -172,15 +173,16 @@ pub fn render_part(part: &PartData, bpm: f64, cells: &mut Cells) {
             }
         }
         let frame = feed.frame;
-        if frame >= max_frames || (next >= part.notes.len() && frame >= end + tail) {
+        if frame >= max_frames || (next >= part.notes.len() && frame >= end.saturating_add(tail)) {
             break;
         }
         while let Some(note) = part.notes.get(next)
             && frame_of(note.tick) <= frame
         {
-            let hold = frame_of(note.tick + u64::from(note.ticks)) - frame_of(note.tick);
+            let off = frame_of(note.tick.saturating_add(u64::from(note.ticks)));
+            let hold = off.saturating_sub(frame_of(note.tick));
             synth.note_on(0, 0, part.instrument, note.key, note.velocity, hold);
-            end = end.max(frame + hold);
+            end = end.max(frame.saturating_add(hold));
             next += 1;
         }
         voices[0][0] = 0.0;
@@ -209,6 +211,9 @@ pub fn read_clip(clip: &ClipSource, bpm: f64, cells: &mut Cells) -> Result<(), S
     let (mut file, info) = wav::open(&clip.path).map_err(fail)?;
     let channels = usize::from(info.channels);
     let start = clip.tick as f64 * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
+    if start >= MAX_SECONDS {
+        return Ok(());
+    }
     let mut feed = cells.feed(start, f64::from(info.sample_rate), clip.gain);
     let end = clip.start.saturating_add(clip.len).min(info.frames);
     let mut at = clip.start.min(end);
@@ -245,65 +250,87 @@ pub struct Measured {
     pub tracks: Vec<(String, Option<f64>)>,
     /// Clips that could not be read: (track, clip, why). Their tracks are
     /// measured from the others.
-    pub errors: Vec<(String, String, String)>,
+    pub errors: Vec<ClipError>,
 }
 
 impl Job {
-    /// Measures everything, each part and track on a thread of its own
-    /// (slow: hold no lock).
+    /// Measures everything (slow: hold no lock), a part or a track at a
+    /// time on each of a few threads: one core is left to the audio
+    /// thread.
     pub fn run(&self) -> Measured {
+        let tasks = self.parts.len() + self.tracks.len();
+        let workers = std::thread::available_parallelism()
+            .map_or(1, |n| n.get().saturating_sub(1))
+            .clamp(1, tasks.max(1));
+        let next = AtomicUsize::new(0);
+        let mut done: Vec<Option<(Option<f64>, Vec<ClipError>)>> = vec![None; tasks];
         std::thread::scope(|scope| {
-            let parts: Vec<_> = self
-                .parts
-                .iter()
-                .map(|(id, part)| {
-                    let handle = scope.spawn(move || {
-                        let mut cells = Cells::default();
-                        render_part(part, self.bpm, &mut cells);
-                        cells.integrated()
-                    });
-                    (id, handle)
+            let handles: Vec<_> = (0..workers)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut out = Vec::new();
+                        loop {
+                            let i = next.fetch_add(1, Ordering::Relaxed);
+                            if i >= tasks {
+                                break out;
+                            }
+                            out.push((i, self.measure(i)));
+                        }
+                    })
                 })
                 .collect();
-            let tracks: Vec<_> = self
-                .tracks
-                .iter()
-                .map(|(track, clips)| {
-                    let handle = scope.spawn(move || {
-                        let mut cells = Cells::default();
-                        let errors: Vec<_> = clips
-                            .iter()
-                            .filter_map(|(clip, source)| {
-                                let read = read_clip(source, self.bpm, &mut cells);
-                                read.err().map(|why| (track.clone(), clip.clone(), why))
-                            })
-                            .collect();
-                        (cells.integrated(), errors)
-                    });
-                    (track, handle)
-                })
-                .collect();
-            let mut errors = Vec::new();
-            let parts = parts
-                .into_iter()
-                .map(|(id, h)| (id.clone(), h.join().ok().flatten()))
-                .collect();
-            let tracks = tracks
-                .into_iter()
-                .map(|(id, h)| {
-                    let (loudness, mut failed) = h.join().unwrap_or_default();
-                    errors.append(&mut failed);
-                    (id.clone(), loudness)
-                })
-                .collect();
-            Measured {
-                parts,
-                tracks,
-                errors,
+            for h in handles {
+                // A worker that panicked leaves its channels unmeasured.
+                for (i, measured) in h.join().unwrap_or_default() {
+                    done[i] = Some(measured);
+                }
             }
-        })
+        });
+        let mut done = done.into_iter();
+        let mut errors = Vec::new();
+        let mut take = |id: &String, done: Option<(Option<f64>, Vec<ClipError>)>| {
+            let (loudness, mut failed) = done.unwrap_or_default();
+            errors.append(&mut failed);
+            (id.clone(), loudness)
+        };
+        let parts = self
+            .parts
+            .iter()
+            .map(|(id, _)| take(id, done.next().flatten()))
+            .collect();
+        let tracks = self
+            .tracks
+            .iter()
+            .map(|(id, _)| take(id, done.next().flatten()))
+            .collect();
+        Measured {
+            parts,
+            tracks,
+            errors,
+        }
+    }
+
+    /// Task `i`: the parts, then the tracks.
+    fn measure(&self, i: usize) -> (Option<f64>, Vec<ClipError>) {
+        let mut cells = Cells::default();
+        if let Some((_, part)) = self.parts.get(i) {
+            render_part(part, self.bpm, &mut cells);
+            return (cells.integrated(), Vec::new());
+        }
+        let (track, clips) = &self.tracks[i - self.parts.len()];
+        let errors = clips
+            .iter()
+            .filter_map(|(clip, source)| {
+                let read = read_clip(source, self.bpm, &mut cells);
+                read.err().map(|why| (track.clone(), clip.clone(), why))
+            })
+            .collect();
+        (cells.integrated(), errors)
     }
 }
+
+/// A clip that could not be read: (track, clip, why).
+pub type ClipError = (String, String, String);
 
 #[cfg(test)]
 mod tests {
@@ -349,6 +376,48 @@ mod tests {
         sine(&mut gated, 0.0, 10.0, 0.1, true);
         sine(&mut gated, 30.0, 10.0, 0.003_16, true);
         close(gated.integrated().unwrap(), -20.0, 0.1);
+    }
+
+    #[test]
+    fn skipped_silence_still_counts_the_filters_ring_on_both_sides() {
+        let rate = 48_000.0;
+        let burst = |feed: &mut Feed<'_>| {
+            for i in 0..4_800 {
+                feed.push_both(if i % 2 == 0 { 0.9 } else { -0.9 });
+            }
+        };
+        let mut skipped = Cells::default();
+        let mut feed = skipped.feed(0.0, rate, 1.0);
+        burst(&mut feed);
+        feed.skip_to(48_000 * 30);
+        assert_eq!(feed.frame, 48_000 * 30);
+        let mut pushed = Cells::default();
+        let mut feed = pushed.feed(0.0, rate, 1.0);
+        burst(&mut feed);
+        for _ in 4_800..48_000 * 30 {
+            feed.push_both(0.0);
+        }
+        let n = skipped.0.len();
+        assert!(n < 300, "the silence is not pushed: {n} cells");
+        assert_eq!(skipped.0[..], pushed.0[..n]);
+        assert!(pushed.0[n..].iter().all(|z| *z == 0.0));
+        // Nothing rings at first: nothing is pushed.
+        let mut quiet = Cells::default();
+        quiet.feed(0.0, rate, 1.0).skip_to(1_000_000);
+        assert!(quiet.0.is_empty());
+    }
+
+    #[test]
+    fn samples_that_are_not_numbers_count_as_silence() {
+        let mut cells = Cells::default();
+        sine(&mut cells, 0.0, 4.0, 0.5, true);
+        let alone = cells.integrated().unwrap();
+        let mut feed = cells.feed(1.0, 48_000.0, 1.0);
+        for _ in 0..48_000 {
+            feed.push(f32::NAN, f32::INFINITY);
+            feed.push_both(f32::NEG_INFINITY);
+        }
+        assert_eq!(cells.integrated(), Some(alone));
     }
 
     #[test]
