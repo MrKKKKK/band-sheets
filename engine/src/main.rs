@@ -96,6 +96,26 @@ fn spawn_peaks(
     tx
 }
 
+/// Measures `loudness.measure` jobs one after another (seconds for a long
+/// song: never in the way of a line, and never two at once).
+fn spawn_loudness(
+    server: Arc<Mutex<Server>>,
+    out: Arc<Mutex<std::io::Stdout>>,
+) -> mpsc::Sender<(serde_json::Value, ice_engine::measure::Job)> {
+    let (tx, rx) = mpsc::channel::<(serde_json::Value, ice_engine::measure::Job)>();
+    std::thread::spawn(move || {
+        for (id, job) in rx {
+            let answer = ice_engine::server::loudness_answer(&id, &job.run());
+            server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .loudness_done();
+            write_line(&out, &answer);
+        }
+    });
+    tx
+}
+
 /// Reads clips as they come (`Reply::Load`, and those `attach` gives back),
 /// then hands them to the server, which answers.
 fn spawn_loader(
@@ -403,6 +423,7 @@ fn main() {
 
     let loader = spawn_loader(server.clone(), out.clone());
     let peaks = spawn_peaks(server.clone(), out.clone());
+    let loudness = spawn_loudness(server.clone(), out.clone());
     let reload = |loads: Vec<Load>| {
         for load in loads {
             let _ = loader.send(load);
@@ -513,6 +534,9 @@ fn main() {
                 }
                 Reply::Peaks(id, path) => {
                     let _ = peaks.send((id, path));
+                }
+                Reply::Loudness(id, job) => {
+                    let _ = loudness.send((id, job));
                 }
                 Reply::Monitor(id, on) => {
                     if let Some(open) = level.take() {

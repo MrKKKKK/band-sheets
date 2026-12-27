@@ -11,6 +11,8 @@
 //! - [`record`]: takes from the input, written as they come (D6-2).
 //! - [`detect`]: the loopback measurement's click finder (D6-2).
 //! - [`loudness`]: BS.1770 loudness and true peak, the master's meters (D7-4).
+//! - [`measure`]: each channel's loudness measured offline, for the initial
+//!   balance (D7-4).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
@@ -29,6 +31,7 @@ pub mod device;
 pub mod guard;
 pub mod host;
 pub mod loudness;
+pub mod measure;
 pub mod mix;
 pub mod peaks;
 #[cfg(all(feature = "plugins", windows))]

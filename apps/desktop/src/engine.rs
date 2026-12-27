@@ -50,6 +50,8 @@
 //! - Peaks (D6-3, docs/arrange-design.md §2): `engine_peaks(blob)` asks the
 //!   engine for a blob's waveform (`clip.peaks` with its path; not one of
 //!   [`METHODS`]), `{waiting: true}` while the file has not come.
+//! - Loudness (D7-4): the page's `loudness.measure` (in [`METHODS`]) waits
+//!   up to [`CLIP_TIMEOUT`], as the engine reads every clip of the song.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -80,7 +82,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 22] = [
+const METHODS: [&str; 23] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -102,6 +104,7 @@ const METHODS: [&str; 22] = [
     "channel.remove",
     "insert.set",
     "insert.editor",
+    "loudness.measure",
     "debug.crash",
 ];
 
@@ -888,7 +891,8 @@ impl Engine {
             Value::Object(m) => m,
             _ => return Err("params must be an object".into()),
         };
-        let timeout = if method == "clip.set" || method == "insert.set" {
+        // A measurement reads every clip of the song.
+        let timeout = if ["clip.set", "insert.set", "loudness.measure"].contains(&method) {
             CLIP_TIMEOUT
         } else {
             CALL_TIMEOUT
@@ -1752,6 +1756,26 @@ mod tests {
 
     fn fx1() -> Value {
         json!({ "project": "song", "kind": "master", "insert": "fx1" })
+    }
+
+    #[test]
+    fn the_page_may_measure_a_projects_loudness() {
+        let engine = engine();
+        engine.start().unwrap();
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
+        engine
+            .call(
+                "part.set",
+                json!({ "project": "song", "id": "chart:bass", "instrument": "bass",
+                        "notes": [[0, 960, 40, 100], [960, 960, 43, 100]] }),
+            )
+            .unwrap();
+        let answer = engine
+            .call("loudness.measure", json!({ "project": "song", "bpm": 120 }))
+            .unwrap();
+        assert!(answer["parts"]["chart:bass"].as_f64().unwrap() < 0.0);
+        assert_eq!(answer["tracks"], json!({}));
+        engine.shutdown();
     }
 
     #[test]
