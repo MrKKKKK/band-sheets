@@ -1,4 +1,11 @@
-import { act, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { AudioSettingsPage } from './AudioSettingsPage';
@@ -292,5 +299,156 @@ describe('AudioSettingsPage input and latency (#242 D6-2)', () => {
       ),
     );
     expect((await engine.audioSettings()).latencyOffsets).toBeUndefined();
+  });
+});
+
+describe('SYNCROOM との併用 (#283 D8-4)', () => {
+  const PATH = 'C:\\VST3\\syncroom_vst_bridge2.vst3';
+  const section = () => within(screen.getByTestId('syncroom-settings'));
+
+  it('shows the bridge found and the default: channel 1 as an instrument', async () => {
+    const engine = createFakeAudioEngine({ bridge: PATH });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(await section().findByText('見つかりました')).toBeVisible();
+    expect(section().getByText(PATH)).toBeVisible();
+    expect(
+      section().getByText(
+        '出力の周波数 48 kHz（SYNCROOM は 44.1 kHz と 48 kHz だけ）',
+      ),
+    ).toBeVisible();
+    expect(section().getByLabelText('楽器 1の入力')).toHaveValue('1');
+    expect(section().getByLabelText('楽器 1の入力')).toHaveDisplayValue(
+      '入力 1（マイク配列 (内蔵)）',
+    );
+    expect(section().getByLabelText('楽器 2の入力')).toHaveValue('');
+    expect(section().getByLabelText('楽器 2の音量')).toBeDisabled();
+    expect(section().getByLabelText('トークのマイク')).toHaveValue('');
+    expect(engine.sends).toEqual([]);
+    expect(engine.monitors).toEqual([]);
+  });
+
+  it('saves each change and leaves the sending on or off as it is', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine({ bridge: PATH });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    await user.selectOptions(section().getByLabelText('楽器 2の入力'), '2');
+    await user.click(
+      section().getByRole('button', { name: '楽器 2をミュート' }),
+    );
+    fireEvent.change(section().getByLabelText('楽器 1の音量'), {
+      target: { value: '-6' },
+    });
+    fireEvent.change(section().getByLabelText('楽器 1のパン'), {
+      target: { value: '-0.2' },
+    });
+    await user.selectOptions(section().getByLabelText('トークのマイク'), '2');
+    await user.click(section().getByRole('switch'));
+    const want = {
+      gain: 0,
+      backing: true,
+      inputs: [
+        { channel: 1, gain: -6, pan: -0.2, mute: false },
+        { channel: 2, gain: 0, pan: 0, mute: true },
+      ],
+      talk: { channel: 2, gain: 0 },
+    };
+    await waitFor(() =>
+      expect(engine.sends.at(-1)).toEqual({ settings: want, on: undefined }),
+    );
+    expect(section().getByText('−6.0')).toBeVisible();
+    expect(section().getByText('L20')).toBeVisible();
+    expect(section().getByTestId('talk-note')).toHaveTextContent(
+      '楽器 2 と同じマイクです。',
+    );
+    expect(section().getByRole('switch')).toBeChecked();
+    // Another choice of the page keeps it.
+    await user.selectOptions(screen.getByLabelText('バッファ'), '128');
+    await waitFor(() => expect(engine.saved).toHaveLength(1));
+    expect((await engine.audioSettings()).send).toEqual(want);
+
+    // The first row unused: saved without it, the rows stay.
+    await user.selectOptions(section().getByLabelText('楽器 1の入力'), '');
+    await waitFor(() =>
+      expect(engine.sends.at(-1)?.settings.inputs).toEqual([want.inputs[1]]),
+    );
+    expect(section().getByLabelText('楽器 2の入力')).toHaveValue('2');
+  });
+
+  it('shows what is kept when a change is refused', async () => {
+    const user = userEvent.setup();
+    const send = {
+      gain: 0,
+      backing: false,
+      inputs: [{ channel: 5, gain: 0, pan: 0, mute: false }],
+      talk: null,
+    };
+    const engine = createFakeAudioEngine({
+      settings: {
+        output: null,
+        input: null,
+        sampleRate: null,
+        bufferFrames: null,
+        send,
+      },
+    });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    // A channel this input lacks is still listed.
+    expect(section().getByLabelText('楽器 1の入力')).toHaveValue('5');
+    engine.failNextSend('measuring');
+    await user.click(section().getByRole('switch'));
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-live')).toHaveTextContent(
+        '設定を変えられませんでした（Error: measuring）',
+      ),
+    );
+    await waitFor(() =>
+      expect(section().getByRole('switch')).not.toBeChecked(),
+    );
+  });
+
+  it('chooses the bridge when none was found', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(await section().findByText('見つかりません')).toBeVisible();
+    const pick = () =>
+      user.click(section().getByRole('button', { name: 'ファイルを選ぶ' }));
+    // Cancelled: nothing.
+    await pick();
+    expect(engine.sends).toEqual([]);
+    engine.nextPick(new Error('ではありません'));
+    await pick();
+    expect(
+      await section().findByText(/このブリッジは使えません/),
+    ).toBeVisible();
+    engine.nextPick(PATH);
+    await pick();
+    expect(await section().findByText(PATH)).toBeVisible();
+    expect(section().queryByText(/このブリッジは使えません/)).toBeNull();
+    await waitFor(() => expect(engine.sends).toHaveLength(1));
+  });
+
+  it('warns about a rate SYNCROOM cannot use, and moves the levels', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine({
+      settings: {
+        output: 'out-ur22c',
+        input: null,
+        sampleRate: 96000,
+        bufferFrames: null,
+      },
+    });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(section().getByText(/出力が 96 kHz なので/)).toBeVisible();
+    expect(section().getByText(/レベルは、/)).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: '入力のレベルを見る' }),
+    );
+    await waitFor(() => expect(section().queryByText(/レベルは、/)).toBeNull());
   });
 });

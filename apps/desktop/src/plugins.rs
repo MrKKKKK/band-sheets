@@ -21,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tauri::{AppHandle, State};
 
+use crate::send::BRIDGE;
+
 /// How long one file may take to load before it counts as stuck.
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long listing the folders may take (it reads no plugin).
@@ -161,6 +163,9 @@ pub struct Plugins {
     /// One write of `plugins.json` at a time, each of the latest results.
     saving: Mutex<()>,
 }
+
+/// The bridge as SYNCROOM Ver.2 names it.
+const BRIDGE_FILE: &str = "syncroom_vst_bridge2.vst3";
 
 /// The standard folders (VST3 and CLAP specs): the shared ones under
 /// `%CommonProgramFiles%` and the per-user ones under `%LOCALAPPDATA%`.
@@ -391,6 +396,11 @@ fn needs_scan(known: Option<&FileEntry>, format: &str, modified: u64, size: u64)
     }
 }
 
+/// [`BRIDGE`]'s class id alone.
+fn bridge_id() -> &'static str {
+    BRIDGE.trim_start_matches("vst3:")
+}
+
 impl Plugins {
     pub fn new(program: PathBuf, file: Option<PathBuf>, defaults: Paths) -> Self {
         let saved = file
@@ -452,6 +462,76 @@ impl Plugins {
                 })
                 .map(|p| (path.clone(), p.id.clone()))
         })
+    }
+
+    /// The SYNCROOM bridge's file and plugin id (D8-4): the file chosen by
+    /// hand while it is there, else the one a search found, else the one
+    /// SYNCROOM's own name gives in a standard folder (looked into once, so
+    /// no search is needed first).
+    pub fn bridge(&self, picked: Option<&str>) -> Option<(String, String)> {
+        if let Some(path) = picked.filter(|p| Path::new(p).exists()) {
+            return Some((path.into(), bridge_id().into()));
+        }
+        let found = || {
+            self.find(BRIDGE)
+                .filter(|(path, _)| Path::new(path).exists())
+        };
+        found().or_else(|| {
+            let paths = self
+                .defaults
+                .vst3
+                .iter()
+                .map(|d| Path::new(d).join(BRIDGE_FILE));
+            for path in paths.filter(|p| p.exists()) {
+                let (modified, size) = stamp(&path);
+                let path = path.display().to_string();
+                let known = self.inner.lock().unwrap().saved.files.get(&path).cloned();
+                if needs_scan(known.as_ref(), "vst3", modified, size) {
+                    let entry = try_file(&self.program, &path, "vst3");
+                    self.inner.lock().unwrap().saved.files.insert(path, entry);
+                    if let Err(e) = self.save() {
+                        log::warn!("plugins.json: {e}");
+                    }
+                }
+            }
+            found()
+        })
+    }
+
+    /// The bridge at `path`: the `.vst3` itself (a file or a bundle's
+    /// folder), or a folder that holds it. Only files named after SYNCROOM
+    /// are loaded to look.
+    pub fn check_bridge(&self, path: &str) -> Result<String, String> {
+        let is_vst3 = |p: &str| {
+            Path::new(p)
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("vst3"))
+        };
+        let files = if is_vst3(path) {
+            vec![path.to_string()]
+        } else {
+            let named = |p: &str| {
+                Path::new(p)
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().to_lowercase().contains("syncroom"))
+            };
+            list(&self.program, &[path.to_string()])?
+                .into_iter()
+                .filter(|(p, format)| format == "vst3" && named(p))
+                .map(|(p, _)| p)
+                .collect()
+        };
+        files
+            .into_iter()
+            .find(|p| {
+                let Outcome::Ok { plugins } = try_file(&self.program, p, "vst3").outcome else {
+                    return false;
+                };
+                plugins
+                    .iter()
+                    .any(|i| i.id.eq_ignore_ascii_case(bridge_id()))
+            })
+            .ok_or_else(|| "SYNCROOM のブリッジ（syncroom_vst_bridge2.vst3）ではありません".into())
     }
 
     pub fn status(&self) -> PluginsStatus {
@@ -876,6 +956,66 @@ mod tests {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
             .join("debug")
+    }
+
+    #[test]
+    fn a_file_that_is_not_the_bridge_is_refused() {
+        let built = test_plugins();
+        let dir = temp("bridge");
+        let folder = dir.join("VSTPlugins");
+        std::fs::create_dir_all(&folder).unwrap();
+        // Named as the bridge, but another plugin.
+        let file = folder.join(BRIDGE_FILE);
+        std::fs::copy(built.join("ice_test_vst3.dll"), &file).unwrap();
+        let file = file.display().to_string();
+        let plugins = Plugins::new(
+            engine(),
+            None,
+            Paths {
+                vst3: vec![folder.display().to_string()],
+                clap: Vec::new(),
+            },
+        );
+        assert!(plugins.check_bridge(&file).is_err());
+        assert!(plugins.check_bridge(&folder.display().to_string()).is_err());
+        assert!(
+            plugins
+                .check_bridge(&dir.join("none").display().to_string())
+                .is_err()
+        );
+        // The standard folder is looked into without a search, and once.
+        assert_eq!(plugins.bridge(None), None);
+        let read = plugins.status().files;
+        assert_eq!(read.len(), 1);
+        assert!(matches!(read[0].entry.outcome, Outcome::Ok { .. }));
+        // A file chosen (it was checked then) is used while it is there.
+        let gone = dir.join("gone.vst3").display().to_string();
+        assert_eq!(plugins.bridge(Some(&gone)), None);
+        assert_eq!(
+            plugins.bridge(Some(&file)),
+            Some((file.clone(), bridge_id().to_string()))
+        );
+        // One a search found.
+        plugins.inner.lock().unwrap().saved.files.insert(
+            file.clone(),
+            FileEntry {
+                format: "vst3".into(),
+                modified: 1,
+                size: 1,
+                outcome: Outcome::Ok {
+                    plugins: vec![PluginInfo {
+                        format: "vst3".into(),
+                        id: bridge_id().into(),
+                        name: "SYNCROOM".into(),
+                        vendor: "Yamaha".into(),
+                        kind: "effect".into(),
+                    }],
+                },
+            },
+        );
+        assert_eq!(plugins.bridge(None).unwrap().0, file);
+        assert_eq!(plugins.bridge(Some(&gone)).unwrap().0, file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

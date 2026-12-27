@@ -30,6 +30,8 @@ const SILENT: f32 = 1e-5;
 const SAME: f32 = 1e-6;
 /// The bus and the return move to a new gain in this long.
 const RAMP_SECONDS: f64 = 0.015;
+/// A bridge that is taken away fades out in this long.
+const LEAVE_SECONDS: f64 = 0.3;
 /// The return must pass the sound through this long to be called so.
 const THROUGH_SECONDS: f64 = 0.5;
 
@@ -174,6 +176,7 @@ pub struct SendBus {
     live: Option<Box<LiveReader>>,
     running: Option<Running>,
     ramp: f32,
+    leave: f32,
     /// The fade-in's factor a frame (even in dB).
     fade_step: f32,
     through_frames: f64,
@@ -201,6 +204,7 @@ impl SendBus {
             live: None,
             running: None,
             ramp: (1.0 / (RAMP_SECONDS * sample_rate)) as f32,
+            leave: (1.0 / (LEAVE_SECONDS * sample_rate)) as f32,
             fade_step: f64::from(FADE_FROM).powf(-1.0 / (FADE_SECONDS * sample_rate)) as f32,
             through_frames: THROUGH_SECONDS * sample_rate,
             input: vec![[0.0; LIVE_CHANNELS]; BLOCK],
@@ -281,6 +285,7 @@ impl SendBus {
             None => input.fill([0.0; LIVE_CHANNELS]),
         }
         let open = !(r.leaving || r.stopped);
+        let gate_step = if r.leaving { self.leave } else { self.ramp };
         let [sl, sr] = &mut self.sent;
         let (sl, sr) = (&mut sl[..n], &mut sr[..n]);
         let backing = if self.settings.backing { 1.0 } else { 0.0 };
@@ -291,7 +296,7 @@ impl SendBus {
         for (i, frame) in input.iter().enumerate() {
             self.backing = step(self.backing, backing, self.ramp);
             self.level = step(self.level, self.settings.level, self.ramp);
-            r.gate = step(r.gate, if open { 1.0 } else { 0.0 }, self.ramp);
+            r.gate = step(r.gate, if open { 1.0 } else { 0.0 }, gate_step);
             let mut mix = [sl[i] * self.backing, sr[i] * self.backing];
             for (c, v) in frame.iter().enumerate() {
                 for (side, m) in mix.iter_mut().enumerate() {
@@ -343,7 +348,7 @@ impl SendBus {
             r.back = 0.0;
         }
         for (l, r_) in bl.iter_mut().zip(br.iter_mut()) {
-            r.back = step(r.back, if heard { 1.0 } else { 0.0 }, self.ramp);
+            r.back = step(r.back, if heard { 1.0 } else { 0.0 }, gate_step);
             *l *= r.back;
             *r_ *= r.back;
         }
@@ -896,7 +901,10 @@ mod tests {
         assert!(rig.bus.set_bridge(None).is_none());
         let last = rig.run(1, 0.5);
         assert!(peak(&last) > 0.3 && last[479].abs() < last[0].abs());
-        rig.run(1, 0.5);
+        // 0.3 s, evenly.
+        rig.run(28, 0.5);
+        assert!(rig.bus.active());
+        rig.run(2, 0.5);
         assert!(!rig.bus.active());
         assert!(matches!(rig.rx.pop(), Ok(Trash::Effect(_))));
 
@@ -906,7 +914,7 @@ mod tests {
         assert!(rig.rx.pop().is_err(), "said once");
         // A stopped one goes too.
         rig.bus.set_bridge(None);
-        rig.run(3, 0.0);
+        rig.run(31, 0.0);
         assert!(!rig.bus.active());
     }
 

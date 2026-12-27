@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_AUDIO_SETTINGS,
+  DEFAULT_SEND,
   bufferMs,
   dbLabel,
   desktopEngine,
@@ -52,6 +53,24 @@ describe('engine helpers', () => {
         'engine_call',
         { method: 'project.set', params: { id: 'a', tone: true } },
       ],
+    ]);
+  });
+
+  it('sends the SYNCROOM commands (D8-4)', async () => {
+    const sent: unknown[] = [];
+    const engine = desktopEngine(async (cmd, args) => {
+      sent.push([cmd, args]);
+      return {};
+    });
+    await engine.setSend(DEFAULT_SEND);
+    await engine.setSend(DEFAULT_SEND, false);
+    await engine.sendBridge();
+    await engine.pickBridge();
+    expect(sent).toEqual([
+      ['engine_set_send', { settings: DEFAULT_SEND, on: null }],
+      ['engine_set_send', { settings: DEFAULT_SEND, on: false }],
+      ['engine_send_bridge', undefined],
+      ['engine_pick_bridge', undefined],
     ]);
   });
 

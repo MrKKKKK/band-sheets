@@ -79,3 +79,37 @@ export const Glitches: Story = {
     ).toHaveAttribute('aria-pressed', 'true');
   },
 };
+
+/** What this PC sends to SYNCROOM: the voice is also the talk microphone. */
+export const Syncroom: Story = {
+  args: {
+    engine: createFakeAudioEngine({
+      bridge:
+        'C:\\Program Files\\Common Files\\VST3\\syncroom_vst_bridge2.vst3',
+      settings: {
+        output: 'out-ur22c',
+        input: 'in-ur22c',
+        sampleRate: null,
+        bufferFrames: null,
+        send: {
+          gain: 0,
+          backing: false,
+          inputs: [
+            { channel: 1, gain: 0, pan: -0.2, mute: false },
+            { channel: 2, gain: -3, pan: 0, mute: true },
+          ],
+          talk: { channel: 2, gain: 0 },
+        },
+      },
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await userEvent.click(
+      await page.findByRole('button', { name: '入力のレベルを見る' }),
+    );
+    await expect(await page.findByTestId('talk-note')).toBeVisible();
+    await userEvent.click(page.getByRole('switch'));
+    await expect(page.getByRole('switch')).toBeChecked();
+  },
+};

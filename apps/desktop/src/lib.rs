@@ -94,6 +94,8 @@ pub fn run() {
             engine::engine_audio_settings,
             engine::engine_set_audio,
             engine::engine_set_send,
+            engine::engine_send_bridge,
+            engine::engine_pick_bridge,
             engine::engine_record_start,
             engine::engine_insert_state,
             engine::engine_set_track_input,

@@ -21,6 +21,7 @@ import {
   type EngineStatus,
   type InsertEditor,
   type LatencyMeasured,
+  type SendSettings,
 } from './engine';
 import type { RecordStopped } from './takes';
 import type { LoudnessMeasured } from './balance';
@@ -95,6 +96,12 @@ export interface FakeAudioEngine extends EngineCommands {
   nextMeasure(answer: LatencyMeasured | Error): void;
   /** `monitorInput` calls, in order. */
   monitors: boolean[];
+  /** `setSend` calls, in order (D8-4). */
+  sends: { settings: SendSettings; on?: boolean }[];
+  /** Makes the next `setSend` fail with this message. */
+  failNextSend(message: string): void;
+  /** What the next `pickBridge` gives (else cancelled). */
+  nextPick(answer: string | Error): void;
   /** `insertState` calls, in order (D7-3b). */
   stateCalls: InsertEditor[];
   /** Closes an open plugin window as its × does (it leaves `editors`). */
@@ -116,11 +123,17 @@ export function createFakeAudioEngine(
     status?: Partial<EngineStatus>;
     settings?: AudioSettings;
     devices?: EngineDevices;
+    /** The SYNCROOM bridge found (default none). */
+    bridge?: string | null;
   } = {},
 ): FakeAudioEngine {
   const devices = options.devices ?? FAKE_DEVICES;
   let settings = options.settings ?? DEFAULT_AUDIO_SETTINGS;
   let failSet: string | null = null;
+  let bridge = options.bridge ?? null;
+  let picked: string | Error | null = null;
+  let failSend: string | null = null;
+  const sends: FakeAudioEngine['sends'] = [];
   let loudness: LoudnessMeasured | Error | null = null;
   const partsSet = new Set<string>();
   const clipTracks = new Map<string, string>();
@@ -264,6 +277,34 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       return fakeBlobPeaks(blob);
     },
+    sends,
+    failNextSend: (message) => {
+      failSend = message;
+    },
+    nextPick: (answer) => {
+      picked = answer;
+    },
+    // Like the desktop's: works while the engine is not running.
+    setSend: async (next, on) => {
+      sends.push({ settings: next, on });
+      if (failSend) {
+        const message = failSend;
+        failSend = null;
+        throw new Error(message);
+      }
+      settings = { ...settings, send: next };
+      const use = on ?? (state.send ?? 'off') !== 'off';
+      state = { ...state, send: !use ? 'off' : bridge ? 'on' : 'missing' };
+      return { bridge: !use ? null : bridge ? 'checking' : 'missing' };
+    },
+    sendBridge: async () => ({ path: bridge }),
+    pickBridge: async () => {
+      const answer = picked;
+      picked = null;
+      if (answer instanceof Error) throw answer;
+      bridge = answer ?? bridge;
+      return { path: bridge };
+    },
     stateCalls,
     closeEditor,
     changeInsert: (who) => {
@@ -281,7 +322,11 @@ export function createFakeAudioEngine(
       monitors.push(on);
       if (state.state !== 'running')
         throw new Error('the engine is not running');
-      setMeters({ input: on ? { peak: 0.25, clipped: false } : null });
+      setMeters({
+        input: on
+          ? { peak: 0.25, clipped: false, channels: [0.25, 0.05] }
+          : null,
+      });
       return on ? { inputRate: 48000, input: 'マイク配列 (内蔵)' } : {};
     },
     reachLimit: () => {
@@ -400,6 +445,7 @@ export function createFakeAudioEngine(
         ...next,
         latencyOffsets: settings.latencyOffsets,
         trackInputs: settings.trackInputs,
+        send: settings.send,
       };
       saved.push(next);
       const m = meters();

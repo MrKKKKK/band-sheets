@@ -72,7 +72,47 @@ export interface AudioSettings {
    * out: only `setTrackInput` changes them (`setAudio` keeps them).
    */
   trackInputs?: TrackInput[];
+  /**
+   * What this PC sends to SYNCROOM (D8-3): only `setSend` changes it
+   * (`setAudio` keeps it). None from older apps.
+   */
+  send?: SendSettings;
 }
+
+/** An instrument played live: a channel of the input (from 1). */
+export interface SendInput {
+  channel: number;
+  /** dB, −60 (silence) … 12. */
+  gain: number;
+  /** −1 … 1. */
+  pan: number;
+  mute: boolean;
+}
+
+/** What this PC sends to SYNCROOM (docs/syncroom-design.md). */
+export interface SendSettings {
+  /** 「送る量」 (dB). */
+  gain: number;
+  /** The song is sent too. */
+  backing: boolean;
+  /** At most `MAX_SEND_INPUTS`. */
+  inputs: SendInput[];
+  /** The microphone 「押して話す」 opens. */
+  talk: { channel: number; gain: number } | null;
+}
+
+export const MAX_SEND_INPUTS = 2;
+
+/** As the desktop's: the first channel as an instrument. */
+export const DEFAULT_SEND: SendSettings = {
+  gain: 0,
+  backing: false,
+  inputs: [{ channel: 1, gain: 0, pan: 0, mute: false }],
+  talk: null,
+};
+
+/** The sample rates SYNCROOM (and so the bridge) works at. */
+export const SEND_RATES: readonly number[] = [44100, 48000];
 
 /** The input channel (from 1) a song's audio track records. */
 export interface TrackInput {
@@ -192,7 +232,12 @@ export interface EngineMeters {
    */
   unsaved?: Record<string, Record<string, string[]>>;
   /** The input's level while it is open (a take, D6-2). */
-  input?: { peak: number; clipped: boolean } | null;
+  input?: {
+    peak: number;
+    clipped: boolean;
+    /** Each of its first 8 channels' peaks (D8-4, protocol 17). */
+    channels?: number[];
+  } | null;
   /** A take being recorded (D6-2): counting in, or started (playing). */
   recording?: {
     tick: number;
@@ -230,6 +275,11 @@ export interface EngineStatus {
   stopped?: InsertEditor[];
   /** The engine died while given everything back: it runs without plugins. */
   withoutPlugins?: boolean;
+  /**
+   * Whether this PC sends to SYNCROOM (D8-3): turned on, but the bridge is
+   * not found (`missing`) or was stopped (`crashed`).
+   */
+  send?: 'off' | 'on' | 'missing' | 'crashed';
 }
 
 /** An insert whose plugin window is open: its channel and id. */
@@ -297,6 +347,18 @@ export interface EngineCommands {
     track: string,
     channel: number | null,
   ): Promise<AudioSettings>;
+  /**
+   * Keeps what this PC sends to SYNCROOM, and turns it on or off (`on` left
+   * out = as it is). Works while the engine is not running.
+   */
+  setSend(settings: SendSettings, on?: boolean): Promise<unknown>;
+  /** The SYNCROOM bridge this PC would use (null = not found). */
+  sendBridge(): Promise<{ path: string | null }>;
+  /**
+   * The OS folder picker for the bridge; fails when what was chosen is not
+   * the bridge. Cancelled = no change.
+   */
+  pickBridge(): Promise<{ path: string | null }>;
   /** Stops the take and stores it as a blob in the sync folder. */
   recordStop(): Promise<RecordStopped>;
   /**
@@ -362,6 +424,12 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
         track,
         channel,
       }) as Promise<AudioSettings>,
+    setSend: (settings, on) =>
+      invoke('engine_set_send', { settings, on: on ?? null }),
+    sendBridge: () =>
+      invoke('engine_send_bridge') as Promise<{ path: string | null }>,
+    pickBridge: () =>
+      invoke('engine_pick_bridge') as Promise<{ path: string | null }>,
     recordStop: () => invoke('engine_record_stop') as Promise<RecordStopped>,
     measureLatency: () =>
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
