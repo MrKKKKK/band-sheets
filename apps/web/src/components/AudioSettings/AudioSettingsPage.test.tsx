@@ -420,6 +420,13 @@ describe('SYNCROOM との併用 (#283 D8-4)', () => {
     // Cancelled: nothing.
     await pick();
     expect(engine.sends).toEqual([]);
+    // Refused before anything was ever saved: the default again.
+    engine.failNextSend('measuring');
+    await user.click(section().getByRole('switch'));
+    await waitFor(() =>
+      expect(section().getByRole('switch')).not.toBeChecked(),
+    );
+    engine.sends.length = 0;
     engine.nextPick(new Error('ではありません'));
     await pick();
     expect(

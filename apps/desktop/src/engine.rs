@@ -1197,7 +1197,8 @@ impl Engine {
     ) -> Result<Value, String> {
         settings.check()?;
         let _held = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
-        self.change_settings(|s| s.send = settings.clone())?;
+        let mut kept = SendSettings::default();
+        self.change_settings(|s| kept = std::mem::replace(&mut s.send, settings.clone()))?;
         let (before, used, told, params) = {
             let mut i = self.lock();
             let had = i.send_use() == SendUse::On;
@@ -1225,6 +1226,8 @@ impl Engine {
                 let mut i = self.lock();
                 i.send = before;
                 i.send_changes += 1;
+                drop(i);
+                self.change_settings(|s| s.send = kept)?;
                 return Err(e);
             }
         };
@@ -2093,6 +2096,13 @@ mod tests {
         let answer = engine.set_send(settings.clone(), bridge(), None).unwrap();
         assert_eq!(answer["bridge"], "checking");
         engine.set_bridge_path("D:/b.vst3".into()).unwrap();
+        // Refused by the engine: nothing changes, in the file either.
+        let mut other = settings.clone();
+        other.gain = -9.0;
+        let nowhere = Some((String::new(), "x".to_string()));
+        assert!(engine.set_send(other, nowhere, None).is_err());
+        assert_eq!(engine.audio_settings().send, settings);
+        assert_eq!(engine.status().send, SendUse::On);
         // The page opens the microphone; other audio choices keep it all.
         let talk = engine.call("send.talk", json!({ "on": true })).unwrap();
         assert_eq!(talk["talk"], true);

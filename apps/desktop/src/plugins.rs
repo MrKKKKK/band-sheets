@@ -401,6 +401,11 @@ fn bridge_id() -> &'static str {
     BRIDGE.trim_start_matches("vst3:")
 }
 
+fn is_bridge(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::Ok { plugins }
+        if plugins.iter().any(|p| p.id.eq_ignore_ascii_case(bridge_id())))
+}
+
 impl Plugins {
     pub fn new(program: PathBuf, file: Option<PathBuf>, defaults: Paths) -> Self {
         let saved = file
@@ -472,29 +477,40 @@ impl Plugins {
         if let Some(path) = picked.filter(|p| Path::new(p).exists()) {
             return Some((path.into(), bridge_id().into()));
         }
-        let found = || {
-            self.find(BRIDGE)
-                .filter(|(path, _)| Path::new(path).exists())
-        };
-        found().or_else(|| {
-            let paths = self
-                .defaults
-                .vst3
-                .iter()
-                .map(|d| Path::new(d).join(BRIDGE_FILE));
-            for path in paths.filter(|p| p.exists()) {
-                let (modified, size) = stamp(&path);
-                let path = path.display().to_string();
-                let known = self.inner.lock().unwrap().saved.files.get(&path).cloned();
-                if needs_scan(known.as_ref(), "vst3", modified, size) {
+        let found = self
+            .find(BRIDGE)
+            .filter(|(path, _)| Path::new(path).exists());
+        if found.is_some() {
+            return found;
+        }
+        self.defaults.vst3.iter().find_map(|folder| {
+            let path = Path::new(folder).join(BRIDGE_FILE);
+            if !path.exists() {
+                return None;
+            }
+            let (modified, size) = stamp(&path);
+            let path = path.display().to_string();
+            let known = self.inner.lock().unwrap().saved.files.get(&path).cloned();
+            let entry = match known {
+                Some(entry) if !needs_scan(Some(&entry), "vst3", modified, size) => entry,
+                _ => {
                     let entry = try_file(&self.program, &path, "vst3");
-                    self.inner.lock().unwrap().saved.files.insert(path, entry);
-                    if let Err(e) = self.save() {
+                    // A search that runs writes its own results.
+                    let kept = {
+                        let mut inner = self.inner.lock().unwrap();
+                        let free = inner.busy().is_ok();
+                        if free {
+                            inner.saved.files.insert(path.clone(), entry.clone());
+                        }
+                        free
+                    };
+                    if kept && let Err(e) = self.save() {
                         log::warn!("plugins.json: {e}");
                     }
+                    entry
                 }
-            }
-            found()
+            };
+            is_bridge(&entry.outcome).then(|| (path, bridge_id().into()))
         })
     }
 
@@ -521,17 +537,17 @@ impl Plugins {
                 .map(|(p, _)| p)
                 .collect()
         };
-        files
-            .into_iter()
-            .find(|p| {
-                let Outcome::Ok { plugins } = try_file(&self.program, p, "vst3").outcome else {
-                    return false;
-                };
-                plugins
-                    .iter()
-                    .any(|i| i.id.eq_ignore_ascii_case(bridge_id()))
-            })
-            .ok_or_else(|| "SYNCROOM のブリッジ（syncroom_vst_bridge2.vst3）ではありません".into())
+        let mut why = "SYNCROOM のブリッジ（syncroom_vst_bridge2.vst3）ではありません".to_string();
+        for file in files {
+            match try_file(&self.program, &file, "vst3").outcome {
+                outcome if is_bridge(&outcome) => return Ok(file),
+                Outcome::Failed { reason, detail } => {
+                    why = format!("読み込めませんでした: {}", detail.unwrap_or(reason));
+                }
+                _ => {}
+            }
+        }
+        Err(why)
     }
 
     pub fn status(&self) -> PluginsStatus {
@@ -983,7 +999,16 @@ mod tests {
                 .check_bridge(&dir.join("none").display().to_string())
                 .is_err()
         );
+        let broken = dir.join("broken.vst3");
+        std::fs::write(&broken, "no plugin").unwrap();
+        let why = plugins.check_bridge(&broken.display().to_string());
+        assert!(why.unwrap_err().starts_with("読み込めませんでした"));
         // The standard folder is looked into without a search, and once.
+        // (While a search runs, its results are left alone.)
+        plugins.inner.lock().unwrap().scanning = Some(Progress::default());
+        assert_eq!(plugins.bridge(None), None);
+        assert!(plugins.status().files.is_empty());
+        plugins.inner.lock().unwrap().scanning = None;
         assert_eq!(plugins.bridge(None), None);
         let read = plugins.status().files;
         assert_eq!(read.len(), 1);

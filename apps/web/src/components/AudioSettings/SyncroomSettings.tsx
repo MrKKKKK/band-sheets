@@ -13,6 +13,7 @@ import { Button } from '../Button/Button';
 import { useT } from '../../hooks/useT';
 import { sampleRateLabel } from '../../lib/engine/audioSettings';
 import {
+  DEFAULT_SEND,
   MAX_SEND_INPUTS,
   SEND_RATES,
   meterPercent,
@@ -95,6 +96,7 @@ export function SyncroomSettings(props: SyncroomSettingsProps) {
   const [pickError, setPickError] = useState('');
   const [picking, setPicking] = useState(false);
   const latest = useRef(value);
+  const latestSlots = useRef(slots);
   const waiting = useRef<{ next: SendSettings; tell: boolean } | null>(null);
   const saving = useRef(false);
 
@@ -130,10 +132,12 @@ export function SyncroomSettings(props: SyncroomSettingsProps) {
           say(t('audio.saveFailed', { error: String(e) }));
           // Show what is kept, unless a newer change is on its way.
           const kept = await engine.audioSettings().catch(() => null);
-          if (kept?.send && !waiting.current) {
-            latest.current = kept.send;
-            setValue(kept.send);
-            setSlots(slotsOf(kept.send.inputs));
+          if (kept && !waiting.current) {
+            const send = kept.send ?? DEFAULT_SEND;
+            latest.current = send;
+            latestSlots.current = slotsOf(send.inputs);
+            setValue(send);
+            setSlots(latestSlots.current);
           }
         }
       }
@@ -146,7 +150,8 @@ export function SyncroomSettings(props: SyncroomSettingsProps) {
     void save({ ...latest.current, ...over }, tell);
 
   const changeSlot = (at: number, slot: SendInput | null, tell = true) => {
-    const next = slots.map((s, i) => (i === at ? slot : s));
+    const next = latestSlots.current.map((s, i) => (i === at ? slot : s));
+    latestSlots.current = next;
     setSlots(next);
     change({ inputs: next.filter((s) => s !== null) }, tell);
   };
@@ -217,7 +222,7 @@ export function SyncroomSettings(props: SyncroomSettingsProps) {
           <Button
             variant="secondary"
             className={styles.end}
-            disabled={disabled || picking}
+            disabled={disabled || picking || bridge === undefined}
             onClick={() => void pick()}
           >
             {t(
