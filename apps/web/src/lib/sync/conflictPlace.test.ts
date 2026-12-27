@@ -59,6 +59,7 @@ describe('an order item (#269)', () => {
     expect(order('form')).toBe('曲の構成（セクションの順番）');
     expect(order('parts')).toBe('パートの並び');
     expect(order('part', 'Vo')).toBe('パート Vo のセクションの順番');
+    expect(order('part', '')).toBe('パートのセクションの順番');
     expect(order('tracks')).toBe('トラックの並び');
     expect(order('inserts', 'master')).toBe('インサートの順番（マスター）');
     expect(order('inserts', 'track:a1')).toBe(

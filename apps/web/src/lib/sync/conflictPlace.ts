@@ -20,7 +20,9 @@ function orderPlace(group: string | undefined, part: string): string {
     case 'parts':
       return 'パートの並び';
     case 'part':
-      return `パート ${part} のセクションの順番`;
+      return part
+        ? `パート ${part} のセクションの順番`
+        : 'パートのセクションの順番';
     case 'tracks':
       return 'トラックの並び';
     case 'inserts':
