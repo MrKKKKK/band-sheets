@@ -275,6 +275,25 @@ impl SongDoc {
             .collect()
     }
 
+    /// [`Self::entries`] as they were at the heads `heads`.
+    pub(crate) fn entries_at(
+        &self,
+        heads: &[automerge::ChangeHash],
+    ) -> Vec<(String, String, String)> {
+        let mut seen = HashSet::new();
+        self.doc
+            .list_range_at(&self.order, .., heads)
+            .filter_map(|item| as_str(&Value::from(item.value)))
+            .filter(|id| seen.insert(id.clone()))
+            .filter_map(|id| {
+                let (value, _) = self.doc.get_at(&self.blocks, id.as_str(), heads).ok()??;
+                let value = as_str(&value)?;
+                let (key, text) = decode(&value);
+                Some((id.clone(), key.to_string(), text.to_string()))
+            })
+            .collect()
+    }
+
     /// Distinct `(kind key, text)` values of a block, winner first.
     pub(crate) fn values(&self, id: &str) -> Vec<(String, String)> {
         self.candidates(id)
