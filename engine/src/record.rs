@@ -13,9 +13,14 @@
 //! captured at that moment; the median of them is the take's `in`, before
 //! the offset the loopback measured (`server::take_answer`).
 //!
+//! While somebody talks to the others on the recorded channel (D8-2,
+//! docs/syncroom-design.md §5) the take is silent: [`Shared::cut_take`]'s
+//! times are found in the packet captured then.
+//!
 //! The same ring feeds a [`Collector`] (into memory: the loopback
 //! measurement; or nowhere: the input level on the settings page).
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -33,6 +38,8 @@ pub const RING_SECONDS: usize = 2;
 pub const MARKS: usize = 1024;
 /// A take stops by itself after this long (60 minutes).
 pub const MAX_SECONDS: u64 = 60 * 60;
+/// A cut (push to talk) goes down and comes up in this long.
+const CUT_SECONDS: f64 = 0.02;
 const HEADER_EVERY: Duration = Duration::from_secs(1);
 const DRAIN_EVERY: Duration = Duration::from_millis(10);
 
@@ -288,15 +295,50 @@ struct Writer {
     marks: Vec<Mark>,
     source: InputSource,
     limited: bool,
+    shared: Arc<Shared>,
+    /// Frames taken from the ring (also those over the limit).
+    taken: u64,
+    /// When the take falls silent (true) or sounds again, until a packet
+    /// captured after it says at which frame.
+    waiting: VecDeque<(u64, bool)>,
+    cuts: VecDeque<(u64, bool)>,
+    cut: bool,
+    gain: f32,
 }
 
 impl Writer {
-    /// Moves what the ring holds into the file (dropped after the limit).
-    fn drain(&mut self) -> io::Result<()> {
+    /// The frame captured at `ns`: in the first packet that ends after it.
+    /// None while there is no such packet.
+    fn frame_of(&self, ns: u64) -> Option<u64> {
+        let after = self.marks.iter().rev().take_while(|m| m.ns >= ns);
+        let mark = after.last()?;
+        let before_end = (mark.ns - ns) as f64 * f64::from(self.rate) / 1e9;
+        let back = (before_end.round() as u64).min(u64::from(mark.frames));
+        Some(mark.frame + u64::from(mark.frames) - back)
+    }
+
+    /// Moves what the ring holds into the file (dropped after the limit):
+    /// the packets whose times are known, all of it when `last`.
+    fn drain(&mut self, last: bool) -> io::Result<()> {
+        let mut ready = self.source.samples.slots();
         while let Ok(mark) = self.source.marks.pop() {
             self.marks.push(mark);
         }
-        let ready = self.source.samples.slots();
+        if !last {
+            let known = self
+                .marks
+                .last()
+                .map_or(0, |m| m.frame + u64::from(m.frames));
+            ready = ready.min(known.saturating_sub(self.taken) as usize);
+        }
+        // After the packets: a cut that is not here yet is later than them.
+        self.waiting.extend(self.shared.take_cuts());
+        while let Some(&(ns, on)) = self.waiting.front()
+            && let Some(at) = self.frame_of(ns)
+        {
+            self.cuts.push_back((at, on));
+            self.waiting.pop_front();
+        }
         if ready == 0 {
             return Ok(());
         }
@@ -308,11 +350,25 @@ impl Writer {
         let room = self.max_frames.saturating_sub(self.frames) as usize;
         let (a, b) = chunk.as_slices();
         let mut kept = 0;
+        let step = (1.0 / (CUT_SECONDS * f64::from(self.rate))) as f32;
         for v in a.iter().chain(b.iter()).take(room) {
+            while let Some(&(at, on)) = self.cuts.front()
+                && at <= self.frames + kept as u64
+            {
+                self.cut = on;
+                self.cuts.pop_front();
+            }
+            self.gain = if self.cut {
+                (self.gain - step).max(0.0)
+            } else {
+                (self.gain + step).min(1.0)
+            };
+            let v = v * self.gain;
             self.file.write_all(&v.to_le_bytes())?;
             kept += 1;
         }
         chunk.commit_all();
+        self.taken += ready as u64;
         self.frames += kept as u64;
         if self.frames >= self.max_frames {
             self.limited = true;
@@ -357,6 +413,12 @@ impl Recorder {
             marks: Vec::new(),
             source,
             limited: false,
+            shared: shared.clone(),
+            taken: 0,
+            waiting: VecDeque::new(),
+            cuts: VecDeque::new(),
+            cut: false,
+            gain: 1.0,
         };
         let stop = Arc::new(AtomicBool::new(false));
         let stopping = stop.clone();
@@ -367,7 +429,7 @@ impl Recorder {
             let mut last_header = Instant::now();
             loop {
                 let done = stopping.load(Ordering::Acquire);
-                writer.drain().map_err(failed)?;
+                writer.drain(done).map_err(failed)?;
                 if writer.limited
                     && let Some(f) = on_limit.take()
                 {
@@ -475,6 +537,34 @@ mod tests {
         assert_eq!(samples, [0.34, 0.35]);
         let (peak, clipped) = shared.take_input_peak();
         assert!((peak - 0.99).abs() < 1e-6 && !clipped);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn talking_on_the_recorded_channel_leaves_the_take_silent() {
+        let shared = Arc::new(Shared::default());
+        let (mut sink, source) = input_ring(1_000, shared.clone());
+        let path = temp("talk");
+        let recorder = Recorder::start(&path, 1_000, source, shared.clone(), 60, || {}).unwrap();
+        // Packets of 10 frames, talking from the 31st to the 60th; the
+        // input stands still for a while just after it began, and loses
+        // nothing of the cut.
+        for i in 0..100u64 {
+            std::thread::sleep(Duration::from_millis(1));
+            if i == 30 || i == 60 {
+                shared.cut_take(i == 30);
+                std::thread::sleep(Duration::from_millis(if i == 30 { 60 } else { 0 }));
+            }
+            sink.packet((0..10).map(|_| 0.5), shared.now_ns());
+        }
+        let take = recorder.finish().unwrap();
+        assert_eq!(take.frames, 1_000, "its length stays");
+        let (mut file, info) = wav::open(&path).unwrap();
+        let x = wav::read_frames(&mut file, &info, 0, 1_000).unwrap();
+        assert!(x[..300].iter().all(|v| *v == 0.5));
+        assert!(x[330..600].iter().all(|v| *v == 0.0));
+        assert!(x[630..].iter().all(|v| *v == 0.5));
+        assert!(x.windows(2).all(|w| (w[1] - w[0]).abs() < 0.03));
         std::fs::remove_file(path).unwrap();
     }
 

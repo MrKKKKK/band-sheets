@@ -742,10 +742,11 @@ fn main() {
                     let answer = match start_take(&mut input, &settings, channel, &path, on_limit) {
                         Err(why) => failure(&id, why),
                         Ok((recorder, mut info)) => {
+                            let used = info["channel"].as_u64().unwrap_or(1) as u16;
                             let begun = server
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .begin_recording(tick);
+                                .begin_recording(tick, used);
                             match begun {
                                 Ok(()) => {
                                     recording = Some(recorder);

@@ -35,6 +35,7 @@ pub mod device;
 pub mod guard;
 pub mod host;
 pub mod input;
+pub mod limiter;
 pub mod live;
 pub mod loudness;
 pub mod measure;
