@@ -18,6 +18,9 @@
 //!   on Windows).
 //! - [`guard`]: crumbs that tell which plugin crashed, silence for NaN (D7).
 //! - [`host`]: the plugins the inserts run, on the main thread (D7-3).
+//! - [`input`]: the one input stream shared by takes, the level, the
+//!   loopback and live input; [`live`]: live input read at the output's
+//!   clock (D8-1).
 //! - `plugin` (feature `plugins`, Windows): VST3 and CLAP effects in this
 //!   process, their editors in windows of their own (D7-0 spike).
 //! - [`plugin_files`]: the plugin files in the folders to search, found
@@ -30,6 +33,8 @@ pub mod detect;
 pub mod device;
 pub mod guard;
 pub mod host;
+pub mod input;
+pub mod live;
 pub mod loudness;
 pub mod measure;
 pub mod mix;
