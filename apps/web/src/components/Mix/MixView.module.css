@@ -405,6 +405,91 @@
   white-space: nowrap;
 }
 
+/* 「初期バランスをそろえる」 above the strips (D7-4; the canvas' band). */
+.balance {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 16px;
+  background: var(--mix-balance-bg);
+  border-bottom: 1px solid var(--frame-border);
+}
+
+.balanceTitle {
+  color: var(--mix-balance-title);
+}
+
+.balanceText {
+  color: var(--frame-text-muted);
+}
+
+.balanceTemplate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.balanceTemplate select {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--frame-accent);
+  border-radius: 6px;
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.balancePrimary,
+.balanceButton {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 6px;
+}
+
+.balancePrimary {
+  border: 0;
+  background: var(--frame-accent);
+  color: var(--frame-on-accent);
+  font-weight: 700;
+}
+
+.balanceButton {
+  border: 1px solid var(--frame-border);
+  background: transparent;
+  color: var(--frame-text);
+}
+
+.balancePrimary:disabled,
+.balanceButton:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.nameForm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.nameForm input {
+  font: inherit;
+  padding: 6px 8px;
+}
+
+.nameHint {
+  margin: 0;
+  font-size: 12px;
+}
+
+.nameButtons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 /* The master's loudness under the strips (D7-4). */
 .master {
   flex: 0 0 auto;

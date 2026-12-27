@@ -264,6 +264,7 @@ export type EngineMethod =
   | 'channel.remove'
   | 'insert.set'
   | 'insert.editor'
+  | 'loudness.measure'
   | 'debug.crash';
 
 export interface EngineCommands {

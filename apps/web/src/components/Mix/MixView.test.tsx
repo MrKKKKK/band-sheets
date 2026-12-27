@@ -1,8 +1,14 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { MixView, type MixViewProps } from './MixView';
 import { createSongTextStore } from '../../lib/engine/songText';
+import { createMemoryStorage } from '../../lib/storage';
+import {
+  loadChoice,
+  loadTemplates,
+  type LoudnessMeasured,
+} from '../../lib/engine/balance';
 import type { EngineMeters } from '../../lib/engine/engine';
 import { SAMPLE_FILES, createFakePlugins } from '../../lib/plugins/fakePlugins';
 
@@ -436,5 +442,157 @@ describe('MixView', () => {
     expect(screen.getByTestId('mix')).toHaveTextContent(
       'セットリストには MIX がありません',
     );
+  });
+
+  describe('the initial balance (D7-4)', () => {
+    const measured: LoudnessMeasured = {
+      parts: { Bass: -25 },
+      tracks: { a1: -18 },
+      errors: [],
+    };
+
+    it('measures, puts the faders at the template’s ratios as one edit, and puts them back', async () => {
+      const onMeasure = vi.fn(async () => measured);
+      const { user, store } = setup({
+        onMeasure,
+        storage: createMemoryStorage(),
+      });
+      const band = screen.getByRole('region', { name: '初期バランス' });
+      expect(
+        within(band).getByRole('combobox', { name: 'テンプレート' }),
+      ).toHaveDisplayValue('バンド標準（4リズム＋歌）');
+      const before = store.get();
+      await user.click(
+        within(band).getByRole('button', { name: '測って適用' }),
+      );
+      expect(onMeasure).toHaveBeenCalledTimes(1);
+      // Vocal 0 LU and bass −3 LU from −20 LUFS.
+      expect(lines(store.get())).toEqual([
+        '{x_mix: track:a1 | gain: -2 | pan: L20 | send: rv -12}',
+        '{x_mix: part:Bass | gain: 2}',
+      ]);
+      const said =
+        '2 個のチャンネルのフェーダーを「バンド標準（4リズム＋歌）」の比率で置きました';
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(said);
+      expect(band).toHaveTextContent(said);
+      await user.click(within(band).getByRole('button', { name: '元に戻す' }));
+      expect(store.get()).toBe(before);
+      expect(
+        within(band).queryByRole('button', { name: '元に戻す' }),
+      ).toBeNull();
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        'フェーダーを置く前に戻しました',
+      );
+    });
+
+    it('keeps 元に戻す only until the text changes otherwise, and says what it could not measure', async () => {
+      const { user, store } = setup({
+        onMeasure: async () => ({
+          parts: { Bass: null },
+          tracks: { a1: -18 },
+          errors: [{ track: 'a1', clip: 'c2', message: 'gone' }],
+        }),
+      });
+      const band = screen.getByRole('region', { name: '初期バランス' });
+      await user.click(
+        within(band).getByRole('button', { name: '測って適用' }),
+      );
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '1 個のチャンネル',
+      );
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '読めないクリップが 1 個ありました。',
+      );
+      act(() => store.set(`${store.get()}{comment: x}\n`));
+      expect(
+        within(band).queryByRole('button', { name: '元に戻す' }),
+      ).toBeNull();
+    });
+
+    it('says when nothing could be measured, or the measurement failed', async () => {
+      const onMeasure = vi
+        .fn<() => Promise<LoudnessMeasured>>()
+        .mockResolvedValueOnce({ parts: {}, tracks: {}, errors: [] })
+        .mockRejectedValueOnce(new Error('engine down'));
+      const { user, store } = setup({ onMeasure });
+      const before = store.get();
+      const apply = screen.getByRole('button', { name: '測って適用' });
+      await user.click(apply);
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '測れる音がありませんでした',
+      );
+      await user.click(apply);
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '測れませんでした：Error: engine down',
+      );
+      expect(store.get()).toBe(before);
+    });
+
+    it('saves the current ratios as a template of this device and chooses it', async () => {
+      const storage = createMemoryStorage();
+      const { user } = setup({ onMeasure: async () => measured, storage });
+      await user.click(
+        screen.getByRole('button', { name: '今の比率をテンプレートに保存' }),
+      );
+      const dialog = screen.getByRole('dialog', { name: 'テンプレートに保存' });
+      await user.type(
+        within(dialog).getByRole('textbox', { name: 'テンプレートの名前' }),
+        '歌もの',
+      );
+      await user.click(
+        within(dialog).getByRole('button', { name: '保存する' }),
+      );
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '今の比率をテンプレート「歌もの」に保存しました',
+      );
+      const select = screen.getByRole('combobox', { name: 'テンプレート' });
+      expect(select).toHaveDisplayValue('歌もの');
+      // The vocal at −18 + −3.5 = −21.5 LUFS: −1.5 LU from −20.
+      const saved = loadTemplates(storage)[1];
+      expect(saved.offsets.vocal).toBe(-1.5);
+      expect(saved.offsets.bass).toBe(-5);
+      // Chosen on this device next time.
+      expect(loadChoice(storage, loadTemplates(storage)).id).toBe(
+        'user:歌もの',
+      );
+    });
+
+    it('drops a measurement that ends in another song, and says when the editor did not take it', async () => {
+      let finish: (m: LoudnessMeasured) => void = () => {};
+      const onMeasure = vi.fn(
+        () => new Promise<LoudnessMeasured>((r) => (finish = r)),
+      );
+      const { user, store, props, view } = setup({ onMeasure, songKey: 's1' });
+      const before = store.get();
+      await user.click(screen.getByRole('button', { name: '測って適用' }));
+      expect(
+        screen.getByRole('button', { name: '測っています…' }),
+      ).toBeDisabled();
+      view.rerender(<MixView {...props} songKey="s2" />);
+      await act(async () => finish(measured));
+      expect(store.get()).toBe(before);
+      expect(screen.getByTestId('mix-live')).toHaveTextContent('');
+      expect(screen.getByRole('button', { name: '測って適用' })).toBeEnabled();
+      // An editor that takes nothing: said as such, not as silence.
+      store.setEditor(() => false);
+      onMeasure.mockResolvedValueOnce(measured);
+      await user.click(screen.getByRole('button', { name: '測って適用' }));
+      expect(screen.getByTestId('mix-live')).toHaveTextContent(
+        '曲が変わったため、直せませんでした。',
+      );
+    });
+
+    it('is off without an engine and while a take is being recorded', () => {
+      setup();
+      expect(screen.getByRole('button', { name: '測って適用' })).toBeDisabled();
+      expect(
+        screen.getByRole('button', { name: '今の比率をテンプレートに保存' }),
+      ).toBeDisabled();
+    });
+
+    it('is off while a take is being recorded', () => {
+      setup({ onMeasure: async () => measured, recording: true });
+      expect(screen.getByRole('button', { name: '測って適用' })).toBeDisabled();
+    });
   });
 });
