@@ -3,6 +3,7 @@ mod mcp;
 mod midi;
 mod plugins;
 mod popout;
+mod send;
 mod sync;
 
 use tauri::Manager;
@@ -92,6 +93,7 @@ pub fn run() {
             engine::engine_devices,
             engine::engine_audio_settings,
             engine::engine_set_audio,
+            engine::engine_set_send,
             engine::engine_record_start,
             engine::engine_insert_state,
             engine::engine_set_track_input,

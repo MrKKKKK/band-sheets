@@ -52,6 +52,13 @@
 //!   [`METHODS`]), `{waiting: true}` while the file has not come.
 //! - Loudness (D7-4): the page's `loudness.measure` (in [`METHODS`]) waits
 //!   up to [`CLIP_TIMEOUT`], as the engine reads every clip of the song.
+//! - SYNCROOM (D8-3, docs/syncroom-design.md, [`crate::send`]):
+//!   `engine_set_send(settings, on)` keeps what is sent in `audio.json` and
+//!   gives the engine `send.set` with the bridge this PC found (not one of
+//!   [`METHODS`]: the page names no path). A restarted engine gets it back;
+//!   its crashes count like an insert's (`{kind: "send", insert:
+//!   "bridge"}`). `send.talk` is the page's, and never given back: a
+//!   restarted engine starts with the microphone shut.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
@@ -64,6 +71,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tauri::State;
+
+use crate::send::{SendSettings, SendUse};
 
 /// Automatic restarts allowed within a minute before waiting for the user.
 pub const RESTARTS_PER_MINUTE: usize = 3;
@@ -82,7 +91,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 23] = [
+const METHODS: [&str; 24] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -105,6 +114,7 @@ const METHODS: [&str; 23] = [
     "insert.set",
     "insert.editor",
     "loudness.measure",
+    "send.talk",
     "debug.crash",
 ];
 
@@ -127,6 +137,10 @@ pub struct AudioSettings {
     /// `set_audio` keeps them.
     #[serde(default)]
     pub track_inputs: Vec<TrackInput>,
+    /// What this PC sends to SYNCROOM (D8-3). Only `set_send` changes it;
+    /// `set_audio` keeps it.
+    #[serde(default)]
+    pub send: SendSettings,
 }
 
 /// The input channel (from 1) a song's track records on this installation.
@@ -272,6 +286,21 @@ pub struct EngineStatus {
     /// The engine died while it was given everything back, so it runs
     /// without plugins until 「再起動」.
     pub without_plugins: bool,
+    /// Whether this PC sends to SYNCROOM (D8-3).
+    pub send: SendUse,
+}
+
+/// The send turned on: its settings, and the bridge's file and plugin id
+/// (none = not found on this PC).
+#[derive(Debug, Clone, PartialEq)]
+struct SendOn {
+    settings: SendSettings,
+    bridge: Option<(String, String)>,
+}
+
+/// Who the bridge is in the crumbs.
+fn bridge_who() -> Value {
+    json!({ "kind": "send", "insert": "bridge" })
 }
 
 /// What a restarted engine gets back.
@@ -341,6 +370,45 @@ struct Inner {
     reopening: bool,
     /// The generation killed for a stuck audio thread.
     hung: u64,
+    /// None = off. `send_changes` counts what `set_send` changed, so that a
+    /// starting engine gets the latest.
+    send: Option<SendOn>,
+    send_changes: u64,
+}
+
+impl Inner {
+    /// The number the crumbs name `who` by.
+    fn crumb(&mut self, who: Value) -> u32 {
+        let next = self.crumb_ids.len() as u32 + 1;
+        let crumb = *self.crumb_ids.entry(who.to_string()).or_insert(next);
+        self.crumb_who.entry(crumb).or_insert(who);
+        crumb
+    }
+
+    fn send_use(&self) -> SendUse {
+        match &self.send {
+            None => SendUse::Off,
+            Some(SendOn { bridge: None, .. }) => SendUse::Missing,
+            Some(_) if self.without_plugins || self.stopped.contains(&bridge_who()) => {
+                SendUse::Crashed
+            }
+            Some(_) => SendUse::On,
+        }
+    }
+
+    /// `send.set`'s params for the engine now: no bridge when it is off or
+    /// cannot be used.
+    fn send_params(&mut self) -> Value {
+        let used = self.send_use() == SendUse::On;
+        let on = self.send.clone().filter(|_| used);
+        match on {
+            Some(SendOn {
+                settings,
+                bridge: Some(bridge),
+            }) => settings.params(&bridge, self.crumb(bridge_who())),
+            _ => json!({ "plugin": null }),
+        }
+    }
 }
 
 /// The engine process, shared by the commands and its reader threads.
@@ -352,6 +420,11 @@ pub struct Engine {
     /// Where takes are written (`<local data>/takes`); none = no recording.
     takes_dir: Option<PathBuf>,
     inner: Arc<Mutex<Inner>>,
+    /// Held while `audio.json` is read, or read, changed and written.
+    settings_lock: Arc<Mutex<()>>,
+    /// Held through a whole `set_send`: the engine must hear of 「オフ」
+    /// after the 「オン」 before it, never the other way round.
+    send_lock: Arc<Mutex<()>>,
     /// The crumbs' slots (Windows), made once and kept open, so they
     /// outlive a crashed engine.
     #[cfg(windows)]
@@ -442,7 +515,11 @@ impl Engine {
                 callbacks_seen: None,
                 reopening: false,
                 hung: 0,
+                send: None,
+                send_changes: 0,
             })),
+            settings_lock: Arc::default(),
+            send_lock: Arc::default(),
             #[cfg(windows)]
             crumbs: {
                 // One name per engine of this process (tests make several).
@@ -477,6 +554,7 @@ impl Engine {
             crashed_in: i.crashed_in.clone(),
             stopped: i.stopped.clone(),
             without_plugins: i.without_plugins,
+            send: i.send_use(),
         }
     }
 
@@ -632,16 +710,34 @@ impl Engine {
                 log::warn!("ice-engine: a clip was not given back: {e}");
             }
         }
-        let mut i = self.lock();
-        if i.generation == generation && i.child.is_some() {
-            i.hello = Some(hello);
-            i.state = EngineState::Running;
-            i.replaying = false;
-            if let Some(at) = i.crashed_at.take() {
-                i.restart_ms = Some(at.elapsed().as_millis() as u64);
+        // The bridge last, and again if it was changed meanwhile.
+        let mut given = None;
+        loop {
+            let params = {
+                let mut i = self.lock();
+                if i.generation != generation || i.child.is_none() {
+                    return Ok(());
+                }
+                let nothing = given.is_none() && i.send_use() != SendUse::On;
+                if nothing || given == Some(i.send_changes) {
+                    i.hello = Some(hello);
+                    i.state = EngineState::Running;
+                    i.replaying = false;
+                    if let Some(at) = i.crashed_at.take() {
+                        i.restart_ms = Some(at.elapsed().as_millis() as u64);
+                    }
+                    return Ok(());
+                }
+                given = Some(i.send_changes);
+                i.send_params()
+            };
+            // How it went is in the meters.
+            if let Err(e) = self.request("send.set", params, CLIP_TIMEOUT)
+                && !gone()
+            {
+                log::warn!("ice-engine: the send was not given back: {e}");
             }
         }
-        Ok(())
     }
 
     /// The engine's stdout, until it closes.
@@ -844,10 +940,7 @@ impl Engine {
                     out.push(id.to_string());
                     return false;
                 }
-                let next = i.crumb_ids.len() as u32 + 1;
-                let crumb = *i.crumb_ids.entry(who.to_string()).or_insert(next);
-                i.crumb_who.entry(crumb).or_insert(who);
-                insert["crumb"] = json!(crumb);
+                insert["crumb"] = json!(i.crumb(who));
                 true
             });
         }
@@ -1053,22 +1146,96 @@ impl Engine {
 
     /// The saved audio settings (the default when none are saved).
     pub fn audio_settings(&self) -> AudioSettings {
+        let _held = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.read_settings()
+    }
+
+    /// [`Self::audio_settings`] for who holds `settings_lock`.
+    fn read_settings(&self) -> AudioSettings {
         self.settings_file
             .as_deref()
             .map(AudioSettings::load)
             .unwrap_or_default()
     }
 
-    /// Saves `settings` and, when the engine runs, reopens its output with
-    /// them (the transport stops there). A failed open keeps the settings:
-    /// the engine tries again by itself, and so does the next start.
-    pub fn set_audio(&self, mut settings: AudioSettings) -> Result<(), String> {
-        let kept = self.audio_settings();
-        settings.latency_offsets = kept.latency_offsets;
-        settings.track_inputs = kept.track_inputs;
+    /// Changes the saved settings one change at a time; the settings as
+    /// saved.
+    fn change_settings(
+        &self,
+        change: impl FnOnce(&mut AudioSettings),
+    ) -> Result<AudioSettings, String> {
+        let _held = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut settings = self.read_settings();
+        change(&mut settings);
         if let Some(file) = &self.settings_file {
             settings.save(file)?;
         }
+        Ok(settings)
+    }
+
+    /// Keeps what this PC sends to SYNCROOM, and starts or stops sending it
+    /// through `bridge` (the file and id of the plugin found; none = not on
+    /// this PC). Answers the engine's `send.set` (`{bridge, talk, error,
+    /// latency}`), or `{bridge}` alone: null when off, `missing`, `crashed`,
+    /// or `loading` while the engine is not running (it gets it once it is).
+    pub fn set_send(
+        &self,
+        settings: SendSettings,
+        bridge: Option<(String, String)>,
+        on: bool,
+    ) -> Result<Value, String> {
+        settings.check()?;
+        let _held = self.send_lock.lock().unwrap_or_else(|e| e.into_inner());
+        self.change_settings(|s| s.send = settings.clone())?;
+        let (before, used, told, params) = {
+            let mut i = self.lock();
+            let had = i.send_use() == SendUse::On;
+            let before = i.send.take();
+            i.send = on.then_some(SendOn { settings, bridge });
+            i.send_changes += 1;
+            let used = i.send_use();
+            let running = i.state == EngineState::Running;
+            // Nothing to take off, nothing to put on: it need not know.
+            let told = running && (had || used == SendUse::On);
+            (before, used, told, i.send_params())
+        };
+        let answer = match told.then(|| self.request("send.set", params, CLIP_TIMEOUT)) {
+            None => None,
+            Some(Ok(answer)) => Some(answer),
+            // It died (it gets it once it is back) or never answered (it
+            // may still do it): what was asked for stands.
+            Some(Err(e)) if e.starts_with("the engine ") => {
+                log::warn!("ice-engine: send.set: {e}");
+                None
+            }
+            // Refused (the latency is being measured): as it was.
+            Some(Err(e)) => {
+                let mut i = self.lock();
+                i.send = before;
+                i.send_changes += 1;
+                return Err(e);
+            }
+        };
+        Ok(match used {
+            SendUse::Off => json!({ "bridge": null }),
+            SendUse::Missing => json!({ "bridge": "missing" }),
+            SendUse::Crashed => json!({ "bridge": "crashed" }),
+            SendUse::On => answer.unwrap_or_else(|| json!({ "bridge": "loading" })),
+        })
+    }
+
+    /// Saves `settings` and, when the engine runs, reopens its output with
+    /// them (the transport stops there). A failed open keeps the settings:
+    /// the engine tries again by itself, and so does the next start.
+    pub fn set_audio(&self, settings: AudioSettings) -> Result<(), String> {
+        let settings = self.change_settings(|kept| {
+            *kept = AudioSettings {
+                latency_offsets: std::mem::take(&mut kept.latency_offsets),
+                track_inputs: std::mem::take(&mut kept.track_inputs),
+                send: std::mem::take(&mut kept.send),
+                ..settings
+            }
+        })?;
         if self.lock().state != EngineState::Running {
             return Ok(());
         }
@@ -1102,12 +1269,7 @@ impl Engine {
         if channel.is_some_and(|c| c == 0 || c > MAX_INPUT_CHANNEL) {
             return Err(format!("a channel is 1…{MAX_INPUT_CHANNEL}"));
         }
-        let mut settings = self.audio_settings();
-        settings.keep_track_input(song, track, channel);
-        if let Some(file) = &self.settings_file {
-            settings.save(file)?;
-        }
-        Ok(settings)
+        self.change_settings(|s| s.keep_track_input(song, track, channel))
     }
 
     /// Starts recording a take of input channel `channel` (from 1, none
@@ -1212,11 +1374,7 @@ impl Engine {
             .get("offsetMs")
             .and_then(Value::as_f64)
             .ok_or("the engine gave no offset")?;
-        let mut settings = self.audio_settings();
-        settings.keep_latency_offset(&measured, ms);
-        if let Some(file) = &self.settings_file {
-            settings.save(file)?;
-        }
+        self.change_settings(|s| s.keep_latency_offset(&measured, ms))?;
         Ok(answer)
     }
 
@@ -1304,6 +1462,18 @@ pub fn engine_set_audio(
 ) -> Result<EngineStatus, String> {
     engine.set_audio(settings)?;
     Ok(engine.status())
+}
+
+/// Keeps what is sent to SYNCROOM and turns it on or off
+/// ([`Engine::set_send`]).
+#[tauri::command(async)]
+pub fn engine_set_send(
+    engine: State<'_, Engine>,
+    plugins: State<'_, Arc<crate::plugins::Plugins>>,
+    settings: SendSettings,
+    on: bool,
+) -> Result<Value, String> {
+    engine.set_send(settings, plugins.find(crate::send::BRIDGE), on)
 }
 
 /// `clip.set`'s params from the page (`blob` = the blob's name) as the
@@ -1830,6 +2000,110 @@ mod tests {
         let answer = faulty_master(&engine, &clap, &fine);
         assert_eq!(answer["inserts"][0]["state"], "running");
         engine.shutdown();
+    }
+
+    #[test]
+    fn the_bridge_comes_back_to_a_restarted_engine_and_stops_after_two_crashes() {
+        let clap = test_clap();
+        let dir = std::env::temp_dir().join(format!("ice-send-test-{}", std::process::id()));
+        let file = dir.join("audio.json");
+        let _ = std::fs::remove_file(&file);
+        let mut engine = engine();
+        engine.settings_file = Some(file.clone());
+        let bridge = || {
+            Some((
+                clap.display().to_string(),
+                "io.github.mrkkkkk.ice-test-gain".to_string(),
+            ))
+        };
+        let settings = SendSettings {
+            gain: -6.0,
+            // The tests hear no input of this PC.
+            inputs: Vec::new(),
+            talk: Some(crate::send::TalkInput {
+                channel: 1,
+                gain: 0.0,
+            }),
+            ..SendSettings::default()
+        };
+        let mut bad = settings.clone();
+        bad.gain = 40.0;
+        assert!(engine.set_send(bad, bridge(), true).is_err());
+        assert!(!file.exists(), "nothing saved");
+
+        // Turned on before the engine runs: it gets it when it starts.
+        let answer = engine.set_send(settings.clone(), bridge(), true).unwrap();
+        assert_eq!(answer, json!({ "bridge": "loading" }));
+        engine.start().unwrap();
+        assert_eq!(engine.status().send, SendUse::On);
+        let sends = |s: &EngineStatus| s.meters.as_ref().map(|m| m["send"].clone());
+        let up = |s: &EngineStatus| sends(s).is_some_and(|v| v["bridge"] == "checking");
+        wait_until(&engine, up);
+        // The page opens the microphone; other audio choices keep it all.
+        let talk = engine.call("send.talk", json!({ "on": true })).unwrap();
+        assert_eq!(talk["talk"], true);
+        assert!(engine.call("send.set", json!({ "plugin": null })).is_err());
+        engine.set_audio(AudioSettings::default()).unwrap();
+        assert_eq!(engine.audio_settings().send, settings);
+        wait_until(&engine, up);
+
+        // It took the engine down (twice): back once, then stopped.
+        let crash = |engine: &Engine| {
+            let crumb = engine.lock().crumb(bridge_who());
+            let crashes = engine.status().crashes;
+            engine.call("debug.crash", Value::Null).unwrap();
+            // As if in the bridge; the engine's own marks may wipe it.
+            wait_until(engine, |s| {
+                #[cfg(windows)]
+                std::mem::forget(engine.crumbs.as_ref().unwrap().1.crumbs().mark(
+                    ice_engine::guard::Thread::Main,
+                    crumb,
+                    ice_engine::guard::Doing::Idle,
+                ));
+                s.crashes > crashes
+            });
+        };
+        crash(&engine);
+        let status = wait_until(&engine, |s| s.state == EngineState::Running && up(s));
+        assert_eq!(status.crashed_in.unwrap()["kind"], "send");
+        assert_eq!(status.meters.unwrap()["send"]["talk"], false, "shut");
+        crash(&engine);
+        let status = wait_until(&engine, |s| {
+            s.state == EngineState::Running && s.crashes == 2
+        });
+        assert_eq!(status.send, SendUse::Crashed);
+        assert_eq!(status.stopped, [bridge_who()]);
+        let again = engine.set_send(settings.clone(), bridge(), true).unwrap();
+        assert_eq!(again, json!({ "bridge": "crashed" }));
+        engine.restart().unwrap();
+        wait_until(&engine, up);
+
+        // Not found on this PC, then off: the engine lets it go.
+        let gone = engine.set_send(settings.clone(), None, true).unwrap();
+        assert_eq!(gone, json!({ "bridge": "missing" }));
+        assert_eq!(engine.status().send, SendUse::Missing);
+        wait_until(&engine, |s| sends(s).is_some_and(|v| v.is_null()));
+        engine.set_send(settings.clone(), bridge(), false).unwrap();
+        assert_eq!(engine.status().send, SendUse::Off);
+
+        // Asked from several threads at once, what the engine does is what
+        // the status says.
+        for last in [false, true, false] {
+            std::thread::scope(|scope| {
+                for on in [!last, last, !last, last] {
+                    let (engine, settings) = (&engine, settings.clone());
+                    let bridge = bridge();
+                    scope.spawn(move || engine.set_send(settings, bridge, on).unwrap());
+                }
+            });
+            let on = engine.status().send == SendUse::On;
+            // Meters sent before the last answer do not count.
+            std::thread::sleep(Duration::from_millis(100));
+            let meters = sends(&engine.status()).unwrap();
+            assert_eq!(meters.is_object(), on, "{meters}");
+        }
+        engine.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
