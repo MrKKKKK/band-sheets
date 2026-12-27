@@ -51,3 +51,19 @@ describe('conflictPlace', () => {
     expect(mix('part:ギター%7C2')).toBe('MIX（パート ギター|2）');
   });
 });
+
+describe('an order item (#269)', () => {
+  it('names the order it changes', () => {
+    const order = (label: string, part?: string) =>
+      conflictPlace(c({ place: 'order', label, part }));
+    expect(order('form')).toBe('曲の構成（セクションの順番）');
+    expect(order('parts')).toBe('パートの並び');
+    expect(order('part', 'Vo')).toBe('パート Vo のセクションの順番');
+    expect(order('tracks')).toBe('トラックの並び');
+    expect(order('inserts', 'master')).toBe('インサートの順番（マスター）');
+    expect(order('inserts', 'track:a1')).toBe(
+      'インサートの順番（トラック a1）',
+    );
+    expect(order('songs')).toBe('セットリストの曲順');
+  });
+});

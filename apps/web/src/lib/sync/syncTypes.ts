@@ -38,7 +38,9 @@ export interface SyncConflict {
    * setlist (#178) `meta` (label = the directive's name), `song` (label =
    * the song id) or `line`; a timeline's `track` / `clip` (label = its id,
    * D6-1 #242), `mix` (label = the channel, D7-1) or `insert` (label = its
-   * id, D7-3).
+   * id, D7-3). An order item (#269) is `order` (label = the group: `form`,
+   * `parts`, `part`, `tracks`, `inserts`, `songs`; part = the part's name or
+   * the channel).
    */
   place:
     | 'meta'
@@ -52,14 +54,16 @@ export interface SyncConflict {
     | 'track'
     | 'clip'
     | 'mix'
-    | 'insert';
+    | 'insert'
+    | 'order';
   part?: string;
   label?: string;
   /** Distinct texts; the first is the one the view shows. */
   candidates: string[];
 }
 
-export type SyncChangeKind = 'added' | 'changed' | 'removed';
+/** `reordered`: an order item (#269), the order of one group of blocks. */
+export type SyncChangeKind = 'added' | 'changed' | 'removed' | 'reordered';
 
 /**
  * A block a personal layer changes against the latest mainline, with both
@@ -75,6 +79,13 @@ export interface SyncProposalBlock {
   mainline: string | null;
   /** The proposed text (null: a removal). */
   proposed: string | null;
+  /**
+   * An order item's blocks (those both have) by name, in the mainline's
+   * order and in the proposed one; `mainline` / `proposed` hold the same
+   * names one a line.
+   */
+  mainlineOrder?: string[];
+  proposedOrder?: string[];
 }
 
 /** One layer's blocks waiting for a decision (the inbox). */

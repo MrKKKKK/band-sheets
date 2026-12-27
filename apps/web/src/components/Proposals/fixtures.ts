@@ -77,3 +77,25 @@ export const MEMBER_STATE: ProposalState = {
     },
   ],
 };
+
+/** A mainline device whose inbox holds a new form of the song (#269). */
+export const ORDER_STATE: ProposalState = {
+  ...OWNER_STATE,
+  inbox: [
+    {
+      writer: 'wtablet',
+      blocks: [
+        {
+          id: 'order:form',
+          kind: 'reordered',
+          place: 'order',
+          label: 'form',
+          mainline: 'Aメロ\nBメロ\nサビ',
+          proposed: 'サビ\nAメロ\nBメロ',
+          mainlineOrder: ['Aメロ', 'Bメロ', 'サビ'],
+          proposedOrder: ['サビ', 'Aメロ', 'Bメロ'],
+        },
+      ],
+    },
+  ],
+};

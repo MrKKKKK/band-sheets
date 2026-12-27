@@ -296,25 +296,23 @@ export function newInsertLine(
 
 /**
  * `text` with `insert`'s line moved before (`up`) or after `neighbour`'s
- * (the insert next to it on its channel), written again under the new id
- * `remakeAs`: the move is then an added and a removed block, which the
- * mainline takes and a member can propose (a reorder alone is neither
- * adopted nor proposed). Null when a line is not there.
+ * (the insert next to it on its channel), as it is: the core takes the
+ * channel's new order as one order item (#269), which a mainline device
+ * adopts and a member can propose, and the running plugin stays. Null
+ * when a line is not there.
  */
 export function moveInsertLine(
   text: string,
   insert: TimelineInsert,
   neighbour: TimelineInsert,
   direction: 'up' | 'down',
-  remakeAs: string,
 ): string | null {
   const removed = removeLine(text, insert.line);
   if (!removed) return null;
   const { lines, eol } = linesOf(removed.text);
   const at = lines.indexOf(neighbour.line);
   if (at < 0) return null;
-  const line = pluginInsertLine({ ...insert, id: remakeAs });
-  lines.splice(direction === 'up' ? at : at + 1, 0, line);
+  lines.splice(direction === 'up' ? at : at + 1, 0, insert.line);
   return lines.join(eol);
 }
 

@@ -404,9 +404,8 @@ function Mix({
     const insert = s.inserts[at];
     const neighbour = s.inserts[direction === 'up' ? at - 1 : at + 1];
     if (!insert || !neighbour) return;
-    const remakeAs = newInsertId(allInserts);
     editInserts(
-      (text) => moveInsertLine(text, insert, neighbour, direction, remakeAs),
+      (text) => moveInsertLine(text, insert, neighbour, direction),
       t('mix.said.insertMoved', {
         plugin: nameOfInsert(insert),
         n: String(direction === 'up' ? at : at + 2),
@@ -837,9 +836,6 @@ function Mix({
                   })}
                 </ol>
               )}
-              {chosen.inserts.length > 1 ? (
-                <p className={styles.hint}>{t('mix.insert.moveHint')}</p>
-              ) : null}
               <p className={styles.hint}>{t('mix.detail.hint')}</p>
             </>
           ) : (

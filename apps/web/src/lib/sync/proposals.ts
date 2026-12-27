@@ -40,6 +40,8 @@ export function changeLabel(b: SyncProposalBlock): string {
       return '削除';
     case 'changed':
       return '変更';
+    case 'reordered':
+      return '並べ替え';
   }
 }
 

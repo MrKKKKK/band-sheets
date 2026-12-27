@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
-import { MEMBER_STATE, OWNER_STATE } from './fixtures';
+import { MEMBER_STATE, ORDER_STATE, OWNER_STATE } from './fixtures';
 import { ProposalsDialog } from './ProposalsDialog';
 
 const meta = {
@@ -53,5 +53,28 @@ export const Member: Story = {
 export const Empty: Story = {
   args: {
     state: { ...OWNER_STATE, inbox: [] },
+  },
+};
+
+/** A new order of the song's sections (#269), as one item. */
+export const NewForm: Story = {
+  args: { state: ORDER_STATE },
+  play: async ({ args }) => {
+    const dialog = within(document.body).getByRole('dialog');
+    await expect(
+      within(dialog).getByText('曲の構成（セクションの順番）'),
+    ).toBeVisible();
+    await expect(within(dialog).getByText('並べ替え')).toBeVisible();
+    await userEvent.click(
+      within(dialog).getByRole('button', {
+        name: '選んだ 1 か所を本線に取り込む',
+      }),
+    );
+    await expect(args.actions.decide).toHaveBeenCalledWith(
+      'wtablet',
+      ['order:form'],
+      true,
+      '',
+    );
   },
 };

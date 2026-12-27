@@ -413,13 +413,10 @@ describe('MixView', () => {
     expect(insertLines(store.get())[0]).toBe(
       '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
     );
-    expect(screen.getByTestId('mix-detail')).toHaveTextContent(
-      '新しい行に作り直されます',
-    );
-    // A move remakes the insert under a new id (an add and a remove).
+    // A move keeps the line (and its id) as it is.
     await user.click(screen.getByRole('button', { name: 'Compを上へ' }));
     expect(insertLines(store.get())).toEqual([
-      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
+      '{x_insert: fx2 | track:a1 | clap:a.comp | Comp | bypass: 1}',
       '{x_insert: fx1 | track:a1 | clap:a.eq | EQ | bypass: 1}',
     ]);
     expect(screen.getByTestId('mix-live')).toHaveTextContent(
@@ -427,7 +424,7 @@ describe('MixView', () => {
     );
     await user.click(screen.getByRole('button', { name: 'EQを外す' }));
     expect(insertLines(store.get())).toEqual([
-      '{x_insert: fx3 | track:a1 | clap:a.comp | Comp | bypass: 1}',
+      '{x_insert: fx2 | track:a1 | clap:a.comp | Comp | bypass: 1}',
     ]);
   });
 
