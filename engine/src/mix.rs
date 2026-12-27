@@ -524,6 +524,8 @@ pub struct Shared {
     input_clipped: AtomicBool,
     /// Input frames the take's ring had no room for.
     pub input_dropped: AtomicU64,
+    /// The open input went away (unplugged).
+    pub input_lost: AtomicBool,
     /// Armed and counting in (no transport yet).
     pub counting_in: AtomicBool,
     /// The recording's first transport frame was rendered: at
@@ -558,6 +560,7 @@ impl Default for Shared {
             input_peak: AtomicU32::new(0),
             input_clipped: AtomicBool::new(false),
             input_dropped: AtomicU64::new(0),
+            input_lost: AtomicBool::new(false),
             counting_in: AtomicBool::new(false),
             record_started: AtomicBool::new(false),
             record_start_frame: AtomicU64::new(0),

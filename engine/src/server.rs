@@ -139,7 +139,10 @@
 //!   another measurement are refused (-32005).
 //! - `input.monitor {on}` (D6-2, §6): opens or closes the input for its
 //!   level only ([`Reply::Monitor`]); the meters carry `input` while it is
-//!   open. A take or a measurement closes it.
+//!   open (`{peak, clipped, lost}`; `lost` = it went away and is tried
+//!   again every second, but not during a take: that keeps what came). A
+//!   take or a measurement ends it. All of them share one stream
+//!   (`crate::input`, D8-1).
 //! - `test.tone {on}`: A4 at −18 dBFS on the master, also while stopped.
 //! - `meters.rate {hz}` (0 = off, at most 60; 30 at start).
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
@@ -1591,8 +1594,13 @@ impl Server {
         }
         let underruns10m = self.underruns_in_window(now);
         let (input_peak, clipped) = self.shared.take_input_peak();
-        let input = (self.recording.is_some() || self.measuring || self.monitoring)
-            .then(|| json!({ "peak": round(input_peak), "clipped": clipped }));
+        let input = (self.recording.is_some() || self.measuring || self.monitoring).then(|| {
+            json!({
+                "peak": round(input_peak),
+                "clipped": clipped,
+                "lost": self.shared.input_lost.load(Ordering::Relaxed),
+            })
+        });
         let recording = self.recording.map(|tick| {
             json!({
                 "tick": tick,
