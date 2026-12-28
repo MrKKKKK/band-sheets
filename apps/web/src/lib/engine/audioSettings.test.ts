@@ -3,12 +3,17 @@ import {
   barBeatTick,
   beatsPerBar,
   chosenDevice,
+  chosenInput,
+  engineErrorText,
+  inputFault,
   loopRange,
   outputLatencyMs,
   rateChoices,
   sampleRateLabel,
 } from './audioSettings';
+import type { AudioDevice } from './engine';
 import { FAKE_DEVICES } from './fakeAudioEngine';
+import { createTranslate } from '../i18n/i18n';
 
 describe('audio settings helpers (#231 D5-1b)', () => {
   it('labels sample rates in kHz', () => {
@@ -64,5 +69,48 @@ describe('audio settings helpers (#231 D5-1b)', () => {
     expect(loopRange(0, 4)).toBeNull();
     expect(loopRange(5, 4)).toBeNull();
     expect(loopRange(1.5, 4)).toBeNull();
+  });
+});
+
+describe('an exclusive input (#257)', () => {
+  const mic: AudioDevice = {
+    id: 'mic',
+    name: 'mic',
+    isDefault: true,
+    sampleRates: [48000],
+    defaultSampleRate: 48000,
+    channels: 2,
+    formats: ['f32'],
+    exclusive: null,
+  };
+  const mixer: AudioDevice = {
+    ...mic,
+    id: 'mixer',
+    isDefault: false,
+    exclusive: { channels: 14, sampleRate: 44100 },
+  };
+  const all = [mic, mixer];
+
+  it('has the channels of its mode, and no other in its place', () => {
+    const shared = { input: 'mixer' };
+    const alone = { input: 'mixer', inputMode: 'exclusive' as const };
+    expect(chosenInput(all, shared)?.channels).toBe(2);
+    expect(chosenInput(all, alone)?.channels).toBe(14);
+    expect(chosenInput([mic], shared)?.id).toBe('mic');
+    expect(chosenInput([mic], alone)).toBeUndefined();
+    // The default one, which cannot be opened alone.
+    expect(chosenInput(all, { ...alone, input: null })).toBeUndefined();
+  });
+
+  it('says a fault in words, another error as it is', () => {
+    const t = createTranslate('ja');
+    expect(inputFault('input inUse: another app')).toBe('inUse');
+    expect(inputFault(new Error('input absent: gone'))).toBe('absent');
+    expect(inputFault('the input is opening')).toBeNull();
+    expect(engineErrorText('input noChannel: 15', t)).toBe(
+      '選んだチャンネルが、この入力にはありません',
+    );
+    expect(engineErrorText('input other: 0x88890001', t)).toBe('0x88890001');
+    expect(engineErrorText('no output', t)).toBe('no output');
   });
 });

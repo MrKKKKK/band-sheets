@@ -2,7 +2,7 @@
  * The audio settings and the transport (D5-1b, #231) as the web app shows
  * them: pure helpers over the D5 engine contract in `./engine`.
  */
-import type { AudioDevice, EngineStatus } from './engine';
+import type { AudioDevice, AudioSettings, EngineStatus } from './engine';
 import type { MessageKey, Translate } from '../i18n/i18n';
 
 /** Bars are 1-based, `endBar` exclusive (`EngineMeters.loop`). */
@@ -47,6 +47,51 @@ export function chosenDevice(
     devices.find((d) => d.isDefault) ??
     devices[0]
   );
+}
+
+/**
+ * The input the settings open, with the channels it has in their mode (#257).
+ * Shared: like {@link chosenDevice}. Exclusive: only the one chosen, and only
+ * if it can be opened alone (the engine takes no other one in its place).
+ */
+export function chosenInput(
+  devices: readonly AudioDevice[],
+  settings: Pick<AudioSettings, 'input' | 'inputMode'>,
+): AudioDevice | undefined {
+  const device = chosenDevice(devices, settings.input);
+  if (settings.inputMode !== 'exclusive') return device;
+  if (settings.input !== null && device?.id !== settings.input) {
+    return undefined;
+  }
+  return device?.exclusive
+    ? { ...device, channels: device.exclusive.channels }
+    : undefined;
+}
+
+/** Why the engine could not use the input (its `InputFault`). */
+const INPUT_FAULTS: Record<string, MessageKey> = {
+  inUse: 'audio.inputFault.inUse',
+  notAllowed: 'audio.inputFault.notAllowed',
+  absent: 'audio.inputFault.absent',
+  unsupported: 'audio.inputFault.unsupported',
+  noChannel: 'audio.inputFault.noChannel',
+};
+
+const INPUT_FAULT = /^(?:Error: )?input (\w+): /;
+
+/** The reason in an error like 「input inUse: …」 (the desktop's), or null. */
+export function inputFault(error: unknown): string | null {
+  return INPUT_FAULT.exec(String(error))?.[1] ?? null;
+}
+
+/** An engine error for people: an input's fault in words, else its message. */
+export function engineErrorText(error: unknown, t: Translate): string {
+  const reason = inputFault(error);
+  const key =
+    reason !== null && Object.hasOwn(INPUT_FAULTS, reason)
+      ? INPUT_FAULTS[reason]
+      : undefined;
+  return key ? t(key) : String(error).replace(INPUT_FAULT, '');
 }
 
 /**

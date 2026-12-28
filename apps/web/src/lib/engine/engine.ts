@@ -46,7 +46,18 @@ export interface AudioDevice {
   defaultSampleRate: number | null;
   channels: number | null;
   formats: string[];
+  /**
+   * An input: what it gives when opened alone (#257, protocol 21); null = it
+   * cannot be. None for outputs and from older engines.
+   */
+  exclusive?: { channels: number; sampleRate: number } | null;
 }
+
+/**
+ * How the input is opened (#257): with other apps through Windows' mixer, or
+ * alone with every channel it has. The output is always shared.
+ */
+export type InputMode = 'shared' | 'exclusive';
 
 export interface EngineDevices {
   outputs: AudioDevice[];
@@ -62,8 +73,10 @@ export interface AudioSettings {
   input: string | null;
   sampleRate: number | null;
   bufferFrames: number | null;
+  /** None = shared (older apps). */
+  inputMode?: InputMode;
   /**
-   * The loopback's offsets, one per output / input / buffer as chosen
+   * The loopback's offsets, one per output / input / buffer / mode as chosen
    * (D6-2): only `measureLatency` changes them (`setAudio` keeps them).
    */
   latencyOffsets?: LatencyOffset[];
@@ -138,6 +151,8 @@ export interface LatencyOffset {
   output: string | null;
   input: string | null;
   bufferFrames: number | null;
+  /** None = shared (older apps). */
+  inputMode?: InputMode;
   ms: number;
 }
 
@@ -162,7 +177,8 @@ export function latencyOffsetFor(settings: AudioSettings): number | null {
     (o) =>
       o.output === settings.output &&
       o.input === settings.input &&
-      o.bufferFrames === settings.bufferFrames,
+      o.bufferFrames === settings.bufferFrames &&
+      (o.inputMode ?? 'shared') === (settings.inputMode ?? 'shared'),
   );
   return found ? found.ms : null;
 }
@@ -259,8 +275,10 @@ export interface EngineMeters {
   input?: {
     peak: number;
     clipped: boolean;
-    /** Each of its first 8 channels' peaks (D8-4, protocol 17). */
+    /** Each of its first 16 channels' peaks (D8-4; 16 since #257). */
     channels?: number[];
+    /** It went away or could not be opened; tried again every second. */
+    lost?: boolean;
   } | null;
   /**
    * The sending to SYNCROOM (D8-1 … D8-4, protocol 17); null while it is off.
@@ -364,7 +382,8 @@ export interface EngineCommands {
    * Records a take where the transport stands (stopped): one bar of
    * count-in once the input flows, then it plays (D6-2). `channel` = the
    * input channel from 1 (none = 1; D6-3c): one the input does not have
-   * records the first, with `channelFallback`. Fails without a sync folder.
+   * records the first, with `channelFallback` (an exclusive input fails
+   * instead: `inputFault`). Fails without a sync folder.
    */
   recordStart(channel?: number): Promise<RecordStarted>;
   /**

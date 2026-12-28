@@ -2,7 +2,7 @@
  * The input channels the arrange view's tracks record (D6-3c,
  * docs/arrange-design.md §6, §8 5): this installation's `trackInputs` from
  * the audio settings, and the channels of the input chosen there (listed by
- * the engine, so only while it runs).
+ * the engine, so only while it runs), as many as its mode gives (#257).
  *
  * Read while a track is shown (`track` not null): when it changes, every
  * {@link TRACK_INPUTS_EVERY_MS} after (the settings dialog opens over the
@@ -10,6 +10,7 @@
  * (the select is focused).
  */
 import { useCallback, useEffect, useState } from 'react';
+import { chosenInput } from '../lib/engine/audioSettings';
 import {
   trackInputFor,
   type AudioDevice,
@@ -27,7 +28,7 @@ export type TrackInputCommands = Pick<
 /**
  * The input whose channels are listed: `stopped` = the engine does not run
  * (nothing can be listed), `reading` = not known yet, `none` = no input
- * found (or the list could not be read).
+ * found or it cannot be opened as chosen (or the list could not be read).
  */
 export type TrackInputDevice =
   | { state: 'stopped' }
@@ -75,11 +76,7 @@ export function useTrackInputs(
         if (!live) return;
         setRead({
           running: true,
-          device:
-            inputs.find((d) => d.id === next.input) ??
-            inputs.find((d) => d.isDefault) ??
-            inputs[0] ??
-            null,
+          device: chosenInput(inputs, next) ?? null,
         });
       } catch {
         if (live) setRead({ running, device: null });

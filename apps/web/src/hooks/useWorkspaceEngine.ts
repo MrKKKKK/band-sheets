@@ -59,7 +59,12 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
-import { beatsPerBar, loopRange } from '../lib/engine/audioSettings';
+import {
+  beatsPerBar,
+  engineErrorText,
+  inputFault,
+  loopRange,
+} from '../lib/engine/audioSettings';
 import {
   trackInputFor,
   type EngineCommands,
@@ -1150,7 +1155,11 @@ export function useWorkspaceEngine(
           : '',
       );
     } catch (e) {
-      setMessage(t('workspace.record.failed', { error: String(e) }));
+      setMessage(
+        inputFault(e) === 'cancelled'
+          ? t('workspace.record.cancelled')
+          : t('workspace.record.failed', { error: engineErrorText(e, t) }),
+      );
     } finally {
       setRecordBusy(false);
     }
