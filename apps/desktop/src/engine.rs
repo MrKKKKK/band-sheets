@@ -31,12 +31,13 @@
 //!   not come (the page sends it again later). The engine reads the file
 //!   before it answers, so `clip.set` waits up to [`CLIP_TIMEOUT`], also
 //!   when a restarted engine gets its clips back.
-//! - Recording (D6-2, docs/recording-design.md §4): `engine_record_start`
-//!   has the engine write a take to `takes/` in the app's local data folder
-//!   (never the sync root), `engine_record_stop` stops it and makes the take
-//!   a blob in the sync root (`put_blob_file`), removing the take only once
-//!   that worked. A crash forgets the recording; the restarted engine does
-//!   not record again (the take's file stays in `takes/`).
+//! - Recording (D6-2, docs/recording-design.md §4; several takes at once:
+//!   #303, docs/multitrack-recording-design.md §3): `engine_record_start`
+//!   has the engine write the takes to `takes/` in the app's local data
+//!   folder (never the sync root), `engine_record_stop` stops them and makes
+//!   each a blob in the sync root (`put_blob_file`), removing a take only
+//!   once that worked. A crash forgets the recording; the restarted engine
+//!   does not record again (the takes' files stay in `takes/`).
 //! - Plugins' faults (D7-3b, docs/mix-design.md §3): the engine marks each
 //!   call into a plugin in shared memory made here (`--crumbs`), so after a
 //!   crash the crumbs say which insert it was (by the number given with
@@ -175,6 +176,16 @@ pub struct TrackInput {
     pub song: String,
     pub track: String,
     pub channel: u16,
+    /// `channel` and the next one, as one stereo take (#303).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stereo: bool,
+}
+
+/// One take of `engine_record_start` (#303): the input's channels it gets
+/// (from 1), one or two.
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+pub struct WantedTake {
+    pub channels: Vec<u16>,
 }
 
 /// How much later a sound comes in than the engine's clocks say, for one
@@ -239,16 +250,17 @@ impl AudioSettings {
             .map_or(1, |t| t.channel)
     }
 
-    /// Keeps `channel` for `song`'s `track`; channel 1 (the default) or
-    /// `None` is not kept.
-    fn keep_track_input(&mut self, song: &str, track: &str, channel: Option<u16>) {
+    /// Keeps `channel` (with the next one: `stereo`) for `song`'s `track`;
+    /// channel 1 alone (the default) or `None` is not kept.
+    fn keep_track_input(&mut self, song: &str, track: &str, channel: Option<u16>, stereo: bool) {
         self.track_inputs
             .retain(|t| !(t.song == song && t.track == track));
-        if let Some(channel) = channel.filter(|&c| c > 1) {
+        if let Some(channel) = channel.filter(|&c| c > 1 || stereo) {
             self.track_inputs.push(TrackInput {
                 song: song.to_string(),
                 track: track.to_string(),
                 channel,
+                stereo,
             });
         }
     }
@@ -439,8 +451,8 @@ struct Inner {
     wanted: Wanted,
     /// When the running engine last sent a line.
     last_seen: Instant,
-    /// The take being recorded.
-    recording: Option<PathBuf>,
+    /// The takes being recorded.
+    recording: Vec<PathBuf>,
     /// The generation `last_exit` is about (its exit code may come later).
     last_crash: u64,
     /// [`EngineStatus::editors`].
@@ -611,7 +623,7 @@ impl Engine {
                 stopping: false,
                 wanted: Wanted::default(),
                 last_seen: Instant::now(),
-                recording: None,
+                recording: Vec::new(),
                 last_crash: 0,
                 editors: Vec::new(),
                 crumb_ids: HashMap::new(),
@@ -697,7 +709,7 @@ impl Engine {
             i.recent.clear();
             i.crashed_at = None;
             i.stopping = true;
-            i.recording = None;
+            i.recording.clear();
             // The old engine's windows go with it (its reader, no longer
             // current, does not clear them).
             i.editors.clear();
@@ -943,7 +955,7 @@ impl Engine {
                 std::thread::spawn(move || engine.reap(generation, child));
             }
             i.stdin = None;
-            i.recording = None;
+            i.recording.clear();
             i.editors.clear();
             let crumbs = crumbs_read(self, &i.crumb_who);
             for (_, tx) in i.pending.drain() {
@@ -1376,25 +1388,29 @@ impl Engine {
     }
 
     /// Keeps the input channel `song`'s `track` records (`None` / 1 = the
-    /// first; at most `MAX_INPUT_CHANNEL`, as the engine's `record.start`)
+    /// first; at most `MAX_INPUT_CHANNEL`, as the engine's `record.start`;
+    /// `stereo` = with the next one, #303)
     /// in `audio.json`; the settings as saved.
     pub fn set_track_input(
         &self,
         song: &str,
         track: &str,
         channel: Option<u16>,
+        stereo: bool,
     ) -> Result<AudioSettings, String> {
-        if channel.is_some_and(|c| c == 0 || c > MAX_INPUT_CHANNEL) {
-            return Err(format!("a channel is 1…{MAX_INPUT_CHANNEL}"));
+        let last = MAX_INPUT_CHANNEL - u16::from(stereo);
+        if channel.is_some_and(|c| c == 0 || c > last) {
+            return Err(format!("a channel is 1…{last}"));
         }
-        self.change_settings(|s| s.keep_track_input(song, track, channel))
+        self.change_settings(|s| s.keep_track_input(song, track, channel, stereo))
     }
 
-    /// Starts recording a take of input channel `channel` (from 1, none
-    /// for the first) where the transport is (stopped): the engine opens
-    /// the input and counts in. Answers the engine's `{tick, inputRate,
-    /// input, fallback, channel, channelFallback}`.
-    pub fn record_start(&self, channel: Option<u16>) -> Result<Value, String> {
+    /// Starts recording `takes` (#303: each one or two of the input's
+    /// channels, all from the same beat) where the transport is (stopped):
+    /// the engine opens the input and counts in. Answers the engine's
+    /// `{tick, inputRate, input, inputId, fallback, channelFallback, takes:
+    /// [{channels}]}`.
+    pub fn record_start(&self, takes: &[WantedTake]) -> Result<Value, String> {
         let dir = self.takes_dir.as_ref().ok_or("no folder for takes")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let nanos = std::time::SystemTime::now()
@@ -1402,16 +1418,22 @@ impl Engine {
             .map_or(0, |d| d.as_nanos());
         // The counter keeps names apart even if the clock goes back.
         static TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = dir.join(format!("take-{nanos}-{}-{n}.wav", std::process::id()));
-        let text = path.to_str().ok_or("the take's path is not UTF-8")?;
-        let mut params = json!({ "path": text, "channel": channel.unwrap_or(1) });
+        let mut paths = Vec::with_capacity(takes.len());
+        let mut wanted = Vec::with_capacity(takes.len());
+        for take in takes {
+            let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = dir.join(format!("take-{nanos}-{}-{n}.wav", std::process::id()));
+            let text = path.to_str().ok_or("the take's path is not UTF-8")?;
+            wanted.push(json!({ "path": text, "channels": take.channels }));
+            paths.push(path);
+        }
+        let mut params = json!({ "takes": wanted });
         if let Some(ms) = self.audio_settings().latency_offset() {
             params["offsetMs"] = json!(ms);
         }
         // Opening an input can take a moment.
         let answer = self.request("record.start", params, HELLO_TIMEOUT)?;
-        self.lock().recording = Some(path);
+        self.lock().recording = paths;
         Ok(answer)
     }
 
@@ -1442,31 +1464,45 @@ impl Engine {
         stored
     }
 
-    /// Stops the take and stores it with `put` (→ the blob's name), then
-    /// removes the take's file. Answers `{blob, rate, channels, in, len,
-    /// tick, dropped, limited}`, or `{cancelled: true}` (stopped during the
-    /// count-in). When `put` fails the take stays, and the error says where.
+    /// Stops the recording and stores its takes one by one with `put` (→
+    /// the blob's name), removing each take's file once it is stored.
+    /// Answers `{rate, in, len, tick, dropped, limited, measured, takes:
+    /// [{blob, channels} | {error, path, channels}], error?}` in the order
+    /// asked for, or `{cancelled: true, error?}` (stopped during the
+    /// count-in). A take that `put` fails for keeps its file (`path`) and
+    /// does not hold up the others; the answer's own `error` = why the
+    /// engine could not write on, and what it had is stored.
     pub fn record_stop(
         &self,
-        put: impl FnOnce(&Path) -> Result<String, String>,
+        mut put: impl FnMut(&Path) -> Result<String, String>,
     ) -> Result<Value, String> {
         let answer = self.request("record.stop", Value::Object(Map::new()), CLIP_TIMEOUT);
-        self.lock().recording = None;
+        self.lock().recording.clear();
         let mut answer = answer?;
         if answer.get("cancelled").and_then(Value::as_bool) == Some(true) {
             return Ok(answer);
         }
-        let path = answer
-            .get("path")
-            .and_then(Value::as_str)
-            .map(PathBuf::from)
-            .ok_or("the engine gave no take")?;
-        let blob =
-            put(&path).map_err(|e| format!("{e} (the take is kept at {})", path.display()))?;
-        let _ = std::fs::remove_file(&path);
-        let fields = answer.as_object_mut().ok_or("the engine's answer")?;
-        fields.remove("path");
-        fields.insert("blob".into(), Value::String(blob));
+        let takes = answer
+            .get_mut("takes")
+            .and_then(Value::as_array_mut)
+            .ok_or("the engine gave no takes")?;
+        for take in takes {
+            let path = take
+                .get("path")
+                .and_then(Value::as_str)
+                .map(PathBuf::from)
+                .ok_or("the engine gave no path")?;
+            let channels = take.get("channels").cloned();
+            *take = match put(&path) {
+                Ok(blob) => {
+                    let _ = std::fs::remove_file(&path);
+                    json!({ "blob": blob, "channels": channels })
+                }
+                Err(e) => {
+                    json!({ "error": e, "path": path.to_string_lossy(), "channels": channels })
+                }
+            };
+        }
         Ok(answer)
     }
 
@@ -1508,9 +1544,9 @@ impl Engine {
         self.request("clip.peaks", json!({ "path": path }), CLIP_TIMEOUT)
     }
 
-    /// The take being recorded, if any.
+    /// The takes being recorded.
     #[cfg(test)]
-    fn recording(&self) -> Option<PathBuf> {
+    fn recording(&self) -> Vec<PathBuf> {
         self.lock().recording.clone()
     }
 
@@ -1656,12 +1692,12 @@ pub fn clip_path(
 pub fn engine_record_start(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
-    channel: Option<u16>,
+    takes: Vec<WantedTake>,
 ) -> Result<Value, String> {
     if !sync.has_root()? {
         return Err("no sync folder: a take needs one".into());
     }
-    engine.record_start(channel)
+    engine.record_start(&takes)
 }
 
 /// A running insert's state as a `.state` blob in the sync root (D7-3b):
@@ -1730,15 +1766,17 @@ fn editor_of(params: &Value) -> Value {
     who
 }
 
-/// The input channel a song's track records (D6-3c): kept in `audio.json`.
+/// The input channel a song's track records (D6-3c; `stereo`: with the next
+/// one, #303): kept in `audio.json`.
 #[tauri::command(async)]
 pub fn engine_set_track_input(
     engine: State<'_, Engine>,
     song: String,
     track: String,
     channel: Option<u16>,
+    stereo: Option<bool>,
 ) -> Result<AudioSettings, String> {
-    engine.set_track_input(&song, &track, channel)
+    engine.set_track_input(&song, &track, channel, stereo.unwrap_or(false))
 }
 
 #[tauri::command(async)]
@@ -2826,14 +2864,21 @@ mod tests {
     fn a_track_records_the_channel_kept_for_it_else_the_first() {
         let mut s = AudioSettings::default();
         assert_eq!(s.track_input("song-1", "a1"), 1);
-        s.keep_track_input("song-1", "a1", Some(2));
-        s.keep_track_input("song-2", "a1", Some(3));
-        s.keep_track_input("song-1", "a1", Some(4));
+        s.keep_track_input("song-1", "a1", Some(2), false);
+        s.keep_track_input("song-2", "a1", Some(3), false);
+        s.keep_track_input("song-1", "a1", Some(4), false);
         assert_eq!(s.track_input("song-1", "a1"), 4, "chosen again: replaced");
         assert_eq!(s.track_input("song-2", "a1"), 3, "per song");
         assert_eq!(s.track_input("song-1", "a2"), 1);
-        s.keep_track_input("song-2", "a1", Some(1));
+        s.keep_track_input("song-2", "a1", Some(1), false);
         assert_eq!(s.track_inputs.len(), 1, "channel 1 is the default");
+        // 1 and 2 as a stereo take are not.
+        s.keep_track_input("song-2", "a1", Some(1), true);
+        assert!(s.track_inputs[1].stereo);
+        let saved = serde_json::to_value(&s).unwrap();
+        assert_eq!(saved["trackInputs"][0].get("stereo"), None);
+        assert_eq!(saved["trackInputs"][1]["stereo"], true);
+        s.keep_track_input("song-2", "a1", None, false);
         let read: AudioSettings =
             serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
         assert_eq!(read, s);
@@ -2853,10 +2898,16 @@ mod tests {
         let mut engine = engine();
         engine.settings_file = Some(file.clone());
         for bad in [0, MAX_INPUT_CHANNEL + 1] {
-            assert!(engine.set_track_input("song-1", "a1", Some(bad)).is_err());
+            assert!(
+                engine
+                    .set_track_input("song-1", "a1", Some(bad), false)
+                    .is_err()
+            );
         }
         assert!(!file.exists(), "nothing saved");
-        let saved = engine.set_track_input("song-1", "a1", Some(2)).unwrap();
+        let saved = engine
+            .set_track_input("song-1", "a1", Some(2), false)
+            .unwrap();
         assert_eq!(saved.track_input("song-1", "a1"), 2);
         // Stopped: set_audio only saves, and keeps the track's channel.
         engine
@@ -2868,7 +2919,7 @@ mod tests {
         let read = engine.audio_settings();
         assert_eq!(read.buffer_frames, Some(256));
         assert_eq!(read.track_input("song-1", "a1"), 2);
-        engine.set_track_input("song-1", "a1", None).unwrap();
+        engine.set_track_input("song-1", "a1", None, false).unwrap();
         assert!(engine.audio_settings().track_inputs.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -3062,15 +3113,22 @@ mod tests {
         }
     }
 
+    fn take_of(channels: &[u16]) -> WantedTake {
+        WantedTake {
+            channels: channels.to_vec(),
+        }
+    }
+
     #[test]
-    fn a_take_counts_in_records_and_becomes_a_blob() {
+    fn takes_count_in_record_and_become_blobs() {
         let engine = engine();
         engine.start().unwrap();
         engine
             .call("transport.tempo", json!({ "bpm": 240, "beatsPerBar": 4 }))
             .unwrap();
+        let one = [take_of(&[1])];
         // Stopped during the count-in: nothing is kept.
-        match engine.record_start(None) {
+        match engine.record_start(&one) {
             Err(e) if e.contains("no input device") => {
                 eprintln!("no input device: skipped");
                 engine.shutdown();
@@ -3080,32 +3138,54 @@ mod tests {
                 let started = other.unwrap();
                 assert_eq!(started["tick"], 0);
                 assert!(started["inputRate"].as_u64().unwrap() > 0);
+                assert_eq!(started["takes"], json!([{ "channels": [1] }]));
             }
         }
-        let path = engine.recording().unwrap();
+        let paths = engine.recording();
         assert!(
             engine.call("transport.play", Value::Null).is_err(),
             "the transport waits while recording"
         );
         let cancelled = engine.record_stop(|_| panic!("nothing to store")).unwrap();
         assert_eq!(cancelled, json!({ "cancelled": true }));
-        assert!(!path.exists(), "the take is gone");
+        assert!(!paths[0].exists(), "the take is gone");
 
-        // A take past the count-in (one bar at 240 bpm: 1 s).
-        engine.record_start(None).unwrap();
-        let path = engine.recording().unwrap();
+        // A channel no input has: one take falls back, two are refused.
+        let started = engine.record_start(&[take_of(&[64])]).unwrap();
+        assert_eq!(started["channelFallback"], true);
+        assert_eq!(started["takes"], json!([{ "channels": [1] }]));
+        engine.record_stop(|_| panic!("nothing to store")).unwrap();
+        let refused = engine
+            .record_start(&[take_of(&[1]), take_of(&[63, 64])])
+            .unwrap_err();
+        assert!(refused.starts_with("input noChannel: "), "{refused}");
+        assert!(engine.recording().is_empty());
+
+        // Two takes past the count-in (one bar at 240 bpm: 1 s), of an
+        // input with two channels; else one.
+        let both = [take_of(&[1]), take_of(&[2])];
+        let asked: &[WantedTake] = if engine.record_start(&both).is_ok() {
+            &both
+        } else {
+            engine.record_start(&one).unwrap();
+            &one
+        };
+        let paths = engine.recording();
+        assert_eq!(paths.len(), asked.len());
         counted_in(&engine);
         std::thread::sleep(Duration::from_millis(500));
-        let kept =
-            std::env::temp_dir().join(format!("band-sheets-blob-{}.wav", std::process::id()));
+        // The last one cannot be stored: the others are.
+        let mut stored = Vec::new();
+        let last = paths.last().unwrap().clone();
         let done = engine
             .record_stop(|take| {
-                std::fs::copy(take, &kept).map_err(|e| e.to_string())?;
+                if take == last {
+                    return Err("disk full".into());
+                }
+                stored.push(std::fs::metadata(take).unwrap().len());
                 Ok("blob.wav".into())
             })
             .unwrap();
-        assert_eq!(done["blob"], "blob.wav");
-        assert!(done.get("path").is_none());
         let rate = done["rate"].as_f64().unwrap();
         let start = done["in"].as_f64().unwrap();
         // The count-in (1 s) is in the file before `in`, give or take the
@@ -3113,34 +3193,34 @@ mod tests {
         assert!((start / rate - 1.0).abs() < 0.3, "{done}");
         assert!(done["len"].as_f64().unwrap() / rate > 0.3, "{done}");
         assert_eq!(done["dropped"], 0);
-        assert!(!path.exists(), "the take went into the blob");
-        assert!(std::fs::metadata(&kept).unwrap().len() > 44);
-        std::fs::remove_file(&kept).unwrap();
-
-        // A failed store keeps the take.
-        engine.record_start(None).unwrap();
-        counted_in(&engine);
-        std::thread::sleep(Duration::from_millis(300));
-        let path = engine.recording().unwrap();
-        let failed = engine.record_stop(|_| Err("disk full".into())).unwrap_err();
-        assert!(
-            failed.contains("disk full") && failed.contains("kept"),
-            "{failed}"
-        );
-        assert!(path.exists());
-        std::fs::remove_file(&path).unwrap();
+        assert!(done.get("error").is_none());
+        let takes = done["takes"].as_array().unwrap();
+        assert_eq!(takes.len(), asked.len());
+        for (take, path) in takes.iter().zip(&paths) {
+            if *path == last {
+                assert_eq!(take["error"], "disk full");
+                assert_eq!(take["path"], path.to_str().unwrap());
+                assert!(path.exists(), "it is kept");
+                let len = std::fs::metadata(path).unwrap().len();
+                assert!(len > 44 && stored.iter().all(|l| *l == len), "{stored:?}");
+                std::fs::remove_file(path).unwrap();
+            } else {
+                assert_eq!(take, &json!({ "blob": "blob.wav", "channels": [1] }));
+                assert!(!path.exists(), "the take went into the blob");
+            }
+        }
 
         // A crash while recording forgets it; the new engine does not record.
-        engine.record_start(None).unwrap();
-        let path = engine.recording().unwrap();
+        engine.record_start(&one).unwrap();
+        let paths = engine.recording();
         engine.call("debug.crash", Value::Null).unwrap();
         wait_until(&engine, |s| {
             s.crashes == 1 && s.state == EngineState::Running
         });
-        assert!(engine.recording().is_none());
+        assert!(engine.recording().is_empty());
         engine.call("transport.play", Value::Null).unwrap();
         engine.call("transport.stop", Value::Null).unwrap();
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(&paths[0]);
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
     }

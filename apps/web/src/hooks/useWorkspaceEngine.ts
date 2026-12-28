@@ -83,7 +83,7 @@ import {
   masterGain,
   type EngineChannel,
 } from '../lib/engine/mix';
-import { addTake, isCancelled } from '../lib/engine/takes';
+import { addTake, isCancelled, isStored } from '../lib/engine/takes';
 import {
   chainKey,
   loadInserts,
@@ -1068,8 +1068,24 @@ export function useWorkspaceEngine(
     try {
       const done = await engine.recordStop();
       setStatus(await engine.status());
+      // Why it stopped by itself: said next to what became of the take.
+      const stopped = done.error
+        ? [t('workspace.record.stopped', { error: done.error })]
+        : [];
+      const say = (text: string) =>
+        setMessage([...stopped, text].filter(Boolean).join(' '));
       if (isCancelled(done)) {
-        setMessage(t('workspace.record.cancelled'));
+        say(done.error ? '' : t('workspace.record.cancelled'));
+        return;
+      }
+      const [take] = done.takes;
+      if (!isStored(take)) {
+        say(
+          t('workspace.record.notStored', {
+            error: take.error,
+            path: take.path,
+          }),
+        );
         return;
       }
       const at = takePlace.current;
@@ -1084,15 +1100,15 @@ export function useWorkspaceEngine(
             text,
             song,
             engineSong,
-            done,
+            { ...done, blob: take.blob },
             place,
             t('workspace.record.trackName'),
             takeTrack.current,
           );
         });
-      setMessage(
+      say(
         !written
-          ? t('workspace.record.notWritten', { blob: done.blob })
+          ? t('workspace.record.notWritten', { blob: take.blob })
           : done.dropped > 0
             ? t('workspace.record.dropped', { frames: String(done.dropped) })
             : done.measured === false
@@ -1141,7 +1157,7 @@ export function useWorkspaceEngine(
               track,
             )
           : 1;
-      const started = await engine.recordStart(channel);
+      const started = await engine.recordStart([{ channels: [channel] }]);
       takePlace.current = place;
       takeSong.current = songKeyRef.current;
       takeTrack.current = track;
@@ -1165,10 +1181,12 @@ export function useWorkspaceEngine(
     }
   }, [engine, prepare, bpm, t]);
 
-  // A take that stopped by itself (its 60 minutes) is stored like any.
+  // A take that stopped by itself (its 60 minutes, a file that cannot be
+  // written on) is stored like any.
   const limitSeen = useRef(false);
   useEffect(() => {
-    if (recordingMeters?.limited && !recordBusy && !limitSeen.current) {
+    const ended = recordingMeters?.limited || recordingMeters?.failed;
+    if (ended && !recordBusy && !limitSeen.current) {
       limitSeen.current = true;
       void stopTake();
     }

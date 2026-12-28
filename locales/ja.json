@@ -14,6 +14,8 @@
   "workspace.record.dropped": "録音の途中で音が {frames} フレーム抜けました。時間がずれているかもしれません",
   "workspace.record.notMeasured": "テイクを置きました。この組み合わせの遅れはまだ測っていないので、少しずれることがあります（設定 › オーディオ › 遅れを測る）。",
   "workspace.record.failed": "録音できませんでした（{error}）",
+  "workspace.record.stopped": "ファイルに書けなくなったため、録音を途中で止めました（{error}）。",
+  "workspace.record.notStored": "テイクを同期フォルダに保存できませんでした（{error}）。録った音は {path} に残っています。",
   "workspace.record.noSong": "曲が読み込まれていません",
   "workspace.record.channelFallback": "{input} には {channel} チャンネル目がないので、1 チャンネル目を録っています",
   "workspace.transport.loop": "ループ",

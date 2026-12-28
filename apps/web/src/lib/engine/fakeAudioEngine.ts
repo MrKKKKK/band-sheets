@@ -26,7 +26,7 @@ import {
   type SendSettings,
 } from './engine';
 import { chosenInput } from './audioSettings';
-import type { RecordStopped } from './takes';
+import type { RecordStopped, WantedTake } from './takes';
 import type { LoudnessMeasured } from './balance';
 
 export const FAKE_DEVICES: EngineDevices = {
@@ -90,14 +90,16 @@ export interface FakeAudioEngine extends EngineCommands {
   failNextSet(message: string): void;
   /** `recordStart` / `recordStop` calls, in order. */
   records: ('start' | 'stop')[];
-  /** The channel each `recordStart` asked for (undefined = none given). */
-  recordChannels: (number | undefined)[];
+  /** The channels of each take each `recordStart` asked for. */
+  recordChannels: number[][][];
   /** What the next `recordStop` answers (else a take of the time played). */
   nextStop(answer: RecordStopped | Error): void;
   /** Ends the count-in of a take or a play (the fake starts counting in). */
   countInDone(): void;
   /** The take reaches its limit: the transport stops, the take waits. */
   reachLimit(): void;
+  /** The take's file cannot be written on. */
+  failWriting(): void;
   /**
    * What the next `measureLatency` answers (else 12.3 ms found 8 / 8); a
    * result that counts is kept for the setup chosen then, like the desktop.
@@ -197,6 +199,7 @@ export function createFakeAudioEngine(
   const records: FakeAudioEngine['records'] = [];
   const recordChannels: FakeAudioEngine['recordChannels'] = [];
   let bpm = 120;
+  let recordedTakes: WantedTake[] = [];
   let stopAnswer: RecordStopped | Error | null = null;
   let measureAnswer: LatencyMeasured | Error | null = null;
   const monitors: boolean[] = [];
@@ -359,9 +362,14 @@ export function createFakeAudioEngine(
       if (!r) return;
       setMeters({ playing: false, recording: { ...r, limited: true } });
     },
-    recordStart: async (channel) => {
+    failWriting: () => {
+      const r = meters().recording;
+      if (!r) return;
+      setMeters({ playing: false, recording: { ...r, failed: true } });
+    },
+    recordStart: async (takes) => {
       records.push('start');
-      recordChannels.push(channel);
+      recordChannels.push(takes.map((t) => t.channels));
       const m = meters();
       if (state.state !== 'running')
         throw new Error('the engine is not running');
@@ -372,9 +380,14 @@ export function createFakeAudioEngine(
       // The desktop's words for the engine's fault.
       if (alone && !input) throw new Error('input absent: not connected');
       const channels = input?.channels ?? 2;
-      const chosen = channel ?? 1;
-      const has = Number.isInteger(chosen) && chosen >= 1 && chosen <= channels;
-      if (alone && !has) throw new Error(`input noChannel: ${chosen}`);
+      const missing = takes
+        .flatMap((t) => t.channels)
+        .filter((c) => c < 1 || c > channels);
+      const oneMono = takes.length === 1 && takes[0].channels.length === 1;
+      const channelFallback = missing.length > 0 && oneMono && !alone;
+      if (missing.length > 0 && !channelFallback)
+        throw new Error(`input noChannel: ${missing.join(', ')}`);
+      recordedTakes = channelFallback ? [{ channels: [1] }] : takes;
       setMeters({
         recording: {
           tick,
@@ -390,8 +403,8 @@ export function createFakeAudioEngine(
         input: input?.name ?? 'マイク配列 (内蔵)',
         inputId: input?.id ?? null,
         fallback: settings.input !== null && input?.id !== settings.input,
-        channel: has ? chosen : 1,
-        channelFallback: !has && chosen !== 1,
+        channelFallback,
+        takes: recordedTakes,
       };
     },
     setTrackInput: async (song, track, channel) => {
@@ -419,15 +432,17 @@ export function createFakeAudioEngine(
       if (!m.recording.started) return { cancelled: true };
       const seconds = Math.max(0.5, m.seconds - takeFrom);
       return {
-        blob: `${'ef'.repeat(32)}.wav`,
         rate: 48000,
-        channels: 1,
         in: 96000,
         len: Math.round(seconds * 48000),
         tick: m.recording.tick,
         dropped: 0,
         limited: false,
         measured: latencyOffsetFor(settings) !== null,
+        takes: recordedTakes.map(({ channels }, i) => ({
+          blob: `${(0xef - i).toString(16).repeat(32)}.wav`,
+          channels,
+        })),
       };
     },
     set: (o) => {

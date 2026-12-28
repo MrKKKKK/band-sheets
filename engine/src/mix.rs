@@ -626,7 +626,7 @@ pub struct Shared {
     pub send_link: AtomicU32,
     send_peak: AtomicU32,
     send_cut: AtomicU32,
-    take_cuts: std::sync::Mutex<Vec<(u64, bool)>>,
+    take_cuts: std::sync::Mutex<Vec<Cut>>,
     pub live_held: AtomicU32,
     pub live_gaps: AtomicU64,
     /// Beats left of a [`Command::CountIn`], the one sounding included
@@ -776,17 +776,22 @@ impl Shared {
         );
     }
 
-    /// From now on the take is silent, or sounds again (push to talk on the
-    /// recorded channel, D8-2). Never called by the audio threads.
-    pub fn cut_take(&self, on: bool) {
+    /// From now on input channel `channel` (from 1) is silent in the take,
+    /// or sounds again (push to talk on a recorded channel, D8-2). Never
+    /// called by the audio threads.
+    pub fn cut_take(&self, channel: u16, on: bool) {
         let mut cuts = self.take_cuts.lock().unwrap_or_else(|e| e.into_inner());
         // Stamped under the lock: who has the lock later knows every cut
         // before now.
-        cuts.push((self.now_ns(), on));
+        cuts.push(Cut {
+            ns: self.now_ns(),
+            channel,
+            on,
+        });
     }
 
     /// What [`cut_take`](Self::cut_take) said since the last call.
-    pub fn take_cuts(&self) -> Vec<(u64, bool)> {
+    pub fn take_cuts(&self) -> Vec<Cut> {
         std::mem::take(&mut *self.take_cuts.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
@@ -873,6 +878,20 @@ impl Part {
             d.notes.partition_point(|n| (n.tick as f64) < tick - 1e-6)
         });
     }
+}
+
+/// Words of a project's loaded clips, a bit each.
+const CLIP_WORDS: usize = MAX_CLIPS.div_ceil(64);
+
+/// Push to talk on a recorded input channel ([`Shared::cut_take`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cut {
+    /// When, on [`Shared::epoch`]'s clock.
+    pub ns: u64,
+    /// The input channel, from 1.
+    pub channel: u16,
+    /// Silent from now on (else it sounds again).
+    pub on: bool,
 }
 
 /// A clip slot: its samples, where it sounds, and its first frame at the
@@ -1085,10 +1104,10 @@ pub struct Renderer {
     /// Frames the test tone has sounded (it runs while stopped too).
     tone_frame: u64,
     parts: [[Part; MAX_PARTS]; MAX_PROJECTS],
-    clips: [[Clip; MAX_CLIPS]; MAX_PROJECTS],
+    clips: Vec<[Clip; MAX_CLIPS]>,
     /// Each project's clip slots with samples, one bit each (so a buffer
     /// looks only at those).
-    clips_in: [u64; MAX_PROJECTS],
+    clips_in: [[u64; CLIP_WORDS]; MAX_PROJECTS],
     strips: [[Strip; MAX_CHANNELS]; MAX_PROJECTS],
     /// Each project's chains of inserts (its channels', then its bus's).
     inserts: Vec<[Option<Insert>; MAX_INSERTS]>,
@@ -1141,8 +1160,10 @@ impl Renderer {
             test_tone: false,
             tone_frame: 0,
             parts: std::array::from_fn(|_| std::array::from_fn(|_| Part::default())),
-            clips: std::array::from_fn(|_| std::array::from_fn(|_| Clip::default())),
-            clips_in: [0; MAX_PROJECTS],
+            clips: (0..MAX_PROJECTS)
+                .map(|_| std::array::from_fn(|_| Clip::default()))
+                .collect(),
+            clips_in: [[0; CLIP_WORDS]; MAX_PROJECTS],
             strips: [[Strip::new(ChannelSettings::default()); MAX_CHANNELS]; MAX_PROJECTS],
             inserts: (0..MAX_PROJECTS * (MAX_CHANNELS + 1))
                 .map(|_| std::array::from_fn(|_| None))
@@ -1481,7 +1502,7 @@ impl Renderer {
 
     /// Empties a clip slot.
     fn clear_clip(&mut self, project: usize, clip: usize) {
-        self.clips_in[project] &= !(1 << clip);
+        self.clips_in[project][clip / 64] &= !(1 << (clip % 64));
         let slot = &mut self.clips[project][clip];
         slot.place = ClipPlace::default();
         if let Some(old) = slot.audio.take() {
@@ -1625,7 +1646,7 @@ impl Renderer {
                 if project < MAX_PROJECTS && clip < MAX_CLIPS {
                     self.clear_clip(project, clip);
                     if audio.is_some() {
-                        self.clips_in[project] |= 1 << clip;
+                        self.clips_in[project][clip / 64] |= 1 << (clip % 64);
                     }
                     let tick_frames = self.deck(project).tick_frames(self.sample_rate);
                     let slot = &mut self.clips[project][clip];
@@ -1822,32 +1843,40 @@ impl Renderer {
     /// their track's channel, or the bus.
     fn clips(&mut self, project: usize, i: usize, gain: f32) {
         let frame = self.deck(project).frame;
-        let mut left = self.clips_in[project];
-        while left != 0 {
-            let c = left.trailing_zeros() as usize;
-            left &= left - 1;
-            let clip = &self.clips[project][c];
-            let Some(audio) = clip.audio.as_ref() else {
-                continue;
-            };
-            if clip.place.mute || frame < clip.start {
-                continue;
+        for word in 0..CLIP_WORDS {
+            let mut left = self.clips_in[project][word];
+            while left != 0 {
+                let c = 64 * word + left.trailing_zeros() as usize;
+                left &= left - 1;
+                self.clip(project, c, frame, i, gain);
             }
-            let at = (frame - clip.start) as usize;
-            if at >= audio.frames() {
-                continue;
+        }
+    }
+
+    /// Clip `c`'s share of [`clips`](Self::clips), at its deck's `frame`.
+    #[inline]
+    fn clip(&mut self, project: usize, c: usize, frame: u64, i: usize, gain: f32) {
+        let clip = &self.clips[project][c];
+        let Some(audio) = clip.audio.as_ref() else {
+            return;
+        };
+        if clip.place.mute || frame < clip.start {
+            return;
+        }
+        let at = (frame - clip.start) as usize;
+        if at >= audio.frames() {
+            return;
+        }
+        let [l, r] = audio.frame(at);
+        let gain = clip.place.gain * gain;
+        let v = [l * gain, r * gain];
+        match clip.place.channel.map(usize::from) {
+            Some(track) if track < TRACK_CHANNELS => {
+                self.blocks.add(project, FIRST_TRACK + track, i, v);
             }
-            let [l, r] = audio.frame(at);
-            let gain = clip.place.gain * gain;
-            let v = [l * gain, r * gain];
-            match clip.place.channel.map(usize::from) {
-                Some(track) if track < TRACK_CHANNELS => {
-                    self.blocks.add(project, FIRST_TRACK + track, i, v);
-                }
-                _ => {
-                    self.blocks.bus(project, 0)[i] += v[0];
-                    self.blocks.bus(project, 1)[i] += v[1];
-                }
+            _ => {
+                self.blocks.bus(project, 0)[i] += v[0];
+                self.blocks.bus(project, 1)[i] += v[1];
             }
         }
     }
@@ -2994,7 +3023,7 @@ mod tests {
             freed += 1;
         }
         assert_eq!(freed, 2);
-        assert_eq!(r.clips_in[0], 0);
+        assert_eq!(r.clips_in[0], [0; CLIP_WORDS]);
     }
 
     /// A song in `slot` on `deck` at `bpm`: notes, a clip, its test tone.

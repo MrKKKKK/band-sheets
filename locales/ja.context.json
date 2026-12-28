@@ -14,6 +14,8 @@
   "workspace.record.dropped": "Workspace status line: some input frames were lost while recording; {frames} = how many. Timing of the take may be off.",
   "workspace.record.notMeasured": "Workspace status line (D6-2): a take was stored, but no loopback offset was measured for this output / input / buffer, so it may be a little late. 設定 › オーディオ › 遅れを測る names the page and button, keep as is.",
   "workspace.record.failed": "Workspace status line: starting or stopping a take failed; {error} = the reason from the app (English).",
+  "workspace.record.stopped": "Workspace status line: the recording stopped by itself because its file could not be written on (e.g. the disk is full); what was recorded until then is kept. {error} = the reason from the app (English). Another sentence may follow.",
+  "workspace.record.notStored": "Workspace status line: a finished take could not be copied into the sync folder; the recorded file stays on this PC. {error} = the reason from the app, {path} = the file.",
   "workspace.record.noSong": "Reason shown inside workspace.record.failed: the song has not been read yet.",
   "workspace.record.channelFallback": "Workspace status line after ● when the input device lacks the channel chosen for the armed track: channel 1 is recorded instead. {input} = the input device name, {channel} = the chosen channel number.",
   "workspace.transport.loop": "Workspace top band: accessible name of the ⟲ button (loop on/off).",

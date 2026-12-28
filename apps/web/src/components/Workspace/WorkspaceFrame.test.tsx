@@ -1132,6 +1132,53 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     await waitFor(() => expect(text.get()).toContain('take-1'));
   });
 
+  it('stores what a full disk left of a take, and says why it stopped', async () => {
+    const engine = createFakeAudioEngine();
+    const text = editable(SONG);
+    render(frame(engine, text));
+    const record = async () => {
+      fireEvent.click(await screen.findByRole('button', { name: '録音' }));
+      await screen.findByRole('button', { name: '録音を止める' });
+      engine.countInDone();
+      await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    };
+    const times = { rate: 48000, in: 0, len: 48000, tick: 0 };
+    const error = 'take-1.wav: the disk is full';
+    await record();
+    engine.nextStop({
+      ...times,
+      dropped: 0,
+      limited: false,
+      measured: true,
+      error,
+      takes: [{ blob: `${'ab'.repeat(32)}.wav`, channels: [1] }],
+    });
+    engine.failWriting();
+    expect(
+      await screen.findByText(
+        /録音を途中で止めました（take-1.wav: the disk is full）/,
+      ),
+    ).toBeInTheDocument();
+    expect(text.get()).toContain('take-1');
+
+    // The blob cannot be written either: where the take is.
+    await record();
+    engine.nextStop({
+      ...times,
+      dropped: 0,
+      limited: false,
+      error,
+      takes: [{ error: 'no room', path: 'C:/takes/take-2.wav', channels: [1] }],
+    });
+    engine.failWriting();
+    expect(
+      await screen.findByText(
+        /録音を途中で止めました.*保存できませんでした（no room）.*C:\/takes\/take-2.wav/,
+      ),
+    ).toBeInTheDocument();
+    expect(text.get()).not.toContain('take-2');
+  });
+
   it('stops a take on a song switch and leaves the other song alone', async () => {
     const engine = createFakeAudioEngine();
     const text = editable(SONG);
@@ -1177,7 +1224,7 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     fireEvent.click(r);
     expect(r).toHaveAttribute('aria-pressed', 'true');
     fireEvent.click(screen.getByRole('button', { name: '録音' }));
-    await waitFor(() => expect(engine.recordChannels).toEqual([2]));
+    await waitFor(() => expect(engine.recordChannels).toEqual([[[2]]]));
     await screen.findByRole('button', { name: '録音を止める' });
     // While a take runs, nothing in the arrange view changes.
     expect(r).toBeDisabled();
@@ -1197,7 +1244,7 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       ).toHaveAttribute('aria-pressed', 'false'),
     );
     fireEvent.click(await screen.findByRole('button', { name: '録音' }));
-    await waitFor(() => expect(engine.recordChannels).toEqual([2, 1]));
+    await waitFor(() => expect(engine.recordChannels).toEqual([[[2]], [[1]]]));
   });
 
   it('takes R off when its track leaves the song away from the arrange view', async () => {

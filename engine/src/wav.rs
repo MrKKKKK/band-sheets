@@ -178,28 +178,51 @@ pub fn write_f32(
     Ok(())
 }
 
-/// Bytes of [`header_f32`].
-pub const HEADER_F32: usize = 44;
+/// Bytes of a header written here.
+pub const HEADER: usize = 44;
+/// Bytes of a 24-bit sample.
+pub const PCM24: usize = 3;
 
 /// The header of a 32-bit float WAV of `frames` frames (the data follows
-/// it); a take rewrites it as it grows (D6-2). Sizes past 4 GiB are kept at
-/// the most a header can say.
-pub fn header_f32(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER_F32] {
-    let data = (frames * u64::from(channels) * 4).min(u64::from(u32::MAX - 36)) as u32;
-    let mut head = Vec::with_capacity(HEADER_F32);
+/// it).
+pub fn header_f32(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER] {
+    header(FLOAT, 32, sample_rate, channels, frames)
+}
+
+/// The header of a 24-bit WAV (#303); a take rewrites it as it grows
+/// (D6-2).
+pub fn header_pcm24(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER] {
+    header(PCM, 24, sample_rate, channels, frames)
+}
+
+/// Sizes past 4 GiB are kept at the most a header can say. A data chunk of
+/// an odd length is followed by one zero byte, which only `RIFF` counts.
+fn header(tag: u16, bits: u16, sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER] {
+    let frame = channels * (bits / 8);
+    let data = (frames * u64::from(frame)).min(u64::from(u32::MAX - 37)) as u32;
+    let mut head = Vec::with_capacity(HEADER);
     head.extend_from_slice(b"RIFF");
-    head.extend_from_slice(&(36 + data).to_le_bytes());
+    head.extend_from_slice(&(36 + data + data % 2).to_le_bytes());
     head.extend_from_slice(b"WAVEfmt ");
     head.extend_from_slice(&16u32.to_le_bytes());
-    head.extend_from_slice(&FLOAT.to_le_bytes());
+    head.extend_from_slice(&tag.to_le_bytes());
     head.extend_from_slice(&channels.to_le_bytes());
     head.extend_from_slice(&sample_rate.to_le_bytes());
-    head.extend_from_slice(&(sample_rate * u32::from(channels) * 4).to_le_bytes());
-    head.extend_from_slice(&(channels * 4).to_le_bytes());
-    head.extend_from_slice(&32u16.to_le_bytes());
+    head.extend_from_slice(&(sample_rate * u32::from(frame)).to_le_bytes());
+    head.extend_from_slice(&frame.to_le_bytes());
+    head.extend_from_slice(&bits.to_le_bytes());
     head.extend_from_slice(b"data");
     head.extend_from_slice(&data.to_le_bytes());
     head.try_into().expect("44 bytes")
+}
+
+/// A sample as 24-bit little endian: what is out of range stops at its end,
+/// a NaN is silence.
+pub fn pcm24(v: f32) -> [u8; PCM24] {
+    // Clamped as f64: f32 has no 8 388 607 / 8 388 608 to clamp to.
+    let v = (f64::from(v) * 8_388_608.0).round();
+    let b = (v.clamp(-8_388_608.0, 8_388_607.0) as i32).to_le_bytes();
+    [b[0], b[1], b[2]]
 }
 
 #[cfg(test)]
@@ -314,5 +337,22 @@ mod tests {
             (48_000, 2, 2)
         );
         assert_eq!(s, [0.1, -0.2, 0.3, -0.4]);
+    }
+
+    #[test]
+    fn writes_24_bits_and_stops_at_their_ends() {
+        let samples = [0.5, -0.25, 1.0, -1.0, 3.0, -3.0, f32::NAN];
+        let mut out = header_pcm24(44_100, 1, 7).to_vec();
+        out.extend(samples.iter().flat_map(|&v| pcm24(v)));
+        // 21 bytes of data and the byte that makes them even.
+        assert_eq!(out[4..8], (36u32 + 22).to_le_bytes());
+        assert_eq!(out[40..44], 21u32.to_le_bytes());
+        let (info, s) = read_all(out);
+        assert_eq!(
+            (info.sample_rate, info.channels, info.frames),
+            (44_100, 1, 7)
+        );
+        let top = 8_388_607.0 / 8_388_608.0;
+        assert_eq!(s, [0.5, -0.25, top, -1.0, top, -1.0, 0.0]);
     }
 }

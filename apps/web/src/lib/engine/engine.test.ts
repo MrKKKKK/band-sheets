@@ -97,13 +97,14 @@ describe('engine helpers', () => {
       sent.push([cmd, args]);
       return {};
     });
-    await engine.recordStart();
-    await engine.recordStart(3);
+    await engine.recordStart([{ channels: [3] }, { channels: [1, 2] }]);
     await engine.setTrackInput('song-1', 'a1', 2);
     await engine.setTrackInput('song-1', 'a1', null);
     expect(sent).toEqual([
-      ['engine_record_start', { channel: null }],
-      ['engine_record_start', { channel: 3 }],
+      [
+        'engine_record_start',
+        { takes: [{ channels: [3] }, { channels: [1, 2] }] },
+      ],
       ['engine_set_track_input', { song: 'song-1', track: 'a1', channel: 2 }],
       [
         'engine_set_track_input',
@@ -146,15 +147,23 @@ describe('fake audio engine', () => {
       { song: 'song-1', track: 'a1', channel: 2 },
     ]);
 
-    const two = await engine.recordStart(2);
-    expect([two.channel, two.channelFallback]).toEqual([2, false]);
+    const both = [{ channels: [2] }, { channels: [1] }];
+    const two = await engine.recordStart(both);
+    expect([two.takes, two.channelFallback]).toEqual([both, false]);
+    engine.countInDone();
+    expect(await engine.recordStop()).toMatchObject({
+      takes: [{ channels: [2] }, { channels: [1] }],
+    });
+    const missing = await engine.recordStart([{ channels: [5] }]);
+    expect([missing.takes, missing.channelFallback]).toEqual([
+      [{ channels: [1] }],
+      true,
+    ]);
     await engine.recordStop();
-    const missing = await engine.recordStart(5);
-    expect([missing.channel, missing.channelFallback]).toEqual([1, true]);
-    await engine.recordStop();
-    const first = await engine.recordStart();
-    expect([first.channel, first.channelFallback]).toEqual([1, false]);
-    expect(engine.recordChannels).toEqual([2, 5, undefined]);
+    // Only one mono take falls back.
+    await expect(engine.recordStart([{ channels: [2, 3] }])).rejects.toThrow(
+      'input noChannel: 3',
+    );
   });
 });
 

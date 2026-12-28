@@ -10,10 +10,26 @@ use rubato::{Fft, FixedSync, Resampler};
 use crate::wav;
 
 /// Clips of one project at most.
-pub const MAX_CLIPS: usize = 64;
+pub const MAX_CLIPS: usize = 256;
 
-/// All clips' samples together at most (f32, so 700 MB).
-pub const MAX_CLIP_BYTES: u64 = 700 * 1024 * 1024;
+/// All clips' samples together at most (f32): 14 channels of 14 minutes.
+/// A PC with less memory has less ([`clip_bytes`]).
+pub const MAX_CLIP_BYTES: u64 = 2 << 30;
+
+/// What the clips may take on a PC with `memory` bytes: a quarter of it,
+/// [`MAX_CLIP_BYTES`] at most (also when it is not known).
+pub fn clip_bytes(memory: Option<u64>) -> u64 {
+    memory.map_or(MAX_CLIP_BYTES, |m| (m / 4).min(MAX_CLIP_BYTES))
+}
+
+/// Why a clip is not read when the other clips leave only `budget` bytes.
+pub fn too_long(path: &Path, budget: u64) -> String {
+    format!(
+        "{}: too long to keep in memory (the other clips leave {} MB)",
+        path.display(),
+        budget >> 20
+    )
+}
 
 /// A clip's sound at the output's rate: one or two channels, interleaved.
 #[derive(Debug, Clone, PartialEq)]
@@ -95,11 +111,7 @@ pub fn load(
     let channels = usize::from(info.channels).min(2) as u64;
     let out_frames = (len as f64 * f64::from(out_rate) / f64::from(info.sample_rate)).ceil() as u64;
     if out_frames.saturating_mul(channels * 4) > budget {
-        return Err(format!(
-            "{}: too long to keep in memory (clips take {} MB at most)",
-            path.display(),
-            MAX_CLIP_BYTES / (1024 * 1024)
-        ));
+        return Err(too_long(path, budget));
     }
     let samples = wav::read_frames(&mut file, &info, start, len)
         .map_err(|e| format!("{}: {e}", path.display()))?;
@@ -145,6 +157,13 @@ mod tests {
         assert!(load(&path, 0, 0, 48_000, MAX_CLIP_BYTES).is_err());
         assert!(load(&path, 0, 100, 48_000, 100).is_err(), "over the budget");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_small_pc_gives_its_clips_a_quarter_of_its_memory() {
+        assert_eq!(clip_bytes(Some(4 << 30)), 1 << 30);
+        assert_eq!(clip_bytes(Some(16 << 30)), MAX_CLIP_BYTES);
+        assert_eq!(clip_bytes(None), MAX_CLIP_BYTES);
     }
 
     #[test]
