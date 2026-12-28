@@ -1,5 +1,6 @@
 .bar {
   display: flex;
+  container-type: inline-size;
   flex: none;
   align-items: center;
   gap: var(--space-3);
@@ -21,11 +22,20 @@
 }
 
 .step {
+  gap: 0;
   max-width: 100%;
-  overflow: hidden;
   color: var(--accent);
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.fixed {
+  flex: none;
+}
+
+.stepTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .middle {
@@ -128,4 +138,21 @@
   flex: none;
   color: var(--text-muted);
   font-size: var(--font-size-sm);
+}
+
+/* A very narrow window (a small pop-out): the steps keep their words and leave the
+   songs' names to the list; the chips wrap. */
+@container (max-width: 800px) {
+  .side {
+    flex: 1 0 auto;
+  }
+
+  .stepTitle {
+    display: none;
+  }
+
+  .middle {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
 }

@@ -85,3 +85,46 @@ export const First: Story = {
     expect(c.queryByRole('button', { name: /^前の曲/ })).toBeNull();
   },
 };
+
+const BOTH_CHIPS = ['移調 −2 ・ キー F（アルバム）', '♩=140（アルバム）'];
+
+/** The words 「前の曲」 / 「次の曲」 stay whole and inside the bar. */
+function expectStepsWhole(canvasElement: HTMLElement) {
+  const c = within(canvasElement);
+  const bar = c.getByRole('navigation').getBoundingClientRect();
+  for (const name of [/^前の曲/, /^次の曲/]) {
+    const button = c.getByRole('button', { name });
+    const box = button.getBoundingClientRect();
+    expect(box.left).toBeGreaterThanOrEqual(bar.left);
+    expect(box.right).toBeLessThanOrEqual(bar.right);
+    const word = button.querySelector('span')!.getBoundingClientRect();
+    expect(word.left).toBeGreaterThanOrEqual(box.left);
+    expect(word.right).toBeLessThanOrEqual(box.right);
+  }
+}
+
+/** A pop-out of 900 px with both chips: the songs' names are cut with 「…」. */
+export const Narrow: Story = {
+  args: { chips: BOTH_CHIPS },
+  decorators: [
+    (Story) => (
+      <div style={{ width: 900 }}>
+        <Story />
+      </div>
+    ),
+  ],
+  play: ({ canvasElement }) => expectStepsWhole(canvasElement),
+};
+
+/** Narrower still: the steps without the names, the chips on a second row. */
+export const VeryNarrow: Story = {
+  args: { chips: BOTH_CHIPS },
+  decorators: [
+    (Story) => (
+      <div style={{ width: 640 }}>
+        <Story />
+      </div>
+    ),
+  ],
+  play: ({ canvasElement }) => expectStepsWhole(canvasElement),
+};

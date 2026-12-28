@@ -39,7 +39,8 @@ export function SetBar({ set, chips, onGo }: SetBarProps) {
             aria-label={`前の曲: ${set.prev.at} 曲目「${set.prev.title}」`}
             onClick={() => go(set.prev!.at)}
           >
-            ‹ 前の曲: {set.prev.title}
+            <span className={styles.fixed}>‹ 前の曲</span>
+            <span className={styles.stepTitle}>: {set.prev.title}</span>
           </Button>
         )}
       </span>
@@ -106,7 +107,9 @@ export function SetBar({ set, chips, onGo }: SetBarProps) {
             aria-label={`次の曲: ${set.next.at} 曲目「${set.next.title}」`}
             onClick={() => go(set.next!.at)}
           >
-            次の曲: {set.next.title} ›
+            <span className={styles.fixed}>次の曲</span>
+            <span className={styles.stepTitle}>: {set.next.title}</span>
+            <span className={styles.fixed}>&nbsp;›</span>
           </Button>
         )}
       </span>
