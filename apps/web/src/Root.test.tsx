@@ -1626,6 +1626,56 @@ describe('Root desktop workspace (#216)', () => {
       await within(frame).findByRole('button', { name: '停止' });
     });
 
+    it('follows without a gap: the song that plays is opened as it is (#240)', async () => {
+      const { user, engine, frame } = await openFirst('#/', ' | next: attacca');
+      await waitFor(() =>
+        expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+          '♩120',
+        ),
+      );
+      await user.click(within(frame).getByTestId('transport-play'));
+      await within(frame).findByRole('button', { name: '停止' });
+      const songs = async () => (await engine.status()).meters?.songs;
+      await waitFor(async () =>
+        expect(await songs()).toEqual({
+          workspace: 'current',
+          'workspace-2': 'next',
+        }),
+      );
+      const before = engine.calls.length;
+      engine.advance(600);
+      await waitFor(() =>
+        expect(window.location.hash).toBe('#/set/set-live/3'),
+      );
+      await waitFor(() =>
+        expect(within(frame).getByTestId('session-live')).toHaveTextContent(
+          '「もう一曲」を開きました',
+        ),
+      );
+      // Its editor's text comes a little later: nothing differs.
+      await act(() => new Promise((r) => setTimeout(r, 300)));
+      const after = engine.calls.slice(before);
+      const about = after.filter((c) => c.method !== 'transport.tempo');
+      expect(
+        about.filter(
+          (c) =>
+            /^transport\.|\.(set|remove)$/.test(c.method) &&
+            c.method !== 'project.set',
+        ),
+      ).toEqual([]);
+      // Never another tempo than its own.
+      const tempos = after.filter((c) => c.method === 'transport.tempo');
+      expect(new Set(tempos.map((c) => c.params?.bpm)).size).toBeLessThan(2);
+      const standby = engine.calls.find((c) => c.params?.standby);
+      for (const c of tempos) expect(c.params?.bpm).toBe(standby?.params?.bpm);
+      expect((await engine.status()).meters?.playing).toBe(true);
+      // The last one goes once it is silent.
+      act(() => engine.ringOut());
+      await waitFor(async () =>
+        expect(await songs()).toEqual({ 'workspace-2': 'current' }),
+      );
+    });
+
     it('goes to 制作 with the song by itself, and back to the setlist', async () => {
       const { user, frame } = await openFirst();
       await user.click(within(frame).getByRole('button', { name: '制作' }));

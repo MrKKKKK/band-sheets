@@ -24,6 +24,11 @@
   max-width: 60%;
 }
 
+.note {
+  margin-left: var(--space-3);
+  color: var(--frame-text-muted);
+}
+
 .pedal {
   color: var(--frame-text-muted);
 }

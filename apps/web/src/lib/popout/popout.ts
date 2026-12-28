@@ -49,6 +49,8 @@ export interface PopoutTransport {
   playing: boolean;
   /** 「…が 5 秒後に始まります」: the setlist going on by itself; '' = not. */
   waiting?: string;
+  /** What to know about the next song (`NextSongLine` `note`). */
+  nextNote?: string;
   sections: EngineSection[];
   /** The section the playhead is in (-1 = none). */
   current: number;

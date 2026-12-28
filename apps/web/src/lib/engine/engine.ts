@@ -209,6 +209,12 @@ export interface EngineMeters {
   loop: { startBar: number; endBar: number } | null;
   master: [number, number];
   projects: Record<string, [number, number]>;
+  /**
+   * What each project is (#240, protocol 20): the song the transport is
+   * about, one that waits (`next` once it is reserved), and the last one
+   * while it rings on and after.
+   */
+  songs?: Record<string, 'current' | 'waiting' | 'next' | 'ringing' | 'ended'>;
   /** Each project's parts' peaks (0 … 1) by part id (D5-2). */
   parts: Record<string, Record<string, number>>;
   /**
@@ -323,6 +329,7 @@ export type EngineMethod =
   | 'transport.tempo'
   | 'transport.loop'
   | 'transport.click'
+  | 'transport.next'
   | 'test.tone'
   | 'project.set'
   | 'project.remove'

@@ -4,8 +4,9 @@
  * next song to start (`gap`, `count`, `attacca`) the song fades out, the
  * next one opens at once (so its sheet can be read during the gap) and
  * starts when the gap is over and it has been read; 止まって待つ and the
- * last song only stop. Two songs never overlap yet, so `attacca` is a move
- * with the shortest break.
+ * last song only stop. `attacca` is a move with the shortest break: only
+ * when the engine does not go on by itself at the end (`reserved`,
+ * `useNextSong`), which this then leaves alone.
  *
  * A move anywhere else, ▶, a take or leaving the setlist ends the wait.
  */
@@ -50,6 +51,7 @@ export function useSetAdvance({
   tick,
   endTick,
   looping,
+  reserved = false,
   hasText,
   onGo,
   onStopped,
@@ -64,6 +66,8 @@ export function useSetAdvance({
   /** Where the song ends (0 = not known). */
   endTick: number;
   looping: boolean;
+  /** The engine starts the next song at the end by itself. */
+  reserved?: boolean;
   /** The open song's text is there (not still being opened). */
   hasText(): boolean;
   /** To the `at`-th song, fading this one; false = it did not move. */
@@ -121,7 +125,7 @@ export function useSetAdvance({
       heard.current = null;
     } else if (tick < endTick) {
       heard.current = at;
-    } else if (heard.current === at) {
+    } else if (heard.current === at && !reserved) {
       heard.current = null;
       ended();
     }

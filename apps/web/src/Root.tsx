@@ -494,10 +494,23 @@ export function Root({
     const listed = playableSongs(songs);
     const songId = set.songs[wsSetAt - 1]?.song;
     const context = setPlayContext(set, listed, wsSetAt);
-    return context && listed.some((s) => s.songId === songId)
-      ? { setId: wsSetId, songId, context }
+    if (!context || !listed.some((s) => s.songId === songId)) return null;
+    // 「すぐ続ける」 (#240): the next song is loaded while this one plays.
+    const { next, after } = context;
+    const entry =
+      next && after.kind === 'go' && after.countIn === 0
+        ? set.songs[next.at - 1]
+        : null;
+    const following = entry
+      ? {
+          songId: entry.song,
+          text: localSongText(storage, entry.song),
+          transpose: entry.transpose,
+          tempo: entry.tempo,
+        }
       : null;
-  }, [wsSetId, wsSetText, wsSetAt, songs]);
+    return { setId: wsSetId, songId, context, following };
+  }, [wsSetId, wsSetText, wsSetAt, songs, storage]);
   const wsSong = wsSet
     ? wsSet.songId
     : workspace && (route.screen === 'edit' || route.screen === 'view')
@@ -556,6 +569,16 @@ export function Root({
     } finally {
       movingSong.current = false;
     }
+  };
+  // The engine started the next song at this one's end (#240): it is
+  // opened as it plays, nothing fades or stops.
+  const setSongWentOn = () => {
+    const next = wsSet?.context.next;
+    if (!wsSet || !next || movingSong.current) return;
+    navigate(
+      { screen: 'set', setId: wsSet.setId, at: next.at },
+      { replace: true },
+    );
   };
   /** A song opens in the viewer; sketches and setlists in their editor. */
   const openSong = (songId: string) => {
@@ -1375,6 +1398,8 @@ export function Root({
         mode={wsMode}
         set={wsSet?.context}
         onGoSong={goToSetSong}
+        following={wsSet?.following}
+        onWentOn={setSongWentOn}
         leaveSongRef={leaveSong}
         onMode={(next) => {
           if (wsSet) {

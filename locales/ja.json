@@ -355,6 +355,7 @@
   "session.live.lastSong": "最後の曲です",
   "session.live.noSet": "セットリストを演奏しているときに使えます",
   "session.live.songRecording": "録音中は曲を移れません",
+  "session.set.notGapless": "短い間を空けて始めます",
   "session.set.waiting": "「{title}」が {seconds} 秒後に始まります",
   "session.set.starting": "「{title}」を始めます",
   "session.set.counting": "カウント：あと {beats} 拍",

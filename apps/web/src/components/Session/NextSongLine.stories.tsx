@@ -46,3 +46,14 @@ export const Waiting: Story = {
 export const Counting: Story = {
   args: { waiting: 'カウント：あと 3 拍', onStop: fn() },
 };
+
+/** 「すぐ続ける」 that could not be loaded in time: a short break (#240). */
+export const NotGapless: Story = {
+  args: { note: '短い間を空けて始めます' },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const line = c.getByTestId('next-song-line');
+    await expect(line).toHaveTextContent('短い間を空けて始めます');
+    await expect(line.scrollHeight).toBeLessThanOrEqual(line.clientHeight);
+  },
+};
