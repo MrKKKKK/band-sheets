@@ -1550,7 +1550,7 @@ export function useWorkspaceEngine(
             previews.current.clear();
             for (const [key, params] of batch) {
               // A load gives it with the song.
-              if (!loaded.current.song) return;
+              if (!loaded.current.song) continue;
               const master = key === 'master';
               // Not into the project of a song that ended (#240).
               const at = master ? params.id : params.project;
