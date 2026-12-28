@@ -56,6 +56,28 @@ export const Fallback: Story = {
   },
 };
 
+/** The input opened alone, with every channel it has (#257). */
+export const Exclusive: Story = {
+  args: {
+    engine: createFakeAudioEngine({
+      settings: {
+        output: null,
+        input: 'in-ur22c',
+        sampleRate: null,
+        bufferFrames: null,
+        inputMode: 'exclusive',
+      },
+    }),
+  },
+  play: async ({ canvasElement }) => {
+    const page = within(canvasElement);
+    await expect(await page.findByText('入力 6 · 出力 2')).toBeVisible();
+    await expect(
+      page.getByRole('radio', { name: 'WASAPI 排他' }),
+    ).toBeChecked();
+  },
+};
+
 /** Glitches in the last 10 minutes, and the test tone sounding. */
 export const Glitches: Story = {
   args: {

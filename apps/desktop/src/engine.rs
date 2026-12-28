@@ -88,6 +88,8 @@ const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The highest input channel a track may record (the engine's
 /// `MAX_INPUT_CHANNEL`).
 pub const MAX_INPUT_CHANNEL: u16 = 64;
+/// The engine's code for an input that cannot be used.
+const INPUT_FAILED: i64 = -32007;
 /// No line from a running engine for this long = it hangs or is dying.
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(1);
 const WATCH_EVERY: Duration = Duration::from_millis(100);
@@ -131,8 +133,11 @@ pub struct AudioSettings {
     pub input: Option<String>,
     pub sample_rate: Option<u32>,
     pub buffer_frames: Option<u32>,
+    /// How the input is opened (#257); the output is always shared.
+    #[serde(default)]
+    pub input_mode: InputMode,
     /// The loopback's offsets (D6-2, docs/recording-design.md §5.2), one per
-    /// output, input and buffer as chosen here (None = the default). Only
+    /// output, input, buffer and input mode as chosen here (None = the default). Only
     /// `measure_latency` changes them; `set_audio` keeps them.
     #[serde(default)]
     pub latency_offsets: Vec<LatencyOffset>,
@@ -152,6 +157,17 @@ pub struct AudioSettings {
     pub bridge_path: Option<String>,
 }
 
+/// How the engine opens the input (#257, docs/multichannel-input-design.md).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum InputMode {
+    /// Through Windows' mixer, with other apps.
+    #[default]
+    Shared,
+    /// Alone, with every channel it has.
+    Exclusive,
+}
+
 /// The input channel (from 1) a song's track records on this installation.
 #[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -169,12 +185,18 @@ pub struct LatencyOffset {
     pub output: Option<String>,
     pub input: Option<String>,
     pub buffer_frames: Option<u32>,
+    /// None in an older file = shared, the only one then.
+    #[serde(default)]
+    pub input_mode: InputMode,
     pub ms: f64,
 }
 
 impl LatencyOffset {
     fn is_for(&self, s: &AudioSettings) -> bool {
-        self.output == s.output && self.input == s.input && self.buffer_frames == s.buffer_frames
+        self.output == s.output
+            && self.input == s.input
+            && self.buffer_frames == s.buffer_frames
+            && self.input_mode == s.input_mode
     }
 }
 
@@ -200,12 +222,10 @@ impl AudioSettings {
             output: setup.output.clone(),
             input: setup.input.clone(),
             buffer_frames: setup.buffer_frames,
+            input_mode: setup.input_mode,
             ms,
         };
-        self.latency_offsets.retain(|o| {
-            (&o.output, &o.input, o.buffer_frames)
-                != (&offset.output, &offset.input, offset.buffer_frames)
-        });
+        self.latency_offsets.retain(|o| !o.is_for(setup));
         self.latency_offsets.push(offset);
     }
 
@@ -540,6 +560,22 @@ fn without_doing(who: &Value) -> Value {
     who
 }
 
+/// An engine's error as the page gets it: its message, after `input
+/// <reason>: ` when the input could not be used (#257), so that the page can
+/// say why in its own words.
+fn error_text(error: &Value) -> String {
+    let message = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("error");
+    match error.pointer("/data/reason").and_then(Value::as_str) {
+        Some(reason) if error.get("code") == Some(&json!(INPUT_FAILED)) => {
+            format!("input {reason}: {message}")
+        }
+        _ => message.to_string(),
+    }
+}
+
 fn exit_text(status: Option<std::process::ExitStatus>) -> String {
     match status.and_then(|s| s.code()) {
         Some(0) => "終了しました（コード 0）".into(),
@@ -831,11 +867,7 @@ impl Engine {
             if let Some(id) = message.get("id").and_then(Value::as_u64) {
                 if let Some(tx) = i.pending.remove(&id) {
                     let answer = match message.get("error") {
-                        Some(e) => Err(e
-                            .get("message")
-                            .and_then(Value::as_str)
-                            .unwrap_or("error")
-                            .to_string()),
+                        Some(e) => Err(error_text(e)),
                         None => Ok(message.get("result").cloned().unwrap_or(Value::Null)),
                     };
                     let _ = tx.send(answer);
@@ -2738,6 +2770,56 @@ mod tests {
         assert_eq!(read, s);
         let old: AudioSettings = serde_json::from_str(r#"{"output":null}"#).unwrap();
         assert!(old.latency_offsets.is_empty());
+        assert_eq!(old.input_mode, InputMode::Shared);
+    }
+
+    #[test]
+    fn a_latency_offset_is_the_input_modes_own() {
+        // As an app before #257 wrote it: measured in shared mode.
+        let mut s: AudioSettings = serde_json::from_str(
+            r#"{"latencyOffsets":[{"output":null,"input":null,"bufferFrames":null,"ms":12.5}]}"#,
+        )
+        .unwrap();
+        assert_eq!(s.latency_offset(), Some(12.5));
+        s.input_mode = InputMode::Exclusive;
+        assert_eq!(s.latency_offset(), None);
+        s.set_latency_offset(4.0);
+        assert_eq!(s.latency_offset(), Some(4.0));
+        // What the engine reads (`audio.open`, `--audio`).
+        assert_eq!(serde_json::to_value(&s).unwrap()["inputMode"], "exclusive");
+        s.input_mode = InputMode::Shared;
+        assert_eq!(s.latency_offset(), Some(12.5));
+    }
+
+    #[test]
+    fn an_input_that_cannot_be_used_says_its_reason_first() {
+        let fault = json!({ "code": -32007, "message": "another app is using the input",
+            "data": { "reason": "inUse" } });
+        assert_eq!(
+            error_text(&fault),
+            "input inUse: another app is using the input"
+        );
+        let other = json!({ "code": -32006, "message": "no", "data": { "reason": "tooFew" } });
+        assert_eq!(error_text(&other), "no");
+        assert_eq!(error_text(&json!({})), "error");
+    }
+
+    /// The real engine: an input that is not there, asked for alone.
+    #[test]
+    fn an_exclusive_input_that_is_gone_is_said_not_replaced() {
+        let engine = engine();
+        engine.start().unwrap();
+        wait_for(&engine, EngineState::Running);
+        engine
+            .set_audio(AudioSettings {
+                input: Some("wasapi:gone".into()),
+                input_mode: InputMode::Exclusive,
+                ..AudioSettings::default()
+            })
+            .unwrap();
+        let said = engine.monitor_input(true).unwrap_err();
+        assert!(said.starts_with("input absent: "), "{said}");
+        engine.shutdown();
     }
 
     #[test]

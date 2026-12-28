@@ -25,6 +25,7 @@ import {
   type SendMeters,
   type SendSettings,
 } from './engine';
+import { chosenInput } from './audioSettings';
 import type { RecordStopped } from './takes';
 import type { LoudnessMeasured } from './balance';
 
@@ -58,6 +59,7 @@ export const FAKE_DEVICES: EngineDevices = {
       defaultSampleRate: 48000,
       channels: 2,
       formats: ['i32'],
+      exclusive: { channels: 6, sampleRate: 48000 },
     },
     {
       id: 'in-array',
@@ -274,9 +276,7 @@ export function createFakeAudioEngine(
       if ('offsetMs' in answer) {
         const kept = (settings.latencyOffsets ?? []).filter(
           (o) =>
-            o.output !== settings.output ||
-            o.input !== settings.input ||
-            o.bufferFrames !== settings.bufferFrames,
+            latencyOffsetFor({ ...settings, latencyOffsets: [o] }) === null,
         );
         settings = {
           ...settings,
@@ -286,6 +286,7 @@ export function createFakeAudioEngine(
               output: settings.output,
               input: settings.input,
               bufferFrames: settings.bufferFrames,
+              inputMode: settings.inputMode ?? 'shared',
               ms: answer.offsetMs,
             },
           ],
@@ -366,13 +367,14 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       if (m.playing || m.recording) throw new Error('playing: stop first');
       const tick = Math.round(m.seconds * (bpm / 60) * 960);
-      const input =
-        devices.inputs.find((d) => d.id === settings.input) ??
-        devices.inputs.find((d) => d.isDefault) ??
-        devices.inputs[0];
+      const input = chosenInput(devices.inputs, settings);
+      const alone = settings.inputMode === 'exclusive';
+      // The desktop's words for the engine's fault.
+      if (alone && !input) throw new Error('input absent: not connected');
       const channels = input?.channels ?? 2;
       const chosen = channel ?? 1;
       const has = Number.isInteger(chosen) && chosen >= 1 && chosen <= channels;
+      if (alone && !has) throw new Error(`input noChannel: ${chosen}`);
       setMeters({
         recording: {
           tick,

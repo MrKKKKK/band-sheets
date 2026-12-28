@@ -1276,6 +1276,20 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       await screen.findByText(/録音できませんでした.*no sync folder/),
     ).toBeInTheDocument();
   });
+
+  it('says in words that another app has the input (#257)', async () => {
+    const engine = createFakeAudioEngine();
+    engine.recordStart = async () => {
+      throw 'input inUse: another app is using the input';
+    };
+    render(frame(engine, editable(SONG)));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    expect(
+      await screen.findByText(
+        /録音できませんでした（ほかのアプリが入力の機器を使っています）/,
+      ),
+    ).toBeInTheDocument();
+  });
 });
 
 describe('WorkspaceFrame and the open song (#231 D5-2)', () => {

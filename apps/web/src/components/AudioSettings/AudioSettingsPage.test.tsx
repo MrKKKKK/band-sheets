@@ -36,6 +36,7 @@ describe('AudioSettingsPage (#231 D5-1b)', () => {
       '出力の遅れ 約 10.0 ms',
     );
     expect(screen.getByTestId('audio-underruns')).toHaveTextContent('0 回');
+    // The default input here cannot be opened alone.
     expect(screen.getByRole('radio', { name: 'WASAPI 排他' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: 'ASIO' })).toBeDisabled();
     expect(screen.getByRole('radio', { name: 'WASAPI 共有' })).toBeChecked();
@@ -213,6 +214,80 @@ describe('AudioSettingsPage input and latency (#242 D6-2)', () => {
     );
     act(() => unmount());
     expect(engine.monitors).toEqual([true, false]);
+  });
+
+  it('opens the input alone with all its channels (#257)', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine();
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    const exclusive = screen.getByRole('radio', { name: 'WASAPI 排他' });
+    await user.selectOptions(screen.getByLabelText('入力'), 'in-ur22c');
+    await waitFor(() => expect(exclusive).toBeEnabled());
+    expect(screen.getByText('入力 2 · 出力 2')).toBeInTheDocument();
+    await user.click(exclusive);
+    await waitFor(() => expect(exclusive).toBeChecked());
+    expect(engine.saved.at(-1)).toMatchObject({
+      input: 'in-ur22c',
+      inputMode: 'exclusive',
+    });
+    expect(screen.getByText('入力 6 · 出力 2')).toBeInTheDocument();
+    // SYNCROOM's inputs come from the same channels.
+    const slot = screen.getByLabelText('楽器 1の入力') as HTMLSelectElement;
+    expect(slot.options).toHaveLength(7);
+    // The offset is the mode's own.
+    await user.click(
+      screen.getByRole('button', { name: '遅れを測る（ループバック）' }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        '遅れの補正：12.3 ms（',
+      ),
+    );
+    const shared = screen.getByRole('radio', { name: 'WASAPI 共有' });
+    await user.click(shared);
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        'この組み合わせの遅れはまだ測っていません。',
+      ),
+    );
+    // An input that cannot be opened alone: shared again.
+    await user.click(exclusive);
+    await waitFor(() => expect(exclusive).toBeChecked());
+    await waitFor(() => expect(screen.getByLabelText('入力')).toBeEnabled());
+    await user.selectOptions(screen.getByLabelText('入力'), '');
+    await waitFor(() => expect(shared).toBeChecked());
+    expect(engine.saved.at(-1)).toMatchObject({
+      input: null,
+      inputMode: 'shared',
+    });
+  });
+
+  it('says why an exclusive input is not open (#257)', async () => {
+    const user = userEvent.setup();
+    const engine = createFakeAudioEngine({
+      settings: {
+        output: null,
+        input: 'in-gone',
+        sampleRate: null,
+        bufferFrames: null,
+        inputMode: 'exclusive',
+      },
+    });
+    engine.monitorInput = async () => {
+      throw 'input inUse: another app is using the input';
+    };
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    expect(screen.getByTestId('audio-exclusive-cannot')).toBeInTheDocument();
+    await user.click(
+      screen.getByRole('button', { name: '入力のレベルを見る' }),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('audio-offset')).toHaveTextContent(
+        '入力を開けませんでした（ほかのアプリが入力の機器を使っています）',
+      ),
+    );
   });
 
   it('measures the latency and keeps it for this setup', async () => {

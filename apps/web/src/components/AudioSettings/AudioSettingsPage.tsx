@@ -5,7 +5,10 @@ import {
   AUDIO_STATE_LABELS,
   BUFFER_CHOICES,
   chosenDevice,
+  chosenInput,
   deviceLabel,
+  engineErrorText,
+  inputFault,
   outputLatencyMs,
   rateChoices,
   sampleRateLabel,
@@ -50,9 +53,10 @@ export type AudioSettingsPageProps = {
  * loopback measurement of the recording latency, kept per output / input /
  * buffer (`latencyOffsets`). Every choice is applied at once
  * (`engine_set_audio` saves it and reopens the output). Last, what this PC
- * sends to SYNCROOM (`SyncroomSettings`, D8-4). WASAPI shared only:
- * exclusive mode and ASIO are shown but cannot be chosen yet. Replaces the
- * D4 trial page in the desktop settings' `audio` slot.
+ * sends to SYNCROOM (`SyncroomSettings`, D8-4). 「WASAPI 排他」 (#257) opens
+ * the input alone, with every channel it has (the output stays shared); ASIO
+ * is shown but cannot be chosen yet. Replaces the D4 trial page in the
+ * desktop settings' `audio` slot.
  */
 export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const t = useT();
@@ -221,13 +225,18 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
 
   const toggleLevel = async () => {
     const on = !level;
+    setMeasured('');
     try {
       await engine.monitorInput(on);
       levelRef.current = on;
       setLevel(on);
       say(t(on ? 'audio.test.inputOn' : 'audio.test.inputOff'));
     } catch (e) {
-      say(t('audio.callFailed', { error: String(e) }));
+      const text = t('audio.test.inputFailed', {
+        error: engineErrorText(e, t),
+      });
+      setMeasured(text);
+      say(text);
     }
   };
 
@@ -259,7 +268,9 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
       setMeasured(text);
       say(text);
     } catch (e) {
-      const text = t('audio.callFailed', { error: String(e) });
+      const text = inputFault(e)
+        ? t('audio.test.inputFailed', { error: engineErrorText(e, t) })
+        : t('audio.callFailed', { error: String(e) });
       setMeasured(text);
       say(text);
     } finally {
@@ -274,9 +285,13 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const output = devices
     ? chosenDevice(devices.outputs, settings?.output ?? null)
     : undefined;
-  const input = devices
+  const inputDevice = devices
     ? chosenDevice(devices.inputs, settings?.input ?? null)
     : undefined;
+  // With the channels it has in the mode chosen.
+  const input =
+    devices && settings ? chosenInput(devices.inputs, settings) : undefined;
+  const exclusive = settings?.inputMode === 'exclusive';
   const defaultOutput = devices?.outputs.find((d) => d.isDefault);
   const defaultInput = devices?.inputs.find((d) => d.isDefault);
   const latency = outputLatencyMs(meters?.bufferFrames, hello?.sampleRate);
@@ -313,12 +328,34 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
               role="radiogroup"
               aria-labelledby={`${id}-method`}
             >
-              <label className={`${styles.radio} ${styles.radioOn}`}>
-                <input type="radio" name={`${id}-method`} checked readOnly />
+              <label
+                className={`${styles.radio} ${exclusive ? '' : styles.radioOn}`}
+              >
+                <input
+                  type="radio"
+                  name={`${id}-method`}
+                  checked={!exclusive}
+                  disabled={!ready || busy || measuring}
+                  onChange={() => void change({ inputMode: 'shared' })}
+                />
                 {t('audio.method.shared')}
               </label>
-              <label className={styles.radio}>
-                <input type="radio" name={`${id}-method`} disabled />
+              <label
+                className={`${styles.radio} ${exclusive ? styles.radioOn : ''}`}
+              >
+                <input
+                  type="radio"
+                  name={`${id}-method`}
+                  checked={exclusive}
+                  // Only an input that can be opened alone.
+                  disabled={
+                    !ready ||
+                    busy ||
+                    measuring ||
+                    (!exclusive && !inputDevice?.exclusive)
+                  }
+                  onChange={() => void change({ inputMode: 'exclusive' })}
+                />
                 {t('audio.method.exclusive')}
               </label>
               <label className={styles.radio}>
@@ -382,7 +419,17 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 className={styles.select}
                 value={settings?.input ?? ''}
                 disabled={!ready || busy || measuring}
-                onChange={(e) => void change({ input: e.target.value || null })}
+                onChange={(e) => {
+                  const next = e.target.value || null;
+                  const device = chosenDevice(devices?.inputs ?? [], next);
+                  void change({
+                    input: next,
+                    // One that cannot be opened alone: shared again.
+                    ...(exclusive && !device?.exclusive
+                      ? { inputMode: 'shared' as const }
+                      : {}),
+                  });
+                }}
               >
                 <option value="">
                   {t('audio.deviceDefault', {
@@ -404,6 +451,18 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 </span>
               ) : null}
             </div>
+            {ready && exclusive && !input ? (
+              <p
+                className={styles.warning}
+                data-testid="audio-exclusive-cannot"
+              >
+                {t('audio.method.exclusiveCannot')}
+              </p>
+            ) : meters?.input?.lost ? (
+              <p className={styles.warning} data-testid="audio-input-lost">
+                {t('audio.inputLost')}
+              </p>
+            ) : null}
           </div>
         </div>
         {meters?.outputLost ? (
