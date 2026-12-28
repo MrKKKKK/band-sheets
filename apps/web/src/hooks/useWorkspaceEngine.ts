@@ -12,7 +12,8 @@
  * each change.
  *
  * Session mode (D5-3a) adds the part mutes (sent with `part.mix` after
- * every load and on each change; forgotten when `songKey` changes) and the
+ * every load and on each change; another `songKey` opens with every part on,
+ * or with `openingMutes`: a setlist's scene, #240) and the
  * practice speed (a percentage of the song's tempo, which the engine gets
  * instead).
  *
@@ -85,6 +86,7 @@ import {
   loadSong,
   songToEngine,
   type EngineSong,
+  type EnginePart,
 } from '../lib/engine/songParts';
 import { playAs, playsAltered, type PlayAs } from '../lib/engine/playAs';
 import type { SongTextSource } from '../lib/engine/songText';
@@ -236,8 +238,23 @@ export function useWorkspaceEngine(
   songKey: string | null = null,
   /** The setlist's transpose / tempo of the song (D8-5); stable. */
   as: PlayAs | null = null,
+  /** The mutes another song opens with (#240: a setlist's scene). */
+  openingMutes: ((parts: readonly EnginePart[]) => PartMutes) | null = null,
 ): WorkspaceEngine {
   const t = useT();
+  const openingMutesRef = useRef(openingMutes);
+  useEffect(() => {
+    openingMutesRef.current = openingMutes;
+  });
+  // The song switched to, until its text is read for the first time (its
+  // mutes are set then, before the engine gets it).
+  const opening = useRef(false);
+  const openedKey = useRef(songKey);
+  useEffect(() => {
+    if (openedKey.current === songKey) return;
+    openedKey.current = songKey;
+    opening.current = true;
+  }, [songKey]);
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [message, setMessage] = useState('');
   const [speed, setSpeedState] = useState(100);
@@ -257,6 +274,11 @@ export function useWorkspaceEngine(
   useEffect(() => {
     playingRef.current = playing || counting !== null;
   }, [playing, counting]);
+
+  // The mutes belong to one song: another song starts with every part on,
+  // or with what `openingMutes` gives.
+  const [mutes, setMutesState] = useState<PartMutes>({});
+  const mutesRef = useRef<PartMutes>({});
 
   // The song as the engine plays it: read at once, then again after a pause
   // in typing (reading it imports every part, too slow for each key).
@@ -288,6 +310,12 @@ export function useWorkspaceEngine(
       } catch {
         next = null;
       }
+      if (next && opening.current) {
+        opening.current = false;
+        const opened = openingMutesRef.current?.(next.parts) ?? {};
+        mutesRef.current = opened;
+        setMutesState(opened);
+      }
       setEngineSong(next);
       return next;
     };
@@ -310,9 +338,6 @@ export function useWorkspaceEngine(
       pending.current = null;
     };
   }, [songText, as]);
-  // The mutes belong to one song: another song starts with every part on.
-  const [mutes, setMutesState] = useState<PartMutes>({});
-  const mutesRef = useRef<PartMutes>({});
   const [trackMutes, setTrackMutesState] = useState<PartMutes>({});
   const trackMutesRef = useRef<PartMutes>({});
   const [solo, setSoloState] = useState<readonly RowKey[]>([]);

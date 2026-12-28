@@ -29,7 +29,8 @@ export type SessionPanelProps = {
   /** Places of the score the engine could not read. */
   skipped: number;
   mutes: PartMutes;
-  onMutes(next: PartMutes): void;
+  /** `scene` when the mutes are a chosen scene, not a part by hand. */
+  onMutes(next: PartMutes, scene?: SessionScene): void;
   click: boolean;
   onClick(on: boolean): void;
   /** 自分のパート (an engine part id). */
@@ -68,7 +69,7 @@ export function SessionPanel({
   const mineOk = list.some((p) => p.id === mine) ? mine : null;
   const scene = activeScene(mutes, list, mineOk);
   const chooseScene = (s: SessionScene, label: string) => {
-    onMutes(sceneMutes(s, list, mineOk));
+    onMutes(sceneMutes(s, list, mineOk), s);
     onSay(t('session.live.scene', { scene: label }));
   };
   return (
