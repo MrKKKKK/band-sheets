@@ -39,6 +39,7 @@ use ice_engine::exclusive::Exclusive;
 use ice_engine::host::{Host, run_loads};
 use ice_engine::input::{InputControls, InputFault, InputInfo};
 use ice_engine::mix::{Controls, Shared};
+use ice_engine::record::{Ended, Recorder, TakeFile};
 use ice_engine::send::LiveWant;
 use ice_engine::server::{
     AudioSettings, DeviceInfo, Load, Reply, Server, Waiting, editor_notice, failure, input_failure,
@@ -425,31 +426,33 @@ impl Input {
         }
     }
 
-    /// Captures channel `channel` of the open stream (from 1; one it does
-    /// not have = the first, in exclusive mode a fault) from now on; what
-    /// the input is, with the `channel` captured.
-    fn capture(
-        &mut self,
-        channel: u16,
-    ) -> Result<(ice_engine::record::InputSource, u32, serde_json::Value), InputFault> {
+    /// Captures the channels of `takes` (from 1) of the open stream from now
+    /// on; a channel it does not have is a fault, but see
+    /// [`input_channels`](ice_engine::record::input_channels).
+    fn capture(&mut self, takes: &[Vec<u16>]) -> Result<Captured, InputFault> {
         let shared = self.shared.clone();
         let Some(line) = &mut self.line else {
             return Err(InputFault::Other("the input is not open".into()));
         };
-        let (index, used, fallback) = ice_engine::record::input_channel(channel, line.channels);
-        if fallback && line.exclusive {
-            return Err(InputFault::NoChannel(channel));
-        }
+        let (takes, fallback) =
+            ice_engine::record::input_channels(takes, line.channels, !line.exclusive)
+                .map_err(InputFault::NoChannel)?;
+        let indexes: Box<[usize]> = (takes.iter().flatten())
+            .map(|&c| usize::from(c) - 1)
+            .collect();
         shared.reset_recording();
-        let (sink, source) = ice_engine::record::input_ring(line.rate, shared);
-        if !line.controls.capture(sink, index) {
+        let (sink, source) = ice_engine::record::input_ring(line.rate, indexes.len(), shared);
+        if !line.controls.capture(sink, indexes) {
             self.line = None;
             return Err(InputFault::Other("the input stopped".into()));
         }
-        let mut info = line.info.clone();
-        info["channel"] = used.into();
-        info["channelFallback"] = fallback.into();
-        Ok((source, line.rate, info))
+        Ok(Captured {
+            source,
+            rate: line.rate,
+            info: line.info.clone(),
+            takes,
+            fallback,
+        })
     }
 
     /// Gives the audio thread the live input it should have from the open
@@ -505,6 +508,19 @@ fn open_line(_: &AudioSettings, _: &Arc<Shared>) -> Result<InputLine, String> {
     Err("built without the device feature".into())
 }
 
+/// What comes of the input from now on ([`Input::capture`]).
+struct Captured {
+    /// The channels of `takes`, one after another.
+    source: ice_engine::record::InputSource,
+    rate: u32,
+    /// What the input is: `{inputRate, input, inputId, fallback}`.
+    info: serde_json::Value,
+    /// The channels each take gets.
+    takes: Vec<Vec<u16>>,
+    /// They are not the ones asked for.
+    fallback: bool,
+}
+
 /// A loopback measurement waiting for its clicks.
 struct Measuring {
     collector: ice_engine::record::Collector,
@@ -520,23 +536,32 @@ const MEASURE_LIMIT: Duration = Duration::from_secs(15);
 /// What a measurement keeps of the input (it takes ~5 s).
 const MEASURE_KEEP_SECONDS: u64 = 15;
 
-/// Starts writing a take of input channel `channel` at `path`; what the
-/// input is (`{inputRate, input, inputId, fallback, channel,
-/// channelFallback}`).
-fn start_take(
+/// Starts writing `takes` (their channels become the ones recorded); what
+/// the input is (`{inputRate, input, inputId, fallback, channelFallback,
+/// takes: [{channels}]}`).
+fn start_takes(
     input: &mut Input,
-    channel: u16,
-    path: &std::path::Path,
-    on_limit: impl FnOnce() + Send + 'static,
-) -> Result<(ice_engine::record::Recorder, serde_json::Value), InputFault> {
-    let (source, rate, info) = input.capture(channel)?;
-    let started = ice_engine::record::Recorder::start(
-        path,
-        rate,
-        source,
+    takes: &mut [TakeFile],
+    on_end: impl FnOnce(Ended) + Send + 'static,
+) -> Result<(Recorder, serde_json::Value), InputFault> {
+    let wanted: Vec<Vec<u16>> = takes.iter().map(|t| t.channels.clone()).collect();
+    let captured = input.capture(&wanted)?;
+    for (take, channels) in takes.iter_mut().zip(captured.takes) {
+        take.channels = channels;
+    }
+    let mut info = captured.info;
+    info["channelFallback"] = captured.fallback.into();
+    info["takes"] = takes
+        .iter()
+        .map(|t| serde_json::json!({ "channels": t.channels }))
+        .collect();
+    let started = Recorder::start(
+        takes,
+        captured.rate,
+        captured.source,
         input.shared.clone(),
         ice_engine::record::MAX_SECONDS,
-        on_limit,
+        on_end,
     );
     match started {
         Ok(recorder) => Ok((recorder, info)),
@@ -545,6 +570,30 @@ fn start_take(
             Err(InputFault::Other(why))
         }
     }
+}
+
+fn remove_files(takes: &[TakeFile]) {
+    for take in takes {
+        let _ = std::fs::remove_file(&take.path);
+    }
+}
+
+/// The PC's memory in bytes, when it says.
+#[cfg(all(feature = "device", windows))]
+fn memory() -> Option<u64> {
+    use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: a live struct that says its own size.
+    unsafe { GlobalMemoryStatusEx(&mut status) }.ok()?;
+    Some(status.ullTotalPhys)
+}
+
+#[cfg(not(all(feature = "device", windows)))]
+fn memory() -> Option<u64> {
+    None
 }
 
 impl Output {
@@ -644,7 +693,9 @@ fn main() {
         shared: shared.clone(),
     };
     let (tx, info) = output.open(&settings);
-    let server = Arc::new(Mutex::new(Server::new(tx, shared.clone(), info)));
+    let mut server = Server::new(tx, shared.clone(), info);
+    server.set_clip_bytes(ice_engine::clip::clip_bytes(memory()));
+    let server = Arc::new(Mutex::new(server));
     let out = Arc::new(Mutex::new(std::io::stdout()));
 
     {
@@ -686,7 +737,7 @@ fn main() {
         }
     });
 
-    let mut recording: Option<ice_engine::record::Recorder> = None;
+    let mut recording: Option<Recorder> = None;
     let mut input = Input {
         line: None,
         opening: None,
@@ -860,12 +911,14 @@ fn main() {
                             waiting.push_back(Reply::Measure(id));
                             continue;
                         }
-                        Ready::Open => input.capture(1),
+                        Ready::Open => input.capture(&[vec![1]]),
                         Ready::Failed(why) => Err(why),
                     };
                     match captured {
                         Err(why) => write_line(&out, &input_failure(&id, &why)),
-                        Ok((source, rate, info)) => {
+                        Ok(Captured {
+                            source, rate, info, ..
+                        }) => {
                             let collector = ice_engine::record::Collector::start(
                                 source,
                                 rate,
@@ -895,9 +948,8 @@ fn main() {
                 }
                 Reply::RecordStart {
                     id,
-                    path,
+                    mut takes,
                     tick,
-                    channel,
                 } => {
                     monitoring = false;
                     server
@@ -906,37 +958,34 @@ fn main() {
                         .set_monitoring(false);
                     let ready = match input.ready(&settings) {
                         Ready::Wait => {
-                            waiting.push_back(Reply::RecordStart {
-                                id,
-                                path,
-                                tick,
-                                channel,
-                            });
+                            waiting.push_back(Reply::RecordStart { id, takes, tick });
                             continue;
                         }
                         Ready::Open => Ok(()),
                         Ready::Failed(why) => Err(why),
                     };
-                    let on_limit = {
+                    let say_ended = {
                         let (server, out) = (server.clone(), out.clone());
-                        move || {
+                        move |end| {
                             let notice = server
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .recording_limit();
-                            write_line(&out, &notice);
+                                .recording_ended(end);
+                            if let Some(notice) = notice {
+                                write_line(&out, &notice);
+                            }
                         }
                     };
                     let started =
-                        ready.and_then(|()| start_take(&mut input, channel, &path, on_limit));
+                        ready.and_then(|()| start_takes(&mut input, &mut takes, say_ended.clone()));
                     let answer = match started {
                         Err(why) => input_failure(&id, &why),
                         Ok((recorder, mut info)) => {
-                            let used = info["channel"].as_u64().unwrap_or(1) as u16;
+                            let channels = takes.iter().flat_map(|t| t.channels.clone());
                             let begun = server
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
-                                .begin_recording(tick, used);
+                                .begin_recording(tick, channels.collect());
                             match begun {
                                 Ok(()) => {
                                     recording = Some(recorder);
@@ -946,13 +995,17 @@ fn main() {
                                 Err((_, why)) => {
                                     input.end_capture();
                                     drop(recorder.finish());
-                                    let _ = std::fs::remove_file(&path);
+                                    remove_files(&takes);
                                     failure(&id, why)
                                 }
                             }
                         }
                     };
                     write_line(&out, &answer);
+                    // It may have ended before it began: nobody heard it.
+                    if let Some(end) = recording.as_ref().and_then(Recorder::ended) {
+                        say_ended(end);
+                    }
                 }
                 // Before the input was open: nothing was recorded.
                 Reply::RecordStop(id)
@@ -982,9 +1035,9 @@ fn main() {
                             match recorder.finish() {
                                 Ok(done) => {
                                     let answer = take_answer(&done, tick, offset);
-                                    // Also a take the offset leaves empty.
+                                    // Also takes the offset leaves empty.
                                     if answer.get("cancelled").is_some() {
-                                        let _ = std::fs::remove_file(&done.path);
+                                        remove_files(&done.files);
                                     }
                                     result(&id, answer)
                                 }

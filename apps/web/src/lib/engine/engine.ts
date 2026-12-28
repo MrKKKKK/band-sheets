@@ -5,7 +5,7 @@
  * sound stays in the engine.
  */
 import type { DesktopInvoke } from '../sync/desktopSync';
-import type { RecordStarted, RecordStopped } from './takes';
+import type { RecordStarted, RecordStopped, WantedTake } from './takes';
 
 export type EngineState =
   'stopped' | 'starting' | 'running' | 'restarting' | 'down';
@@ -132,6 +132,8 @@ export interface TrackInput {
   song: string;
   track: string;
   channel: number;
+  /** With the next channel, as one stereo take (#303). */
+  stereo?: boolean;
 }
 
 /** The channel `song`'s `track` records: the one kept, else 1. */
@@ -292,6 +294,8 @@ export interface EngineMeters {
     dropped: number;
     /** The take reached its limit (60 min): the transport stopped. */
     limited?: boolean;
+    /** A file could not be written on: the transport stopped (#303). */
+    failed?: boolean;
   } | null;
 }
 
@@ -379,13 +383,13 @@ export interface EngineCommands {
     params?: Record<string, unknown>,
   ): Promise<unknown>;
   /**
-   * Records a take where the transport stands (stopped): one bar of
-   * count-in once the input flows, then it plays (D6-2). `channel` = the
-   * input channel from 1 (none = 1; D6-3c): one the input does not have
-   * records the first, with `channelFallback` (an exclusive input fails
-   * instead: `inputFault`). Fails without a sync folder.
+   * Records `takes` from where the transport stands (stopped): one bar of
+   * count-in once the input flows, then it plays (D6-2). Each take = one or
+   * two input channels (from 1; #303). One mono take of a channel the input
+   * lacks records the first, with `channelFallback`; otherwise that fails
+   * (`inputFault`). Fails without a sync folder.
    */
-  recordStart(channel?: number): Promise<RecordStarted>;
+  recordStart(takes: WantedTake[]): Promise<RecordStarted>;
   /**
    * Keeps the input channel `song`'s `track` records (null / 1 = the
    * first) in this installation's audio settings; answers them as saved.
@@ -408,7 +412,7 @@ export interface EngineCommands {
    * the bridge. Cancelled = no change.
    */
   pickBridge(): Promise<{ path: string | null }>;
-  /** Stops the take and stores it as a blob in the sync folder. */
+  /** Stops the takes and stores each as a blob in the sync folder. */
   recordStop(): Promise<RecordStopped>;
   /**
    * The loopback measurement (stopped): clicks out, found in the input; a
@@ -463,10 +467,8 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     setAudio: (settings) =>
       invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
-    recordStart: (channel) =>
-      invoke('engine_record_start', {
-        channel: channel ?? null,
-      }) as Promise<RecordStarted>,
+    recordStart: (takes) =>
+      invoke('engine_record_start', { takes }) as Promise<RecordStarted>,
     setTrackInput: (song, track, channel) =>
       invoke('engine_set_track_input', {
         song,

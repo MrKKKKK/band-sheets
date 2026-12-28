@@ -36,7 +36,7 @@
 - **送り方**: `clip.set {project, id, path, in, len, tick, gain?, mute?}`（`id` はクリップの id）、`clip.remove {project, id}`。プロトコルの版を 4 に上げる。
   - `in` / `len` はファイルのフレーム数で、どちらも必須。ファイルの長さを超える範囲は、ある分だけ読む（`len` が 0 になれば失敗）。`gain` は dB（クリップの行と同じ）で、エンジンは −60〜+24 dB に収める。
   - Web 版は、`in` か `len` のないクリップと、種類が `audio` でないトラックのクリップを送らない（`resolveClips` の `problem` に足す）。
-  - 1 つのプロジェクトのクリップは `MAX_CLIPS`（64）まで。`engine.hello` に `maxClips` を足す。
+  - 1 つのプロジェクトのクリップは `MAX_CLIPS`（64。#303 で 256）まで。`engine.hello` に `maxClips` を足す。
   - 同じクリップをもう一度送ったとき、パス・`in`・`len` が同じなら読み直さず、位置・音量・消音だけを変える。テキストを 1 文字直すたびに全部のクリップを読み直さないため。Web 版も、前に送った値と変わったクリップだけを送る。
   - Web 版の `loadSong` が、`resolveClips` で `problem` のないクリップを送る。tick は `ClipPlace.tick`。
   - Web 版は `blob`（ファイル名）を送る。デスクトップ版の `engine_call` が `Library::blob_path` でパスに直してからエンジンに渡す（`clip.set` だけ）。ファイルがまだないときは、エンジンに送らずに `{waiting: true}` を返す。Web 版は待っているクリップを 5 秒ごとに送り直す（同期アプリが運んでくるまで）。

@@ -485,7 +485,7 @@ describe('playing with SYNCROOM (#283 D8-4)', () => {
     const engine = fake();
     await on(engine);
     await act(async () => {
-      await engine.recordStart(1);
+      await engine.recordStart([{ channels: [1] }]);
     });
     await waitFor(() => expect(theSwitch()).toBeDisabled());
     expect(screen.getByText('録音を止めてから')).toBeVisible();

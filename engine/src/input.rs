@@ -2,10 +2,10 @@
 //! the device is opened once with every channel, and its callback's
 //! [`Splitter`] shares each packet out to
 //!
-//! - the capture: a take or the loopback measurement ([`InputSink`], one
-//!   channel at the input's rate, `record`),
+//! - the capture: the takes or the loopback measurement ([`InputSink`], the
+//!   chosen channels at the input's rate, `record`),
 //! - live input ([`LiveSink`], up to three channels, `live`),
-//! - the level of the captured channel, else the device's first
+//! - the level of the captured channels (the loudest), else the device's first
 //!   ([`Shared::hold_input`]), and each channel's own
 //!   ([`Shared::hold_input_channel`]).
 //!
@@ -46,8 +46,8 @@ pub enum InputFault {
     Absent,
     /// It has no exclusive mode this engine can read.
     Unsupported,
-    /// It has no such channel (from 1).
-    NoChannel(u16),
+    /// It has no such channels (from 1).
+    NoChannel(Vec<u16>),
     /// `record.stop` came before it was open.
     Cancelled,
     Other(String),
@@ -75,7 +75,10 @@ impl std::fmt::Display for InputFault {
             Self::NotAllowed => write!(f, "Windows does not allow the exclusive mode here"),
             Self::Absent => write!(f, "the chosen input is not connected"),
             Self::Unsupported => write!(f, "the input has no exclusive mode"),
-            Self::NoChannel(n) => write!(f, "the input has no channel {n}"),
+            Self::NoChannel(channels) => {
+                let list: Vec<String> = channels.iter().map(u16::to_string).collect();
+                write!(f, "the input has no channel {}", list.join(", "))
+            }
             Self::Cancelled => write!(f, "stopped before the input was open"),
             Self::Other(why) => write!(f, "{why}"),
         }
@@ -87,8 +90,8 @@ const RING: usize = 8;
 
 struct Capture {
     sink: InputSink,
-    /// The channel's index in the device's frame.
-    index: usize,
+    /// The channels' indexes in the device's frame, in the sink's order.
+    indexes: Box<[usize]>,
 }
 
 enum Change {
@@ -150,10 +153,10 @@ impl InputControls {
         self.changes.push(change).is_ok()
     }
 
-    /// Captures the channel at `index` into `sink` from the next packet on.
-    /// False when the callback has stopped taking changes.
-    pub fn capture(&mut self, sink: InputSink, index: usize) -> bool {
-        self.push(Change::Capture(Some(Capture { sink, index })))
+    /// Captures the channels at `indexes` into `sink` (made for as many) from
+    /// the next packet on. False when the callback has stopped taking changes.
+    pub fn capture(&mut self, sink: InputSink, indexes: Box<[usize]>) -> bool {
+        self.push(Change::Capture(Some(Capture { sink, indexes })))
     }
 
     /// Ends the capture and waits until the callback let go of its sink
@@ -229,11 +232,13 @@ impl Splitter {
         }
         match &mut self.capture {
             // The sink tells the level too.
-            Some(Capture { sink, index }) if *index < channels => sink.packet_captured(
-                (0..frames).map(|f| sample(f * channels + *index)),
-                callback,
-                capture,
-            ),
+            Some(Capture { sink, indexes }) if indexes.iter().all(|&c| c < channels) => sink
+                .packet_captured(
+                    frames,
+                    |f, c| sample(f * channels + indexes[c]),
+                    callback,
+                    capture,
+                ),
             _ => self.shared.hold_input(peak_of(0)),
         }
     }
@@ -268,8 +273,8 @@ mod tests {
 
         let (live, mut reader) = live_ring(48_000, 48_000, [Some(1), Some(7), None]);
         assert!(controls.live(Some(live)));
-        let (sink, source) = input_ring(48_000, shared.clone());
-        assert!(controls.capture(sink, 1));
+        let (sink, source) = input_ring(48_000, 1, shared.clone());
+        assert!(controls.capture(sink, Box::new([1])));
         let collector = Collector::start(source, 48_000, 1);
         for _ in 0..10 {
             packet(&mut input, 480);
@@ -300,8 +305,8 @@ mod tests {
     #[test]
     fn a_callback_that_stopped_is_noticed() {
         let (mut controls, mut input) = splitter(1, Arc::new(Shared::default()));
-        let (sink, _source) = input_ring(1_000, Arc::new(Shared::default()));
-        assert!(controls.capture(sink, 0));
+        let (sink, _source) = input_ring(1_000, 1, Arc::new(Shared::default()));
+        assert!(controls.capture(sink, Box::new([0])));
         input.packet(1, |_| 0.0, 1, None);
         assert!(!controls.end_capture(Duration::from_millis(5)));
         // Changes nobody takes: refused once the ring is full.

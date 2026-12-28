@@ -18,6 +18,11 @@ import {
 import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
 import { atOfPlace, resolveClips } from './timeline';
 
+/** One take of `engine_record_start`: the input's channels, one or two. */
+export interface WantedTake {
+  channels: number[];
+}
+
 /** `engine_record_start`'s answer. */
 export interface RecordStarted {
   /** The tick the take starts at (the beat the transport was put on). */
@@ -28,34 +33,65 @@ export interface RecordStarted {
   inputId: string | null;
   /** The chosen input was missing: the default one records. */
   fallback: boolean;
-  /** The input channel recorded (from 1; D6-3c). */
-  channel: number;
-  /** The chosen channel is not on the input: channel 1 records. */
+  /** The channel of the one take is not on the input: channel 1 records. */
   channelFallback: boolean;
+  /** What is recorded, in the order asked for. */
+  takes: WantedTake[];
 }
 
-/** `engine_record_stop`'s answer for a kept take. */
-export interface RecordedTake {
+/** A take in the sync folder. */
+export interface StoredTake {
   blob: string;
+  channels: number[];
+}
+
+/** A take that could not be stored: its file stays at `path` on this PC. */
+export interface UnstoredTake {
+  error: string;
+  path: string;
+  channels: number[];
+}
+
+/**
+ * `engine_record_stop`'s answer (#303): takes of one length that start
+ * together, in the order asked for.
+ */
+export interface RecordedTakes {
   rate: number;
-  channels: number;
-  /** The frame of the file heard at `tick` (after the count-in). */
+  /** The frame of the files heard at `tick` (after the count-in). */
   in: number;
   len: number;
   tick: number;
-  /** Frames lost: the take's times are off. */
+  /** Frames lost: the takes' times are off. */
   dropped: number;
   /** It reached 60 minutes and stopped by itself. */
   limited: boolean;
   /** `in` includes the loopback's offset for this setup (D6-2, §5.2). */
   measured?: boolean;
+  /** Why it stopped by itself: a file could not be written on. */
+  error?: string;
+  takes: (StoredTake | UnstoredTake)[];
 }
 
-export type RecordStopped = RecordedTake | { cancelled: true };
+/** Nothing was recorded (stopped during the count-in, or `error`). */
+export interface CancelledTake {
+  cancelled: true;
+  error?: string;
+}
 
-export function isCancelled(r: RecordStopped): r is { cancelled: true } {
+export type RecordStopped = RecordedTakes | CancelledTake;
+
+export function isCancelled(r: RecordStopped): r is CancelledTake {
   return 'cancelled' in r && r.cancelled;
 }
+
+export function isStored(take: StoredTake | UnstoredTake): take is StoredTake {
+  return 'blob' in take;
+}
+
+/** What a take's clip needs. */
+export type RecordedTake = Pick<StoredTake, 'blob'> &
+  Pick<RecordedTakes, 'rate' | 'in' | 'len' | 'tick'>;
 
 /** Ticks a clip of `frames` at `rate` Hz lasts at the song's tempo. */
 function ticksOf(frames: number, rate: number, bpm: number): number {

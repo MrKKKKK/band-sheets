@@ -25,12 +25,9 @@ const BASE = [
 const take = (over: Partial<RecordedTake> = {}): RecordedTake => ({
   blob: NEW,
   rate: 48000,
-  channels: 1,
   in: 96000,
   len: 96000,
   tick: BAR,
-  dropped: 0,
-  limited: false,
   ...over,
 });
 
@@ -140,6 +137,10 @@ describe('addTake', () => {
 
   it('tells a cancelled take apart', () => {
     expect(isCancelled({ cancelled: true })).toBe(true);
-    expect(isCancelled(take())).toBe(false);
+    const { blob, ...times } = take();
+    const takes = [{ blob, channels: [1] }];
+    expect(isCancelled({ ...times, dropped: 0, limited: false, takes })).toBe(
+      false,
+    );
   });
 });

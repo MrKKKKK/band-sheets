@@ -83,7 +83,7 @@ import {
   masterGain,
   type EngineChannel,
 } from '../lib/engine/mix';
-import { addTake, isCancelled } from '../lib/engine/takes';
+import { addTake, isCancelled, isStored } from '../lib/engine/takes';
 import {
   chainKey,
   loadInserts,
@@ -1062,14 +1062,39 @@ export function useWorkspaceEngine(
     if (wentOn) onWentOnRef.current?.();
   }, [wentOn]);
   const recordingMeters = status?.meters?.recording ?? null;
+  // A take is started or stopped once at a time (`recordBusy` shows only
+  // with the next render): a second stop would fail, and say so over the
+  // first one's outcome.
+  const taskRunning = useRef(false);
+  // Counts the songs left: a take whose song went while it was starting.
+  const songsLeft = useRef(0);
+  // A take runs: from its start on, before the meters say so.
+  const recordingRef = useRef(false);
   const stopTake = useCallback(async () => {
-    if (!engine) return;
+    if (!engine || taskRunning.current) return;
+    taskRunning.current = true;
     setRecordBusy(true);
     try {
       const done = await engine.recordStop();
       setStatus(await engine.status());
+      // Why it stopped by itself: said next to what became of the take.
+      const stopped = done.error
+        ? [t('workspace.record.stopped', { error: done.error })]
+        : [];
+      const say = (text: string) =>
+        setMessage([...stopped, text].filter(Boolean).join(' '));
       if (isCancelled(done)) {
-        setMessage(t('workspace.record.cancelled'));
+        say(done.error ? '' : t('workspace.record.cancelled'));
+        return;
+      }
+      const [take] = done.takes;
+      if (!isStored(take)) {
+        say(
+          t('workspace.record.notStored', {
+            error: take.error,
+            path: take.path,
+          }),
+        );
         return;
       }
       const at = takePlace.current;
@@ -1084,15 +1109,15 @@ export function useWorkspaceEngine(
             text,
             song,
             engineSong,
-            done,
+            { ...done, blob: take.blob },
             place,
             t('workspace.record.trackName'),
             takeTrack.current,
           );
         });
-      setMessage(
+      say(
         !written
-          ? t('workspace.record.notWritten', { blob: done.blob })
+          ? t('workspace.record.notWritten', { blob: take.blob })
           : done.dropped > 0
             ? t('workspace.record.dropped', { frames: String(done.dropped) })
             : done.measured === false
@@ -1100,28 +1125,36 @@ export function useWorkspaceEngine(
               : '',
       );
     } catch (e) {
-      setMessage(t('workspace.record.failed', { error: String(e) }));
+      setMessage(t('workspace.record.stopFailed', { error: String(e) }));
     } finally {
       takePlace.current = null;
       takeSong.current = null;
       takeTrack.current = null;
+      recordingRef.current = false;
+      taskRunning.current = false;
       setRecordBusy(false);
     }
   }, [engine, songText, t]);
 
   const startTake = useCallback(async () => {
-    if (!engine) return;
+    if (!engine || taskRunning.current) return;
+    taskRunning.current = true;
     setRecordBusy(true);
+    const left = songsLeft.current;
+    const songGone = () => songsLeft.current !== left;
     try {
       await prepare();
+      if (songGone()) return;
       const song = loaded.current.song;
       if (!song) throw new Error(t('workspace.record.noSong'));
       // A clip line keeps only a beat's start: the take starts on one.
       const seconds = (await engine.status()).meters?.seconds ?? 0;
       const place = placeOfTick(song, tickAt(seconds, bpm));
+      if (songGone()) return;
       await engine.call('transport.seek', {
         seconds: secondsAt(tickOf(song, place), bpm),
       });
+      if (songGone()) return;
       // The armed track, if the song still has it, records its channel.
       const track =
         armedRef.current !== null &&
@@ -1141,9 +1174,12 @@ export function useWorkspaceEngine(
               track,
             )
           : 1;
-      const started = await engine.recordStart(channel);
+      if (songGone()) return;
+      const inSong = songKeyRef.current;
+      const started = await engine.recordStart([{ channels: [channel] }]);
+      recordingRef.current = true;
       takePlace.current = place;
-      takeSong.current = songKeyRef.current;
+      takeSong.current = inSong;
       takeTrack.current = track;
       setStatus(await engine.status());
       setMessage(
@@ -1161,14 +1197,19 @@ export function useWorkspaceEngine(
           : t('workspace.record.failed', { error: engineErrorText(e, t) }),
       );
     } finally {
+      taskRunning.current = false;
       setRecordBusy(false);
     }
-  }, [engine, prepare, bpm, t]);
+    // The song was left before the take ran: nobody else stops it.
+    if (recordingRef.current && songGone()) await stopTake();
+  }, [engine, prepare, bpm, t, stopTake]);
 
-  // A take that stopped by itself (its 60 minutes) is stored like any.
+  // A take that stopped by itself (its 60 minutes, a file that cannot be
+  // written on) is stored like any.
   const limitSeen = useRef(false);
   useEffect(() => {
-    if (recordingMeters?.limited && !recordBusy && !limitSeen.current) {
+    const ended = recordingMeters?.limited || recordingMeters?.failed;
+    if (ended && !recordBusy && !limitSeen.current) {
       limitSeen.current = true;
       void stopTake();
     }
@@ -1177,7 +1218,6 @@ export function useWorkspaceEngine(
 
   // Leaving the workspace or switching songs stops a take (the mic
   // closes) and stores it; only the song it began in gets its line.
-  const recordingRef = useRef(false);
   useEffect(() => {
     recordingRef.current = Boolean(recordingMeters);
   }, [recordingMeters]);
@@ -1187,6 +1227,7 @@ export function useWorkspaceEngine(
   }, [stopTake]);
   useEffect(
     () => () => {
+      songsLeft.current += 1;
       if (recordingRef.current) void stopTakeRef.current();
     },
     [songKey],
