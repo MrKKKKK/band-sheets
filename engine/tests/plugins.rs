@@ -291,6 +291,51 @@ fn an_editor_opens_in_its_own_window_and_its_changes_reach_the_state() {
     }
 }
 
+/// A plugin whose file was unloaded and comes back at another address
+/// opens its editor with its own code, not with what was there before.
+#[test]
+fn an_editor_opens_after_its_plugin_moved() {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Memory::{
+        MEM_RELEASE, MEM_RESERVE, PAGE_NOACCESS, VirtualAlloc, VirtualFree,
+    };
+    let dir = std::env::temp_dir().join(format!("ice-moved-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for format in BOTH {
+        // A copy: no other test keeps this file loaded.
+        let path = dir.join(format!("moved.{}", format.name()));
+        let file = match format {
+            Format::Vst3 => path_of(format).join("Contents/x86_64-win/ICE Test Gain.vst3"),
+            Format::Clap => path_of(format).to_path_buf(),
+        };
+        std::fs::copy(file, &path).unwrap();
+        let wide: Vec<u16> = path
+            .to_string_lossy()
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
+        let mut bases = Vec::new();
+        for _ in 0..2 {
+            let (mut p, q) = plugin::load(&path, None, RATE, BLOCK).unwrap();
+            let base = unsafe { GetModuleHandleW(wide.as_ptr()) };
+            assert!(!base.is_null());
+            p.open_editor("ICE Test Gain").unwrap();
+            plugin::window::pump();
+            p.close(q);
+            plugin::window::pump();
+            assert!(unsafe { GetModuleHandleW(wide.as_ptr()) }.is_null());
+            // Nothing may be loaded there again.
+            unsafe { VirtualAlloc(base, 1, MEM_RESERVE, PAGE_NOACCESS) };
+            bases.push(base);
+        }
+        assert_ne!(bases[0], bases[1], "{format:?}");
+        for base in bases {
+            unsafe { VirtualFree(base, 0, MEM_RELEASE) };
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// What an effect gives for the test tone: the gain of its first frames.
 fn effect_gain(effect: &mut Box<dyn Effect>) -> f32 {
     let input = tone();
