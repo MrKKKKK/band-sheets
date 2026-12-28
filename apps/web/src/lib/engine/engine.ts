@@ -193,6 +193,8 @@ export interface SendMeters {
 /** `engine.meters`: peaks (0 … 1) since the last one, and the transport. */
 export interface EngineMeters {
   playing: boolean;
+  /** Beats left of a count before playing (#240, protocol 19); null = none. */
+  countIn?: number | null;
   seconds: number;
   callbacks: number;
   /** Frames of the last audio callback (the real buffer size). */

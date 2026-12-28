@@ -86,7 +86,7 @@ export interface FakeAudioEngine extends EngineCommands {
   recordChannels: (number | undefined)[];
   /** What the next `recordStop` answers (else a take of the time played). */
   nextStop(answer: RecordStopped | Error): void;
-  /** Ends the count-in of a take (the fake starts it counting in). */
+  /** Ends the count-in of a take or a play (the fake starts counting in). */
   countInDone(): void;
   /** The take reaches its limit: the transport stops, the take waits. */
   reachLimit(): void;
@@ -231,6 +231,7 @@ export function createFakeAudioEngine(
       stopAnswer = answer;
     },
     countInDone: () => {
+      if (meters().countIn) setMeters({ playing: true, countIn: null });
       const r = meters().recording;
       if (!r) return;
       takeFrom = meters().seconds;
@@ -484,8 +485,12 @@ export function createFakeAudioEngine(
         sending = { ...sending, talk: Boolean(p.on) };
         return { talk: Boolean(p.on) };
       }
-      if (method === 'transport.play') setMeters({ playing: true });
-      if (method === 'transport.stop') setMeters({ playing: false });
+      if (method === 'transport.play') {
+        const beats = Number(p.countIn ?? 0);
+        setMeters({ playing: beats === 0, countIn: beats || null });
+      }
+      if (method === 'transport.stop')
+        setMeters({ playing: false, countIn: null });
       if (method === 'transport.seek') {
         setMeters({ seconds: Number(p.seconds ?? 0) });
       }

@@ -47,6 +47,8 @@ export interface PopoutTransport {
   bpm: number;
   beats: number;
   playing: boolean;
+  /** 「…が 5 秒後に始まります」: the setlist going on by itself; '' = not. */
+  waiting?: string;
   sections: EngineSection[];
   /** The section the playhead is in (-1 = none). */
   current: number;

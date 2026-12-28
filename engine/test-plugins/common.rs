@@ -217,7 +217,13 @@ pub mod editor {
 
     /// Opens the editor inside `parent`; the window to close later.
     pub fn open(parent: HWND, settings: Arc<Settings>, title: &str) -> HWND {
-        let class = wide(&format!("IceTestEditor{title}"));
+        // The class outlives this DLL: after an unload and a load at another
+        // address the same name would still call the old `proc_`, so its
+        // address is part of the name.
+        let class = wide(&format!(
+            "IceTestEditor{title}{:x}",
+            proc_ as *const () as usize
+        ));
         unsafe {
             let instance = GetModuleHandleW(std::ptr::null());
             let wc = WNDCLASSW {

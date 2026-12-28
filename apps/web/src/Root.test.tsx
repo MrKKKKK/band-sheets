@@ -1468,13 +1468,14 @@ describe('Root desktop workspace (#216)', () => {
   });
 
   describe('a setlist in the session mode (D8-5, #240)', () => {
-    async function folderWithSet() {
+    async function folderWithSet(next = '') {
       const desktop = await folderWithMine();
       await desktop.open('set-live', 'parent');
       await desktop.importText(
         'set-live',
         '{title: 冬ライブ}\n{kind: setlist}\n' +
-          '{song: s-mine | 自分の曲 | transpose: -2 | tempo: 120}\n' +
+          '{song: s-mine | 自分の曲 | transpose: -2 | tempo: 120' +
+          `${next}}\n` +
           '{song: gone | 無い曲}\n{song: s-two | もう一曲}\n',
       );
       await desktop.adoptOwn('set-live');
@@ -1484,8 +1485,8 @@ describe('Root desktop workspace (#216)', () => {
     }
     const PEDAL = { kind: 'cc', number: 64, channel: 1 } as const;
 
-    async function openFirst(hash = '#/') {
-      const desktop = await folderWithSet();
+    async function openFirst(hash = '#/', next = '') {
+      const desktop = await folderWithSet(next);
       const engine = createFakeAudioEngine();
       const midi = createFakeMidi({
         mappings: [{ action: 'session.nextSong', trigger: PEDAL }],
@@ -1575,6 +1576,54 @@ describe('Root desktop workspace (#216)', () => {
       await waitFor(() =>
         expect(window.location.hash).toBe('#/set/set-live/1'),
       );
+    });
+
+    it('goes on by itself at the end, counting in the next song (#240)', async () => {
+      const { user, engine, frame } = await openFirst('#/', ' | next: count 4');
+      await waitFor(() =>
+        expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+          '♩120',
+        ),
+      );
+      await user.click(within(frame).getByTestId('transport-play'));
+      await within(frame).findByRole('button', { name: '停止' });
+      await engine.call('transport.seek', { seconds: 0.5 });
+      await within(frame).findByText('001.2.000');
+      await engine.call('transport.seek', { seconds: 600 });
+      await waitFor(() =>
+        expect(window.location.hash).toBe('#/set/set-live/3'),
+      );
+      const plays = () =>
+        engine.calls.filter((c) => c.method === 'transport.play');
+      await waitFor(() => expect(plays()).toHaveLength(2), { timeout: 4000 });
+      expect(plays()[1].params).toEqual({ countIn: 4 });
+      // It faded out and stopped first; the next one's parts came before ▶.
+      expect(engine.calls).toContainEqual({
+        method: 'transport.stop',
+        params: { fadeMs: 300 },
+      });
+      const calls = engine.calls.map((c) => c.method);
+      expect(calls.lastIndexOf('project.remove')).toBeLessThan(
+        calls.lastIndexOf('transport.play'),
+      );
+      const line = within(frame).getByTestId('next-song-line');
+      await waitFor(() =>
+        expect(line).toHaveTextContent('カウント：あと 4 拍'),
+      );
+      expect(
+        within(frame).queryByRole('button', { name: '今すぐ始める' }),
+      ).toBeNull();
+      await user.click(
+        within(frame).getByRole('button', { name: 'ここで止める' }),
+      );
+      expect(within(frame).getByTestId('session-live')).toHaveTextContent(
+        'ここで止めました',
+      );
+      await waitFor(() => expect(line).toHaveTextContent('最後の曲です'));
+      await user.click(
+        await within(frame).findByRole('button', { name: '再生' }),
+      );
+      await within(frame).findByRole('button', { name: '停止' });
     });
 
     it('goes to 制作 with the song by itself, and back to the setlist', async () => {
