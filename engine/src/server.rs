@@ -31,6 +31,19 @@
 //! - `project.set {id, gain?, mute?, tone?}` (adds the project's bus the
 //!   first time) / `project.remove {id}` (and its parts and clips) / `master.gain
 //!   {gain}`.
+//! - The next song without a gap (protocol 20, #240,
+//!   docs/attacca-design.md): `project.set {id, standby: true, bpm,
+//!   beatsPerBar?}` makes a project that waits: silent, not processed, its
+//!   plugins warmed up, with a tempo of its own (given again to change it).
+//!   One at a time, and only once the last song's project was removed
+//!   (else -32005). `transport.next {project, endTick}` has it start on the
+//!   very frame the song that plays reaches `endTick` (its ticks) by
+//!   playing, not in a loop; -32005 when that is too near or past. The song
+//!   that ends rings on for at most 4 s and is then not processed any more;
+//!   the app removes it. `transport.next {project: null}` takes it back.
+//!   Recording and a new output drop the reservation. The meters' `songs` =
+//!   `{<project>: current | waiting | next | ringing | ended}`; `seconds`,
+//!   `latency` and the `transport.*` calls are about the current ones.
 //! - `part.set {project, id, instrument, notes, mute?, gain?}`: a part of a
 //!   project's song, played by the built-in synth (`instrument` = `drums`,
 //!   `bass`, `chords` or `lead`; `notes` = `[[tick, ticks, key, velocity],
@@ -194,9 +207,10 @@ use serde_json::{Map, Value, json};
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
 use crate::mix::{
-    BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, Delay,
-    DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Note,
-    PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER, TRACK_CHANNELS,
+    BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, DECKS, Delay,
+    DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Next,
+    Note, PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER,
+    TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
 use crate::send::{
@@ -204,7 +218,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 19;
+pub const PROTOCOL: u32 = 20;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -558,7 +572,16 @@ pub struct Server {
     buses: [BusSettings; MAX_PROJECTS],
     meters_hz: u32,
     // What was sent, so a new output gets it back (`attach`).
-    tempo: (f64, u32),
+    /// Each deck's tempo and beats per bar.
+    tempos: [(f64, u32); DECKS],
+    /// The deck each project is on, and the one that plays (as the audio
+    /// thread last said: [`Server::follow`]).
+    decks: [usize; MAX_PROJECTS],
+    now: usize,
+    /// The project that waits on the other deck, and what it was told to
+    /// follow (#240).
+    waiting: Option<usize>,
+    next: Option<Next>,
     master_gain: f32,
     loop_bars: Option<(u32, u32)>,
     click: (bool, f32),
@@ -602,7 +625,7 @@ pub struct Server {
     /// The delay lines the audio thread has (frames by place), and how
     /// late the song is (D7-3c).
     delays_sent: BTreeMap<DelayAt, u64>,
-    latency: u64,
+    latencies: [u64; DECKS],
     /// `loudness.measure` jobs not answered yet ([`Server::loudness_done`]).
     loudness_jobs: usize,
     /// The send bus (D8-1).
@@ -669,7 +692,11 @@ impl Server {
             slots: Default::default(),
             buses: [BusSettings::default(); MAX_PROJECTS],
             meters_hz: DEFAULT_METERS_HZ,
-            tempo: (120.0, 4),
+            tempos: [(120.0, 4); DECKS],
+            decks: [0; MAX_PROJECTS],
+            now: 0,
+            waiting: None,
+            next: None,
             master_gain: 1.0,
             loop_bars: None,
             click: (false, 1.0),
@@ -695,7 +722,7 @@ impl Server {
             chains_sent: vec![Vec::new(); MAX_PROJECTS * (MAX_CHANNELS + 1)],
             jobs: Vec::new(),
             delays_sent: BTreeMap::new(),
-            latency: 0,
+            latencies: [0; DECKS],
             loudness_jobs: 0,
             desk: SendDesk::default(),
             recorded: None,
@@ -749,23 +776,32 @@ impl Server {
     /// far, stopped at the same time, and the clips to read again at its rate
     /// (run each like a [`Reply::Load`]). Call with the old output gone.
     pub fn attach(&mut self, commands: Option<Controls>, info: DeviceInfo) -> Vec<Load> {
+        self.follow();
         let seconds = self.seconds();
         self.held_seconds = seconds;
+        // The new renderer begins on deck 0: the song that plays goes there.
+        if self.now != 0 {
+            self.tempos.swap(0, 1);
+            for deck in &mut self.decks {
+                *deck = usize::from(*deck != self.now);
+            }
+            self.now = 0;
+        }
+        self.next = None;
+        self.shared.ringing.store(false, Ordering::Relaxed);
         self.commands = commands;
         self.info = info;
         self.shared.lost.store(false, Ordering::Relaxed);
         self.shared.playing.store(false, Ordering::Relaxed);
         self.shared.count_left.store(0, Ordering::Relaxed);
         let frame = (seconds * f64::from(self.info.sample_rate)).round() as u64;
-        self.shared.frame.store(frame, Ordering::Relaxed);
+        self.shared.set_place(0, frame);
         self.shared.reset_loudness();
         // A new renderer has no delay lines: they go again below.
         self.delays_sent.clear();
         let mut replay = vec![
-            Command::Tempo {
-                bpm: self.tempo.0,
-                beats_per_bar: self.tempo.1,
-            },
+            self.tempo_command(0),
+            self.tempo_command(1),
             Command::MasterGain(self.master_gain),
             Command::Loop(self.loop_bars),
             Command::Click {
@@ -780,6 +816,10 @@ impl Server {
                 replay.push(Command::Project {
                     slot,
                     bus: self.buses[slot],
+                });
+                replay.push(Command::Deck {
+                    slot,
+                    deck: self.decks[slot],
                 });
                 let mut mix = [None; MAX_PARTS];
                 for (i, part) in self.parts[slot].iter().enumerate() {
@@ -1020,7 +1060,7 @@ impl Server {
     fn measure_job(&self, p: &Map<String, Value>) -> Result<crate::measure::Job, (i64, String)> {
         let project = self.project(p)?;
         let bpm = match p.get("bpm") {
-            None | Some(Value::Null) => self.tempo.0,
+            None | Some(Value::Null) => self.tempos[self.decks[project]].0,
             Some(v) => v
                 .as_f64()
                 .filter(|b| (20.0..=400.0).contains(b))
@@ -1088,11 +1128,14 @@ impl Server {
     }
 
     fn seconds(&self) -> f64 {
+        self.seconds_at(self.shared.place().1)
+    }
+
+    fn seconds_at(&self, frame: u64) -> f64 {
         if self.info.sample_rate == 0 {
             return self.held_seconds;
         }
-        let rate = f64::from(self.info.sample_rate);
-        self.shared.frame.load(Ordering::Relaxed) as f64 / rate
+        frame as f64 / f64::from(self.info.sample_rate)
     }
 
     /// `engine.hello`'s result (also `audio.open`'s and `engine.device`'s).
@@ -1123,6 +1166,111 @@ impl Server {
         })
     }
 
+    /// Notes that the next song took over (the audio thread did it), and
+    /// answers the frame the song that plays is on.
+    fn follow(&mut self) -> u64 {
+        let (deck, frame) = self.shared.place();
+        if self.commands.is_some() && deck != self.now {
+            self.now = deck;
+            self.waiting = None;
+            self.next = None;
+        }
+        frame
+    }
+
+    fn tempo_command(&self, deck: usize) -> Command {
+        let (bpm, beats_per_bar) = self.tempos[deck];
+        Command::Tempo {
+            deck,
+            bpm,
+            beats_per_bar,
+        }
+    }
+
+    /// `bpm` and `beatsPerBar` (4 at first).
+    fn read_tempo(p: &Map<String, Value>) -> Result<(f64, u32), (i64, String)> {
+        let bpm = p
+            .get("bpm")
+            .and_then(Value::as_f64)
+            .filter(|b| (20.0..=400.0).contains(b))
+            .ok_or_else(|| (-32602, "bpm must be 20-400".to_string()))?;
+        let beats = p
+            .get("beatsPerBar")
+            .map(|v| v.as_u64().filter(|b| (1..=16).contains(b)))
+            .unwrap_or(Some(4))
+            .ok_or_else(|| (-32602, "beatsPerBar must be 1-16".to_string()))?;
+        Ok((bpm, beats as u32))
+    }
+
+    /// How many frames before the end of the song that plays the waiting one
+    /// starts: how much later it sounds.
+    fn lead(&self) -> i64 {
+        let late = |deck: usize| self.latencies[deck] as i64;
+        late(DECKS - 1 - self.now) - late(self.now)
+    }
+
+    /// `transport.next`.
+    fn set_next(&mut self, p: &Map<String, Value>) -> Result<Value, (i64, String)> {
+        let id = match p.get("project") {
+            Some(Value::Null) => {
+                self.send(Command::Next(None))?;
+                self.next = None;
+                return Ok(json!({}));
+            }
+            Some(Value::String(id)) => id,
+            _ => return Err((-32602, "project is an id or null".to_string())),
+        };
+        let Some(waiting) = self.waiting else {
+            return Err((-32005, "no project waits".to_string()));
+        };
+        if self.slots[waiting].as_deref() != Some(id) {
+            return Err((-32005, format!("{id} does not wait")));
+        }
+        let end_tick = p
+            .get("endTick")
+            .and_then(Value::as_u64)
+            .filter(|t| (1..=1 << 32).contains(t))
+            .ok_or_else(|| (-32602, "endTick must be 1 or more".to_string()))?;
+        let next = Next {
+            deck: self.now,
+            end_tick,
+            lead: self.lead(),
+        };
+        let playing = self.shared.playing.load(Ordering::Relaxed);
+        // The same again changes nothing, however near the end is.
+        if playing && self.next.map(|n| n.end_tick) != Some(end_tick) {
+            // Where it starts, with room for the buffers on their way. When
+            // refused, an earlier reservation stands.
+            let rate = f64::from(self.info.sample_rate);
+            let bpm = self.tempos[self.now].0;
+            let end = end_tick as f64 * rate * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
+            let margin = 2 * i64::from(self.shared.last_frames.load(Ordering::Relaxed));
+            if self.shared.place().1 as i64 + margin >= end as i64 - next.lead.max(0) {
+                return Err((-32005, "too near the end".to_string()));
+            }
+        }
+        self.send(Command::Next(Some(next)))?;
+        self.next = Some(next);
+        Ok(json!({}))
+    }
+
+    /// What each project is now (the meters' `songs`).
+    fn song_state(&self, slot: usize) -> &'static str {
+        if self.decks[slot] == self.now {
+            "current"
+        } else if self.waiting == Some(slot) {
+            if self.next.is_some() {
+                "next"
+            } else {
+                "waiting"
+            }
+        } else if self.shared.ringing.load(Ordering::Relaxed) {
+            "ringing"
+        } else {
+            "ended"
+        }
+    }
+
     /// Answers one line.
     pub fn handle(&mut self, line: &str) -> Reply {
         let reply = self.handle_line(line);
@@ -1132,6 +1280,7 @@ impl Server {
     }
 
     fn handle_line(&mut self, line: &str) -> Reply {
+        self.follow();
         let Ok(message) = serde_json::from_str::<Value>(line) else {
             return Reply::Answer(error(&Value::Null, -32700, "parse error"));
         };
@@ -1342,22 +1491,17 @@ impl Server {
                 self.send(Command::Seek(frame)).map(|()| json!({}))
             }
             "transport.tempo" => {
-                let bpm = number("bpm")
-                    .filter(|b| (20.0..=400.0).contains(b))
-                    .ok_or_else(|| invalid("bpm must be 20-400"))?;
-                let beats = p
-                    .get("beatsPerBar")
-                    .map(|v| v.as_u64().filter(|b| (1..=16).contains(b)))
-                    .unwrap_or(Some(4))
-                    .ok_or_else(|| invalid("beatsPerBar must be 1-16"))?
-                    as u32;
+                let tempo = Self::read_tempo(p)?;
+                let deck = self.now;
                 self.send(Command::Tempo {
-                    bpm,
-                    beats_per_bar: beats,
+                    deck,
+                    bpm: tempo.0,
+                    beats_per_bar: tempo.1,
                 })?;
-                self.tempo = (bpm, beats);
+                self.tempos[deck] = tempo;
                 Ok(json!({}))
             }
+            "transport.next" => self.set_next(p),
             "transport.loop" => {
                 let bars = if flag("on")? {
                     let bar = |key: &str| {
@@ -1414,6 +1558,26 @@ impl Server {
                         .ok_or_else(|| invalid("too many projects"))?,
                 };
                 let was = self.slots[slot].is_some();
+                let standby = match p.get("standby") {
+                    Some(v) if v.as_bool() == Some(true) => Some(Self::read_tempo(p)?),
+                    _ => None,
+                };
+                let other = DECKS - 1 - self.now;
+                let deck = if was {
+                    if standby.is_some() && self.waiting != Some(slot) {
+                        return Err((-32005, "this project does not wait".to_string()));
+                    }
+                    self.decks[slot]
+                } else if standby.is_some() {
+                    let taken = |s: usize| self.slots[s].is_some() && self.decks[s] == other;
+                    if (0..MAX_PROJECTS).any(taken) {
+                        let why = "another song waits or rings: remove it first";
+                        return Err((-32005, why.to_string()));
+                    }
+                    other
+                } else {
+                    self.now
+                };
                 let mut bus = if was {
                     self.buses[slot]
                 } else {
@@ -1433,9 +1597,25 @@ impl Server {
                             .ok_or_else(|| invalid("mute and tone are true or false"))?;
                     }
                 }
+                // Its clock before itself: it never sounds on another one.
+                if !was {
+                    self.send(Command::Deck { slot, deck })?;
+                }
+                if let Some((bpm, beats_per_bar)) = standby {
+                    self.send(Command::Tempo {
+                        deck,
+                        bpm,
+                        beats_per_bar,
+                    })?;
+                }
                 self.send(Command::Project { slot, bus })?;
                 self.slots[slot] = Some(id.to_string());
                 self.buses[slot] = bus;
+                self.decks[slot] = deck;
+                if let Some(tempo) = standby {
+                    self.waiting = Some(slot);
+                    self.tempos[deck] = tempo;
+                }
                 Ok(json!({ "slot": slot }))
             }
             "project.remove" => {
@@ -1445,6 +1625,11 @@ impl Server {
                 };
                 self.send(Command::Remove(slot))?;
                 self.slots[slot] = None;
+                self.decks[slot] = 0;
+                if self.waiting == Some(slot) {
+                    self.waiting = None;
+                    self.next = None;
+                }
                 self.parts[slot].fill(None);
                 self.clips[slot].fill(None);
                 self.channel_wants[slot].clear();
@@ -1631,6 +1816,8 @@ impl Server {
         self.empty_trash();
         // An insert stopped since (or a busy ring before) moves the delays.
         self.sync_latency();
+        // Read once: the place is the one of the song said to be current.
+        let frame = self.follow();
         let peaks = self.shared.take_peaks();
         let channel_peaks = self.shared.take_channel_peaks();
         let cpu = self.shared.take_cpu();
@@ -1653,9 +1840,11 @@ impl Server {
         let mut channels = Map::new();
         let mut inserts = Map::new();
         let mut unsaved = Map::new();
+        let mut songs = Map::new();
         for (slot, id) in self.slots.iter().enumerate() {
             if let Some(id) = id {
                 projects.insert(id.clone(), pair(peaks[slot + 1]));
+                songs.insert(id.clone(), self.song_state(slot).into());
                 let peaks = &channel_peaks[slot];
                 let mut mine = Map::new();
                 let mut by_kind = [Map::new(), Map::new(), Map::new()];
@@ -1744,7 +1933,7 @@ impl Server {
             "params": {
                 "playing": self.shared.playing.load(Ordering::Relaxed),
                 "countIn": count_in,
-                "seconds": self.seconds(),
+                "seconds": self.seconds_at(frame),
                 "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
                 "bufferFrames": self.shared.last_frames.load(Ordering::Relaxed),
                 "underruns": self.shared.underruns.load(Ordering::Relaxed),
@@ -1753,11 +1942,12 @@ impl Server {
                 "click": self.click.0,
                 "loop": self.loop_bars.map(|(a, b)| json!({ "startBar": a, "endBar": b })),
                 "master": pair(peaks[0]),
+                "songs": songs,
                 "projects": projects,
                 "parts": parts,
                 "channels": channels,
                 "cpu": round(cpu),
-                "latency": self.latency,
+                "latency": self.latency(),
                 "loudness": loudness,
                 "inserts": inserts,
                 "unsaved": unsaved,
@@ -2008,8 +2198,8 @@ impl Server {
             return Err((-32005, "playing: stop first".to_string()));
         }
         let rate = f64::from(self.info.sample_rate);
-        let tick_frames = rate * 60.0 / (self.tempo.0 * f64::from(TICKS_PER_QUARTER));
-        let frame = self.shared.frame.load(Ordering::Relaxed) as f64;
+        let tick_frames = rate * 60.0 / (self.tempos[self.now].0 * f64::from(TICKS_PER_QUARTER));
+        let frame = self.shared.place().1 as f64;
         Ok((path, (frame / tick_frames).round() as u64, channel))
     }
 
@@ -2017,8 +2207,10 @@ impl Server {
     /// (one bar of count-in once the input flows).
     pub fn begin_recording(&mut self, tick: u64, channel: u16) -> Result<(), (i64, String)> {
         self.send(Command::Arm {
-            count_in_beats: self.tempo.1,
+            count_in_beats: self.tempos[self.now].1,
         })?;
+        // The audio thread dropped it too.
+        self.next = None;
         self.recording = Some(tick);
         self.recorded = Some(channel);
         self.sync_cut();
@@ -2494,7 +2686,9 @@ impl Server {
                         path: want.path.clone(),
                         plugin: want.plugin.clone(),
                         state,
-                        warm_up: false,
+                        // It starts while another song plays: no first
+                        // block may be slow (#240).
+                        warm_up: self.waiting == Some(project),
                     });
                     plan.push(InsertSent {
                         want,
@@ -2610,7 +2804,7 @@ impl Server {
 
     /// How late the song sounds, in frames (D7-3c).
     pub fn latency(&self) -> u64 {
-        self.latency
+        self.latencies[self.now]
     }
 
     /// What each project's chains hold for the latency plan.
@@ -2651,15 +2845,25 @@ impl Server {
     fn sync_latency(&mut self) {
         if self.commands.is_none() {
             // Nothing sounds: nothing is late (the next output gets them all).
-            self.latency = 0;
+            self.latencies = [0; DECKS];
             return;
         }
+        self.follow();
         let projects: [Option<ProjectLatency>; MAX_PROJECTS] =
             std::array::from_fn(|p| self.slots[p].is_some().then(|| self.latency_of(p)));
         let cap = (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64;
-        let (wanted, latency) = compensate::plan(&projects, &[0; MAX_PROJECTS], cap);
-        // Every project is on deck 0 (a next song will take the other).
-        self.latency = latency[0];
+        let (wanted, latencies) = compensate::plan(&projects, &self.decks, cap);
+        self.latencies = latencies;
+        // The next song starts so much earlier as it is later.
+        if let Some(next) = self.next
+            && next.lead != self.lead()
+        {
+            let lead = self.lead();
+            let next = Next { lead, ..next };
+            if self.send(Command::Next(Some(next))).is_ok() {
+                self.next = Some(next);
+            }
+        }
         if wanted == self.delays_sent {
             return;
         }
@@ -4524,7 +4728,7 @@ mod tests {
         let Reply::Loudness(_, job) = ask(&mut s, json!({ "project": "p" })) else {
             panic!("expected a measurement");
         };
-        assert_eq!(job.bpm, s.tempo.0);
+        assert_eq!(job.bpm, s.tempos[0].0);
         match ask(&mut s, json!({ "project": "p", "bpm": 5 })) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
             other => panic!("{other:?}"),
@@ -4676,6 +4880,206 @@ mod tests {
 
     fn insert(id: &str, path: &str) -> Value {
         json!({ "id": id, "path": path })
+    }
+
+    /// As late as it says.
+    struct Late(Vec<std::collections::VecDeque<f32>>);
+
+    impl Effect for Late {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
+            for ((i, o), line) in input.iter().zip(output).zip(&mut self.0) {
+                for (a, b) in i.iter().zip(o.iter_mut()) {
+                    line.push_back(*a);
+                    *b = line.pop_front().unwrap_or(0.0);
+                }
+            }
+        }
+    }
+
+    /// `C:/la<frames>.clap` = an insert that late.
+    fn late(l: &PluginLoad) -> Result<Loaded, String> {
+        let name = l.path.file_stem().unwrap().to_str().unwrap();
+        let latency: u32 = name.trim_start_matches("la").parse().unwrap();
+        let line = std::collections::VecDeque::from(vec![0.0; latency as usize]);
+        Ok(Loaded {
+            effect: Box::new(Late(vec![line; 2])),
+            state_error: None,
+            latency,
+        })
+    }
+
+    /// A one-bar song with a bass note on each beat (no noise in it, so it
+    /// sounds the same each time) and an insert.
+    fn put_late_song(s: &mut Server, project: Value, key: u32, path: &str) {
+        let id = project["id"].clone();
+        let v = call(s, "project.set", project);
+        assert!(v["error"].is_null(), "{v}");
+        let notes: Vec<_> = (0..4).map(|b| json!([b * 960, 100, key, 100])).collect();
+        call(
+            s,
+            "part.set",
+            json!({ "project": id, "id": "bass", "instrument": "bass", "notes": notes }),
+        );
+        set_inserts(
+            s,
+            json!({ "project": id, "kind": "part", "id": "bass", "inserts": [insert("fx", path)] }),
+            &mut |l| late(l),
+        );
+    }
+
+    fn left(r: &mut Renderer, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        for chunk in out.chunks_mut(2 * 480) {
+            r.render(chunk);
+        }
+        out.into_iter().step_by(2).collect()
+    }
+
+    fn songs(s: &mut Server) -> Value {
+        s.meters(Instant::now())["params"]["songs"].clone()
+    }
+
+    #[test]
+    fn songs_of_different_latencies_meet_where_they_are_heard() {
+        let waits = |id: &str| json!({ "id": id, "standby": true, "bpm": 120, "beatsPerBar": 4 });
+        // What the second song sounds like, from when it is heard.
+        let heard = |path: &str, from: usize| {
+            let (mut s, mut r) = engine();
+            put_late_song(&mut s, json!({ "id": "b" }), 40, path);
+            call(&mut s, "transport.click", json!({ "on": true }));
+            call(&mut s, "transport.play", json!({}));
+            left(&mut r, 60_000)[from..].to_vec()
+        };
+        for (a, b) in [(100, 400), (400, 100), (250, 250)] {
+            let (mut s, mut r) = engine();
+            put_late_song(&mut s, json!({ "id": "a" }), 45, &format!("C:/la{a}.clap"));
+            call(&mut s, "transport.click", json!({ "on": true }));
+            put_late_song(&mut s, waits("b"), 40, &format!("C:/la{b}.clap"));
+            assert_eq!(songs(&mut s), json!({ "a": "current", "b": "waiting" }));
+            assert_eq!(s.latency(), a as u64, "what plays is not moved");
+            let v = call(
+                &mut s,
+                "transport.next",
+                json!({ "project": "b", "endTick": 3840 }),
+            );
+            assert!(v["error"].is_null(), "{v}");
+            assert_eq!(songs(&mut s)["b"], "next");
+            call(&mut s, "transport.play", json!({}));
+            let out = left(&mut r, 96_000 + 50_000);
+            let want = heard(&format!("C:/la{b}.clap"), b);
+            // The last note of the first song has died away.
+            for i in 0..40_000 {
+                let d = (out[96_000 + a + i] - want[i]).abs();
+                assert!(d < 1e-3, "{a} {b} frame {i}: {d}");
+            }
+            assert_eq!(songs(&mut s), json!({ "a": "ringing", "b": "current" }));
+            assert_eq!(s.latency(), b as u64);
+        }
+    }
+
+    #[test]
+    fn a_song_waits_goes_on_and_makes_room_for_the_next() {
+        let (mut s, mut r) = engine();
+        let code = |v: Value| v["error"]["code"].clone();
+        let next = |s: &mut Server, id: &str, tick: u64| {
+            call(
+                s,
+                "transport.next",
+                json!({ "project": id, "endTick": tick }),
+            )
+        };
+        let wait = |s: &mut Server, id: &str, bpm: f64| {
+            call(
+                s,
+                "project.set",
+                json!({ "id": id, "standby": true, "bpm": bpm, "beatsPerBar": 3 }),
+            )
+        };
+        call(&mut s, "project.set", json!({ "id": "a" }));
+        assert_eq!(code(next(&mut s, "b", 960)), -32005, "nothing waits");
+        assert_eq!(code(wait(&mut s, "a", 100.0)), -32005, "it plays");
+        let bare = json!({ "id": "b", "standby": true });
+        assert_eq!(code(call(&mut s, "project.set", bare)), -32602, "no tempo");
+        assert_eq!(code(wait(&mut s, "b", 100.0)), Value::Null);
+        assert_eq!(code(wait(&mut s, "c", 100.0)), -32005, "one at a time");
+        assert_eq!(code(wait(&mut s, "b", 90.0)), Value::Null, "its tempo");
+        assert_eq!(code(next(&mut s, "a", 960)), -32005);
+        assert_eq!(code(next(&mut s, "b", 0)), -32602);
+
+        call(&mut s, "transport.play", json!({}));
+        left(&mut r, 23_500);
+        assert_eq!(code(next(&mut s, "b", 960)), -32005, "too near the end");
+        assert_eq!(code(next(&mut s, "b", 1920)), Value::Null);
+        // An end already passed is refused; the reservation stands.
+        assert_eq!(code(next(&mut s, "b", 480)), -32005);
+        assert_eq!(s.next.map(|n| n.end_tick), Some(1920));
+        left(&mut r, 24_000);
+        assert_eq!(code(next(&mut s, "b", 1920)), Value::Null, "the same");
+        left(&mut r, 24_000);
+        assert_eq!(songs(&mut s), json!({ "a": "ringing", "b": "current" }));
+        assert_eq!(s.tempos[s.now], (90.0, 3));
+        // The tempo is the new song's; one that waits needs the room.
+        call(
+            &mut s,
+            "transport.tempo",
+            json!({ "bpm": 80, "beatsPerBar": 3 }),
+        );
+        assert_eq!(code(wait(&mut s, "c", 100.0)), -32005);
+        left(&mut r, 48_000 * 4);
+        assert_eq!(songs(&mut s)["a"], "ended");
+        call(&mut s, "project.remove", json!({ "id": "a" }));
+        assert_eq!(code(wait(&mut s, "c", 100.0)), Value::Null);
+        // Another song beside the one that plays is on its deck.
+        call(&mut s, "project.set", json!({ "id": "beside" }));
+        assert_eq!(
+            songs(&mut s),
+            json!({ "b": "current", "beside": "current", "c": "waiting" })
+        );
+
+        // A new output: the same songs, nothing reserved.
+        next(&mut s, "c", 1 << 20);
+        let (tx, rx) = crate::mix::channel(256);
+        let shared = s.shared.clone();
+        let seconds = s.seconds();
+        s.attach(Some(tx), info());
+        let mut r = Renderer::new(48_000, 2, rx, shared);
+        left(&mut r, 480);
+        assert!((s.seconds() - seconds).abs() < 1e-4);
+        assert_eq!(
+            songs(&mut s),
+            json!({ "b": "current", "beside": "current", "c": "waiting" })
+        );
+        assert_eq!((s.tempos[0].0, s.tempos[1].0), (80.0, 100.0));
+        let at = (s.seconds() * 80.0 / 60.0 * 960.0) as u64 + 960;
+        assert_eq!(code(next(&mut s, "c", at)), Value::Null);
+        call(&mut s, "transport.play", json!({}));
+        left(&mut r, 48_000);
+        assert_eq!(songs(&mut s)["c"], "current");
+        // Taken out while it waits: nothing follows.
+        call(&mut s, "project.remove", json!({ "id": "b" }));
+        call(&mut s, "project.remove", json!({ "id": "beside" }));
+        wait(&mut s, "d", 100.0);
+        next(&mut s, "d", 1 << 20);
+        call(&mut s, "project.remove", json!({ "id": "d" }));
+        assert_eq!((s.waiting, s.next), (None, None));
+    }
+
+    #[test]
+    fn a_waiting_songs_plugins_are_warmed_up() {
+        let (mut s, _r) = engine();
+        call(&mut s, "project.set", json!({ "id": "a" }));
+        call(
+            &mut s,
+            "project.set",
+            json!({ "id": "b", "standby": true, "bpm": 100 }),
+        );
+        for (id, warm) in [("a", false), ("b", true)] {
+            let p = json!({ "project": id, "kind": "master", "inserts": [insert("fx", "C:/la1.clap")] });
+            set_inserts(&mut s, p, &mut |l| {
+                assert_eq!(l.warm_up, warm);
+                late(l)
+            });
+        }
     }
 
     #[test]

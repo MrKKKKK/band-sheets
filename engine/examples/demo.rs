@@ -68,6 +68,7 @@ fn main() {
     let mut r = Renderer::new(RATE, 2, rx, shared);
     let mut send = |c| tx.push(c).expect("ring");
     send(Command::Tempo {
+        deck: 0,
         bpm: 110.0,
         beats_per_bar: 4,
     });
