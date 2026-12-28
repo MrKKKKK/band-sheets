@@ -89,7 +89,7 @@ export const First: Story = {
 /** What the viewer passes for a setlist, and a longer name. */
 const LONG = {
   set: { ...set, name: '春のホールコンサート 2026' },
-  chips: ['移調 −2 ・ キー F（セットリスト）', 'テンポ 140（セットリスト）'],
+  chips: ['移調 −2 ・ キー A♭m（セットリスト）', 'テンポ 140（セットリスト）'],
 };
 
 const at = (width: number): Decorator =>
