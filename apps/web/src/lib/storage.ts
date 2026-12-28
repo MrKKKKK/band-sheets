@@ -15,6 +15,7 @@ import type {
 } from './syncTypes';
 import type { ViewerSettings } from './viewerSettings';
 import { normalizeDeviceSettings, type DeviceSettings } from './deviceSettings';
+import { readLayout, type SavedLayout } from './visualizer/layout';
 
 /** The subset of the Web Storage API these helpers use. */
 export type KeyValueStorage = Pick<
@@ -685,6 +686,8 @@ export interface VisualizerSettings {
   background: 'dark' | 'green' | 'blue';
   /** The port chosen for the drums; null = an aD5 when there is one. */
   drums: string | null;
+  /** Where the pads are, per port. */
+  layouts: Record<string, SavedLayout>;
 }
 
 export function loadVisualizerSettings(
@@ -698,6 +701,13 @@ export function loadVisualizerSettings(
         ? r.background
         : 'dark',
     drums: typeof r.drums === 'string' && r.drums ? r.drums : null,
+    // fromEntries defines own properties, so a name like "__proto__" is just a key
+    layouts: Object.fromEntries(
+      Object.entries(isRecord(r.layouts) ? r.layouts : {}).map(([name, l]) => [
+        name,
+        readLayout(l),
+      ]),
+    ),
   };
 }
 

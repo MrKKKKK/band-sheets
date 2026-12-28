@@ -16,6 +16,9 @@ export interface Place {
   r: number;
 }
 
+/** The kick's width against its height. */
+export const KICK_SHAPE = 0.7277;
+
 export type KitLayout = Record<Pad, Place>;
 
 /** A right-handed kit. */
