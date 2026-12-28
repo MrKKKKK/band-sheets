@@ -609,7 +609,8 @@ export function useWorkspaceEngine(
         ),
       );
       // The next song went on meanwhile (#240): its own were sent already.
-      if (projectRef.current !== at) return;
+      // Or the engine stopped, or another song opened: all is sent again.
+      if (projectRef.current !== at || loaded.current.song !== of) return;
       clipsSent.current = result.sent;
       setClipsWaiting(result.waiting.length > 0);
       const failed = result.failed[0];
@@ -632,7 +633,7 @@ export function useWorkspaceEngine(
         of.inserts ?? [],
         insertsSent.current,
       );
-      if (projectRef.current !== at) return;
+      if (projectRef.current !== at || loaded.current.song !== of) return;
       insertsSent.current = inserts.sent;
       setInsertsWaiting(inserts.waiting);
       if (inserts.states.size > 0) {
@@ -668,12 +669,22 @@ export function useWorkspaceEngine(
     queue.current = run.catch(() => {});
     return run;
   }, [sendClips]);
+  // Counts the times the engine stopped: a load it cut short must not say
+  // afterwards that its song is loaded (the song is given again).
+  const stops = useRef(0);
+  useEffect(() => {
+    if (!running) return;
+    return () => {
+      stops.current += 1;
+    };
+  }, [running]);
   const load = useCallback(
     (next: EngineSong | null): Promise<void> => {
       // Another song opened meanwhile: this one is dropped where it is, and
       // the project stays `fresh`, so the next load empties it first.
       const key = keyLoaded.current;
-      const gone = () => keyLoaded.current !== key;
+      const stopped = stops.current;
+      const gone = () => keyLoaded.current !== key || stops.current !== stopped;
       const run = queue.current.then(async () => {
         if (!engine || !next || gone() || loaded.current.song === next) return;
         if (loaded.current.fresh) {
@@ -1417,7 +1428,13 @@ export function useWorkspaceEngine(
           parts: partMix(loadedSong),
         });
         // The next song went on meanwhile (#240): these are not its clips.
-        if (clips && projectRef.current === at) await sendClips(loadedSong);
+        // Nor when the engine stopped or another song was opened.
+        if (
+          clips &&
+          projectRef.current === at &&
+          loaded.current.song === loadedSong
+        )
+          await sendClips(loadedSong);
       });
       queue.current = run.catch(() => {});
       run.catch((e: unknown) =>
@@ -1474,7 +1491,8 @@ export function useWorkspaceEngine(
           channelsSent.current,
           mutedReturns(),
         );
-        if (projectRef.current !== at) return;
+        if (projectRef.current !== at || loaded.current.song !== loadedSong)
+          return;
         channelsSent.current = result.sent;
         channelFailure.current = result.failed
           ? t('audio.callFailed', { error: result.failed })
@@ -1531,6 +1549,8 @@ export function useWorkspaceEngine(
             const batch = [...previews.current];
             previews.current.clear();
             for (const [key, params] of batch) {
+              // A load gives it with the song.
+              if (!loaded.current.song) return;
               const master = key === 'master';
               // Not into the project of a song that ended (#240).
               const at = master ? params.id : params.project;

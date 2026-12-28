@@ -1849,6 +1849,45 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
     );
   });
 
+  it('gives the whole song again when the engine stopped while it loaded', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    render(session(engine, text));
+    const call = engine.call;
+    let held = 0;
+    let release: (() => void) | undefined;
+    engine.call = async (method, params) => {
+      const answer = await call(method, params);
+      // The last of its three parts: the load itself sees no failure.
+      if (method === 'part.set' && ++held === 3)
+        await new Promise<void>((done) => (release = done));
+      return answer;
+    };
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() => expect(release).toBeDefined());
+    // The page has seen it run, then stop, before the load goes on.
+    await screen.findByText(/動作中/);
+    act(() => engine.set({ state: 'restarting' }));
+    await screen.findByText(/再起動しています/, {}, { timeout: 3000 });
+    await act(async () => release?.());
+    const before = mixes(engine).length;
+    fireEvent.click(screen.getByTestId('session-part-1'));
+    await act(async () => {});
+    expect(mixes(engine)).toHaveLength(before);
+    const sets = () =>
+      engine.calls.filter((c) => c.method === 'part.set').length;
+    const given = sets();
+    act(() => engine.set({ state: 'running' }));
+    await waitFor(
+      () => {
+        expect(sets()).toBe(given + 3);
+        expect(mixes(engine).at(-1)).toMatchObject({ Lead: { mute: true } });
+      },
+      { timeout: 3000 },
+    );
+  });
+
   it('mutes parts by button and number key, and picks scenes', async () => {
     const engine = createFakeAudioEngine();
     const text = createSongTextStore();
