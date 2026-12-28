@@ -22,7 +22,7 @@ import {
   sizeOf,
   type SavedLayout,
 } from '../../lib/visualizer/layout';
-import type { Pad } from '../../lib/visualizer/visualizer';
+import type { KitChange, Pad } from '../../lib/visualizer/visualizer';
 import styles from './LayoutEditor.module.css';
 
 export type LayoutEditorProps = {
@@ -30,6 +30,8 @@ export type LayoutEditorProps = {
   onLayout(layout: SavedLayout): void;
   /** The pads the picture shows. */
   pads: readonly Pad[];
+  /** What each note is, once read. */
+  notes?: readonly KitChange[];
   selected: Pad | null;
   onSelect(pad: Pad): void;
   onCancel(): void;
@@ -54,6 +56,7 @@ export function LayoutEditor({
   layout,
   onLayout,
   pads,
+  notes = [],
   selected,
   onSelect,
   onCancel,
@@ -111,6 +114,7 @@ export function LayoutEditor({
 
   const chosen = selected && pads.includes(selected) ? selected : null;
   const place = chosen && places[chosen];
+  const itsNotes = notes.filter((n) => chosen && n.pad === chosen);
 
   // The chosen pad's keys, wherever the focus is: a pad chosen by hitting
   // it has none.
@@ -242,6 +246,16 @@ export function LayoutEditor({
           <>
             <dt>{t('visualizer.layout.size')}</dt>
             <dd data-testid="layout-size">{sizeOf(layout, chosen)}%</dd>
+          </>
+        ) : null}
+        {itsNotes.length > 0 ? (
+          <>
+            <dt>{t('visualizer.layout.notes')}</dt>
+            <dd>
+              {t('visualizer.layout.noteList', {
+                notes: itsNotes.map((n) => n.note).join(' · '),
+              })}
+            </dd>
           </>
         ) : null}
       </dl>

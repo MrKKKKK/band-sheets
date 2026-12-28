@@ -9,7 +9,7 @@ use std::collections::VecDeque;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use band_sheets_core::play::{Played, PlayedAs, Reader};
+use band_sheets_core::play::{Kit, Played, Reader};
 use serde::Serialize;
 
 /// How long one `next` waits before it answers with nothing.
@@ -70,14 +70,14 @@ impl Play {
 
     /// Listens to `device` from now on (and no longer to another one);
     /// answers the number `next` asks with.
-    pub fn open(&self, device: &str, played_as: PlayedAs) -> u64 {
+    pub fn open(&self, device: &str, reader: Reader) -> u64 {
         let mut state = self.state.lock().unwrap();
         state.begun += 1;
         let id = state.begun;
         state.listening = Some(Listening {
             id,
             device: device.to_string(),
-            reader: Reader::new(played_as, device),
+            reader,
             events: VecDeque::new(),
             seq: 0,
             asked: Instant::now(),
@@ -106,6 +106,14 @@ impl Play {
         if state.listening.as_ref().is_some_and(|l| l.device == device) {
             state.listening = None;
             self.changed.notify_all();
+        }
+    }
+
+    /// The kit of `device` was changed: its next hits are read with it.
+    pub fn set_kit(&self, device: &str, kit: Kit) {
+        let mut state = self.state.lock().unwrap();
+        if let Some(l) = state.listening.as_mut().filter(|l| l.device == device) {
+            l.reader.set_kit(kit);
         }
     }
 
@@ -183,8 +191,13 @@ impl Play {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use band_sheets_core::play::{Kits, PlayedAs};
     use std::sync::Arc;
     use std::thread;
+
+    fn open(play: &Play, device: &str, played_as: PlayedAs) -> u64 {
+        play.open(device, Reader::new(played_as, device, &Kits::default()))
+    }
 
     const SHORT: Duration = Duration::from_millis(10);
 
@@ -201,7 +214,7 @@ mod tests {
         let play = Play::new();
         // Nobody listens yet.
         play.received("aD5", &[0x90, 36, 1]);
-        let listen = play.open("aD5", PlayedAs::Drums);
+        let listen = open(&play, "aD5", PlayedAs::Drums);
         play.received("aD5", &[0x90, 36, 2]);
         play.received("UM-ONE", &[0x90, 60, 3]); // another port
         play.received("aD5", &[0x80, 36, 0]); // says nothing
@@ -225,7 +238,7 @@ mod tests {
     #[test]
     fn a_waiting_page_hears_a_hit_and_an_end_at_once() {
         let play = Arc::new(Play::new());
-        let listen = play.open("aD5", PlayedAs::Drums);
+        let listen = open(&play, "aD5", PlayedAs::Drums);
         let wait = |after| {
             let play = Arc::clone(&play);
             thread::spawn(move || play.next(listen, after))
@@ -238,7 +251,7 @@ mod tests {
         // Another view opens: the old wait ends, and stays ended.
         let waiting = wait(1);
         thread::sleep(SHORT);
-        let keys = play.open("UM-ONE", PlayedAs::Keys);
+        let keys = open(&play, "UM-ONE", PlayedAs::Keys);
         assert!(waiting.join().unwrap().closed);
         assert!(play.next(listen, 1).closed);
         assert!(!play.next_within(keys, 0, SHORT).closed);
@@ -254,7 +267,7 @@ mod tests {
         };
         for hit in [true, false] {
             let play = Play::new();
-            let listen = play.open("aD5", PlayedAs::Drums);
+            let listen = open(&play, "aD5", PlayedAs::Drums);
             play.state.lock().unwrap().listening.as_mut().unwrap().asked = long_ago;
             if hit {
                 play.received("aD5", &[0x90, 36, 90]);
@@ -267,7 +280,7 @@ mod tests {
     #[test]
     fn the_oldest_give_way() {
         let play = Play::new();
-        let listen = play.open("aD5", PlayedAs::Drums);
+        let listen = open(&play, "aD5", PlayedAs::Drums);
         for _ in 0..KEPT + 5 {
             play.received("aD5", &[0x90, 36, 90]);
         }
@@ -279,7 +292,7 @@ mod tests {
     #[test]
     fn a_port_that_goes_away_ends_only_its_own_listening() {
         let play = Play::new();
-        let listen = play.open("aD5", PlayedAs::Drums);
+        let listen = open(&play, "aD5", PlayedAs::Drums);
         play.close_device("UM-ONE");
         assert!(!play.next_within(listen, 0, SHORT).closed);
         play.close_device("aD5");
@@ -289,8 +302,8 @@ mod tests {
     #[test]
     fn a_late_close_leaves_the_next_listening_alone() {
         let play = Play::new();
-        let first = play.open("aD5", PlayedAs::Drums);
-        let second = play.open("UM-ONE", PlayedAs::Drums);
+        let first = open(&play, "aD5", PlayedAs::Drums);
+        let second = open(&play, "UM-ONE", PlayedAs::Drums);
         play.close_listen(first);
         assert!(!play.next_within(second, 0, SHORT).closed);
         play.close_listen(second);

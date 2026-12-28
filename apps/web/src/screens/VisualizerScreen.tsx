@@ -10,6 +10,7 @@
  * a stream does not show it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { KitPanel } from '../components/Visualizer/KitPanel';
 import { LaneOrderEditor } from '../components/Visualizer/LaneOrderEditor';
 import { LayoutEditor } from '../components/Visualizer/LayoutEditor';
 import { useT } from '../hooks/useT';
@@ -32,9 +33,10 @@ import {
 } from '../lib/visualizer/layout';
 import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
 import { newRoll, press, rolling } from '../lib/visualizer/roll';
-import { hear, moving, newStage } from '../lib/visualizer/stage';
+import { hear, known, moving, newStage } from '../lib/visualizer/stage';
 import { newTrails, trace } from '../lib/visualizer/trails';
 import type {
+  KitChange,
   Pad,
   PlayedAs,
   VisualizerCommands,
@@ -136,6 +138,13 @@ export function VisualizerScreen({
       ? settings.layouts[instrument]
       : FIRST_LAYOUT);
   const isEditing = editing !== null;
+  /** 「パッドを割り当てる」: the instrument it is for. */
+  const [assigning, setAssigning] = useState<string | null>(null);
+  const [lastHit, setLastHit] = useState<{
+    note: number;
+    velocity: number;
+  } | null>(null);
+  const [notes, setNotes] = useState<KitChange[]>([]);
 
   // --- the picture -------------------------------------------------------
   const options = useRef<
@@ -232,6 +241,10 @@ export function VisualizerScreen({
   useEffect(() => {
     choosing.current = isEditing ? view : null;
   }, [isEditing, view]);
+  const teaching = useRef(false);
+  useEffect(() => {
+    teaching.current = assigning !== null;
+  }, [assigning]);
 
   // --- the instrument ----------------------------------------------------
   useEffect(() => {
@@ -259,7 +272,11 @@ export function VisualizerScreen({
           }
           hear(stage, event, now);
           trace(trails, event, now);
-          if (event.type !== 'hit' || !event.pad) continue;
+          if (event.type !== 'hit') continue;
+          // The panel shows what was hit, only while it is open.
+          if (teaching.current)
+            setLastHit({ note: event.note, velocity: event.velocity });
+          if (!event.pad) continue;
           if (event.pad === 'china') setChina(true);
           // While the layout is changed, a hit chooses its pad (the kick
           // has no lane).
@@ -355,6 +372,7 @@ export function VisualizerScreen({
   useEffect(() => {
     escape.current = () => {
       if (isEditing) setEditing(null);
+      else if (assigning !== null) setAssigning(null);
       else if (fullscreen) changeFullscreen(false);
     };
   });
@@ -382,7 +400,7 @@ export function VisualizerScreen({
 
   return (
     <div
-      className={`${styles.screen} ${barShown || offline || isEditing ? '' : styles.quiet}`}
+      className={`${styles.screen} ${barShown || offline || isEditing || assigning !== null ? '' : styles.quiet}`}
       onPointerMove={showBar}
       onPointerDown={showBar}
       onFocus={showBar}
@@ -446,6 +464,7 @@ export function VisualizerScreen({
         <LayoutEditor
           layout={editing.layout}
           onLayout={(next) => setEditing({ ...editing, layout: next })}
+          notes={notes}
           pads={PADS.filter((pad) => pad !== 'china' || china)}
           selected={selected}
           onSelect={setSelected}
@@ -453,9 +472,21 @@ export function VisualizerScreen({
           onDone={finish}
         />
       ) : null}
+      {assigning !== null ? (
+        <KitPanel
+          commands={commands}
+          device={assigning}
+          hit={lastHit}
+          onChange={(note) => {
+            known(stage, note);
+            paint();
+          }}
+          onClose={() => setAssigning(null)}
+        />
+      ) : null}
       <div
         ref={bar}
-        hidden={isEditing}
+        hidden={isEditing || assigning !== null}
         className={`${styles.bar} ${barShown ? '' : styles.hidden}`}
         role="toolbar"
         aria-label={t('visualizer.bar')}
@@ -564,6 +595,11 @@ export function VisualizerScreen({
             onClick={() => {
               if (instrument === null) return;
               setSelected(null);
+              setNotes([]);
+              commands
+                .kit(instrument)
+                .then((kit) => setNotes(kit.notes))
+                .catch(() => {});
               setEditing({ device: instrument, layout });
             }}
           >
@@ -572,6 +608,19 @@ export function VisualizerScreen({
                 ? 'visualizer.order.edit'
                 : 'visualizer.layout.edit',
             )}
+          </button>
+        ) : null}
+        {view !== 'roll' ? (
+          <button
+            type="button"
+            disabled={instrument === null}
+            onClick={() => {
+              const { unknown: u } = stage;
+              setLastHit(u && { note: u.note, velocity: u.velocity });
+              setAssigning(instrument);
+            }}
+          >
+            {t('visualizer.assign.edit')}
           </button>
         ) : null}
         <label className={styles.field}>

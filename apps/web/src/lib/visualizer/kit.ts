@@ -4,7 +4,7 @@
  * 900 × 640 picture.
  */
 import type { MessageKey } from '../i18n/i18n';
-import type { Pad } from './visualizer';
+import type { Pad, Zone } from './visualizer';
 
 export const KIT_WIDTH = 900;
 export const KIT_HEIGHT = 640;
@@ -77,6 +77,48 @@ export const PAD_NAMES: Record<Pad, MessageKey> = {
   ride: 'visualizer.pad.ride',
   splash: 'visualizer.pad.splash',
   china: 'visualizer.pad.china',
+};
+
+/** As a person looks for them. */
+export const PADS_IN_ORDER: readonly Pad[] = [
+  'kick',
+  'snare',
+  'tom1',
+  'tom2',
+  'tom3',
+  'hiHat',
+  'crash1',
+  'crash2',
+  'ride',
+  'splash',
+  'china',
+];
+
+const DRUM: readonly Zone[] = ['head', 'rim'];
+const CYMBAL: readonly Zone[] = ['bow', 'edge', 'cup'];
+/** What a pad can tell apart, the usual one first (as the core's `zones`). */
+export const ZONES: Record<Pad, readonly Zone[]> = {
+  kick: ['head'],
+  snare: ['head', 'rim', 'sideStick'],
+  tom1: DRUM,
+  tom2: DRUM,
+  tom3: DRUM,
+  hiHat: ['bow', 'edge', 'foot'],
+  crash1: CYMBAL,
+  crash2: CYMBAL,
+  ride: CYMBAL,
+  splash: CYMBAL,
+  china: CYMBAL,
+};
+
+export const ZONE_NAMES: Record<Zone, MessageKey> = {
+  head: 'visualizer.zone.head',
+  rim: 'visualizer.zone.rim',
+  sideStick: 'visualizer.zone.sideStick',
+  bow: 'visualizer.zone.bow',
+  edge: 'visualizer.zone.edge',
+  cup: 'visualizer.zone.cup',
+  foot: 'visualizer.zone.foot',
 };
 
 const CYMBALS: ReadonlySet<Pad> = new Set<Pad>([

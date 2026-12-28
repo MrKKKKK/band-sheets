@@ -92,6 +92,8 @@ pub fn run() {
             midi::midi_play_open,
             midi::midi_play_next,
             midi::midi_play_close,
+            midi::midi_kit,
+            midi::midi_set_kit,
             mcp::mcp_status,
             engine::engine_start,
             engine::engine_restart,

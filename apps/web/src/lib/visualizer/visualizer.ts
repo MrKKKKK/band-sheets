@@ -54,6 +54,21 @@ export interface Heard {
   events: PlayedEvent[];
 }
 
+/** What a note is; without a pad it is ignored. */
+export interface KitChange {
+  note: number;
+  pad?: Pad;
+  /** None: the pad's usual one. */
+  zone?: Zone;
+}
+
+export interface KitView {
+  /** Every note the kit knows, by number. */
+  notes: KitChange[];
+  /** What was changed on this PC. */
+  changes: KitChange[];
+}
+
 export type PlayedAs = 'drums' | 'keys';
 
 export interface VisualizerCommands {
@@ -66,6 +81,10 @@ export interface VisualizerCommands {
   open(device: string, playedAs: PlayedAs): Promise<number>;
   /** What came after the event `after` (long poll, ≤ 20 s). */
   next(listen: number, after: number): Promise<Heard>;
+  /** What the notes of an instrument are. */
+  kit(device: string): Promise<KitView>;
+  /** `changes` are all of the instrument's from now on. */
+  setKit(device: string, changes: readonly KitChange[]): Promise<KitView>;
   /** Ends that listening (not one begun since). */
   close(listen: number): Promise<void>;
 }
@@ -80,6 +99,8 @@ export function desktopVisualizer(invoke: DesktopInvoke): VisualizerCommands {
     inputs: () => call('midi_inputs'),
     open: (device, playedAs) => call('midi_play_open', { device, playedAs }),
     next: (listen, after) => call('midi_play_next', { listen, after }),
+    kit: (device) => call('midi_kit', { device }),
+    setKit: (device, changes) => call('midi_set_kit', { device, changes }),
     close: (listen) => call('midi_play_close', { listen }),
   };
 }

@@ -1,5 +1,18 @@
 /** The visualizer's commands in memory, for tests and stories (#315). */
-import type { Heard, Played, VisualizerCommands } from './visualizer';
+import { ZONES } from './kit';
+import type {
+  Heard,
+  KitChange,
+  Played,
+  VisualizerCommands,
+} from './visualizer';
+
+/** Some of a kit's notes. */
+const KIT: KitChange[] = [
+  { note: 36, pad: 'kick', zone: 'head' },
+  { note: 38, pad: 'snare', zone: 'head' },
+  { note: 43, pad: 'tom3', zone: 'head' },
+];
 
 export interface FakeVisualizer extends VisualizerCommands {
   ports: string[];
@@ -7,6 +20,9 @@ export interface FakeVisualizer extends VisualizerCommands {
   listening: string | null;
   onTop: boolean;
   fullscreen: boolean;
+  /** The changed notes, by port. */
+  changes: Record<string, KitChange[]>;
+  /** A hit of a note that was changed is read as that. */
   play(...played: Played[]): void;
   /** Ends the listening, as when the port goes away. */
   end(): void;
@@ -21,8 +37,22 @@ export function createFakeVisualizer(ports: string[]): FakeVisualizer {
     waiting?.(heard);
     waiting = null;
   };
+  const view = (device: string) => {
+    const changes = fake.changes[device] ?? [];
+    const same = KIT.filter((n) => !changes.some((c) => c.note === n.note));
+    const notes = [...same, ...changes].sort((a, b) => a.note - b.note);
+    return { notes, changes };
+  };
   const fake: FakeVisualizer = {
     ports,
+    changes: {},
+    kit: async (device) => view(device),
+    setKit: async (device, changes) => {
+      fake.changes[device] = changes.map((c) =>
+        c.pad ? { ...c, zone: c.zone ?? ZONES[c.pad][0] } : c,
+      );
+      return view(device);
+    },
     listening: null,
     onTop: false,
     fullscreen: false,
@@ -62,7 +92,13 @@ export function createFakeVisualizer(ports: string[]): FakeVisualizer {
       if (!fake.listening) return;
       // The app's clock is not the page's.
       const at = Math.round((performance.now() + 5000) * 1000);
-      for (const p of played) events.push({ ...p, seq: ++seq, at });
+      const changes = fake.changes[fake.listening] ?? [];
+      for (const p of played) {
+        const c =
+          p.type === 'hit' ? changes.find((n) => n.note === p.note) : undefined;
+        if (c && !c.pad) continue;
+        events.push({ ...p, ...c, seq: ++seq, at });
+      }
       answer({ closed: false, events: [...events] });
     },
     end: () => {

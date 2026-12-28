@@ -3,6 +3,8 @@
 //! which reads the same messages as controls: a [`Reader`] reads ONE port
 //! as drums (with a [`Kit`] saying what each note is) or as keys.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 /// Two notes this close (µs) are one press of an aD5's hi-hat pedal: the
@@ -31,6 +33,25 @@ pub enum Pad {
     Ride,
     Splash,
     China,
+}
+
+impl Pad {
+    /// The places a pad can tell apart, the usual one first.
+    fn zones(self) -> &'static [Zone] {
+        use Zone::*;
+        match self {
+            Pad::Kick => &[Head],
+            Pad::Snare => &[Head, Rim, SideStick],
+            Pad::Tom1 | Pad::Tom2 | Pad::Tom3 => &[Head, Rim],
+            Pad::HiHat => &[Bow, Edge, Foot],
+            Pad::Crash1 | Pad::Crash2 | Pad::Ride | Pad::Splash | Pad::China => &[Bow, Edge, Cup],
+        }
+    }
+
+    /// Damped by hand (the hi-hat has its pedal).
+    fn chokes(self) -> bool {
+        self != Pad::HiHat && self.zones()[0] == Zone::Bow
+    }
 }
 
 /// Where on the pad.
@@ -134,6 +155,92 @@ pub struct Kit {
     pedal: Option<Opening>,
     /// (pedal's note, the note its shock sends).
     pedal_shock: Option<(u8, u8)>,
+    /// Notes the person wants to see nothing of.
+    ignored: Vec<u8>,
+}
+
+/// What a note of a kit is; without a pad, nothing (it is ignored).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KitChange {
+    pub note: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<Pad>,
+    /// One the pad does not have is read as its usual one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zone: Option<Zone>,
+}
+
+/// What the page shows of a device's kit.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct KitView {
+    /// Every note the kit knows, by number.
+    pub notes: Vec<KitChange>,
+    /// What the person changed.
+    pub changes: Vec<KitChange>,
+}
+
+/// The kits people changed, by device (port name): `drumkit.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Kits {
+    devices: BTreeMap<String, Vec<KitChange>>,
+}
+
+impl Kits {
+    /// Reads the saved JSON; an entry that does not read is left out.
+    pub fn from_json(text: &str) -> Self {
+        let value: serde_json::Value = serde_json::from_str(text).unwrap_or_default();
+        let mut kits = Self::default();
+        for (device, changes) in value["devices"].as_object().into_iter().flatten() {
+            let changes = changes.as_array().into_iter().flatten();
+            let read = |c: &serde_json::Value| serde_json::from_value(c.clone()).ok();
+            kits.set(device, changes.filter_map(read).collect());
+        }
+        kits
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("kits serialize")
+    }
+
+    /// `changes` are all of the device's from now on; of two for one note the
+    /// later counts, and what the kit has anyway is no change.
+    pub fn set(&mut self, device: &str, changes: Vec<KitChange>) {
+        let first = Kit::for_device(device).notes();
+        let mut by_note = BTreeMap::new();
+        for mut change in changes.into_iter().filter(|c| c.note < 0x80) {
+            change.zone = change.pad.map(|pad| {
+                let fits = |zone: &Zone| pad.zones().contains(zone);
+                change.zone.filter(fits).unwrap_or(pad.zones()[0])
+            });
+            by_note.insert(change.note, change);
+        }
+        let changes: Vec<_> = by_note
+            .into_values()
+            .filter(|c| !first.contains(c))
+            .collect();
+        if changes.is_empty() {
+            self.devices.remove(device);
+        } else {
+            self.devices.insert(device.to_string(), changes);
+        }
+    }
+
+    fn changes(&self, device: &str) -> &[KitChange] {
+        self.devices.get(device).map_or(&[], Vec::as_slice)
+    }
+
+    /// The kit a device is read with.
+    pub fn kit(&self, device: &str) -> Kit {
+        Kit::for_device(device).changed(self.changes(device))
+    }
+
+    pub fn view(&self, device: &str) -> KitView {
+        KitView {
+            notes: self.kit(device).notes(),
+            changes: self.changes(device).to_vec(),
+        }
+    }
 }
 
 fn kit_notes(notes: &[(u8, Pad, Zone)]) -> Vec<KitNote> {
@@ -147,6 +254,48 @@ fn kit_notes(notes: &[(u8, Pad, Zone)]) -> Vec<KitNote> {
 }
 
 impl Kit {
+    fn changed(mut self, changes: &[KitChange]) -> Self {
+        for &KitChange { note, pad, zone } in changes {
+            let before = self.notes.iter().position(|n| n.note == note);
+            let before = before.map(|i| self.notes.remove(i));
+            // The pressure of a cymbal's own note damps it; the pedal's key
+            // stays the pedal's.
+            self.chokes.retain(|(key, _)| *key != note);
+            let Some(pad) = pad else {
+                self.ignored.push(note);
+                continue;
+            };
+            if pad.chokes() {
+                self.chokes.push((note, pad));
+            }
+            self.notes.push(KitNote {
+                note,
+                pad,
+                zone: zone.unwrap_or(pad.zones()[0]),
+                // Still the closed or the open hi-hat's note.
+                open: before.filter(|b| b.pad == pad).and_then(|b| b.open),
+            });
+        }
+        self
+    }
+
+    /// Every note it knows, by number.
+    fn notes(&self) -> Vec<KitChange> {
+        let known = self.notes.iter().map(|n| KitChange {
+            note: n.note,
+            pad: Some(n.pad),
+            zone: Some(n.zone),
+        });
+        let ignored = self.ignored.iter().map(|&note| KitChange {
+            note,
+            pad: None,
+            zone: None,
+        });
+        let mut notes: Vec<_> = known.chain(ignored).collect();
+        notes.sort_by_key(|n| n.note);
+        notes
+    }
+
     /// The kit to start with on a port.
     pub fn for_device(device: &str) -> Self {
         if device.to_ascii_lowercase().contains("ad5") {
@@ -196,6 +345,7 @@ impl Kit {
                 closed_at: 85,
             }),
             pedal_shock: Some((44, 46)),
+            ignored: Vec::new(),
         }
     }
 
@@ -242,6 +392,7 @@ impl Kit {
             hit_opening: None,
             pedal: None,
             pedal_shock: None,
+            ignored: Vec::new(),
         }
     }
 }
@@ -259,12 +410,20 @@ pub struct Reader {
 }
 
 impl Reader {
-    pub fn new(played_as: PlayedAs, device: &str) -> Self {
+    /// `kits` say what the drums' notes are.
+    pub fn new(played_as: PlayedAs, device: &str, kits: &Kits) -> Self {
         Self {
-            kit: (played_as == PlayedAs::Drums).then(|| Kit::for_device(device)),
+            kit: (played_as == PlayedAs::Drums).then(|| kits.kit(device)),
             open: None,
             last_pedal: None,
             last_shock: None,
+        }
+    }
+
+    /// The kit was changed: from the next hit on. Nothing for keys.
+    pub fn set_kit(&mut self, kit: Kit) {
+        if self.kit.is_some() {
+            self.kit = Some(kit);
         }
     }
 
@@ -309,6 +468,9 @@ impl Reader {
 
     fn hit(&mut self, at: u64, note: u8, velocity: u8) -> Option<Played> {
         let kit = self.kit.as_ref()?;
+        if kit.ignored.contains(&note) {
+            return None;
+        }
         let near = |last: Option<u64>| last.is_some_and(|t| at.saturating_sub(t) <= PEDAL_SHOCK_US);
         let mut replaces = false;
         if let Some((pedal, shock)) = kit.pedal_shock {
@@ -383,7 +545,7 @@ mod tests {
 
     #[test]
     fn an_ad5_tells_its_pads_zones_and_chokes() {
-        let mut r = Reader::new(PlayedAs::Drums, "aD5");
+        let mut r = Reader::new(PlayedAs::Drums, "aD5", &Kits::default());
         let played = read_all(
             &mut r,
             &[
@@ -413,7 +575,7 @@ mod tests {
 
     #[test]
     fn an_ad5_hi_hat_is_as_open_as_the_controller_before_it_says() {
-        let mut r = Reader::new(PlayedAs::Drums, "aD5");
+        let mut r = Reader::new(PlayedAs::Drums, "aD5", &Kits::default());
         let mut open_of = |messages: &[(u64, [u8; 3])]| match read_all(&mut r, messages)[..] {
             [Played::Hit { open, .. }] => open,
             ref other => panic!("{other:?}"),
@@ -449,7 +611,7 @@ mod tests {
 
     #[test]
     fn a_press_of_the_ad5_pedal_is_one_hit() {
-        let mut r = Reader::new(PlayedAs::Drums, "aD5");
+        let mut r = Reader::new(PlayedAs::Drums, "aD5", &Kits::default());
         // The bow's note after the pedal's, twice.
         let played = read_all(
             &mut r,
@@ -507,7 +669,7 @@ mod tests {
 
     #[test]
     fn other_drums_are_read_as_general_midi() {
-        let mut r = Reader::new(PlayedAs::Drums, "TD-17");
+        let mut r = Reader::new(PlayedAs::Drums, "TD-17", &Kits::default());
         let played = read_all(
             &mut r,
             &[
@@ -541,9 +703,151 @@ mod tests {
         );
     }
 
+    fn change(note: u8, pad: Option<Pad>, zone: Option<Zone>) -> KitChange {
+        KitChange { note, pad, zone }
+    }
+
+    #[test]
+    fn a_changed_kit_reads_its_notes_anew() {
+        let mut kits = Kits::default();
+        kits.set(
+            "TD-17",
+            vec![
+                change(22, Some(Pad::HiHat), Some(Zone::Edge)),
+                change(47, None, None),
+                change(49, Some(Pad::China), None),
+                change(42, Some(Pad::HiHat), Some(Zone::Edge)),
+                change(51, Some(Pad::Tom1), Some(Zone::Cup)), // a tom has none
+            ],
+        );
+        let mut r = Reader::new(PlayedAs::Drums, "TD-17", &kits);
+        let messages = [
+            (0, [0x99, 22, 90]),
+            (1, [0x99, 47, 90]), // ignored
+            (2, [0x99, 49, 90]),
+            (3, [0xA9, 49, 90]),
+            (4, [0x99, 42, 90]),
+            (5, [0x99, 51, 90]),
+            (6, [0xA9, 51, 90]), // no cymbal any more
+            (7, [0x99, 38, 90]),
+        ];
+        assert_eq!(
+            read_all(&mut r, &messages),
+            [
+                hit(Pad::HiHat, Zone::Edge, 22, 90, None),
+                hit(Pad::China, Zone::Bow, 49, 90, None),
+                Played::Choke { pad: Pad::China },
+                // Still the closed one.
+                hit(Pad::HiHat, Zone::Edge, 42, 90, Some(0.0)),
+                hit(Pad::Tom1, Zone::Head, 51, 90, None),
+                hit(Pad::Snare, Zone::Head, 38, 90, None),
+            ]
+        );
+        // Another device has its own.
+        assert_eq!(kits.kit("TD-07"), Kit::gm());
+        // Changed while it is read; keys know no kit.
+        r.set_kit(Kit::gm());
+        assert!(r.read(8, &[0x99, 47, 90]).is_some());
+        let mut keys = Reader::new(PlayedAs::Keys, "TD-17", &kits);
+        keys.set_kit(Kit::gm());
+        assert!(matches!(
+            keys.read(9, &[0x99, 47, 90]),
+            Some(Played::NoteOn { .. })
+        ));
+    }
+
+    #[test]
+    fn an_ad5_keeps_its_pedal_and_openings_with_a_changed_kit() {
+        let mut kits = Kits::default();
+        kits.set(
+            "aD5",
+            vec![
+                change(40, Some(Pad::Snare), Some(Zone::SideStick)),
+                change(37, Some(Pad::Snare), Some(Zone::Rim)),
+                change(26, Some(Pad::HiHat), Some(Zone::Bow)),
+            ],
+        );
+        let mut r = Reader::new(PlayedAs::Drums, "aD5", &kits);
+        let messages = [
+            (0, [0x91, 40, 90]),
+            (1, [0xB5, 1, 127]),
+            (1, [0x95, 26, 90]),
+            (100_000, [0x95, 44, 30]),
+            (100_100, [0x95, 46, 2]), // the pedal's shock
+            (100_200, [0xA5, 44, 85]),
+            (100_300, [0xA6, 49, 48]),
+        ];
+        assert_eq!(
+            read_all(&mut r, &messages),
+            [
+                hit(Pad::Snare, Zone::SideStick, 40, 90, None),
+                hit(Pad::HiHat, Zone::Bow, 26, 90, Some(0.0)),
+                hit(Pad::HiHat, Zone::Foot, 44, 30, Some(0.0)),
+                Played::Pedal { open: 0.0 },
+                Played::Choke { pad: Pad::Crash1 },
+            ]
+        );
+    }
+
+    #[test]
+    fn kits_are_read_as_saved_and_only_changes_are_kept() {
+        let mut kits = Kits::default();
+        kits.set(
+            "aD5",
+            vec![
+                change(38, Some(Pad::Snare), Some(Zone::Head)), // as it was
+                change(47, Some(Pad::Tom1), None),
+                change(47, Some(Pad::Tom2), None), // the later one
+                change(200, Some(Pad::Tom2), None),
+                change(39, None, Some(Zone::Edge)),
+            ],
+        );
+        let view = kits.view("aD5");
+        assert_eq!(
+            view.changes,
+            [
+                change(39, None, None),
+                change(47, Some(Pad::Tom2), Some(Zone::Head)),
+            ]
+        );
+        assert_eq!(view.notes.len(), Kit::ad5().notes().len() + 1);
+        assert!(view.notes.is_sorted_by_key(|n| n.note));
+        assert!(view.notes.contains(&change(39, None, None)));
+        assert_eq!(Kits::from_json(&kits.to_json()), kits);
+        let json = kits.to_json().replace([' ', '\n'], "");
+        assert_eq!(
+            json,
+            r#"{"devices":{"aD5":[{"note":39},{"note":47,"pad":"tom2","zone":"head"}]}}"#
+        );
+
+        // What a later app wrote is left out, the rest read.
+        let odd = r#"{"devices": {"aD5": [{"note": 47, "pad": "gong"},
+            {"note": 50, "pad": "tom1"}, 3], "x": 1}}"#;
+        assert_eq!(
+            Kits::from_json(odd).view("aD5").changes,
+            [change(50, Some(Pad::Tom1), Some(Zone::Head))]
+        );
+        for broken in ["", "[]", "{", r#"{"devices": 3}"#] {
+            assert_eq!(Kits::from_json(broken), Kits::default());
+        }
+
+        // Back to how it was: nothing is kept.
+        kits.set("aD5", Vec::new());
+        assert_eq!(kits, Kits::default());
+    }
+
+    #[test]
+    fn every_note_of_a_kit_has_a_place_its_pad_has() {
+        for kit in [Kit::ad5(), Kit::gm()] {
+            for n in &kit.notes {
+                assert!(n.pad.zones().contains(&n.zone), "{n:?}");
+            }
+        }
+    }
+
     #[test]
     fn keys_have_a_length_and_a_damper() {
-        let mut r = Reader::new(PlayedAs::Keys, "UM-ONE");
+        let mut r = Reader::new(PlayedAs::Keys, "UM-ONE", &Kits::default());
         let played = read_all(
             &mut r,
             &[
@@ -579,7 +883,7 @@ mod tests {
     #[test]
     fn what_is_not_a_whole_message_is_left_out() {
         for played_as in [PlayedAs::Drums, PlayedAs::Keys] {
-            let mut r = Reader::new(played_as, "aD5");
+            let mut r = Reader::new(played_as, "aD5", &Kits::default());
             for bytes in [&[][..], &[0x90], &[0x90, 36], &[0x90, 200, 1], &[0xF8]] {
                 assert_eq!(r.read(0, bytes), None);
             }

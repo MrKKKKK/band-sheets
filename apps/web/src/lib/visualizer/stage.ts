@@ -100,6 +100,11 @@ export function hear(stage: Stage, played: Played, now: number): void {
   }
 }
 
+/** `note` was given a pad (or is ignored): it is not unknown any more. */
+export function known(stage: Stage, note: number): void {
+  if (stage.unknown?.note === note) stage.unknown = null;
+}
+
 /** Something still moves: another frame is needed. */
 export function moving(stage: Stage, now: number): boolean {
   for (const lit of stage.lights.values())
