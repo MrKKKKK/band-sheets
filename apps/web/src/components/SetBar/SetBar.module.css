@@ -1,5 +1,6 @@
 .bar {
   display: flex;
+  container-type: inline-size;
   flex: none;
   align-items: center;
   gap: var(--space-3);
@@ -13,7 +14,7 @@
 .side {
   display: flex;
   flex: 1 1 0;
-  min-width: 0;
+  min-width: 176px; /* the words and a few letters of the song's name */
 }
 
 .end {
@@ -21,34 +22,61 @@
 }
 
 .step {
+  gap: 0;
   max-width: 100%;
-  overflow: hidden;
   color: var(--accent);
-  text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.fixed {
+  flex: none;
+}
+
+.stepTitle {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .middle {
   display: flex;
   flex: 0 1 auto;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
+  justify-content: center;
+  gap: var(--space-1) var(--space-2);
   min-width: 0;
 }
 
+/* The setlist's name gives way when the middle is narrow. */
+.middle > :first-child {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .where {
+  max-width: 100%;
   gap: var(--space-1);
   white-space: nowrap;
 }
 
+.where > span {
+  flex: none;
+}
+
 .name {
+  min-width: 0;
   max-width: 14em;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .chip {
+  box-sizing: border-box;
   flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 4px var(--space-3);
   border-radius: var(--radius-pill);
   background: var(--warning-bg);
@@ -128,4 +156,16 @@
   flex: none;
   color: var(--text-muted);
   font-size: var(--font-size-sm);
+}
+
+/* A narrow window (a small pop-out): the steps without the songs' names. */
+@container (max-width: 800px) {
+  .side {
+    flex: 1 0 auto;
+    min-width: 0;
+  }
+
+  .stepTitle {
+    display: none;
+  }
 }
