@@ -22,6 +22,9 @@ import {
   saveSyncroomNoAsk,
   type KeyValueStorage,
 } from '../../lib/storage';
+import { createFakeMidi, type FakeMidi } from '../../lib/midi/fakeMidi';
+import type { MidiTrigger } from '../../lib/midi/midi';
+import { MidiProvider } from '../MidiProvider/MidiProvider';
 import {
   WorkspaceFrame,
   type WorkspaceMode,
@@ -50,31 +53,35 @@ function Frame({
   storage,
   onOpenSettings,
   settingsOpen,
+  midi = null,
 }: {
   settingsOpen?: boolean;
+  midi?: FakeMidi | null;
   engine: FakeAudioEngine;
   storage: KeyValueStorage;
   onOpenSettings?: (page?: string) => void;
 }) {
   const [mode, setMode] = useState<WorkspaceMode>('session');
   return (
-    <WorkspaceFrame
-      title="帰り道"
-      transport={{}}
-      place="同期フォルダに保存"
-      view="score"
-      onView={() => {}}
-      inboxCount={0}
-      side={null}
-      engine={engine}
-      mode={mode}
-      onMode={setMode}
-      storage={storage}
-      onOpenSettings={onOpenSettings}
-      settingsOpen={settingsOpen}
-    >
-      <p>view</p>
-    </WorkspaceFrame>
+    <MidiProvider commands={midi}>
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{}}
+        place="同期フォルダに保存"
+        view="score"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        mode={mode}
+        onMode={setMode}
+        storage={storage}
+        onOpenSettings={onOpenSettings}
+        settingsOpen={settingsOpen}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    </MidiProvider>
   );
 }
 
@@ -89,12 +96,18 @@ async function on(
   engine: FakeAudioEngine,
   bridge: 'running' | 'through' | 'failed' | 'stopped' = 'running',
   onOpenSettings?: (page?: string) => void,
+  midi?: FakeMidi,
 ) {
   const storage = createMemoryStorage();
   saveSyncroomNoAsk(storage);
   engine.setSending({ bridge, peak: 0.24, reduction: 2.1 });
   const view = render(
-    <Frame engine={engine} storage={storage} onOpenSettings={onOpenSettings} />,
+    <Frame
+      engine={engine}
+      storage={storage}
+      onOpenSettings={onOpenSettings}
+      midi={midi}
+    />,
   );
   await userEvent.click(theSwitch());
   await waitFor(() => expect(theSwitch()).toBeChecked());
@@ -330,6 +343,62 @@ describe('playing with SYNCROOM (#283 D8-4)', () => {
     await waitFor(() => expect(talks(engine)).toEqual([true]));
     fireEvent.pointerUp(talk, { pointerId: 1 });
     await waitFor(() => expect(talks(engine)).toEqual([true, false]));
+  });
+
+  const talkOn = (trigger: MidiTrigger) =>
+    createFakeMidi({
+      inputs: ['FS-6'],
+      mappings: [{ action: 'session.talk', trigger, device: 'FS-6' }],
+    });
+
+  it('opens the microphone while the MIDI pedal is held', async () => {
+    const engine = fake();
+    const pedal = { kind: 'cc', number: 64, channel: 1 } as const;
+    const midi = talkOn(pedal);
+    await on(engine, 'running', undefined, midi);
+    const talk = screen.getByTestId('talk');
+    await waitFor(() => expect(talk).toBeEnabled());
+    expect(talk).toHaveTextContent('T か CC 64 · ch1 を押している間');
+    midi.press(pedal, 'FS-6');
+    await waitFor(() => expect(talks(engine)).toEqual([true]));
+    expect(talk).toHaveAttribute('aria-pressed', 'true');
+    // T as well: the pedal still holds it.
+    fireEvent.keyDown(document.body, { code: 'KeyT', key: 't' });
+    fireEvent.keyUp(document.body, { code: 'KeyT', key: 't' });
+    midi.release(pedal, 'FS-6');
+    await waitFor(() => expect(talks(engine)).toEqual([true, false]));
+    expect(talk).toHaveAttribute('aria-pressed', 'false');
+
+    // Shut by leaving the session mode; not opened from 制作.
+    midi.press(pedal, 'FS-6');
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(true));
+    fireEvent.click(screen.getByTestId('mode-production'));
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(false));
+    midi.release(pedal, 'FS-6');
+    midi.press(pedal, 'FS-6');
+    await act(async () => {});
+    expect(talks(engine)).toEqual([true, false, true, false]);
+  });
+
+  it('opens and shuts by turns on a program change', async () => {
+    const engine = fake();
+    const program = { kind: 'program', number: 5, channel: 1 } as const;
+    const midi = talkOn(program);
+    await on(engine, 'running', undefined, midi);
+    const talk = screen.getByTestId('talk');
+    await waitFor(() => expect(talk).toBeEnabled());
+    expect(talk).toHaveTextContent('プログラム 5 · ch1 で開け閉め');
+    midi.press(program, 'FS-6');
+    await waitFor(() => expect(talks(engine)).toEqual([true]));
+    midi.press(program, 'FS-6');
+    await waitFor(() => expect(talks(engine)).toEqual([true, false]));
+    // Shut by the window losing the focus: the next press opens it.
+    midi.press(program, 'FS-6');
+    await waitFor(() => expect(talks(engine)).toHaveLength(3));
+    fireEvent.blur(window);
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(false));
+    midi.press(program, 'FS-6');
+    await waitFor(() => expect(talks(engine).at(-1)).toBe(true));
   });
 
   it('has no push to talk without a microphone', async () => {

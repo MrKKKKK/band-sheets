@@ -17,6 +17,7 @@ import {
   type EngineMeters,
 } from '../../lib/engine/engine';
 import { faderLabel } from '../../lib/engine/mixView';
+import { triggerLabel } from '../../lib/midi/midi';
 import { isDead } from '../../lib/engine/syncroom';
 import type { DesktopSettingsPage } from '../../lib/desktopSettingsPages';
 import styles from './Syncroom.module.css';
@@ -177,7 +178,7 @@ function Notice(props: SendPanelProps) {
 
 export function SendPanel(props: SendPanelProps) {
   const { syncroom, meters, onOpenSettings, live } = props;
-  const { state, gain, talking, canTalk, send, hold } = syncroom;
+  const { state, gain, talking, canTalk, talkControl, send, hold } = syncroom;
   const t = useT();
   const dead = isDead(state);
   const sent = dead ? null : (meters?.send ?? null);
@@ -283,7 +284,12 @@ export function SendPanel(props: SendPanelProps) {
               ? 'syncroom.talk.noBridge'
               : send && !send.talk
                 ? 'syncroom.talk.noMic'
-                : 'syncroom.talk.keys',
+                : !talkControl
+                  ? 'syncroom.talk.keys'
+                  : talkControl.kind === 'program'
+                    ? 'syncroom.talk.program'
+                    : 'syncroom.talk.control',
+            { control: talkControl ? triggerLabel(talkControl) : '' },
           )}
         </span>
       </button>

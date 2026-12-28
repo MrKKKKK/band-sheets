@@ -32,6 +32,11 @@ export const Mapped: Story = {
           trigger: { kind: 'cc', number: 48, channel: 1 },
           device: 'nanoKONTROL2',
         },
+        {
+          action: 'session.talk',
+          trigger: { kind: 'cc', number: 65, channel: 1 },
+          device: 'FS-6 Footswitch',
+        },
         { action: 'viewer.next', trigger: pedal, device: 'FS-6 Footswitch' },
       ],
     }),
@@ -46,6 +51,9 @@ export const Mapped: Story = {
         '未割り当て',
       ),
     ).toBeVisible();
+    const talk = page.getByTestId('midi-row-session.talk');
+    expect(talk).toHaveTextContent('トーク（押している間）');
+    expect(within(talk).getByText('押している間だけ')).toBeVisible();
     expect(page.getByText(/セッションモードの間だけ効きます/)).toBeVisible();
     await userEvent.click(page.getByRole('tab', { name: 'すべての画面' }));
     const row = page.getByTestId('midi-row-viewer.next');

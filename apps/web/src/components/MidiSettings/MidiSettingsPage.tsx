@@ -4,6 +4,7 @@ import { Tabs } from '../Tabs/Tabs';
 import { useT } from '../../hooks/useT';
 import {
   MIDI_ACTIONS,
+  TALK_ACTION,
   type MidiActionGroup,
   triggerLabel,
   type MidiAction,
@@ -154,9 +155,20 @@ export function MidiSettingsPage({ midi }: MidiSettingsPageProps) {
                       ● 学習中：コントローラーを動かしてください…
                     </span>
                   ) : mapping ? (
-                    <span className={styles.trigger}>
-                      {triggerLabel(mapping.trigger)}
-                    </span>
+                    <>
+                      <span className={styles.trigger}>
+                        {triggerLabel(mapping.trigger)}
+                      </span>
+                      {id === TALK_ACTION ? (
+                        <span className={styles.how}>
+                          {t(
+                            mapping.trigger.kind === 'program'
+                              ? 'midi.talk.toggle'
+                              : 'midi.talk.held',
+                          )}
+                        </span>
+                      ) : null}
+                    </>
                   ) : (
                     <span className={styles.muted}>未割り当て</span>
                   )}

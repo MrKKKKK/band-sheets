@@ -54,8 +54,23 @@ export type SessionMidiAction =
   | 'session.nextSection'
   | 'session.prevSection';
 
+/** Push to talk (D8-4, #283): open while its control is held. */
+export const TALK_ACTION = 'session.talk';
+
 /** An action a control can be mapped to (the core's `midi::ACTIONS`). */
-export type MidiAction = ViewerMidiAction | SessionMidiAction;
+export type MidiAction =
+  ViewerMidiAction | SessionMidiAction | typeof TALK_ACTION;
+
+/**
+ * What the control did. `up` comes only for the talk action; `toggle` is a
+ * press without a release (a program change).
+ */
+export type MidiPhase = 'down' | 'up' | 'toggle';
+
+export interface MidiPress {
+  action: string;
+  phase: MidiPhase;
+}
 
 /** Where an action works: the settings page's tabs (canvas SetMidi). */
 export type MidiActionGroup = 'session' | 'all';
@@ -94,6 +109,7 @@ export const MIDI_ACTIONS: readonly {
     group: 'session',
   },
   { id: 'session.scene.all', label: 'midi.action.sceneAll', group: 'session' },
+  { id: TALK_ACTION, label: 'midi.action.talk', group: 'session' },
   {
     id: 'session.nextSection',
     label: 'midi.action.nextSection',
@@ -121,8 +137,13 @@ export function isViewerAction(action: string): action is ViewerMidiAction {
   return isMidiAction(action) && action.startsWith('viewer.');
 }
 
+/** The ones a press runs once; push to talk is its own (`useSyncroom`). */
 export function isSessionAction(action: string): action is SessionMidiAction {
-  return isMidiAction(action) && action.startsWith('session.');
+  return (
+    isMidiAction(action) &&
+    action.startsWith('session.') &&
+    action !== TALK_ACTION
+  );
 }
 
 export interface MidiCommands {
@@ -133,8 +154,8 @@ export interface MidiCommands {
   learn(action: MidiAction): Promise<MidiMapping | null>;
   cancelLearn(): Promise<void>;
   clear(action: MidiAction): Promise<MidiMappings>;
-  /** The next mapped press, or null after ≤ 20 s without one. */
-  nextAction(): Promise<string | null>;
+  /** The next mapped press (or release), or null after ≤ 20 s without one. */
+  nextAction(): Promise<MidiPress | null>;
 }
 
 export function desktopMidi(invoke: DesktopInvoke): MidiCommands {

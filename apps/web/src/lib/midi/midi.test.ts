@@ -40,6 +40,7 @@ describe('actions', () => {
       'session.scene.rhythm',
       'session.scene.lead',
       'session.scene.all',
+      'session.talk',
       'session.nextSection',
       'session.prevSection',
       'viewer.next',
@@ -55,6 +56,8 @@ describe('actions', () => {
     expect(isViewerAction('session.click')).toBe(false);
     expect(isSessionAction('session.click')).toBe(true);
     expect(isSessionAction('session.unknown')).toBe(false);
+    expect(isMidiAction('session.talk')).toBe(true);
+    expect(isSessionAction('session.talk')).toBe(false);
   });
 });
 

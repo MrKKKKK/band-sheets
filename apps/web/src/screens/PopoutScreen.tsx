@@ -98,7 +98,7 @@ export function PopoutScreen({
       else
         listeners.current
           .findLast((l) => l.accepts(m.action))
-          ?.listener(m.action);
+          ?.listener(m.action, 'down');
     });
     ch.post({ type: 'hello' });
     const bye = () => ch.post({ type: 'bye' });

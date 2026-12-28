@@ -6,7 +6,7 @@
  *
  * The connection is not the song's: another song or 制作 keeps it. Push to
  * talk is open only while something holds it (`hold`: the T key, the
- * button) and is let go of when the window loses the focus, the session
+ * button, a MIDI control or pedal) and is let go of when the window loses the focus, the session
  * mode ends (`session`), the bridge or the engine goes, and the frame does.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -23,6 +23,8 @@ import {
   syncroomState,
   type SyncroomState,
 } from '../lib/engine/syncroom';
+import { TALK_ACTION, type MidiTrigger } from '../lib/midi/midi';
+import { useMidi, useMidiActions } from './useMidiActions';
 import { useT } from './useT';
 
 /** Shutting the microphone is tried this often when a call fails. */
@@ -55,6 +57,8 @@ export type Syncroom = {
   talking: boolean;
   /** Push to talk can be used. */
   canTalk: boolean;
+  /** The MIDI control mapped to push to talk. */
+  talkControl: MidiTrigger | null;
   /** `source` (a key, the button) holds or lets go of push to talk. */
   hold(source: string, on: boolean): void;
 };
@@ -204,6 +208,34 @@ export function useSyncroom(
     },
     [follow],
   );
+  // A MIDI control or pedal, also while another window has the focus. One
+  // without a release (a program change) opens and shuts by turns.
+  useMidiActions(
+    (_, phase) =>
+      hold(
+        'midi',
+        phase === 'down' ||
+          (phase === 'toggle' && !holders.current.has('midi')),
+      ),
+    (action) => action === TALK_ACTION,
+  );
+  // Which one it is; the settings may have changed it.
+  const midi = useMidi();
+  const [talkControl, setTalkControl] = useState<MidiTrigger | null>(null);
+  useEffect(() => {
+    if (!midi || !session || settingsOpen) return;
+    let gone = false;
+    midi
+      .mappings()
+      .then(({ mappings }) => {
+        const m = mappings.find((x) => x.action === TALK_ACTION);
+        if (!gone) setTalkControl(m?.trigger ?? null);
+      })
+      .catch(() => {});
+    return () => {
+      gone = true;
+    };
+  }, [midi, session, settingsOpen]);
   useEffect(() => {
     if (!canTalk) return;
     const letGo = () => {
@@ -284,6 +316,7 @@ export function useSyncroom(
       }),
     talking,
     canTalk,
+    talkControl,
     hold,
   };
 }

@@ -3,18 +3,23 @@
  * a control as the Rust side would see it (a waiting learn takes it, else
  * its mapped action goes to `nextAction`).
  */
+import { TALK_ACTION } from './midi';
 import type {
   MidiAction,
   MidiCommands,
   MidiDevices,
   MidiMapping,
   MidiMappings,
+  MidiPhase,
+  MidiPress,
   MidiTrigger,
 } from './midi';
 
 export interface FakeMidi extends MidiCommands {
-  /** A control moved on `device`. */
+  /** A control was pressed on `device`. */
   press(trigger: MidiTrigger, device: string): void;
+  /** … and let go of. */
+  release(trigger: MidiTrigger, device: string): void;
   /** Whether a learn is waiting. */
   learning(): boolean;
   /** Ports found by the next `devices()` call. */
@@ -33,14 +38,29 @@ export function createFakeMidi(
     action: MidiAction;
     done: (m: MidiMapping | null) => void;
   } | null = null;
-  const queue: string[] = [];
-  let waiter: ((a: string | null) => void) | null = null;
+  const queue: MidiPress[] = [];
+  let waiter: ((a: MidiPress | null) => void) | null = null;
   const same = (a: MidiTrigger, b: MidiTrigger) =>
     a.kind === b.kind && a.number === b.number && a.channel === b.channel;
   const copy = (): MidiMappings => ({
     version: 1,
     mappings: mappings.mappings.map((m) => ({ ...m })),
   });
+
+  const run = (trigger: MidiTrigger, device: string, phase: MidiPhase) => {
+    const hit = mappings.mappings.find(
+      (m) =>
+        same(m.trigger, trigger) &&
+        (m.device === undefined || m.device === device),
+    );
+    if (!hit || (phase === 'up' && hit.action !== TALK_ACTION)) return;
+    const press = { action: hit.action, phase };
+    if (waiter) {
+      const w = waiter;
+      waiter = null;
+      w(press);
+    } else queue.push(press);
+  };
 
   return {
     devices: async () => ({ ...devices, inputs: [...devices.inputs] }),
@@ -87,18 +107,9 @@ export function createFakeMidi(
         done({ ...mapping });
         return;
       }
-      const hit = mappings.mappings.find(
-        (m) =>
-          same(m.trigger, trigger) &&
-          (m.device === undefined || m.device === device),
-      );
-      if (!hit) return;
-      if (waiter) {
-        const w = waiter;
-        waiter = null;
-        w(hit.action);
-      } else queue.push(hit.action);
+      run(trigger, device, trigger.kind === 'program' ? 'toggle' : 'down');
     },
+    release: (trigger, device) => run(trigger, device, 'up'),
     learning: () => learn !== null,
     setInputs(inputs, error) {
       devices = { inputs, error };
