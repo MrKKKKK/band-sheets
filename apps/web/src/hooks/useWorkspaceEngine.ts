@@ -1068,6 +1068,8 @@ export function useWorkspaceEngine(
   const taskRunning = useRef(false);
   // Counts the songs left: a take whose song went while it was starting.
   const songsLeft = useRef(0);
+  // A take runs: from its start on, before the meters say so.
+  const recordingRef = useRef(false);
   const stopTake = useCallback(async () => {
     if (!engine || taskRunning.current) return;
     taskRunning.current = true;
@@ -1128,6 +1130,7 @@ export function useWorkspaceEngine(
       takePlace.current = null;
       takeSong.current = null;
       takeTrack.current = null;
+      recordingRef.current = false;
       taskRunning.current = false;
       setRecordBusy(false);
     }
@@ -1141,11 +1144,13 @@ export function useWorkspaceEngine(
     const songGone = () => songsLeft.current !== left;
     try {
       await prepare();
+      if (songGone()) return;
       const song = loaded.current.song;
       if (!song) throw new Error(t('workspace.record.noSong'));
       // A clip line keeps only a beat's start: the take starts on one.
       const seconds = (await engine.status()).meters?.seconds ?? 0;
       const place = placeOfTick(song, tickAt(seconds, bpm));
+      if (songGone()) return;
       await engine.call('transport.seek', {
         seconds: secondsAt(tickOf(song, place), bpm),
       });
@@ -1171,6 +1176,7 @@ export function useWorkspaceEngine(
       if (songGone()) return;
       const inSong = songKeyRef.current;
       const started = await engine.recordStart([{ channels: [channel] }]);
+      recordingRef.current = true;
       takePlace.current = place;
       takeSong.current = inSong;
       takeTrack.current = track;
@@ -1194,7 +1200,7 @@ export function useWorkspaceEngine(
       setRecordBusy(false);
     }
     // The song was left before the take ran: nobody else stops it.
-    if (takePlace.current && songGone()) await stopTake();
+    if (recordingRef.current && songGone()) await stopTake();
   }, [engine, prepare, bpm, t, stopTake]);
 
   // A take that stopped by itself (its 60 minutes, a file that cannot be
@@ -1211,7 +1217,6 @@ export function useWorkspaceEngine(
 
   // Leaving the workspace or switching songs stops a take (the mic
   // closes) and stores it; only the song it began in gets its line.
-  const recordingRef = useRef(false);
   useEffect(() => {
     recordingRef.current = Boolean(recordingMeters);
   }, [recordingMeters]);
