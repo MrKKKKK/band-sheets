@@ -128,16 +128,17 @@ impl Play {
     fn next_within(&self, listen: u64, after: u64, wait: Duration) -> Heard {
         let until = Instant::now() + wait;
         let mut state = self.state.lock().unwrap();
-        // Nobody asked for long (the PC slept): what is on the page is stale.
-        if state
-            .listening
-            .as_ref()
-            .is_some_and(|l| l.asked.elapsed() > GONE)
-        {
-            state.listening = None;
-            self.changed.notify_all();
-        }
         loop {
+            // Nobody asked for long, or the PC slept while this waited: what
+            // is on the page is stale.
+            if state
+                .listening
+                .as_ref()
+                .is_some_and(|l| l.asked.elapsed() > GONE)
+            {
+                state.listening = None;
+                self.changed.notify_all();
+            }
             let Some(l) = state.listening.as_mut().filter(|l| l.id == listen) else {
                 return Heard {
                     closed: true,
