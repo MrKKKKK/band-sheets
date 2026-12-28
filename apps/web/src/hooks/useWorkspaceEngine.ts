@@ -279,6 +279,10 @@ export function useWorkspaceEngine(
   // or with what `openingMutes` gives.
   const [mutes, setMutesState] = useState<PartMutes>({});
   const mutesRef = useRef<PartMutes>({});
+  // Before the read below, which may set them in the same commit.
+  useEffect(() => {
+    mutesRef.current = mutes;
+  }, [mutes]);
 
   // The song as the engine plays it: read at once, then again after a pause
   // in typing (reading it imports every part, too slow for each key).
@@ -374,12 +378,11 @@ export function useWorkspaceEngine(
       setArmedState(null);
   }
   useEffect(() => {
-    mutesRef.current = mutes;
     trackMutesRef.current = trackMutes;
     soloRef.current = solo;
     returnMutesRef.current = returnMutes;
     masterMuteRef.current = masterMute;
-  }, [mutes, trackMutes, solo, returnMutes, masterMute]);
+  }, [trackMutes, solo, returnMutes, masterMute]);
   /** The returns muted here. */
   const mutedReturns = useCallback(
     () =>

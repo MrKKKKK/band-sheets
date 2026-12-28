@@ -214,10 +214,10 @@ export function WorkspaceFrame({
   // The scene chosen last while a setlist plays (#240): each song opens
   // with it. Parts turned on or off by hand forget it, so does leaving.
   const scene = useRef<SessionScene | null>(null);
-  const inSet = set !== null;
+  const sceneSet = session && set ? set.name : null;
   useEffect(() => {
-    if (!inSet) scene.current = null;
-  }, [inSet]);
+    scene.current = null;
+  }, [sceneSet]);
   const audio = useWorkspaceEngine(
     engine,
     written,
@@ -232,7 +232,7 @@ export function WorkspaceFrame({
       ),
   );
   const changeMutes = (next: PartMutes, chosen: SessionScene | null = null) => {
-    scene.current = inSet ? chosen : null;
+    scene.current = sceneSet !== null ? chosen : null;
     audio.setMutes(next);
   };
   const transport = useMemo(

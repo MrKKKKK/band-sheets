@@ -1771,9 +1771,10 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
       return {
         storage,
         /** Opens another song; the mix the engine gets with it. */
-        async open(songId: string, song: string, now = set) {
+        async open(songId: string, song: string, now = set, early = false) {
           const before = engine.calls.length;
           text.set(null);
+          if (early) text.set(song);
           rerender(at(songId, now));
           act(() => text.set(song));
           const sent = () =>
@@ -1810,6 +1811,14 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
       );
     });
 
+    it('holds when the text is there as the song changes', async () => {
+      const { open } = await play(CONTEXT);
+      scene('lead');
+      const both = CHORDS + SONG.split('{key: C}\n')[1];
+      const [mix] = await open('s2', both, { ...CONTEXT, transpose: -1 }, true);
+      expect(mix['chart:chords']).toEqual({ mute: true });
+    });
+
     it('is forgotten once a part is turned on or off by hand', async () => {
       const { open } = await play(CONTEXT);
       scene('lead');
@@ -1825,7 +1834,13 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
       const [mix] = await open('s2', both);
       expect(mix.Lead).toEqual({ mute: false });
       expect(mix['chart:chords']).toEqual({ mute: true });
-      const [alone] = await open('s3', both, null);
+      const [other] = await open('s3', both, {
+        ...CONTEXT,
+        name: '別のライブ',
+      });
+      expect(Object.values(other).some((p) => p.mute)).toBe(false);
+      scene('lead');
+      const [alone] = await open('s4', both, null);
       expect(Object.values(alone).some((p) => p.mute)).toBe(false);
     });
   });
