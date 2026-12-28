@@ -1,10 +1,11 @@
 /**
  * Recorded takes in the song's text (D6-2, #242; docs/recording-design.md
  * §4, §9 1): what `engine_record_start` / `engine_record_stop` answer, and
- * the one edit a finished take makes — its clip on the song's 「録音」 track
- * (made when missing), placed at the beat the recording started on, with
- * every earlier clip of that track it overlaps muted (the newer take is
- * the one heard, like a retake in a DAW).
+ * the one edit a finished recording makes — a clip per take (#303) on its
+ * track (without one: the song's 「録音」 track, made when missing), placed
+ * at the beat the recording started on, with every earlier clip of that
+ * track it overlaps muted (the newer take is the one heard, like a retake
+ * in a DAW).
  */
 import type { Song } from '../song';
 import {
@@ -89,9 +90,14 @@ export function isStored(take: StoredTake | UnstoredTake): take is StoredTake {
   return 'blob' in take;
 }
 
-/** What a take's clip needs. */
-export type RecordedTake = Pick<StoredTake, 'blob'> &
-  Pick<RecordedTakes, 'rate' | 'in' | 'len' | 'tick'>;
+/** The times a recording's takes share. */
+export type TakeTimes = Pick<RecordedTakes, 'rate' | 'in' | 'len' | 'tick'>;
+
+/** A stored take and the audio track it goes on (null = the 「録音」 one). */
+export interface PlacedTake {
+  blob: string;
+  track: string | null;
+}
 
 /** Ticks a clip of `frames` at `rate` Hz lasts at the song's tempo. */
 function ticksOf(frames: number, rate: number, bpm: number): number {
@@ -105,65 +111,69 @@ function freeId(base: string, taken: ReadonlySet<string>): string {
 }
 
 /**
- * `text` with the take as a clip at `place`: on the audio track `armed` (the
- * arrange view's R, D6-3c) while the song still has it, else on the one
- * named `trackName` (added as `rec` when the song has none); earlier clips
- * of that track it overlaps muted. One edit; everything else as written.
+ * `text` with a clip per take at `place`: on its audio track (the arrange
+ * view's R, D6-3c) while the song still has it, else on the one named
+ * `trackName` (added as `rec` when the song has none); the earlier clips of
+ * those tracks they overlap muted, never each other's. One edit; everything
+ * else as written.
  */
-export function addTake(
+export function addTakes(
   text: string,
   song: Song,
   engine: EngineSong,
-  take: RecordedTake,
+  times: TakeTimes,
+  takes: readonly PlacedTake[],
   place: BarBeat,
   trackName: string,
-  armed: string | null = null,
 ): string {
+  if (takes.length === 0) return text;
   const tracks = song.timeline?.tracks ?? [];
   const clips = song.timeline?.clips ?? [];
   const audio = tracks.filter((t) => !t.duplicate && t.kind === 'audio');
-  const existing =
-    (armed !== null && audio.find((t) => t.id === armed)) ||
-    audio.find((t) => t.name === trackName);
-  const trackId =
-    existing?.id ?? freeId('rec', new Set(tracks.map((t) => t.id)));
+  const named = audio.find((t) => t.name === trackName);
+  const recId = named?.id ?? freeId('rec', new Set(tracks.map((t) => t.id)));
+  const trackIds = takes.map(({ track }) =>
+    audio.some((t) => t.id === track) ? track! : recId,
+  );
+
+  const at = atOfPlace(engine, place);
   const clipIds = new Set(clips.map((c) => c.id));
   let n = 1;
-  while (clipIds.has(`take-${n}`)) n++;
-  const id = `take-${n}`;
-  const at = atOfPlace(engine, place);
-  const line = clipLine({
-    id,
-    track: trackId,
-    blob: take.blob,
-    fields: [
-      ['at', at ? formatAt(at) : ''],
-      ['bar', formatBarBeat(place)],
-      ['in', String(take.in)],
-      ['len', String(take.len)],
-      ['rate', String(take.rate)],
-    ],
+  const added = takes.map(({ blob }, i) => {
+    while (clipIds.has(`take-${n}`)) n++;
+    const id = `take-${n++}`;
+    return clipLine({
+      id,
+      track: trackIds[i],
+      blob,
+      fields: [
+        ['at', at ? formatAt(at) : ''],
+        ['bar', formatBarBeat(place)],
+        ['in', String(times.in)],
+        ['len', String(times.len)],
+        ['rate', String(times.rate)],
+      ],
+    });
   });
 
   // A song saved with CRLF keeps its line ends.
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(/\r?\n/);
-  const start = take.tick;
-  const end = start + ticksOf(take.len, take.rate, engine.tempo);
+  const start = times.tick;
+  const end = start + ticksOf(times.len, times.rate, engine.tempo);
   for (const p of resolveClips(song, engine)) {
     const c = p.clip;
-    if (c.duplicate || c.mute || c.track !== trackId || p.tick === undefined)
-      continue;
-    if (c.len === undefined) continue;
+    if (c.duplicate || c.mute || p.tick === undefined) continue;
+    if (c.len === undefined || !trackIds.includes(c.track)) continue;
     const from = p.tick;
-    const to = from + ticksOf(c.len, c.rate ?? take.rate, engine.tempo);
+    const to = from + ticksOf(c.len, c.rate ?? times.rate, engine.tempo);
     if (from >= end || start >= to) continue;
-    const at = lines.indexOf(c.line);
-    if (at >= 0) lines[at] = setClipField(c, 'mute', '1');
+    const i = lines.indexOf(c.line);
+    if (i >= 0) lines[i] = setClipField(c, 'mute', '1');
   }
   if (lines.at(-1) === '') lines.pop();
-  if (!existing)
-    lines.push(trackLine({ id: trackId, name: trackName, kind: 'audio' }));
-  lines.push(line, '');
+  if (!named && trackIds.includes(recId))
+    lines.push(trackLine({ id: recId, name: trackName, kind: 'audio' }));
+  lines.push(...added, '');
   return lines.join(eol);
 }

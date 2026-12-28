@@ -56,7 +56,7 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
   const [mutes, setMutes] = useState<PartMutes>({});
   const [trackMutes, setTrackMutes] = useState<PartMutes>({});
   const [solo, setSolo] = useState<readonly RowKey[]>([]);
-  const [armed, setArmed] = useState<string | null>(null);
+  const [armed, setArmed] = useState<readonly string[]>([]);
   return (
     <div style={{ height: 560, width: props.isSet ? 600 : undefined }}>
       <ArrangeView
@@ -219,31 +219,40 @@ export const Setlist: Story = {
   args: { isSet: true },
 };
 
-/** R on Vo, then its input channel in the inspector (D6-3c). */
+/** R on Vo and Gt, then Vo's input: a stereo pair (D6-3c, #303). */
 export const ArmAndInput: Story = {
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    const r = c.getByRole('button', { name: 'Voに録音する' });
-    await userEvent.click(r);
-    await expect(r).toHaveAttribute('aria-pressed', 'true');
-    await userEvent.click(c.getByRole('button', { name: /^Vo\s*音声$/ }));
-    const select = await c.findByTestId('arrange-track-input');
-    await userEvent.selectOptions(select, '2');
-    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
-      'Voは入力の 2 チャンネル目を録ります',
+    for (const name of ['Voに録音する', 'Gtに録音する']) {
+      const r = c.getByRole('button', { name });
+      await userEvent.click(r);
+      await expect(r).toHaveAttribute('aria-pressed', 'true');
+    }
+    await userEvent.click(
+      await c.findByRole('button', { name: /^Vo\s*入力 1$/ }),
     );
+    const select = await c.findByTestId('arrange-track-input');
+    await userEvent.selectOptions(select, '1–2');
+    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
+      'Voは入力の 1–2 チャンネル目をステレオで録ります',
+    );
+    await expect(
+      c.getByRole('button', { name: /^Vo\s*入力 1–2$/ }),
+    ).toBeInTheDocument();
   },
 };
 
 /** A take is being recorded onto Gt: nothing can be changed. */
 export const Recording: Story = {
-  args: { recording: true, locked: true, armed: 'gt' },
+  args: { recording: true, locked: true, armed: ['gt'] },
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
     await expect(
       c.getByRole('button', { name: 'Gtに録音する' }),
     ).toBeDisabled();
-    await userEvent.click(c.getByRole('button', { name: /^Gt\s*音声$/ }));
+    await userEvent.click(
+      c.getByRole('button', { name: /^Gt\s*(音声|入力 1)$/ }),
+    );
     await expect(c.getByText('録音中は直せません')).toBeInTheDocument();
     await expect(await c.findByTestId('arrange-track-input')).toBeDisabled();
   },

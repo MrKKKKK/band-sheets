@@ -4,19 +4,24 @@
  * the audio settings, and the channels of the input chosen there (listed by
  * the engine, so only while it runs), as many as its mode gives (#257).
  *
- * Read while a track is shown (`track` not null): when it changes, every
+ * Read while a track's input shows (`tracks`: the chosen one and the armed
+ * ones, #303): when they change, every
  * {@link TRACK_INPUTS_EVERY_MS} after (the settings dialog opens over the
  * view, so a new input chosen there comes in by itself) and on `refresh`
  * (the select is focused).
  */
 import { useCallback, useEffect, useState } from 'react';
 import { chosenInput } from '../lib/engine/audioSettings';
-import {
-  trackInputFor,
-  type AudioDevice,
-  type AudioSettings,
-  type EngineCommands,
+import type {
+  AudioDevice,
+  AudioSettings,
+  EngineCommands,
 } from '../lib/engine/engine';
+import {
+  FIRST_INPUT,
+  trackInputFor,
+  type InputChoice,
+} from '../lib/engine/trackInputs';
 
 export const TRACK_INPUTS_EVERY_MS = 5000;
 
@@ -38,10 +43,12 @@ export type TrackInputDevice =
 
 export interface TrackInputs {
   input: TrackInputDevice;
-  /** The channel `track` records (1 unless one is kept). */
-  channelOf(track: string): number;
-  /** Keeps `channel` for `track`; throws when it cannot be saved. */
-  set(track: string, channel: number): Promise<void>;
+  /** The settings were read: `choiceOf` is what is kept. */
+  known: boolean;
+  /** What `track` records (channel 1 unless a choice is kept). */
+  choiceOf(track: string): InputChoice;
+  /** Keeps `choice` for `track`; throws when it cannot be saved. */
+  set(track: string, choice: InputChoice): Promise<void>;
   /** Reads the settings and the input again. */
   refresh(): void;
 }
@@ -50,7 +57,7 @@ export function useTrackInputs(
   engine: TrackInputCommands | null,
   running: boolean,
   songId: string | null,
-  track: string | null,
+  tracks: readonly string[],
 ): TrackInputs {
   const [settings, setSettings] = useState<AudioSettings | null>(null);
   // The input as last read, with whether the engine ran then.
@@ -59,7 +66,7 @@ export function useTrackInputs(
     device: AudioDevice | null;
   } | null>(null);
   const [ask, setAsk] = useState(0);
-  const shown = track !== null;
+  const shown = tracks.join(' ');
   useEffect(() => {
     if (!engine || !shown) return;
     let live = true;
@@ -88,7 +95,7 @@ export function useTrackInputs(
       live = false;
       clearInterval(every);
     };
-  }, [engine, running, shown, track, ask]);
+  }, [engine, running, shown, ask]);
 
   // What was read for another engine state does not count.
   const input: TrackInputDevice =
@@ -99,20 +106,27 @@ export function useTrackInputs(
         : read.device
           ? { state: 'ready', device: read.device }
           : { state: 'none' };
-  const channelOf = useCallback(
+  const choiceOf = useCallback(
     (id: string) =>
-      settings && songId !== null ? trackInputFor(settings, songId, id) : 1,
+      settings && songId !== null
+        ? trackInputFor(settings, songId, id)
+        : FIRST_INPUT,
     [settings, songId],
   );
   const set = useCallback(
-    async (id: string, channel: number) => {
+    async (id: string, { channel, stereo }: InputChoice) => {
       if (!engine || songId === null) throw new Error('no engine');
       setSettings(
-        await engine.setTrackInput(songId, id, channel === 1 ? null : channel),
+        await engine.setTrackInput(
+          songId,
+          id,
+          channel === 1 && !stereo ? null : channel,
+          stereo,
+        ),
       );
     },
     [engine, songId],
   );
   const refresh = useCallback(() => setAsk((n) => n + 1), []);
-  return { input, channelOf, set, refresh };
+  return { input, known: settings !== null, choiceOf, set, refresh };
 }

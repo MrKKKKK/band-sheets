@@ -200,12 +200,17 @@ export interface EngineClip {
   mute: boolean;
 }
 
-/** The clips that play (no `problem`), as the engine takes them. */
+/**
+ * The clips the engine gets: the ones that play (no `problem`). One its line
+ * mutes (an older take) stays out, so it takes none of the engine's room
+ * for clips, and is loaded when it is turned on (#303, §2); a track's M / S
+ * mutes a loaded clip (`loadClips`).
+ */
 export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
   const out: EngineClip[] = [];
   for (const p of places) {
     const { clip, tick } = p;
-    if (p.problem || tick === undefined) continue;
+    if (p.problem || tick === undefined || clip.mute) continue;
     if (clip.in === undefined || clip.len === undefined) continue;
     out.push({
       id: clip.id,
@@ -215,7 +220,7 @@ export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
       len: clip.len,
       tick,
       gain: clip.gain ?? 0,
-      mute: clip.mute,
+      mute: false,
     });
   }
   return out;

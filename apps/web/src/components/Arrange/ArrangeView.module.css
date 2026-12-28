@@ -594,6 +594,12 @@
   color: var(--frame-text-muted);
 }
 
+/* A long choice (a stereo pair) stays within the panel. */
+.inputField select {
+  min-width: 0;
+  width: 100%;
+}
+
 .inputField .inputNote {
   grid-column: 2;
 }

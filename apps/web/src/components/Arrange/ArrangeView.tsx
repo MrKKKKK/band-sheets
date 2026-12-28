@@ -60,6 +60,11 @@ import {
   useTrackInputs,
   type TrackInputDevice,
 } from '../../hooks/useTrackInputs';
+import {
+  channelsLabel,
+  inputChoices,
+  type InputChoice,
+} from '../../lib/engine/trackInputs';
 import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import { partLabel, type PartMutes } from '../../lib/engine/session';
@@ -96,7 +101,7 @@ import {
 } from '../../lib/engine/roles';
 import { parseSong } from '../../lib/parseSong';
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
-import type { MessageKey } from '../../lib/i18n/i18n';
+import type { MessageKey, Translate } from '../../lib/i18n/i18n';
 import styles from './ArrangeView.module.css';
 
 /** The track heads' column. */
@@ -130,9 +135,9 @@ export type ArrangeViewProps = {
    * input change.
    */
   recording: boolean;
-  /** The audio track ● records onto (R); none = the 「録音」 track. */
-  armed: string | null;
-  onArm(id: string | null): void;
+  /** The audio tracks ● records onto (R, #303); none = the 「録音」 track. */
+  armed: readonly string[];
+  onArm(ids: readonly string[]): void;
   onSeek(tick: number): void;
   /** The parts' M (shared with the session mode). */
   mutes: PartMutes;
@@ -309,20 +314,22 @@ function Arrange({
     [read],
   );
   const peaks = useBlobPeaks(engine, running, blobs);
-  const inputs = useTrackInputs(
-    engine,
-    running,
-    songId,
-    selected?.kind === 'track' ? selected.id : null,
-  );
+  const inputs = useTrackInputs(engine, running, songId, [
+    ...new Set([
+      ...(selected?.kind === 'track' ? [selected.id] : []),
+      ...armed,
+    ]),
+  ]);
   const model: ArrangeModel = arrangeModel(read.song, read.engine, (blob) => {
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
   // R goes with its track (deleted here or in the editor).
-  const armedGone = armed !== null && !model.tracks.some((x) => x.id === armed);
+  const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
+  const armedGone = armedLeft.length < armed.length;
   useEffect(() => {
-    if (armedGone && !recording) onArm(null);
+    if (armedGone && !recording) onArm(armedLeft);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `armedLeft` is new on every render; it goes with `armedGone`
   }, [armedGone, recording, onArm]);
   const width = Math.ceil(xOfTick(model.endTick, zoom)) + TAIL_PX;
   const playheadX = xOfTick(tick, zoom);
@@ -379,26 +386,36 @@ function Arrange({
   const seekX = (x: number) => {
     if (!locked) onSeek(beatStart(read.engine, tickOfX(x, zoom)));
   };
-  /** R: ● records onto `id` (again: onto the 「録音」 track). */
+  /** R: ● records onto `id` too (again: no more). */
   const arm = (id: string, name: string) => {
     if (recording) return;
-    if (armed === id) {
-      onArm(null);
-      say(t('arrange.edit.disarmed', { track: name }));
+    if (armed.includes(id)) {
+      const left = armed.filter((x) => x !== id);
+      onArm(left);
+      say(
+        left.length > 0
+          ? t('arrange.edit.disarmedOne', { track: name })
+          : t('arrange.edit.disarmed', { track: name }),
+      );
     } else {
-      onArm(id);
+      onArm([...armed, id]);
       say(t('arrange.edit.armed', { track: name }));
     }
   };
-  const setInput = (id: string, channel: number) => {
+  const setInput = (id: string, choice: InputChoice) => {
     if (recording) return;
-    inputs.set(id, channel).then(
+    inputs.set(id, choice).then(
       () =>
         say(
-          t('arrange.edit.input', {
-            track: trackName(id),
-            channel: String(channel),
-          }),
+          choice.stereo
+            ? t('arrange.edit.inputPair', {
+                track: trackName(id),
+                channels: channelsLabel(choice),
+              })
+            : t('arrange.edit.input', {
+                track: trackName(id),
+                channel: String(choice.channel),
+              }),
         ),
       (e: unknown) =>
         say(t('arrange.inspector.inputFailed', { error: String(e) })),
@@ -954,7 +971,7 @@ function Arrange({
         <button
           type="button"
           className={styles.r}
-          aria-pressed={armed === trackId}
+          aria-pressed={armed.includes(trackId)}
           aria-label={t('arrange.arm', { name })}
           disabled={recording}
           onClick={() => arm(trackId, name)}
@@ -1099,7 +1116,7 @@ function Arrange({
       onOpenMix={onOpenMix}
       input={{
         input: inputs.input,
-        channelOf: inputs.channelOf,
+        choiceOf: inputs.choiceOf,
         set: setInput,
         refresh: inputs.refresh,
       }}
@@ -1299,7 +1316,11 @@ function Arrange({
                   {rowHead(
                     trackKey(track.id),
                     name,
-                    t('arrange.kind.audio'),
+                    armed.includes(track.id) && inputs.known
+                      ? t('arrange.kind.input', {
+                          channels: channelsLabel(inputs.choiceOf(track.id)),
+                        })
+                      : t('arrange.kind.audio'),
                     Boolean(trackMutes[track.id]),
                     () =>
                       onTrackMutes({
@@ -1457,8 +1478,8 @@ function Inspector({
   recording: boolean;
   input: {
     input: TrackInputDevice;
-    channelOf(track: string): number;
-    set(track: string, channel: number): void;
+    choiceOf(track: string): InputChoice;
+    set(track: string, choice: InputChoice): void;
     refresh(): void;
   };
 }) {
@@ -1543,9 +1564,9 @@ function Inspector({
             onChange={(role) => actions.setTrackRole(track.id, role)}
           />
           <InputField
-            channel={input.channelOf(track.id)}
+            choice={input.choiceOf(track.id)}
             input={input.input}
-            onChange={(channel) => input.set(track.id, channel)}
+            onChange={(choice) => input.set(track.id, choice)}
             onFocus={input.refresh}
           />
           {rows([
@@ -1781,20 +1802,27 @@ function RoleField({
   );
 }
 
+/** A choice in the inspector's 入力. */
+function choiceText(choice: InputChoice, t: Translate): string {
+  return choice.stereo
+    ? t('arrange.inspector.inputPair', { channels: channelsLabel(choice) })
+    : t('arrange.inspector.inputChannel', { channel: String(choice.channel) });
+}
+
 /**
- * The channel an audio track records (D6-3c): one of the chosen input's
- * channels (listed while the engine runs), 1 by default; a kept channel the
- * input lacks still shows (the engine records channel 1 then).
+ * What an audio track records (D6-3c): one of the chosen input's channels
+ * or a stereo pair of them (#303), listed while the engine runs; channel 1
+ * by default. A kept choice the input lacks still shows.
  */
 function InputField({
-  channel,
+  choice,
   input,
   onChange,
   onFocus,
 }: {
-  channel: number;
+  choice: InputChoice;
   input: TrackInputDevice;
-  onChange(channel: number): void;
+  onChange(choice: InputChoice): void;
   /** The select is focused: the input is read again. */
   onFocus(): void;
 }) {
@@ -1812,7 +1840,7 @@ function InputField({
         <div>
           <dt>{t('arrange.inspector.input')}</dt>
           <dd>
-            {t('arrange.inspector.inputChannel', { channel: String(channel) })}
+            {choiceText(choice, t)}
             {note ? <span className={styles.inputNote}>{note}</span> : null}
           </dd>
         </div>
@@ -1820,26 +1848,26 @@ function InputField({
     );
   }
   const { device } = input;
-  // The input's channels, and the one kept if the input lacks it.
-  const channels = Array.from(
-    { length: Math.max(1, device.channels ?? 1) },
-    (_, i) => i + 1,
-  );
-  if (!channels.includes(channel)) channels.push(channel);
+  const choices = inputChoices(device.channels ?? 1, choice);
   const id = `${baseId}-input`;
   return (
     <div className={styles.inputField}>
       <label htmlFor={id}>{t('arrange.inspector.input')}</label>
       <select
         id={id}
-        value={channel}
-        onChange={(e) => onChange(Number(e.currentTarget.value))}
+        value={channelsLabel(choice)}
+        onChange={(e) => {
+          const to = choices.find(
+            (c) => channelsLabel(c) === e.currentTarget.value,
+          );
+          if (to) onChange(to);
+        }}
         onFocus={onFocus}
         data-testid="arrange-track-input"
       >
-        {channels.map((n) => (
-          <option key={n} value={n}>
-            {t('arrange.inspector.inputChannel', { channel: String(n) })}
+        {choices.map((c) => (
+          <option key={channelsLabel(c)} value={channelsLabel(c)}>
+            {choiceText(c, t)}
           </option>
         ))}
       </select>

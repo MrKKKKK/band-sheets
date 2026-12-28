@@ -9,7 +9,10 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
 import { createMemoryStorage, saveSessionPart } from '../../lib/storage';
-import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
+import {
+  createFakeAudioEngine,
+  FAKE_DEVICES,
+} from '../../lib/engine/fakeAudioEngine';
 import type { EngineCommands, InsertEditor } from '../../lib/engine/engine';
 import { fakeStateName } from '../../lib/engine/fakeEngine';
 import {
@@ -1358,6 +1361,159 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         '録音：カウントイン · マイク配列 (内蔵) には 5 チャンネル目がないので、1 チャンネル目を録っています',
       ),
     ).toBeInTheDocument();
+  });
+
+  describe('several tracks at once (#303)', () => {
+    const THREE =
+      `${SONG}{x_track: g1 | ギター | audio}\n` +
+      `{x_track: b1 | ベース | audio}\n{x_track: v1 | 歌 | audio}\n`;
+    const arrange = (
+      engine: ReturnType<typeof createFakeAudioEngine>,
+      text: ReturnType<typeof editable>,
+      songId = 's1',
+    ) => (
+      <WorkspaceFrame
+        title="帰り道"
+        transport={{ tempo: 120 }}
+        place="同期フォルダに保存"
+        view="arrange"
+        onView={() => {}}
+        inboxCount={0}
+        side={null}
+        engine={engine}
+        songText={text}
+        songId={songId}
+        storage={createMemoryStorage()}
+      >
+        <p>view</p>
+      </WorkspaceFrame>
+    );
+    const arm = (...names: string[]) => {
+      for (const name of names)
+        fireEvent.click(
+          screen.getByRole('button', { name: `${name}に録音する` }),
+        );
+    };
+    const four = () =>
+      createFakeAudioEngine({
+        devices: {
+          ...FAKE_DEVICES,
+          inputs: FAKE_DEVICES.inputs.map((d) => ({ ...d, channels: 4 })),
+        },
+      });
+    const record = async (engine: ReturnType<typeof four>) => {
+      fireEvent.click(screen.getByRole('button', { name: '録音' }));
+      await screen.findByRole('button', { name: '録音を止める' });
+      engine.countInDone();
+      await screen.findByText(/録音中/, {}, { timeout: 2000 });
+      engine.advance(1);
+    };
+
+    it('records each armed track’s input, all clips in one edit', async () => {
+      const engine = four();
+      await engine.setTrackInput('s1', 'g1', 3, true);
+      const text = editable(THREE);
+      const edit = vi.spyOn(text, 'edit');
+      render(arrange(engine, text));
+      // Pressed in another order than the song's.
+      arm('ベース', 'ギター');
+      await record(engine);
+      expect(engine.recordChannels).toEqual([[[3, 4], [1]]]);
+      // Storing takes a moment: said, and nothing can be started.
+      const stop = engine.recordStop;
+      let store = () => {};
+      const stored = new Promise<void>((done) => (store = done));
+      engine.recordStop = async () => {
+        await stored;
+        return stop();
+      };
+      fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+      expect(
+        await screen.findByText(/テイクを保存しています/),
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('arrange-add-track')).toBeDisabled();
+      edit.mockClear();
+      store();
+      await waitFor(() => expect(text.get()).toContain('take-1 | g1 |'));
+      expect(text.get()).toContain('take-2 | b1 |');
+      expect(text.get()).not.toContain('take-3');
+      expect(edit).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(/テイクを保存しています/)).toBeNull();
+    });
+
+    it('does not start when two armed tracks have the same input', async () => {
+      const engine = four();
+      await engine.setTrackInput('s1', 'g1', 3, true);
+      await engine.setTrackInput('s1', 'b1', 4);
+      render(arrange(engine, editable(THREE)));
+      arm('ギター', 'ベース', '歌');
+      fireEvent.click(screen.getByRole('button', { name: '録音' }));
+      expect(
+        await screen.findByText(/「ギター」と「ベース」の入力が同じです/),
+      ).toBeInTheDocument();
+      expect(engine.records).toEqual([]);
+      expect(screen.getByRole('button', { name: '録音' })).toBeEnabled();
+    });
+
+    it('names the tracks whose channels the input lacks', async () => {
+      const engine = createFakeAudioEngine();
+      await engine.setTrackInput('s1', 'b1', 5, true);
+      render(arrange(engine, editable(THREE)));
+      arm('ギター', 'ベース');
+      fireEvent.click(screen.getByRole('button', { name: '録音' }));
+      expect(
+        await screen.findByText(
+          '「ベース」に選んだチャンネル（5, 6）が、今の入力の機器にありません',
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it('writes the takes that were stored and says where the others are', async () => {
+      const engine = four();
+      await engine.setTrackInput('s1', 'b1', 2);
+      const text = editable(THREE);
+      render(arrange(engine, text));
+      arm('ギター', 'ベース');
+      await record(engine);
+      engine.nextStop({
+        rate: 48000,
+        in: 0,
+        len: 48000,
+        tick: 0,
+        dropped: 0,
+        limited: false,
+        measured: true,
+        takes: [
+          { error: 'no room', path: 'C:/takes/take-1.wav', channels: [1] },
+          { blob: `${'ab'.repeat(32)}.wav`, channels: [2] },
+        ],
+      });
+      fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+      expect(
+        await screen.findByText(
+          '「ギター」のテイクを同期フォルダに保存できませんでした（no room）。録った音は C:/takes/take-1.wav に残っています。',
+        ),
+      ).toBeInTheDocument();
+      expect(text.get()).toContain('take-1 | b1 |');
+      expect(text.get()).not.toContain('take-2');
+    });
+
+    it('says every stored file when the song was left', async () => {
+      const engine = four();
+      await engine.setTrackInput('s1', 'b1', 2);
+      const text = editable(THREE);
+      const { rerender } = render(arrange(engine, text));
+      arm('ギター', 'ベース');
+      await record(engine);
+      text.set(SONG);
+      rerender(arrange(engine, text, 's2'));
+      expect(
+        await screen.findByText(
+          /曲に書けませんでした（[0-9a-f]{64}\.wav, [0-9a-f]{64}\.wav は/,
+        ),
+      ).toBeInTheDocument();
+      expect(text.get()).toBe(SONG);
+    });
   });
 
   it('says why a take could not start', async () => {

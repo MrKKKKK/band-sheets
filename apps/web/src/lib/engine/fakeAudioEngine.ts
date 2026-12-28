@@ -407,15 +407,15 @@ export function createFakeAudioEngine(
         takes: recordedTakes,
       };
     },
-    setTrackInput: async (song, track, channel) => {
+    setTrackInput: async (song, track, channel, stereo = false) => {
       const kept = (settings.trackInputs ?? []).filter(
         (t) => t.song !== song || t.track !== track,
       );
       settings = {
         ...settings,
         trackInputs:
-          channel !== null && channel > 1
-            ? [...kept, { song, track, channel }]
+          channel !== null && (channel > 1 || stereo)
+            ? [...kept, { song, track, channel, ...(stereo ? { stereo } : {}) }]
             : kept,
       };
       return settings;

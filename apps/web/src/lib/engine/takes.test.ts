@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { parseSong } from '../parseSong';
 import { songToEngine } from './songParts';
-import { addTake, isCancelled, type RecordedTake } from './takes';
+import { addTakes, isCancelled, type TakeTimes } from './takes';
 import { placeOfTick, tickOf } from './timeline';
 
 const Q = 960;
@@ -22,8 +22,7 @@ const BASE = [
 ].join('\n');
 
 /** 2 s at 48 kHz = one bar at 120 bpm. */
-const take = (over: Partial<RecordedTake> = {}): RecordedTake => ({
-  blob: NEW,
+const take = (over: Partial<TakeTimes> = {}): TakeTimes => ({
   rate: 48000,
   in: 96000,
   len: 96000,
@@ -31,10 +30,17 @@ const take = (over: Partial<RecordedTake> = {}): RecordedTake => ({
   ...over,
 });
 
-function add(text: string, t: RecordedTake) {
+function add(
+  text: string,
+  times: TakeTimes,
+  takes: { blob: string; track: string | null }[] = [
+    { blob: NEW, track: null },
+  ],
+) {
   const song = parseSong(text);
   const engine = songToEngine(song);
-  return addTake(text, song, engine, t, placeOfTick(engine, t.tick), '録音');
+  const place = placeOfTick(engine, times.tick);
+  return addTakes(text, song, engine, times, takes, place, '録音');
 }
 
 describe('placeOfTick', () => {
@@ -59,7 +65,7 @@ describe('placeOfTick', () => {
   });
 });
 
-describe('addTake', () => {
+describe('addTakes', () => {
   it('puts the first take on a new 録音 track at the beat it started on', () => {
     expect(add(BASE, take())).toBe(
       `${BASE}{x_track: rec | 録音 | audio}\n` +
@@ -118,10 +124,7 @@ describe('addTake', () => {
       `{x_track: g1 | ギター | audio}\n` +
       `{x_clip: take-1 | g1 | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n` +
       `{x_clip: take-2 | rec | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n`;
-    const song = parseSong(text);
-    const engine = songToEngine(song);
-    const at = placeOfTick(engine, BAR);
-    const armed = addTake(text, song, engine, take(), at, '録音', 'g1');
+    const armed = add(text, take(), [{ blob: NEW, track: 'g1' }]);
     expect(armed).toContain(
       `{x_clip: take-1 | g1 | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000 | mute: 1}`,
     );
@@ -131,15 +134,38 @@ describe('addTake', () => {
     expect(armed).toContain(`{x_clip: take-3 | g1 | ${NEW} |`);
     expect(armed.match(/x_track/g)).toHaveLength(2);
     // A track gone (or not audio) since R was pressed: the 録音 track.
-    const gone = addTake(text, song, engine, take(), at, '録音', 'gone');
+    const gone = add(text, take(), [{ blob: NEW, track: 'gone' }]);
     expect(gone).toContain(`{x_clip: take-3 | rec | ${NEW} |`);
+  });
+
+  it('puts takes recorded together on their tracks, all heard', () => {
+    const text =
+      `${BASE}{x_track: g1 | ギター | audio}\n` +
+      `{x_track: b1 | ベース | audio}\n` +
+      `{x_clip: take-2 | g1 | ${BLOB} | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}\n`;
+    const next = add(text, take(), [
+      { blob: NEW, track: 'g1' },
+      { blob: BLOB, track: 'b1' },
+      // Their tracks went meanwhile: both on a new 録音 track.
+      { blob: NEW, track: 'gone' },
+      { blob: BLOB, track: null },
+    ]);
+    const end = 'bar: 2.1 | in: 96000 | len: 96000 | rate: 48000}\n';
+    expect(next).toBe(
+      text.replace('rate: 48000}', 'rate: 48000 | mute: 1}') +
+        `{x_track: rec | 録音 | audio}\n` +
+        `{x_clip: take-1 | g1 | ${NEW} | at: A#1 2.1 | ${end}` +
+        `{x_clip: take-3 | b1 | ${BLOB} | at: A#1 2.1 | ${end}` +
+        `{x_clip: take-4 | rec | ${NEW} | at: A#1 2.1 | ${end}` +
+        `{x_clip: take-5 | rec | ${BLOB} | at: A#1 2.1 | ${end}`,
+    );
+    expect(add(text, take(), [])).toBe(text);
   });
 
   it('tells a cancelled take apart', () => {
     expect(isCancelled({ cancelled: true })).toBe(true);
-    const { blob, ...times } = take();
-    const takes = [{ blob, channels: [1] }];
-    expect(isCancelled({ ...times, dropped: 0, limited: false, takes })).toBe(
+    const takes = [{ blob: NEW, channels: [1] }];
+    expect(isCancelled({ ...take(), dropped: 0, limited: false, takes })).toBe(
       false,
     );
   });

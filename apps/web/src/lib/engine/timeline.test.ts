@@ -196,9 +196,10 @@ describe('resolveClips', () => {
 });
 
 describe('the clips the engine plays (D6-2)', () => {
-  it('leaves out clips without a range or an audio track', () => {
+  it('leaves out clips without a range or an audio track, and muted ones', () => {
     const doc = song([
-      clip('ok', 'bar: 2.1 | gain: -3 | mute: 1'),
+      clip('ok', 'bar: 2.1 | gain: -3'),
+      clip('off', 'bar: 2.1 | mute: 1'),
       `{x_clip: no-len | t1 | ${BLOB} | bar: 1.1 | in: 0}`,
       `{x_clip: no-in | t1 | ${BLOB} | bar: 1.1 | len: 10}`,
       `{x_clip: midi | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
@@ -207,6 +208,7 @@ describe('the clips the engine plays (D6-2)', () => {
     ]);
     const places = resolveClips(doc, songToEngine(doc));
     expect(places.map((p) => p.problem)).toEqual([
+      undefined,
       undefined,
       'noRange',
       'noRange',
@@ -223,7 +225,7 @@ describe('the clips the engine plays (D6-2)', () => {
         len: 48000,
         tick: BAR,
         gain: -3,
-        mute: true,
+        mute: false,
       },
     ]);
   });

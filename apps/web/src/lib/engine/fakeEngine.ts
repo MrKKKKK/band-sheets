@@ -280,15 +280,15 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     recordStart: async () => {
       throw new Error('the fake engine does not record (fakeAudioEngine does)');
     },
-    setTrackInput: async (song, track, channel) => {
+    setTrackInput: async (song, track, channel, stereo = false) => {
       const kept = (audio.trackInputs ?? []).filter(
         (x) => x.song !== song || x.track !== track,
       );
       audio = {
         ...audio,
         trackInputs:
-          channel !== null && channel > 1
-            ? [...kept, { song, track, channel }]
+          channel !== null && (channel > 1 || stereo)
+            ? [...kept, { song, track, channel, ...(stereo ? { stereo } : {}) }]
             : kept,
       };
       return audio;

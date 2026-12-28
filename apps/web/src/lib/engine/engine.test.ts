@@ -8,7 +8,6 @@ import {
   meterPercent,
   peakDb,
   positionLabel,
-  trackInputFor,
 } from './engine';
 import { createFakeAudioEngine } from './fakeAudioEngine';
 import { createFakeEngine } from './fakeEngine';
@@ -99,32 +98,26 @@ describe('engine helpers', () => {
     });
     await engine.recordStart([{ channels: [3] }, { channels: [1, 2] }]);
     await engine.setTrackInput('song-1', 'a1', 2);
+    await engine.setTrackInput('song-1', 'a1', 3, true);
     await engine.setTrackInput('song-1', 'a1', null);
     expect(sent).toEqual([
       [
         'engine_record_start',
         { takes: [{ channels: [3] }, { channels: [1, 2] }] },
       ],
-      ['engine_set_track_input', { song: 'song-1', track: 'a1', channel: 2 }],
       [
         'engine_set_track_input',
-        { song: 'song-1', track: 'a1', channel: null },
+        { song: 'song-1', track: 'a1', channel: 2, stereo: false },
+      ],
+      [
+        'engine_set_track_input',
+        { song: 'song-1', track: 'a1', channel: 3, stereo: true },
+      ],
+      [
+        'engine_set_track_input',
+        { song: 'song-1', track: 'a1', channel: null, stereo: false },
       ],
     ]);
-  });
-
-  it('reads the channel a track records, 1 unless one is kept', () => {
-    const settings = {
-      ...DEFAULT_AUDIO_SETTINGS,
-      trackInputs: [
-        { song: 'song-1', track: 'a1', channel: 2 },
-        { song: 'song-2', track: 'a1', channel: 4 },
-      ],
-    };
-    expect(trackInputFor(settings, 'song-1', 'a1')).toBe(2);
-    expect(trackInputFor(settings, 'song-2', 'a1')).toBe(4);
-    expect(trackInputFor(settings, 'song-1', 'a2')).toBe(1);
-    expect(trackInputFor(DEFAULT_AUDIO_SETTINGS, 'song-1', 'a1')).toBe(1);
   });
 });
 
@@ -139,7 +132,17 @@ describe('fake audio engine', () => {
       { song: 'song-2', track: 'a1', channel: 2 },
     ]);
     settings = await engine.setTrackInput('song-2', 'a1', null);
-    expect(trackInputFor(settings, 'song-2', 'a1')).toBe(1);
+    expect(settings.trackInputs).toEqual([
+      { song: 'song-1', track: 'a1', channel: 2 },
+    ]);
+    settings = await engine.setTrackInput('song-2', 'a1', 1, true);
+    expect(settings.trackInputs?.at(-1)).toEqual({
+      song: 'song-2',
+      track: 'a1',
+      channel: 1,
+      stereo: true,
+    });
+    await engine.setTrackInput('song-2', 'a1', null);
 
     await engine.start();
     await engine.setAudio({ ...DEFAULT_AUDIO_SETTINGS, bufferFrames: 256 });
