@@ -73,9 +73,11 @@ export function KitPanel({
     const letGo = () => onHold(false);
     window.addEventListener('pointerup', letGo);
     window.addEventListener('pointercancel', letGo);
+    window.addEventListener('blur', letGo);
     return () => {
       window.removeEventListener('pointerup', letGo);
       window.removeEventListener('pointercancel', letGo);
+      window.removeEventListener('blur', letGo);
       letGo();
     };
   }, [onHold]);
@@ -111,7 +113,9 @@ export function KitPanel({
       ref={root}
       className={styles.panel}
       tabIndex={-1}
-      onPointerDown={() => onHold(true)}
+      onPointerDown={(e) => {
+        if (e.button === 0) onHold(true);
+      }}
       aria-labelledby="kit-panel-title"
       data-testid="kit-panel"
     >

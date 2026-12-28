@@ -286,9 +286,14 @@ export function VisualizerScreen({
           // The panel shows what was hit, only while it is open.
           if (teaching.current && !held.current) {
             const { note, velocity } = event;
-            // A pad shakes its neighbours: the hardest of them counts.
+            // A pad shakes its neighbours: the hardest of them counts. A
+            // pedal's own note comes after the cymbal it shook.
             const last = strongest.current;
-            if (now - last.at > SHAKE_MS || velocity > last.velocity) {
+            if (
+              event.replaces ||
+              now - last.at > SHAKE_MS ||
+              velocity > last.velocity
+            ) {
               strongest.current = { at: now, velocity };
               setLastHit({ note, velocity });
             }

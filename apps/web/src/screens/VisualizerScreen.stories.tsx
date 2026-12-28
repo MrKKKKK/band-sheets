@@ -419,6 +419,16 @@ export const AssignPads: Story = {
       ]),
     );
 
+    // The pedal's own note counts, though weaker than the shock before it;
+    // a right click holds nothing.
+    await fireEvent.pointerDown(pad('ライド'), { button: 2 });
+    fake.play(
+      { type: 'hit', note: 46, velocity: 90 },
+      { type: 'hit', note: 44, velocity: 20, replaces: true },
+    );
+    await c.findByText('ノート 44');
+    await new Promise((r) => setTimeout(r, 80));
+
     // Not saved: said, and the same note stays.
     fake.play(strange);
     await c.findByText('強さ 88');
