@@ -80,13 +80,15 @@ export function VisualizerScreen({
   const [editing, setEditing] = useState<{
     device: string;
     layout: SavedLayout;
-    china: boolean;
   } | null>(null);
   const [selected, setSelected] = useState<Pad | null>(null);
-  const instrument = found?.device ?? drums ?? 'aD5';
+  /** A china was hit: it has a frame too. */
+  const [china, setChina] = useState(false);
+  /** Whose layout is shown; null = no instrument yet. */
+  const instrument = found?.device ?? drums;
   const layout =
     editing?.layout ??
-    (Object.hasOwn(settings.layouts, instrument)
+    (instrument !== null && Object.hasOwn(settings.layouts, instrument)
       ? settings.layouts[instrument]
       : FIRST_LAYOUT);
   const isEditing = editing !== null;
@@ -176,14 +178,16 @@ export function VisualizerScreen({
           const now = performance.now();
           for (const event of events) {
             hear(stage, event, now);
+            if (event.type !== 'hit' || !event.pad) continue;
+            if (event.pad === 'china') setChina(true);
             // While the layout is changed, a hit chooses its pad.
-            if (choosing.current && event.type === 'hit' && event.pad)
-              setSelected(event.pad);
+            if (choosing.current) setSelected(event.pad);
           }
           paint();
         },
         onReset: () => {
-          Object.assign(stage, newStage());
+          // The pads stay the same: only what is lit is over.
+          Object.assign(stage, { ...newStage(), china: stage.china });
           paint();
         },
       }),
@@ -270,7 +274,7 @@ export function VisualizerScreen({
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') escape.current();
+      if (e.key === 'Escape' && !e.repeat) escape.current();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
@@ -337,7 +341,7 @@ export function VisualizerScreen({
         <LayoutEditor
           layout={editing.layout}
           onLayout={(next) => setEditing({ ...editing, layout: next })}
-          pads={PADS.filter((pad) => pad !== 'china' || editing.china)}
+          pads={PADS.filter((pad) => pad !== 'china' || china)}
           selected={selected}
           onSelect={setSelected}
           onCancel={() => setEditing(null)}
@@ -390,9 +394,11 @@ export function VisualizerScreen({
         </div>
         <button
           type="button"
+          disabled={instrument === null}
           onClick={() => {
+            if (instrument === null) return;
             setSelected(null);
-            setEditing({ device: instrument, layout, china: stage.china });
+            setEditing({ device: instrument, layout });
           }}
         >
           {t('visualizer.layout.edit')}

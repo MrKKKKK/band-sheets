@@ -5,7 +5,7 @@
  * chosen one changes its size; by keyboard the arrows move it (Shift =
  * further) and + / − change its size. Hitting a pad chooses it (the caller).
  */
-import { useRef, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { useT } from '../../hooks/useT';
 import {
   KICK_SHAPE,
@@ -47,8 +47,8 @@ const CORNERS = [
 ] as const;
 
 type Drag =
-  | { type: 'move'; pad: Pad; dx: number; dy: number }
-  | { type: 'size'; pad: Pad };
+  | { type: 'move'; pointer: number; pad: Pad; dx: number; dy: number }
+  | { type: 'size'; pointer: number; pad: Pad };
 
 export function LayoutEditor({
   layout,
@@ -64,9 +64,13 @@ export function LayoutEditor({
   const drag = useRef<Drag | null>(null);
   const { places } = layout;
   // The kick lies under all, a small pad over a big one.
-  const order = PADS.filter((pad) => pads.includes(pad)).sort((a, b) =>
-    a === 'kick' ? -1 : b === 'kick' ? 1 : places[b].r - places[a].r,
+  // As it was when the editing began: moving a frame would lose its focus.
+  const [stacked] = useState(() =>
+    [...PADS].sort((a, b) =>
+      a === 'kick' ? -1 : b === 'kick' ? 1 : places[b].r - places[a].r,
+    ),
   );
+  const order = stacked.filter((pad) => pads.includes(pad));
 
   const at = (e: PointerEvent) => {
     const m = svg.current?.getScreenCTM();
@@ -75,14 +79,14 @@ export function LayoutEditor({
   };
   const begin = (e: PointerEvent, next: (x: number, y: number) => Drag) => {
     const p = at(e);
-    if (!p || e.button !== 0) return;
+    if (!p || e.button !== 0 || drag.current) return;
     drag.current = next(p.x, p.y);
     e.currentTarget.setPointerCapture(e.pointerId);
   };
   const move = (e: PointerEvent) => {
     const d = drag.current;
     const p = d && at(e);
-    if (!d || !p) return;
+    if (!d || !p || d.pointer !== e.pointerId) return;
     if (d.type === 'move') {
       onLayout(placePad(layout, d.pad, { x: p.x - d.dx, y: p.y - d.dy }));
       return;
@@ -95,8 +99,8 @@ export function LayoutEditor({
     );
     onLayout(placePad(layout, d.pad, { r }));
   };
-  const end = () => {
-    drag.current = null;
+  const end = (e: PointerEvent) => {
+    if (drag.current?.pointer === e.pointerId) drag.current = null;
   };
   const dragging = {
     onPointerMove: move,
@@ -105,29 +109,70 @@ export function LayoutEditor({
     onLostPointerCapture: end,
   };
 
-  const onKey = (pad: Pad) => (e: KeyboardEvent) => {
-    if (e.ctrlKey || e.altKey || e.metaKey) return;
-    const { x, y, r } = places[pad];
-    const step = e.shiftKey ? STEP * 4 : STEP;
-    const change = {
-      ArrowLeft: { x: x - step },
-      ArrowRight: { x: x + step },
-      ArrowUp: { y: y - step },
-      ArrowDown: { y: y + step },
-      '+': { r: r * 1.05 },
-      ';': { r: r * 1.05 },
-      '-': { r: r / 1.05 },
-    }[e.key];
-    if (!change) return;
-    e.preventDefault();
-    onLayout(placePad(layout, pad, change));
-  };
-
   const chosen = selected && pads.includes(selected) ? selected : null;
   const place = chosen && places[chosen];
 
+  // The chosen pad's keys, wherever the focus is: a pad chosen by hitting
+  // it has none.
+  const press = useRef<(e: KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    press.current = (e) => {
+      if (!chosen || !place || e.ctrlKey || e.altKey || e.metaKey) return;
+      const { x, y, r } = place;
+      const step = e.shiftKey ? STEP * 4 : STEP;
+      // + without Shift is ; on a Japanese keyboard and = on a US one.
+      const plain = e.shiftKey ? '' : e.key;
+      const change =
+        e.key === '+' || plain === ';' || plain === '='
+          ? { r: r * 1.05 }
+          : {
+              ArrowLeft: { x: x - step },
+              ArrowRight: { x: x + step },
+              ArrowUp: { y: y - step },
+              ArrowDown: { y: y + step },
+              '-': { r: r / 1.05 },
+            }[e.key];
+      if (!change) return;
+      e.preventDefault();
+      onLayout(placePad(layout, chosen, change));
+    };
+  });
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    // The button that opened this is hidden now.
+    root.current?.focus();
+    const onKey = (e: KeyboardEvent) => press.current(e);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
   return (
-    <div className={styles.editor} data-testid="layout-editor">
+    <div
+      ref={root}
+      className={styles.editor}
+      tabIndex={-1}
+      data-testid="layout-editor"
+    >
+      <div
+        className={styles.head}
+        role="toolbar"
+        aria-label={t('visualizer.layout.title')}
+      >
+        <strong>{t('visualizer.layout.title')}</strong>
+        <span className={styles.hint}>{t('visualizer.layout.hint')}</span>
+        <button type="button" onClick={() => onLayout(mirror(layout))}>
+          {t('visualizer.layout.mirror')}
+        </button>
+        <button type="button" onClick={() => onLayout(FIRST_LAYOUT)}>
+          {t('visualizer.layout.reset')}
+        </button>
+        <button type="button" onClick={onCancel}>
+          {t('visualizer.layout.cancel')}
+        </button>
+        <button type="button" className={styles.done} onClick={onDone}>
+          {t('visualizer.layout.done')}
+        </button>
+      </div>
       <svg
         ref={svg}
         className={styles.frames}
@@ -153,11 +198,11 @@ export function LayoutEditor({
               aria-label={t(PAD_NAMES[pad])}
               aria-pressed={pad === chosen}
               onFocus={() => onSelect(pad)}
-              onKeyDown={onKey(pad)}
               onPointerDown={(e) => {
                 onSelect(pad);
                 begin(e, (px, py) => ({
                   type: 'move',
+                  pointer: e.pointerId,
                   pad,
                   dx: px - x,
                   dy: py - y,
@@ -179,33 +224,17 @@ export function LayoutEditor({
                 height={14}
                 style={{ cursor: sx === sy ? 'nwse-resize' : 'nesw-resize' }}
                 onPointerDown={(e) =>
-                  begin(e, () => ({ type: 'size', pad: chosen }))
+                  begin(e, () => ({
+                    type: 'size',
+                    pointer: e.pointerId,
+                    pad: chosen,
+                  }))
                 }
                 {...dragging}
               />
             ))
           : null}
       </svg>
-      <div
-        className={styles.head}
-        role="toolbar"
-        aria-label={t('visualizer.layout.title')}
-      >
-        <strong>{t('visualizer.layout.title')}</strong>
-        <span className={styles.hint}>{t('visualizer.layout.hint')}</span>
-        <button type="button" onClick={() => onLayout(mirror(layout))}>
-          {t('visualizer.layout.mirror')}
-        </button>
-        <button type="button" onClick={() => onLayout(FIRST_LAYOUT)}>
-          {t('visualizer.layout.reset')}
-        </button>
-        <button type="button" onClick={onCancel}>
-          {t('visualizer.layout.cancel')}
-        </button>
-        <button type="button" className={styles.done} onClick={onDone}>
-          {t('visualizer.layout.done')}
-        </button>
-      </div>
       <dl className={styles.panel}>
         <dt>{t('visualizer.layout.selected')}</dt>
         <dd>{chosen ? t(PAD_NAMES[chosen]) : t('visualizer.layout.none')}</dd>

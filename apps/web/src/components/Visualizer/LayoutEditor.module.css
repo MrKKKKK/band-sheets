@@ -5,6 +5,10 @@
   font-size: var(--font-size-sm);
 }
 
+.editor:focus-visible {
+  outline: none;
+}
+
 .frames {
   display: block;
   width: 100%;
@@ -36,8 +40,10 @@
   touch-action: none;
 }
 
+/* First in the tab order, over the frames. */
 .head {
   position: absolute;
+  z-index: 1;
   inset: var(--space-3) var(--space-3) auto;
   display: flex;
   flex-wrap: wrap;

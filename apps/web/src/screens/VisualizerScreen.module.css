@@ -70,6 +70,11 @@
   color: var(--frame-text);
 }
 
+.bar button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .bar button[aria-pressed='true'] {
   border-color: var(--frame-accent);
   background: var(--frame-active-bg);

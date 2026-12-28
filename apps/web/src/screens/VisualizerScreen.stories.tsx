@@ -211,8 +211,11 @@ export const ChangeLayout: Story = {
     await waitFor(() => expect(fake.listening).toBe('aD5'));
     const saved = () =>
       loadVisualizerSettings(args.storage).layouts.aD5?.places;
-    const open = () =>
-      fireEvent.click(c.getByRole('button', { name: '配置を直す' }));
+    const open = async () => {
+      const edit = c.getByRole('button', { name: '配置を直す' });
+      await waitFor(() => expect(edit).toBeEnabled());
+      await fireEvent.click(edit);
+    };
     /** Drags by that much, in the picture's units. */
     const drag = async (target: Element, dx: number, dy: number) => {
       const box = target.getBoundingClientRect();
@@ -253,11 +256,18 @@ export const ChangeLayout: Story = {
         'true',
       ),
     );
+    // Chosen by hitting it, it takes the keys, however big it gets.
+    await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
+    for (let i = 0; i < 8; i++) await userEvent.keyboard('+');
+    await expect(c.getByTestId('layout-size')).toHaveTextContent('148%');
+    fake.play(hit('china', 'bow', 90));
+    await c.findByRole('button', { name: 'チャイナ' });
     await userEvent.click(c.getByRole('button', { name: '完了' }));
     const places = saved()!;
     await expect(places.snare.x).toBeCloseTo(278, 0);
     await expect(places.snare.y).toBeCloseTo(475, 0);
     await expect(places.ride).toEqual({ x: 792, y: 387, r: 86 });
+    await expect(places.tom3.x).toBe(630);
 
     await open();
     await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
@@ -271,7 +281,9 @@ export const LayoutBand: Story = {
   args: setup(['aD5']),
   play: async ({ canvasElement }) => {
     const c = within(canvasElement);
-    await fireEvent.click(c.getByRole('button', { name: '配置を直す' }));
+    const edit = c.getByRole('button', { name: '配置を直す' });
+    await waitFor(() => expect(edit).toBeEnabled());
+    await fireEvent.click(edit);
     await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
     c.getByRole('button', { name: 'タム 3' }).focus();
   },
@@ -283,6 +295,8 @@ export const NotConnected: Story = {
     const c = within(canvasElement);
     await c.findByRole('heading', { name: 'MIDI の楽器がつながっていません' });
     await c.findByText('見つかった機器：nanoKONTROL2');
+    // Nothing to keep a layout for yet.
+    await expect(c.getByRole('button', { name: '配置を直す' })).toBeDisabled();
     await userEvent.click(c.getByRole('button', { name: '楽器を選ぶ' }));
     await expect(c.getByLabelText('楽器')).toHaveFocus();
   },
