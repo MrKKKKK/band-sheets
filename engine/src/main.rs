@@ -290,6 +290,15 @@ struct Opening {
     patient: bool,
 }
 
+/// What holds the transport among what waits for the input.
+fn waits_for_input(waiting: &VecDeque<Reply>) -> Option<Waiting> {
+    waiting.iter().find_map(|w| match w {
+        Reply::RecordStart { .. } => Some(Waiting::Take),
+        Reply::Measure(_) => Some(Waiting::Measurement),
+        _ => None,
+    })
+}
+
 /// Whether the input can be used now.
 enum Ready {
     Open,
@@ -344,20 +353,26 @@ impl Input {
         };
         let opening = self.opening.take().expect("opening");
         match answer {
+            // It opened and went away at once: said, never tried without end.
+            Ok(_) if self.shared.input_lost.load(Ordering::Relaxed) => {
+                self.gave_up(opening, InputFault::Other("the input stopped".into()));
+            }
             Ok((info, controls)) => {
                 let stream = InputStream::Exclusive(opening.input);
                 self.line = Some(InputLine::new(stream, info, controls));
             }
-            Err(why) => {
-                eprintln!("ice-engine: input: {why}");
-                self.shared.input_lost.store(true, Ordering::Relaxed);
-                self.last_try = Instant::now();
-                if opening.patient {
-                    self.failed = Some(why);
-                }
-                self.leave(opening);
-            }
+            Err(why) => self.gave_up(opening, why),
         }
+    }
+
+    fn gave_up(&mut self, opening: Opening, why: InputFault) {
+        eprintln!("ice-engine: input: {why}");
+        self.shared.input_lost.store(true, Ordering::Relaxed);
+        self.last_try = Instant::now();
+        if opening.patient {
+            self.failed = Some(why);
+        }
+        self.leave(opening);
     }
 
     /// The stream for `settings`: the open one, unless it went away. A
@@ -688,7 +703,7 @@ fn main() {
     let mut last_try = Instant::now();
     let mut host = Host::new();
     'run: loop {
-        let wait = if measuring.is_some() || input.opening.is_some() {
+        let wait = if measuring.is_some() || input.opening.is_some() || !waiting.is_empty() {
             Duration::from_millis(20)
         } else if host.busy() {
             PLUGIN_IDLE
@@ -718,10 +733,10 @@ fn main() {
                 if line.is_empty() {
                     break;
                 }
-                server
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .handle(line)
+                let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
+                // What waited may just have been answered.
+                s.set_waiting(waits_for_input(&waiting));
+                s.handle(line)
             };
             match reply {
                 Reply::Answer(v) => write_line(&out, &v),
@@ -1008,11 +1023,7 @@ fn main() {
         server
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .set_waiting(waiting.iter().find_map(|w| match w {
-                Reply::RecordStart { .. } => Some(Waiting::Take),
-                Reply::Measure(_) => Some(Waiting::Measurement),
-                _ => None,
-            }));
+            .set_waiting(waits_for_input(&waiting));
         for who in run_send(&server, &mut host) {
             write_line(&out, &editor_notice(&who));
         }

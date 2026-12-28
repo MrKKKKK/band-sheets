@@ -201,10 +201,12 @@ mod wasapi {
     use std::time::{Duration, Instant};
 
     use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-    use windows::Win32::Foundation::{CloseHandle, HANDLE, S_OK, WAIT_OBJECT_0, WAIT_TIMEOUT};
+    use windows::Win32::Foundation::{
+        CloseHandle, HANDLE, S_OK, WAIT_EVENT, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    };
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR,
-        AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE,
+        AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED, AUDCLNT_E_DEVICE_IN_USE, AUDCLNT_E_DEVICE_INVALIDATED,
         AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED, AUDCLNT_SHAREMODE_EXCLUSIVE,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK, IAudioCaptureClient, IAudioClient, IMMDevice,
         IMMDeviceEnumerator, MMDeviceEnumerator, WAVE_FORMAT_PCM, WAVEFORMATEX,
@@ -242,41 +244,51 @@ mod wasapi {
             match e.code() {
                 AUDCLNT_E_DEVICE_IN_USE => Self::InUse,
                 AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED => Self::NotAllowed,
+                AUDCLNT_E_DEVICE_INVALIDATED => Self::Absent,
                 _ => Self::Other(e.to_string()),
             }
         }
     }
 
-    /// An event the main thread stops the input's thread with.
-    pub struct Stop(HANDLE);
+    /// An event, closed with it.
+    struct Event(HANDLE);
 
     // SAFETY: an event's handle may be used from any thread.
-    unsafe impl Send for Stop {}
-    unsafe impl Sync for Stop {}
+    unsafe impl Send for Event {}
+    unsafe impl Sync for Event {}
+
+    impl Drop for Event {
+        fn drop(&mut self) {
+            if !self.0.is_invalid() {
+                // SAFETY: nobody else has the handle now.
+                let _ = unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+
+    /// An event the main thread stops the input's thread with.
+    pub struct Stop(Event);
 
     impl Stop {
         /// Without an event (Windows gave none) the thread never opens.
         pub fn new() -> Self {
             // SAFETY: a plain call; stays signalled once set.
-            Self(unsafe { CreateEventW(None, true, false, None) }.unwrap_or_default())
+            Self(Event(
+                unsafe { CreateEventW(None, true, false, None) }.unwrap_or_default(),
+            ))
         }
 
         pub fn set(&self) {
-            // SAFETY: the handle lives as long as self.
-            let _ = unsafe { SetEvent(self.0) };
+            if !self.0.0.is_invalid() {
+                // SAFETY: the handle lives as long as self.
+                let _ = unsafe { SetEvent(self.0.0) };
+            }
         }
 
         /// Waits; true once stopped.
         fn within(&self, ms: u32) -> bool {
             // SAFETY: as above.
-            unsafe { WaitForSingleObject(self.0, ms) != WAIT_TIMEOUT }
-        }
-    }
-
-    impl Drop for Stop {
-        fn drop(&mut self) {
-            // SAFETY: nobody else has the handle now.
-            let _ = unsafe { CloseHandle(self.0) };
+            unsafe { WaitForSingleObject(self.0.0, ms) != WAIT_TIMEOUT }
         }
     }
 
@@ -307,6 +319,14 @@ mod wasapi {
         channels: u16,
         rate: u32,
         sample: Sample,
+    }
+
+    impl Shape {
+        /// The whole format as WASAPI takes it (it reads on after the first
+        /// part of an extensible one).
+        fn format(&self) -> *const WAVEFORMATEX {
+            (&raw const self.format).cast()
+        }
     }
 
     fn shape(
@@ -383,17 +403,20 @@ mod wasapi {
                         let s = shape(channels, rate, width, mask, extensible);
                         // SAFETY: the format lives through the call.
                         let answer = unsafe {
-                            client.IsFormatSupported(
-                                AUDCLNT_SHAREMODE_EXCLUSIVE,
-                                &s.format.Format,
-                                None,
-                            )
+                            client.IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, s.format(), None)
                         };
                         if answer == S_OK {
                             return Ok(Some(s));
                         }
-                        if answer == AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED {
-                            return Err(InputFault::NotAllowed);
+                        // Not about this format: the others need no asking.
+                        if [
+                            AUDCLNT_E_EXCLUSIVE_MODE_NOT_ALLOWED,
+                            AUDCLNT_E_DEVICE_INVALIDATED,
+                            AUDCLNT_E_DEVICE_IN_USE,
+                        ]
+                        .contains(&answer)
+                        {
+                            return Err(windows::core::Error::from(answer).into());
                         }
                     }
                 }
@@ -432,21 +455,20 @@ mod wasapi {
     }
 
     /// The device open and started, its event said with every packet.
+    /// Dropped in this order: the event last, after the client that sets it.
     struct Line {
-        client: IAudioClient,
         capture: IAudioCaptureClient,
+        client: IAudioClient,
         shape: Shape,
-        ready: HANDLE,
+        ready: Event,
     }
 
     impl Drop for Line {
         fn drop(&mut self) {
-            // SAFETY: the client is ours; the event is closed after it
-            // stopped using it.
+            // SAFETY: the client is ours.
             unsafe {
                 let _ = self.client.Stop();
                 let _ = self.client.Reset();
-                let _ = CloseHandle(self.ready);
             }
         }
     }
@@ -455,7 +477,7 @@ mod wasapi {
     fn open(device: &IMMDevice) -> Result<Line, InputFault> {
         let mut client = self::client(device)?;
         let shape = find(&client)?.ok_or(InputFault::Unsupported)?;
-        let format: *const WAVEFORMATEX = &shape.format.Format;
+        let format = shape.format();
         let initialize = |client: &IAudioClient, period: i64| {
             // SAFETY: the format lives until the end of `open`.
             unsafe {
@@ -469,7 +491,10 @@ mod wasapi {
                 )
             }
         };
-        if let Err(e) = initialize(&client, PERIOD) {
+        let mut shortest = 0;
+        // SAFETY: writes one integer. Unknown = 10 ms is tried.
+        let _ = unsafe { client.GetDevicePeriod(None, Some(&mut shortest)) };
+        if let Err(e) = initialize(&client, PERIOD.max(shortest)) {
             if e.code() != AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED {
                 return Err(e.into());
             }
@@ -477,21 +502,23 @@ mod wasapi {
             // SAFETY: allowed after this very failure.
             let frames = unsafe { client.GetBufferSize() }?;
             let period = (f64::from(frames) * 1e7 / f64::from(shape.rate) + 0.5) as i64;
+            // The device is let go of before it is asked for again.
+            drop(client);
             client = self::client(device)?;
             initialize(&client, period)?;
         }
         // SAFETY: the client is initialized; the event outlives its use
-        // (closed in Line's drop, or here when a call fails).
+        // (closed with Line, or here when a call fails).
         unsafe {
             let capture: IAudioCaptureClient = client.GetService()?;
-            let ready = CreateEventW(None, false, false, None)?;
+            let ready = Event(CreateEventW(None, false, false, None)?);
             let line = Line {
-                client,
                 capture,
+                client,
                 shape,
                 ready,
             };
-            line.client.SetEventHandle(ready)?;
+            line.client.SetEventHandle(line.ready.0)?;
             line.client.Start()?;
             Ok(line)
         }
@@ -555,7 +582,7 @@ mod wasapi {
         stop: Arc<Stop>,
         answer: mpsc::Sender<Opened>,
     ) {
-        if stop.0.is_invalid() {
+        if stop.0.0.is_invalid() {
             let _ = answer.send(Err(InputFault::Other("no event to stop with".into())));
             return;
         }
@@ -595,6 +622,10 @@ mod wasapi {
             });
             (name, id)
         };
+        // Given up meanwhile: another input may be the one now.
+        if stop.within(0) {
+            return;
+        }
         shared.input_lost.store(false, Ordering::Relaxed);
         let (controls, mut split) = splitter(line.shape.channels, shared.clone());
         let info = InputInfo {
@@ -611,7 +642,8 @@ mod wasapi {
         let mut task = 0;
         // SAFETY: the name and the index live through the call.
         let priority = unsafe { AvSetMmThreadCharacteristicsW(w!("Pro Audio"), &mut task) };
-        let waits = [stop.0, line.ready];
+        let waits = [stop.0.0, line.ready.0];
+        const PACKET: WAIT_EVENT = WAIT_EVENT(WAIT_OBJECT_0.0 + 1);
         let mut heard = Instant::now();
         loop {
             // SAFETY: both events live here.
@@ -619,10 +651,10 @@ mod wasapi {
             if woken == WAIT_OBJECT_0 {
                 break;
             }
-            let packet = if woken == WAIT_TIMEOUT {
-                Ok(false)
-            } else {
-                read(&line, &mut split, &shared)
+            let packet = match woken {
+                PACKET => read(&line, &mut split, &shared),
+                WAIT_TIMEOUT => Ok(false),
+                _ => Err(windows::core::Error::from_thread()),
             };
             match packet {
                 Ok(true) => heard = Instant::now(),
