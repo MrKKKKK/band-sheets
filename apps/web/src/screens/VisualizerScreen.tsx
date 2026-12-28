@@ -1,7 +1,8 @@
 /**
  * The MIDI visualizer's window (#315, docs/midi-visualizer-design.md §4–§5;
  * canvas 「ICE デスクトップUI案」 › MIDI ビジュアライザー): `#/visualizer`,
- * the drum kit from above, whose pads light up as they are hit.
+ * the drum kit from above, whose pads light up as they are hit, or a lane per
+ * pad, up which each hit flows.
  *
  * What is played never goes through React: `listenToDevice` hands the events
  * to the stage (`lib/visualizer/stage.ts`), and frames are drawn on the
@@ -14,14 +15,21 @@ import { useT } from '../hooks/useT';
 import {
   loadVisualizerSettings,
   saveVisualizerSettings,
+  VISUALIZER_SPEEDS,
   type KeyValueStorage,
   type VisualizerSettings,
 } from '../lib/storage';
 import { drawKit, type KitOptions } from '../lib/visualizer/drawKit';
+import { drawLanes, FLOW, flowing } from '../lib/visualizer/drawLanes';
 import { PAD_NAMES, PADS } from '../lib/visualizer/kit';
-import { FIRST_LAYOUT, type SavedLayout } from '../lib/visualizer/layout';
+import {
+  FIRST_LAYOUT,
+  laneOrder,
+  type SavedLayout,
+} from '../lib/visualizer/layout';
 import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
 import { hear, moving, newStage } from '../lib/visualizer/stage';
+import { newTrails, trace } from '../lib/visualizer/trails';
 import type { Pad, VisualizerCommands } from '../lib/visualizer/visualizer';
 import styles from './VisualizerScreen.module.css';
 
@@ -33,6 +41,15 @@ export type VisualizerScreenProps = {
 };
 
 const BAR_MS = 3000;
+const VIEW_CHOICES = [
+  { value: 'kit', label: 'visualizer.view.kit' },
+  { value: 'lanes', label: 'visualizer.view.lanes' },
+] as const;
+const SPEED_NAMES = {
+  slow: 'visualizer.speed.slow',
+  normal: 'visualizer.speed.normal',
+  fast: 'visualizer.speed.fast',
+} as const;
 const BACKGROUND_CHOICES = [
   { value: 'dark', label: 'visualizer.background.dark' },
   { value: 'green', label: 'visualizer.background.green' },
@@ -74,7 +91,8 @@ export function VisualizerScreen({
   const bar = useRef<HTMLDivElement>(null);
   const device = useRef<HTMLSelectElement>(null);
   const [stage] = useState(newStage);
-  const { background, drums } = settings;
+  const [trails] = useState(newTrails);
+  const { background, drums, speed, view } = settings;
   const offline = found !== null && found.device === null;
   /** 「配置を直す」: the instrument it is for and what it looks like now. */
   const [editing, setEditing] = useState<{
@@ -94,7 +112,13 @@ export function VisualizerScreen({
   const isEditing = editing !== null;
 
   // --- the picture -------------------------------------------------------
-  const options = useRef<Omit<KitOptions, 'width' | 'height'> | null>(null);
+  const options = useRef<
+    | (Omit<KitOptions, 'width' | 'height'> & {
+        view: VisualizerSettings['view'];
+        flow: number;
+      })
+    | null
+  >(null);
   const frame = useRef(0);
   const paint = useCallback(() => {
     if (frame.current) return;
@@ -113,16 +137,24 @@ export function VisualizerScreen({
       }
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const now = performance.now();
-      drawKit(ctx, stage, now, { ...options.current, width, height });
-      if (moving(stage, now)) frame.current = requestAnimationFrame(draw);
+      const o = { ...options.current, width, height };
+      let more = moving(stage, now);
+      if (o.view === 'lanes') {
+        const lanes = laneOrder(o.layout, stage.china);
+        drawLanes(ctx, stage, trails, now, { ...o, lanes });
+        more ||= flowing(trails, now, o);
+      } else drawKit(ctx, stage, now, o);
+      if (more) frame.current = requestAnimationFrame(draw);
     };
     frame.current = requestAnimationFrame(draw);
-  }, [stage]);
+  }, [stage, trails]);
 
   useEffect(() => {
     const motion = window.matchMedia?.(REDUCED);
     const update = () => {
       options.current = {
+        view,
+        flow: FLOW[speed],
         background,
         layout: layout.places,
         mirrored: layout.mirrored,
@@ -142,7 +174,7 @@ export function VisualizerScreen({
     update();
     motion?.addEventListener('change', update);
     return () => motion?.removeEventListener('change', update);
-  }, [background, offline, isEditing, layout, paint, t]);
+  }, [view, speed, background, offline, isEditing, layout, paint, t]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -178,6 +210,7 @@ export function VisualizerScreen({
           const now = performance.now();
           for (const event of events) {
             hear(stage, event, now);
+            trace(trails, event, now);
             if (event.type !== 'hit' || !event.pad) continue;
             if (event.pad === 'china') setChina(true);
             // While the layout is changed, a hit chooses its pad.
@@ -188,10 +221,11 @@ export function VisualizerScreen({
         onReset: () => {
           // The pads stay the same: only what is lit is over.
           Object.assign(stage, { ...newStage(), china: stage.china });
+          Object.assign(trails, newTrails());
           paint();
         },
       }),
-    [commands, drums, stage, paint],
+    [commands, drums, stage, trails, paint],
   );
 
   // --- the bar -----------------------------------------------------------
@@ -306,7 +340,7 @@ export function VisualizerScreen({
         ref={canvas}
         className={styles.canvas}
         role="img"
-        aria-label={t('visualizer.kit')}
+        aria-label={t(view === 'lanes' ? 'visualizer.lanes' : 'visualizer.kit')}
       />
       {offline && !isEditing ? (
         <section className={styles.offline} aria-labelledby="offline-title">
@@ -356,6 +390,42 @@ export function VisualizerScreen({
         aria-label={t('visualizer.bar')}
         data-testid="visualizer-bar"
       >
+        <div
+          role="group"
+          aria-label={t('visualizer.view')}
+          className={styles.choices}
+        >
+          {VIEW_CHOICES.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={value === view}
+              onClick={() => change({ view: value })}
+            >
+              {t(label)}
+            </button>
+          ))}
+        </div>
+        {view === 'lanes' ? (
+          <label className={styles.field}>
+            {t('visualizer.speed')}
+            <select
+              value={speed}
+              onChange={(e) => {
+                const next = VISUALIZER_SPEEDS.find(
+                  (s) => s === e.target.value,
+                );
+                if (next) change({ speed: next });
+              }}
+            >
+              {VISUALIZER_SPEEDS.map((s) => (
+                <option key={s} value={s}>
+                  {t(SPEED_NAMES[s])}
+                </option>
+              ))}
+            </select>
+          </label>
+        ) : null}
         <label className={styles.field}>
           {t('visualizer.device')}
           <select
@@ -392,17 +462,19 @@ export function VisualizerScreen({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          disabled={instrument === null}
-          onClick={() => {
-            if (instrument === null) return;
-            setSelected(null);
-            setEditing({ device: instrument, layout });
-          }}
-        >
-          {t('visualizer.layout.edit')}
-        </button>
+        {view === 'kit' ? (
+          <button
+            type="button"
+            disabled={instrument === null}
+            onClick={() => {
+              if (instrument === null) return;
+              setSelected(null);
+              setEditing({ device: instrument, layout });
+            }}
+          >
+            {t('visualizer.layout.edit')}
+          </button>
+        ) : null}
         <label className={styles.field}>
           <input
             type="checkbox"

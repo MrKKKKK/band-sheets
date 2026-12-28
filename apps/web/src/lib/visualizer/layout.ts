@@ -70,6 +70,13 @@ export function mirror(layout: SavedLayout): SavedLayout {
   return { places, mirrored: !layout.mirrored };
 }
 
+/** The lanes from left to right, as the pads stand (the kick has none). */
+export function laneOrder(places: KitLayout, china: boolean): Pad[] {
+  return PADS.filter(
+    (pad) => pad !== 'kick' && (pad !== 'china' || china),
+  ).sort((a, b) => places[a].x - places[b].x);
+}
+
 /** A layout read from storage; a pad it lacks or has wrong is where it was first. */
 export function readLayout(value: unknown): SavedLayout {
   const v = (value ?? {}) as { places?: unknown; mirrored?: unknown };

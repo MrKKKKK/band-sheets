@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { mix, ripples } from './drawKit';
+import { ripples } from './drawKit';
+import { mix } from './pen';
 import { hear, lightMs, moving, newStage, openingAt } from './stage';
 
 const hit = (velocity: number, more = {}) =>

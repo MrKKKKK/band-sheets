@@ -12,7 +12,9 @@ import {
 } from '../lib/visualizer/fakeVisualizer';
 import { drawKit } from '../lib/visualizer/drawKit';
 import { DEFAULT_LAYOUT, PADS } from '../lib/visualizer/kit';
+import { drawLanes } from '../lib/visualizer/drawLanes';
 import { hear, newStage } from '../lib/visualizer/stage';
+import { newTrails, trace } from '../lib/visualizer/trails';
 import type { Pad, Played, Zone } from '../lib/visualizer/visualizer';
 import {
   VisualizerScreen,
@@ -49,7 +51,12 @@ const BUSY: Played[] = [
 
 const setup = (
   ports: string[],
-  settings: { background?: string; drums?: string } = {},
+  settings: {
+    background?: string;
+    drums?: string;
+    view?: string;
+    speed?: string;
+  } = {},
 ) => ({
   commands: createFakeVisualizer(ports),
   storage: createMemoryStorage({ [VISUALIZER_KEY]: JSON.stringify(settings) }),
@@ -149,7 +156,101 @@ export const EveryFrame: Story = {
                 names: {} as Record<Pad, string>,
                 gauge: ['', '', ''],
               });
+            const trails = newTrails();
+            for (const pad of PADS)
+              for (const open of [undefined, 0, 0.5, 1])
+                trace(
+                  trails,
+                  { ...hit(pad, zone, velocity, open), seq: 1, at: 0 },
+                  0,
+                );
+            for (let now = 0; now <= 5200; now += 400)
+              drawLanes(ctx, stage, trails, now, {
+                width: 60,
+                height: 40,
+                background,
+                dim: still,
+                lanes: PADS.filter((pad) => pad !== 'kick'),
+                names: {} as Record<Pad, string>,
+                flow: 185,
+              });
           }
+  },
+};
+
+/** A beat with every shape, to look at (canvas VizLanes). */
+const BEAT: Played[][] = [
+  [hit('kick', 'head', 110), hit('crash1', 'bow', 120)],
+  [hit('hiHat', 'bow', 60, 0), hit('snare', 'sideStick', 60)],
+  [hit('snare', 'rim', 110), hit('hiHat', 'edge', 90, 0)],
+  [hit('hiHat', 'edge', 100, 1), hit('kick', 'head', 50)],
+  [hit('snare', 'head', 100), hit('hiHat', 'foot', 60, 0)],
+  [hit('snare', 'head', 12), hit('ride', 'cup', 90)],
+  [hit('tom1', 'head', 90), hit('ride', 'bow', 60)],
+  [hit('tom2', 'head', 60), hit('splash', 'bow', 80)],
+  [hit('tom3', 'head', 120), hit('kick', 'head', 127)],
+  [hit('crash2', 'edge', 110), hit('hiHat', 'bow', 80, 0.5)],
+  [{ type: 'hit', note: 47, velocity: 88 }],
+];
+function Beat(args: VisualizerScreenProps) {
+  const fake = args.commands as FakeVisualizer;
+  useEffect(() => {
+    let i = 0;
+    const timer = setInterval(() => fake.play(...BEAT[i++ % BEAT.length]), 250);
+    return () => clearInterval(timer);
+  }, [fake]);
+  return <VisualizerScreen {...args} />;
+}
+export const Lanes: Story = {
+  args: setup(['aD5'], { view: 'lanes' }),
+  render: (args) => <Beat {...args} />,
+};
+export const LanesGreen: Story = {
+  args: setup(['aD5'], { view: 'lanes', background: 'green', speed: 'fast' }),
+  render: (args) => <Beat {...args} />,
+};
+
+export const LanesFlow: Story = {
+  args: { ...setup(['aD5']), barMs: 60_000 },
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
+    await userEvent.pointer({
+      target: c.getByTestId('visualizer-screen'),
+      coords: { x: 50, y: 50 },
+    });
+    await waitFor(() =>
+      expect(getComputedStyle(c.getByTestId('visualizer-bar')).opacity).toBe(
+        '1',
+      ),
+    );
+    await userEvent.click(c.getByRole('button', { name: 'レーン' }));
+    await expect(c.getByRole('img', { name: 'ドラムのレーン' })).toBeVisible();
+    await expect(c.queryByRole('button', { name: '配置を直す' })).toBeNull();
+    await userEvent.selectOptions(c.getByLabelText('流れる速さ'), '速い');
+    await expect(loadVisualizerSettings(args.storage)).toMatchObject({
+      view: 'lanes',
+      speed: 'fast',
+    });
+    /** The highest lit pixel over the line in the snare's lane (the third). */
+    const top = () => {
+      const canvas = canvasElement.querySelector('canvas')!;
+      const x = Math.round((canvas.width * 2.5) / 9);
+      const { data } = canvas
+        .getContext('2d')!
+        .getImageData(x, 0, 1, canvas.height);
+      for (let y = 0; y < canvas.height * 0.8; y++)
+        if (data[y * 4] > 150 && data[y * 4 + 2] < 150)
+          return y / canvas.height;
+      return 1;
+    };
+    await waitFor(() => expect(top()).toBe(1));
+    fake.play(hit('snare', 'head', 120));
+    // It flows up from the line, and is gone at the top.
+    await waitFor(() => expect(top()).toBeLessThan(0.7));
+    await waitFor(() => expect(top()).toBeLessThan(0.3), { timeout: 3000 });
+    await waitFor(() => expect(top()).toBe(1), { timeout: 3000 });
   },
 };
 
@@ -191,6 +292,8 @@ export const BarAndChoices: Story = {
     await userEvent.selectOptions(c.getByLabelText('楽器'), 'TD-17');
     await waitFor(() => expect(fake.listening).toBe('TD-17'));
     expect(JSON.parse(args.storage!.getItem(VISUALIZER_KEY)!)).toEqual({
+      view: 'kit',
+      speed: 'normal',
       background: 'green',
       drums: 'TD-17',
       layouts: {},

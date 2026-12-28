@@ -60,7 +60,9 @@ export function createFakeVisualizer(ports: string[]): FakeVisualizer {
     },
     play: (...played) => {
       if (!fake.listening) return;
-      for (const p of played) events.push({ ...p, seq: ++seq, at: seq * 1000 });
+      // The app's clock is not the page's.
+      const at = Math.round((performance.now() + 5000) * 1000);
+      for (const p of played) events.push({ ...p, seq: ++seq, at });
       answer({ closed: false, events: [...events] });
     },
     end: () => {

@@ -682,7 +682,14 @@ export function saveViewerSettings(
 /** The MIDI visualizer's choices on this device (#315). */
 export const VISUALIZER_KEY = `${PREFIX}visualizer`;
 
+export const VISUALIZER_VIEWS = ['kit', 'lanes'] as const;
+/** How fast the lanes flow. */
+export const VISUALIZER_SPEEDS = ['slow', 'normal', 'fast'] as const;
+
 export interface VisualizerSettings {
+  /** The kit from above, or a lane per pad. */
+  view: (typeof VISUALIZER_VIEWS)[number];
+  speed: (typeof VISUALIZER_SPEEDS)[number];
   background: 'dark' | 'green' | 'blue';
   /** The port chosen for the drums; null = an aD5 when there is one. */
   drums: string | null;
@@ -696,6 +703,8 @@ export function loadVisualizerSettings(
   const v = readJson(storage, VISUALIZER_KEY);
   const r = isRecord(v) ? v : {};
   return {
+    view: VISUALIZER_VIEWS.find((view) => view === r.view) ?? 'kit',
+    speed: VISUALIZER_SPEEDS.find((speed) => speed === r.speed) ?? 'normal',
     background:
       r.background === 'green' || r.background === 'blue'
         ? r.background
