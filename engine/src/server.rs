@@ -2657,8 +2657,9 @@ impl Server {
         let projects: [Option<ProjectLatency>; MAX_PROJECTS] =
             std::array::from_fn(|p| self.slots[p].is_some().then(|| self.latency_of(p)));
         let cap = (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64;
-        let (wanted, latency) = compensate::plan(&projects, cap);
-        self.latency = latency;
+        let (wanted, latency) = compensate::plan(&projects, &[0; MAX_PROJECTS], cap);
+        // Every project is on deck 0 (a next song will take the other).
+        self.latency = latency[0];
         if wanted == self.delays_sent {
             return;
         }
@@ -4714,7 +4715,7 @@ mod tests {
             (at(0), 36),
             (DelayAt::Direct(0), 100),
             (DelayAt::Dry(0), 50),
-            (DelayAt::Click, 160),
+            (DelayAt::Click(0), 160),
         ]);
         assert_eq!(s.delays_sent, expected);
         assert_eq!(s.latency(), 160);
@@ -4735,7 +4736,7 @@ mod tests {
         let serial = s.chains_sent[Server::chain_at(0, BUS_CHAIN)][0].serial;
         s.set_latencies(&[(serial, 40)]);
         assert_eq!(s.latency(), 190);
-        assert_eq!(s.delays_sent.get(&DelayAt::Click), Some(&190));
+        assert_eq!(s.delays_sent.get(&DelayAt::Click(0)), Some(&190));
 
         // Without an output nothing is late; one coming gets them again,
         // as the reloaded plugins say (the bus's 10 again here).

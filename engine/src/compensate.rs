@@ -16,10 +16,13 @@
 //! - a return waits `R − active`, the bus `B − active`;
 //! - the project is `A + R + B` late; each bus also waits for the latest
 //!   project (`T`), and the click waits `T`, so it sounds with the song.
+//!
+//! Only the projects of one deck line up (#240): a song loaded on the other
+//! deck never moves the one that plays, so each deck has its own `T`.
 
 use std::collections::BTreeMap;
 
-use crate::mix::{BUS_CHAIN, DelayAt, FIRST_RETURN, MAX_CHANNELS, MAX_PROJECTS};
+use crate::mix::{BUS_CHAIN, DECKS, DelayAt, FIRST_RETURN, MAX_CHANNELS, MAX_PROJECTS};
 
 /// A chain's latency in frames: every insert that loaded (`full`) and the
 /// ones that run (`active`: not bypassed, not stopped).
@@ -67,18 +70,19 @@ impl ProjectLatency {
 }
 
 /// The delays (frames, none of 0) for the projects that are on, and how
-/// late the song is (`T`, the click's delay). A delay is at most `cap`.
+/// late each deck's song is (`T`, its click's delay). `deck_of` = the deck
+/// each project is on. A delay is at most `cap`.
 pub fn plan(
     projects: &[Option<ProjectLatency>; MAX_PROJECTS],
+    deck_of: &[usize; MAX_PROJECTS],
     cap: u64,
-) -> (BTreeMap<DelayAt, u64>, u64) {
-    let latest = projects
-        .iter()
-        .flatten()
-        .map(ProjectLatency::total)
-        .max()
-        .unwrap_or(0)
-        .min(cap);
+) -> (BTreeMap<DelayAt, u64>, [u64; DECKS]) {
+    let mut latest = [0; DECKS];
+    for (p, &deck) in projects.iter().zip(deck_of) {
+        if let Some(p) = p {
+            latest[deck] = p.total().min(cap).max(latest[deck]);
+        }
+    }
     let mut out = BTreeMap::new();
     let mut put = |at: DelayAt, frames: u64| {
         if frames > 0 {
@@ -106,10 +110,13 @@ pub fn plan(
                 project,
                 chain: BUS_CHAIN,
             },
-            bus.full - bus.active.min(bus.full) + latest.saturating_sub(p.total()),
+            bus.full - bus.active.min(bus.full)
+                + latest[deck_of[project]].saturating_sub(p.total()),
         );
     }
-    put(DelayAt::Click, latest);
+    for (deck, latest) in latest.into_iter().enumerate() {
+        put(DelayAt::Click(deck), latest);
+    }
     (out, latest)
 }
 
@@ -132,7 +139,10 @@ mod tests {
         let mut p = project();
         p.present = 0b111;
         projects[0] = Some(p);
-        assert_eq!(plan(&projects, 1 << 20), (BTreeMap::new(), 0));
+        assert_eq!(
+            plan(&projects, &[0; MAX_PROJECTS], 1 << 20),
+            (BTreeMap::new(), [0; DECKS])
+        );
     }
 
     #[test]
@@ -151,8 +161,8 @@ mod tests {
         // A channel that cannot sound gets nothing, whatever it holds.
         p.chains[PART_CHANNELS - 1] = chain(999, 999);
         projects[0] = Some(p);
-        let (delays, late) = plan(&projects, 1 << 20);
-        assert_eq!(late, 100 + 50 + 10);
+        let (delays, late) = plan(&projects, &[0; MAX_PROJECTS], 1 << 20);
+        assert_eq!(late, [100 + 50 + 10, 0]);
         let at = |chain| DelayAt::Chain { project: 0, chain };
         assert_eq!(
             delays,
@@ -162,7 +172,7 @@ mod tests {
                 (at(track), 30),
                 (DelayAt::Direct(0), 100),
                 (DelayAt::Dry(0), 50),
-                (DelayAt::Click, 160),
+                (DelayAt::Click(0), 160),
             ])
         );
     }
@@ -178,8 +188,8 @@ mod tests {
         b.chains[BUS_CHAIN] = chain(40, 0);
         projects[0] = Some(a);
         projects[3] = Some(b);
-        let (delays, late) = plan(&projects, 1 << 20);
-        assert_eq!(late, 200);
+        let (delays, late) = plan(&projects, &[0; MAX_PROJECTS], 1 << 20);
+        assert_eq!(late, [200, 0]);
         let bus = |project| DelayAt::Chain {
             project,
             chain: BUS_CHAIN,
@@ -188,7 +198,29 @@ mod tests {
         assert_eq!(delays.get(&bus(0)), None);
         // Project 3: 40 of its own (bypassed) + 160 to meet project 0.
         assert_eq!(delays.get(&bus(3)), Some(&200));
-        assert_eq!(delays.get(&DelayAt::Click), Some(&200));
+        assert_eq!(delays.get(&DelayAt::Click(0)), Some(&200));
+    }
+
+    #[test]
+    fn a_song_on_the_other_deck_moves_nothing() {
+        let mut projects: [Option<ProjectLatency>; MAX_PROJECTS] = Default::default();
+        let mut a = project();
+        a.present = 1;
+        a.chains[0] = chain(100, 100);
+        projects[0] = Some(a);
+        let alone = plan(&projects, &[0; MAX_PROJECTS], 1 << 20);
+        let mut b = project();
+        b.present = 1;
+        b.chains[0] = chain(700, 700);
+        projects[1] = Some(b);
+        let mut deck_of = [0; MAX_PROJECTS];
+        deck_of[1] = 1;
+        let (delays, late) = plan(&projects, &deck_of, 1 << 20);
+        assert_eq!(late, [100, 700]);
+        for (at, frames) in &alone.0 {
+            assert_eq!(delays.get(at), Some(frames));
+        }
+        assert_eq!(delays.get(&DelayAt::Click(1)), Some(&700));
     }
 
     #[test]
@@ -198,8 +230,8 @@ mod tests {
         p.present = 0b11;
         p.chains[0] = chain(5_000, 5_000);
         projects[0] = Some(p);
-        let (delays, late) = plan(&projects, 1_000);
-        assert_eq!(late, 1_000);
+        let (delays, late) = plan(&projects, &[0; MAX_PROJECTS], 1_000);
+        assert_eq!(late, [1_000, 0]);
         assert_eq!(
             delays.get(&DelayAt::Chain {
                 project: 0,

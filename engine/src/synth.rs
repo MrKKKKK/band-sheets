@@ -336,6 +336,17 @@ impl Synth {
         }
     }
 
+    /// Lets one project's pitched notes go (its deck moved, #240).
+    pub fn release_project(&mut self, project: usize) {
+        for v in self
+            .voices
+            .iter_mut()
+            .filter(|v| v.on && usize::from(v.project) == project)
+        {
+            v.hold = 0;
+        }
+    }
+
     /// Silences a part's notes at once (it was replaced or removed).
     pub fn cut(&mut self, project: usize, part: usize) {
         for v in self
