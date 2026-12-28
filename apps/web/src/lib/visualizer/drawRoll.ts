@@ -15,6 +15,8 @@ const DAMPER = '#ffd166';
 /** A piano's 88 keys. */
 const LOWEST = 21;
 const HIGHEST = 108;
+/** The one of key 127. */
+const HIGHEST_OCTAVE = 10;
 
 export interface RollOptions extends PenOptions, Size {
   /** Units a second (`FLOW`). */
@@ -47,7 +49,8 @@ export function shownKeys(
   let low = Math.floor(played[0] / 12);
   let high = Math.floor(played[1] / 12);
   while (high - low < 2) {
-    if ((played[0] + played[1]) / 24 < (low + high + 1) / 2 && low > 0) low--;
+    const below = (played[0] + played[1]) / 12 < low + high + 1;
+    if (low > 0 && (below || high >= HIGHEST_OCTAVE)) low--;
     else high++;
   }
   return [low * 12, Math.min(127, high * 12 + 11)];

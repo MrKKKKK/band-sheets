@@ -53,20 +53,16 @@ export function press(roll: Roll, event: PlayedEvent, now: number): void {
       // The same string: what it still sounded is over.
       for (const note of notes)
         if (note.key === key && note.end === null) {
+          note.end = endOf(note, at);
           note.off ??= at;
-          note.end = at;
         }
       notes.push({ key, velocity, at, off: null, end: null });
       const [low, high] = roll.range ?? [key, key];
       roll.range = [Math.min(low, key), Math.max(high, key)];
-      // One that still sounds stays, however old.
-      if (
-        notes.length > MAX_KEPT ||
-        notes.some((note) => (note.end ?? at) < at - KEEP_MS)
-      )
-        roll.notes = notes
-          .filter((note) => (note.end ?? at) >= at - KEEP_MS)
-          .slice(-MAX_KEPT);
+      // One that still sounds stays, however old (not beyond MAX_KEPT).
+      const over = (note: Note) => endOf(note, at) < at - KEEP_MS;
+      if (notes.length > MAX_KEPT || notes.some(over))
+        roll.notes = notes.filter((note) => !over(note)).slice(-MAX_KEPT);
       return;
     }
     case 'noteOff':
@@ -81,7 +77,7 @@ export function press(roll: Roll, event: PlayedEvent, now: number): void {
       if (event.depth < HOLDS)
         for (const note of notes)
           if (note.off !== null && note.end === null)
-            note.end = Math.min(at, note.off + RING_MS);
+            note.end = endOf(note, at);
       return;
     default:
       return;

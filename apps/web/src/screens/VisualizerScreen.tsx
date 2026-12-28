@@ -234,47 +234,51 @@ export function VisualizerScreen({
   }, [isEditing, view]);
 
   // --- the instrument ----------------------------------------------------
-  useEffect(
-    () =>
-      listenToDevice({
-        commands,
-        playedAs,
-        chosen,
-        onState: (state) => {
-          const next = { ...state, as: playedAs };
-          setFound((last) => (sameState(last, next) ? last : next));
-        },
-        onEvents: (events) => {
-          const now = performance.now();
-          for (const event of events) {
-            if (playedAs === 'keys') {
-              press(roll, event, now);
-              continue;
-            }
-            hear(stage, event, now);
-            trace(trails, event, now);
-            if (event.type !== 'hit' || !event.pad) continue;
-            if (event.pad === 'china') setChina(true);
-            // While the layout is changed, a hit chooses its pad (the kick
-            // has no lane).
-            if (
-              choosing.current === 'kit' ||
-              (choosing.current === 'lanes' && event.pad !== 'kick')
-            )
-              setSelected(event.pad);
+  useEffect(() => {
+    const onReset = () => {
+      // The pads stay the same: only what is lit is over.
+      Object.assign(stage, { ...newStage(), china: stage.china });
+      Object.assign(trails, newTrails());
+      Object.assign(roll, newRoll());
+      paint();
+    };
+    const stop = listenToDevice({
+      commands,
+      playedAs,
+      chosen,
+      onState: (state) => {
+        const next = { ...state, as: playedAs };
+        setFound((last) => (sameState(last, next) ? last : next));
+      },
+      onEvents: (events) => {
+        const now = performance.now();
+        for (const event of events) {
+          if (playedAs === 'keys') {
+            press(roll, event, now);
+            continue;
           }
-          paint();
-        },
-        onReset: () => {
-          // The pads stay the same: only what is lit is over.
-          Object.assign(stage, { ...newStage(), china: stage.china });
-          Object.assign(trails, newTrails());
-          Object.assign(roll, newRoll());
-          paint();
-        },
-      }),
-    [commands, playedAs, chosen, stage, trails, roll, paint],
-  );
+          hear(stage, event, now);
+          trace(trails, event, now);
+          if (event.type !== 'hit' || !event.pad) continue;
+          if (event.pad === 'china') setChina(true);
+          // While the layout is changed, a hit chooses its pad (the kick
+          // has no lane).
+          if (
+            choosing.current === 'kit' ||
+            (choosing.current === 'lanes' && event.pad !== 'kick')
+          )
+            setSelected(event.pad);
+        }
+        paint();
+      },
+      onReset,
+    });
+    return () => {
+      stop();
+      // A key still down is not told to be let go any more.
+      onReset();
+    };
+  }, [commands, playedAs, chosen, stage, trails, roll, paint]);
 
   // --- the bar -----------------------------------------------------------
   const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);

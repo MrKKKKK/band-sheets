@@ -500,6 +500,19 @@ export const PianoRollFlows: Story = {
       timeout: 3000,
     });
 
+    // Another instrument: a key still down does not stay.
+    fake.play(on(60, 120));
+    await waitFor(() => expect(band()).not.toBeNull());
+    await userEvent.selectOptions(c.getByLabelText('楽器'), 'aD5');
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
+    await userEvent.selectOptions(c.getByLabelText('楽器'), 'UM-ONE');
+    await waitFor(() => expect(fake.listening).toBe('UM-ONE'));
+    fake.play(on(60, 120));
+    await waitFor(() => expect(band()).not.toBeNull());
+    await userEvent.selectOptions(c.getByLabelText('楽器'), '');
+    await c.findByRole('heading', { name: '鍵盤を選んでください' });
+    await waitFor(() => expect(band()).toBeNull());
+
     // Back to the drums: their instrument again.
     await userEvent.click(c.getByRole('button', { name: '俯瞰図' }));
     await waitFor(() => expect(fake.listening).toBe('aD5'));

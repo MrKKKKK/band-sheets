@@ -79,6 +79,15 @@ describe('roll', () => {
     expect(rolling(roll, 600_000, { ...o, width: 0 })).toBe(false);
   });
 
+  it('keeps a string that died away silent, and forgets it', () => {
+    const roll = play([0, damper(1)], [0, on(60)], [1000, off(60)]);
+    press(roll, { ...on(60), seq: 1, at: 50_000_000 }, 50_000);
+    expect(roll.notes[0].end).toBe(21_000);
+    const other = play([0, damper(1)], [0, on(60)], [1000, off(60)]);
+    press(other, { ...on(62), seq: 1, at: 90_000_000 }, 90_000);
+    expect(other.notes.map((n) => n.key)).toEqual([62]);
+  });
+
   it('forgets what is long over, not what is still down', () => {
     const roll = play([0, on(30)], [1, on(60)], [2, off(60)]);
     press(roll, { ...on(62), seq: 1, at: 90_000_000 }, 90_000);
@@ -105,6 +114,7 @@ describe('shownKeys', () => {
     ]);
     expect(shownKeys(play([0, on(0)]), 'played')).toEqual([0, 35]);
     // The highest octave ends at 127, a white key (G).
-    expect(shownKeys(play([0, on(127)]), 'played')[1]).toBe(127);
+    expect(shownKeys(play([0, on(127)]), 'played')).toEqual([96, 127]);
+    expect(shownKeys(play([0, on(120)]), 'played')).toEqual([96, 127]);
   });
 });
