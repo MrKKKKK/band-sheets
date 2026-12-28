@@ -38,17 +38,20 @@ fn name_of(device: &cpal::Device) -> String {
 /// WASAPI cpal's `name` is only the endpoint's (「ライン」, #256); the whole
 /// one is an extended line, the interface's is `driver`.
 fn full_name(name: &str, driver: Option<&str>, extended: &[String]) -> String {
-    if let Some(whole) = extended
-        .iter()
-        .find(|line| line.len() > name.len() && line.starts_with(name))
-    {
-        return whole.clone();
+    let name = name.trim();
+    let driver = driver.map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return if driver.is_empty() { "?" } else { driver }.to_string();
     }
-    match driver.map(str::trim) {
-        Some(driver) if !driver.is_empty() && !name.contains(driver) => {
-            format!("{name} ({driver})")
-        }
-        _ => name.to_string(),
+    // 「name (…)」 only: another text may begin with the same word.
+    let whole = extended.iter().map(|line| line.trim()).find(|line| {
+        line.strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    });
+    match whole {
+        Some(whole) => whole.to_string(),
+        None if driver.is_empty() || name.contains(driver) => name.to_string(),
+        None => format!("{name} ({driver})"),
     }
 }
 
@@ -408,5 +411,15 @@ mod tests {
             "ZOOM L-12 Out"
         );
         assert_eq!(full_name("ライン", Some(" "), &[]), "ライン");
+        // Another text that begins with the name, or only a space more.
+        for line in ["Line-level input", "Line "] {
+            assert_eq!(
+                full_name("Line", Some("L-12"), &[line.to_string()]),
+                "Line (L-12)"
+            );
+        }
+        // No endpoint name.
+        assert_eq!(full_name(" ", Some("L-12"), &["USB".into()]), "L-12");
+        assert_eq!(full_name("", None, &["USB".into()]), "?");
     }
 }
