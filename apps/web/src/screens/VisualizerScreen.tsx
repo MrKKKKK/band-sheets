@@ -9,6 +9,7 @@
  * a stream does not show it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { LayoutEditor } from '../components/Visualizer/LayoutEditor';
 import { useT } from '../hooks/useT';
 import {
   loadVisualizerSettings,
@@ -17,7 +18,8 @@ import {
   type VisualizerSettings,
 } from '../lib/storage';
 import { drawKit, type KitOptions } from '../lib/visualizer/drawKit';
-import { DEFAULT_LAYOUT, PAD_NAMES, PADS } from '../lib/visualizer/kit';
+import { PAD_NAMES, PADS } from '../lib/visualizer/kit';
+import { FIRST_LAYOUT, type SavedLayout } from '../lib/visualizer/layout';
 import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
 import { hear, moving, newStage } from '../lib/visualizer/stage';
 import type { Pad, VisualizerCommands } from '../lib/visualizer/visualizer';
@@ -74,6 +76,20 @@ export function VisualizerScreen({
   const [stage] = useState(newStage);
   const { background, drums } = settings;
   const offline = found !== null && found.device === null;
+  /** 「配置を直す」: the instrument it is for and what it looks like now. */
+  const [editing, setEditing] = useState<{
+    device: string;
+    layout: SavedLayout;
+    china: boolean;
+  } | null>(null);
+  const [selected, setSelected] = useState<Pad | null>(null);
+  const instrument = found?.device ?? drums ?? 'aD5';
+  const layout =
+    editing?.layout ??
+    (Object.hasOwn(settings.layouts, instrument)
+      ? settings.layouts[instrument]
+      : FIRST_LAYOUT);
+  const isEditing = editing !== null;
 
   // --- the picture -------------------------------------------------------
   const options = useRef<Omit<KitOptions, 'width' | 'height'> | null>(null);
@@ -106,7 +122,8 @@ export function VisualizerScreen({
     const update = () => {
       options.current = {
         background,
-        layout: DEFAULT_LAYOUT,
+        layout: layout.places,
+        mirrored: layout.mirrored,
         names: Object.fromEntries(
           PADS.map((pad) => [pad, t(PAD_NAMES[pad])]),
         ) as Record<Pad, string>,
@@ -115,7 +132,7 @@ export function VisualizerScreen({
           t('visualizer.gauge.half'),
           t('visualizer.gauge.closed'),
         ],
-        dim: offline,
+        dim: offline && !isEditing,
         still: motion?.matches ?? false,
       };
       paint();
@@ -123,7 +140,7 @@ export function VisualizerScreen({
     update();
     motion?.addEventListener('change', update);
     return () => motion?.removeEventListener('change', update);
-  }, [background, offline, paint, t]);
+  }, [background, offline, isEditing, layout, paint, t]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -141,6 +158,11 @@ export function VisualizerScreen({
     };
   }, [paint]);
 
+  const choosing = useRef(false);
+  useEffect(() => {
+    choosing.current = isEditing;
+  }, [isEditing]);
+
   // --- the instrument ----------------------------------------------------
   useEffect(
     () =>
@@ -152,7 +174,12 @@ export function VisualizerScreen({
           setFound((last) => (sameState(last, next) ? last : next)),
         onEvents: (events) => {
           const now = performance.now();
-          for (const event of events) hear(stage, event, now);
+          for (const event of events) {
+            hear(stage, event, now);
+            // While the layout is changed, a hit chooses its pad.
+            if (choosing.current && event.type === 'hit' && event.pad)
+              setSelected(event.pad);
+          }
           paint();
         },
         onReset: () => {
@@ -233,22 +260,42 @@ export function VisualizerScreen({
       setFullscreen(on);
     });
 
+  // Wherever the focus is: the button that began the editing is hidden.
+  const escape = useRef(() => {});
+  useEffect(() => {
+    escape.current = () => {
+      if (isEditing) setEditing(null);
+      else if (fullscreen) changeFullscreen(false);
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') escape.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+
   const change = (next: Partial<VisualizerSettings>) => {
     const changed = { ...settings, ...next };
     setSettings(changed);
     saveVisualizerSettings(storage, changed);
   };
+  const finish = () => {
+    if (editing)
+      change({
+        layouts: { ...settings.layouts, [editing.device]: editing.layout },
+      });
+    setEditing(null);
+  };
   const inputs = [...new Set(found?.inputs ?? [])];
 
   return (
     <div
-      className={`${styles.screen} ${barShown || offline ? '' : styles.quiet}`}
+      className={`${styles.screen} ${barShown || offline || isEditing ? '' : styles.quiet}`}
       onPointerMove={showBar}
       onPointerDown={showBar}
       onFocus={showBar}
-      onKeyDown={(e) => {
-        if (e.key === 'Escape' && fullscreen) changeFullscreen(false);
-      }}
       data-testid="visualizer-screen"
     >
       <canvas
@@ -257,7 +304,7 @@ export function VisualizerScreen({
         role="img"
         aria-label={t('visualizer.kit')}
       />
-      {offline ? (
+      {offline && !isEditing ? (
         <section className={styles.offline} aria-labelledby="offline-title">
           <h1 id="offline-title">{t('visualizer.offline.title')}</h1>
           <p>
@@ -286,8 +333,20 @@ export function VisualizerScreen({
           </button>
         </section>
       ) : null}
+      {editing ? (
+        <LayoutEditor
+          layout={editing.layout}
+          onLayout={(next) => setEditing({ ...editing, layout: next })}
+          pads={PADS.filter((pad) => pad !== 'china' || editing.china)}
+          selected={selected}
+          onSelect={setSelected}
+          onCancel={() => setEditing(null)}
+          onDone={finish}
+        />
+      ) : null}
       <div
         ref={bar}
+        hidden={isEditing}
         className={`${styles.bar} ${barShown ? '' : styles.hidden}`}
         role="toolbar"
         aria-label={t('visualizer.bar')}
@@ -329,6 +388,15 @@ export function VisualizerScreen({
             </button>
           ))}
         </div>
+        <button
+          type="button"
+          onClick={() => {
+            setSelected(null);
+            setEditing({ device: instrument, layout, china: stage.china });
+          }}
+        >
+          {t('visualizer.layout.edit')}
+        </button>
         <label className={styles.field}>
           <input
             type="checkbox"

@@ -11,6 +11,7 @@
  */
 import {
   isCymbal,
+  KICK_SHAPE,
   KIT_HEIGHT,
   KIT_WIDTH,
   PAD_COLORS,
@@ -47,6 +48,8 @@ export interface KitOptions {
   height: number;
   background: Background;
   layout: KitLayout;
+  /** The kit is mirrored: the gauge stands on the hi-hat's other side. */
+  mirrored: boolean;
   names: Record<Pad, string>;
   /** Beside the hi-hat's gauge, from open to closed. */
   gauge: [string, string, string];
@@ -206,7 +209,7 @@ const rays =
 
 /** The kick from above, `grow` wider on every side. */
 const kickBox = (p: Place, grow: number) => (c: CanvasRenderingContext2D) => {
-  const w = p.r * 0.7277 + grow;
+  const w = p.r * KICK_SHAPE + grow;
   const h = p.r + grow;
   c.roundRect(p.x - w, p.y - h, w * 2, h * 2, Math.max(0, p.r * 0.257 + grow));
 };
@@ -407,7 +410,8 @@ function drawLight(
 function drawGauge(pen: Pen, p: Place, open: number, pedal: number) {
   const color = PAD_COLORS.hiHat;
   const height = 120;
-  const x = p.x - p.r - 34;
+  const side = pen.options.mirrored ? 1 : -1;
+  const x = p.x + side * (p.r + 29) - 5;
   const top = p.y - height / 2;
   pen.stroke('#596170', 1.5, (c) => c.roundRect(x, top, 10, height, 5));
   pen.fill(color, 1, (c) => {
@@ -415,7 +419,13 @@ function drawGauge(pen: Pen, p: Place, open: number, pedal: number) {
     c.roundRect(x, top + height - h, 10, h, Math.min(5, h / 2));
   });
   pen.options.gauge.forEach((name, i) =>
-    pen.text(name, x - 6, top + 4 + (i * (height - 4)) / 2, 10, 'right'),
+    pen.text(
+      name,
+      side < 0 ? x - 6 : x + 16,
+      top + 4 + (i * (height - 4)) / 2,
+      10,
+      side < 0 ? 'right' : 'left',
+    ),
   );
   // How far down the pedal is, in quarters.
   for (let i = 0; i < 4; i++) {
@@ -460,9 +470,11 @@ export function drawKit(
   if (!isSmall(o.width, o.height)) {
     for (const pad of pads) {
       const p = o.layout[pad];
-      // Above what is far away, below what is near.
+      const above = p.y - p.r - 14;
+      const below = p.y + p.r + (pad === 'kick' ? 25 : 18);
+      // Above what is far away, below what is near, never off the picture.
       const y =
-        p.y < 330 ? p.y - p.r - 14 : p.y + p.r + (pad === 'kick' ? 25 : 18);
+        (p.y < 330 && above > 8) || below > KIT_HEIGHT - 8 ? above : below;
       pen.text(o.names[pad], p.x, y, 12, 'center');
     }
     if (open !== null)

@@ -1,7 +1,11 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useEffect } from 'react';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
-import { createMemoryStorage, VISUALIZER_KEY } from '../lib/storage';
+import { expect, fireEvent, userEvent, waitFor, within } from 'storybook/test';
+import {
+  createMemoryStorage,
+  loadVisualizerSettings,
+  VISUALIZER_KEY,
+} from '../lib/storage';
 import {
   createFakeVisualizer,
   type FakeVisualizer,
@@ -141,6 +145,7 @@ export const EveryFrame: Story = {
                 still,
                 dim: false,
                 layout: DEFAULT_LAYOUT,
+                mirrored: false,
                 names: {} as Record<Pad, string>,
                 gauge: ['', '', ''],
               });
@@ -188,11 +193,87 @@ export const BarAndChoices: Story = {
     expect(JSON.parse(args.storage!.getItem(VISUALIZER_KEY)!)).toEqual({
       background: 'green',
       drums: 'TD-17',
+      layouts: {},
     });
     await userEvent.click(c.getByLabelText('常に手前'));
     await waitFor(() => expect(fake.onTop).toBe(true));
     fake.play({ type: 'hit', note: 47, velocity: 88 });
     await c.findByText(/ノート 47（強さ 88・1 回）/, {}, { timeout: 2000 });
+  },
+};
+
+/** 「配置を直す」: a drag, a corner, the keyboard, a hit; kept per instrument. */
+export const ChangeLayout: Story = {
+  args: setup(['aD5']),
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
+    const saved = () =>
+      loadVisualizerSettings(args.storage).layouts.aD5?.places;
+    const open = () =>
+      fireEvent.click(c.getByRole('button', { name: '配置を直す' }));
+    /** Drags by that much, in the picture's units. */
+    const drag = async (target: Element, dx: number, dy: number) => {
+      const box = target.getBoundingClientRect();
+      const svg = target.closest('svg')!;
+      const scale = svg.getScreenCTM()!.a;
+      const x = box.x + box.width / 2;
+      const y = box.y + box.height / 2;
+      const init = { pointerId: 1, button: 0, bubbles: true };
+      // A made-up pointer cannot be captured.
+      Element.prototype.setPointerCapture = () => {};
+      await fireEvent.pointerDown(target, { ...init, clientX: x, clientY: y });
+      await fireEvent.pointerMove(target, {
+        ...init,
+        clientX: x + dx * scale,
+        clientY: y + dy * scale,
+      });
+      await fireEvent.pointerUp(target, init);
+    };
+
+    await open();
+    await drag(c.getByRole('button', { name: 'スネア' }), -40, 20);
+    await drag(c.getByTestId('layout-corner'), 12, 12);
+    await expect(c.getByTestId('layout-size')).toHaveTextContent('120%');
+    // Given up: nothing is kept.
+    await userEvent.keyboard('{Escape}');
+    await expect(c.queryByTestId('layout-editor')).toBeNull();
+    await expect(saved()).toBeUndefined();
+
+    await open();
+    await drag(c.getByRole('button', { name: 'スネア' }), -40, 20);
+    const ride = c.getByRole('button', { name: 'ライド' });
+    ride.focus();
+    await userEvent.keyboard('{ArrowUp}');
+    fake.play(hit('tom3', 'head', 100));
+    await waitFor(() =>
+      expect(c.getByRole('button', { name: 'タム 3' })).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      ),
+    );
+    await userEvent.click(c.getByRole('button', { name: '完了' }));
+    const places = saved()!;
+    await expect(places.snare.x).toBeCloseTo(278, 0);
+    await expect(places.snare.y).toBeCloseTo(475, 0);
+    await expect(places.ride).toEqual({ x: 792, y: 387, r: 86 });
+
+    await open();
+    await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
+    await userEvent.click(c.getByRole('button', { name: '完了' }));
+    await expect(saved()!.hiHat.x).toBe(720);
+  },
+};
+
+/** The band and the frames, to look at. */
+export const LayoutBand: Story = {
+  args: setup(['aD5']),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await fireEvent.click(c.getByRole('button', { name: '配置を直す' }));
+    await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
+    c.getByRole('button', { name: 'タム 3' }).focus();
   },
 };
 

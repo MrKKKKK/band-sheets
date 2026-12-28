@@ -34,6 +34,11 @@
   font-size: var(--font-size-sm);
 }
 
+/* While the layout is changed. */
+.bar[hidden] {
+  display: none;
+}
+
 /* Still reached by Tab, which shows it. */
 .hidden {
   opacity: 0;
