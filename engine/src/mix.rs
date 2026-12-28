@@ -50,6 +50,16 @@
 //! are about. Each deck's clicks have a delay line of their own. All
 //! projects are on deck 0 until one is moved ([`Command::Deck`]).
 //!
+//! The next song without a gap ([`Command::Next`]): a project on the other
+//! deck waits, silent and not processed, until the song that plays reaches
+//! its end; a block ends there, so the next one starts on that very frame
+//! (earlier by `lead`, the difference of their latencies, so what is heard
+//! meets). `now` then moves to it, and the last song rings on: no new
+//! notes, its sources out in [`RING_SOURCES`], its buses (reverbs) silent
+//! after [`RING_SECONDS`]; then it is not processed any more and waits to
+//! be removed. A jump, a stop or a loop before the end takes back a next
+//! song that has begun early; the reservation stays.
+//!
 //! Latency compensation (D7-3c, docs/mix-design.md §7): the server works
 //! out how late each path is ([`crate::compensate`]) and gives the audio
 //! thread a [`Delay`] for each place that must wait ([`DelayAt`]): a
@@ -94,6 +104,12 @@ pub const MAX_PROJECTS: usize = 8;
 /// The song clocks: the song that plays, and the one before or after it
 /// (#240).
 pub const DECKS: usize = 2;
+
+/// How long an ended song's notes and clips fade, and when its buses are
+/// silent (over the last [`RING_FADE`]), in seconds.
+pub const RING_SOURCES: f64 = 1.0;
+pub const RING_SECONDS: f64 = 4.0;
+const RING_FADE: f64 = 0.5;
 
 /// A project's channels: one per part slot, then its audio tracks, then
 /// its returns.
@@ -319,6 +335,16 @@ impl ChannelSettings {
     }
 }
 
+/// The song on the other deck starts where the one that plays ends (#240).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Next {
+    /// The end of the song that plays, in its ticks.
+    pub end_tick: u64,
+    /// Frames the next song starts before that (after it when negative):
+    /// how much later it sounds.
+    pub lead: i64,
+}
+
 /// A change for the audio thread.
 #[derive(Debug)]
 pub enum Command {
@@ -338,7 +364,9 @@ pub enum Command {
     FadeStop(u32),
     /// Move to this frame (sample position).
     Seek(u64),
+    /// A deck's tempo.
     Tempo {
+        deck: usize,
         bpm: f64,
         beats_per_bar: u32,
     },
@@ -354,6 +382,8 @@ pub enum Command {
         slot: usize,
         deck: usize,
     },
+    /// What follows the song that plays (none = nothing).
+    Next(Option<Next>),
     /// Turn a slot off.
     Remove(usize),
     MasterGain(f32),
@@ -532,7 +562,12 @@ impl Default for BusSettings {
 /// What the audio thread tells the rest: written there, read anywhere.
 #[derive(Debug)]
 pub struct Shared {
+    /// The transport's place, with its deck in the top bit (one value, so
+    /// a reader never takes one song's place for the other's): see
+    /// [`Shared::place`].
     pub frame: AtomicU64,
+    /// The last song still rings on the other deck.
+    pub ringing: AtomicBool,
     pub playing: AtomicBool,
     /// Callbacks run, and the frames of the last one (the buffer size).
     pub callbacks: AtomicU64,
@@ -604,6 +639,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             frame: AtomicU64::new(0),
+            ringing: AtomicBool::new(false),
             playing: AtomicBool::new(false),
             callbacks: AtomicU64::new(0),
             last_frames: AtomicU32::new(0),
@@ -715,6 +751,17 @@ impl Shared {
     pub fn take_send_peak(&self) -> (f32, f32) {
         let take = |a: &AtomicU32| f32::from_bits(a.swap(0, Ordering::Relaxed));
         (take(&self.send_peak), take(&self.send_cut))
+    }
+
+    /// The deck of the song that plays, and its place in frames.
+    pub fn place(&self) -> (usize, u64) {
+        let packed = self.frame.load(Ordering::Acquire);
+        ((packed >> 63) as usize, packed & (u64::MAX >> 1))
+    }
+
+    pub fn set_place(&self, deck: usize, frame: u64) {
+        self.frame
+            .store((deck as u64) << 63 | frame, Ordering::Release);
     }
 
     /// From now on the take is silent, or sounds again (push to talk on the
@@ -953,9 +1000,35 @@ struct Deck {
     frame: u64,
     bpm: f64,
     beats_per_bar: u32,
+    /// Frames it still waits at its start while it plays (a next song that
+    /// sounds sooner than the last one).
+    wait: u64,
+    /// Frames since its song ended and another took over.
+    ring: Option<u64>,
 }
 
 impl Deck {
+    /// The clock runs (and is not waiting to).
+    fn runs(&self) -> bool {
+        self.playing && self.wait == 0
+    }
+
+    /// The gain of an ended song's notes and clips, `i` frames on.
+    fn source_gain(&self, sample_rate: f64, i: usize) -> f32 {
+        self.ring.map_or(1.0, |r| {
+            let t = (r + i as u64) as f64 / sample_rate;
+            (1.0 - t / RING_SOURCES).max(0.0) as f32
+        })
+    }
+
+    /// The gain of an ended song's buses, `i` frames on.
+    fn bus_gain(&self, sample_rate: f64, i: usize) -> f32 {
+        self.ring.map_or(1.0, |r| {
+            let t = (r + i as u64) as f64 / sample_rate;
+            ((RING_SECONDS - t) / RING_FADE).clamp(0.0, 1.0) as f32
+        })
+    }
+
     /// Frames per beat (`bpm` counts quarter notes).
     fn beat_frames(&self, sample_rate: f64) -> f64 {
         sample_rate * 60.0 / self.bpm
@@ -985,6 +1058,11 @@ pub struct Renderer {
     now: usize,
     /// The deck each project is on.
     deck_of: [usize; MAX_PROJECTS],
+    /// What follows the song that plays, on the other deck.
+    next: Option<Next>,
+    /// The projects this block processes: on, and not on a deck that only
+    /// waits or has rung out.
+    sounding: [bool; MAX_PROJECTS],
     /// The song going out before a stop, or silent since one.
     fade: Option<Fade>,
     master_gain: f32,
@@ -1036,9 +1114,13 @@ impl Renderer {
                 frame: 0,
                 bpm: 120.0,
                 beats_per_bar: 4,
+                wait: 0,
+                ring: None,
             }; DECKS],
             now: 0,
             deck_of: [0; MAX_PROJECTS],
+            next: None,
+            sounding: [false; MAX_PROJECTS],
             fade: None,
             master_gain: 1.0,
             buses: [Bus::default(); MAX_PROJECTS],
@@ -1079,8 +1161,129 @@ impl Renderer {
         &self.decks[self.deck_of[project]]
     }
 
-    /// No deck plays any more.
+    /// The deck the next song waits on (or the last one rings on).
+    fn other(&self) -> usize {
+        DECKS - 1 - self.now
+    }
+
+    /// Whether a project is processed (see `sounding`).
+    fn sounds(&self, project: usize) -> bool {
+        let deck = self.deck(project);
+        self.buses[project].on
+            && (self.deck_of[project] == self.now || deck.playing || deck.ring.is_some())
+    }
+
+    /// Silences the notes of a deck's projects.
+    fn cut_deck(&mut self, deck: usize) {
+        for project in 0..MAX_PROJECTS {
+            if self.deck_of[project] == deck {
+                self.synth.cut_project(project);
+            }
+        }
+    }
+
+    /// The other deck's song starts at its first frame, after `wait` more.
+    fn begin_next(&mut self, wait: u64) {
+        let other = self.other();
+        let deck = &mut self.decks[other];
+        deck.playing = true;
+        deck.frame = 0;
+        deck.wait = wait;
+        deck.ring = None;
+        self.resync(other);
+        // Its faders are where they are set, not moving there.
+        for project in 0..MAX_PROJECTS {
+            if self.deck_of[project] == other {
+                for strip in &mut self.strips[project] {
+                    *strip = Strip::new(strip.settings);
+                }
+            }
+        }
+    }
+
+    /// Takes back a next song that has begun before the end.
+    fn rewind_next(&mut self) {
+        let other = self.other();
+        if self.next.is_some() && self.decks[other].playing {
+            let deck = &mut self.decks[other];
+            deck.playing = false;
+            deck.frame = 0;
+            deck.wait = 0;
+            self.cut_deck(other);
+        }
+    }
+
+    /// The song that plays ended: the next one is the transport's now.
+    fn hand_over(&mut self, next: Next) {
+        if !self.decks[self.other()].playing {
+            self.begin_next((-next.lead).max(0) as u64);
+        }
+        self.next = None;
+        self.decks[self.now].ring = Some(0);
+        self.now = self.other();
+    }
+
+    /// An ended song rings no longer.
+    fn end_ring(&mut self) {
+        for deck in 0..DECKS {
+            if self.decks[deck].ring.take().is_some() {
+                self.decks[deck].playing = false;
+                self.cut_deck(deck);
+            }
+        }
+    }
+
+    /// `n` frames of an ended song's ring were made.
+    fn ring_on(&mut self, n: usize) {
+        for deck in 0..DECKS {
+            let Some(at) = self.decks[deck].ring else {
+                continue;
+            };
+            let at = at + n as u64;
+            self.decks[deck].ring = Some(at);
+            let seconds = at as f64 / self.sample_rate;
+            if seconds >= RING_SECONDS {
+                self.end_ring();
+            } else if seconds >= RING_SOURCES && self.decks[deck].playing {
+                self.decks[deck].playing = false;
+                self.cut_deck(deck);
+            }
+        }
+    }
+
+    /// What follows, and the frame the song that plays ends at, while that
+    /// is ahead of it (not in a loop, nor while recording).
+    fn ahead(&self) -> Option<(Next, u64)> {
+        let next = self.next?;
+        if self.arm.is_some() || self.loop_bars.is_some() {
+            return None;
+        }
+        let deck = &self.decks[self.now];
+        let end = (next.end_tick as f64 * deck.tick_frames(self.sample_rate)).round() as u64;
+        (deck.frame < end).then_some((next, end))
+    }
+
+    /// Starts the next song early when its latency needs it, and how many
+    /// of `n` frames to make so that a block ends where it starts and where
+    /// the song that plays ends.
+    fn up_to_next(&mut self, n: usize) -> usize {
+        let Some((next, end)) = self.ahead() else {
+            return n;
+        };
+        let frame = self.decks[self.now].frame;
+        let start = end.saturating_sub(next.lead.max(0) as u64);
+        if frame < start {
+            return n.min((start - frame) as usize);
+        }
+        if self.decks[self.now].runs() && !self.decks[self.other()].playing {
+            self.begin_next(0);
+        }
+        n.min((end - frame) as usize)
+    }
+
+    /// No deck plays any more (an ended song's reverb still rings).
     fn halt(&mut self) {
+        self.rewind_next();
         for deck in &mut self.decks {
             deck.playing = false;
         }
@@ -1276,11 +1479,13 @@ impl Renderer {
                 // Cut short: what still rings stays silent.
                 if let Some(fade) = &mut self.fade {
                     fade.left = 0;
+                    self.end_ring();
                 }
             }
             Command::FadeStop(frames) => {
                 self.count = None;
-                if self.decks[self.now].playing && self.fade.is_none() {
+                let sounds = |d: &Deck| d.playing || d.ring.is_some();
+                if self.decks.iter().any(sounds) && self.fade.is_none() {
                     let total = frames.max(1);
                     self.fade = Some(Fade { left: total, total });
                 }
@@ -1289,6 +1494,8 @@ impl Renderer {
                 self.count = None;
                 self.halt();
                 self.fade = None;
+                self.next = None;
+                self.end_ring();
                 self.arm = Some(Arm {
                     beats: count_in_beats.max(1),
                     counted: None,
@@ -1298,6 +1505,7 @@ impl Renderer {
                 self.count = None;
                 self.halt();
                 self.synth.release_all();
+                self.end_ring();
                 self.probe = Some(Probe {
                     every: every_frames.max(1),
                     counted: None,
@@ -1317,14 +1525,32 @@ impl Renderer {
                 self.shared.counting_in.store(false, Ordering::Relaxed);
             }
             Command::Seek(frame) => {
+                self.rewind_next();
                 self.decks[self.now].frame = frame;
+                self.decks[self.now].wait = 0;
                 self.resync(self.now);
             }
-            Command::Tempo { bpm, beats_per_bar } => {
-                let deck = &mut self.decks[self.now];
-                deck.bpm = bpm;
-                deck.beats_per_bar = beats_per_bar.max(1);
-                self.resync(self.now);
+            Command::Tempo {
+                deck: at,
+                bpm,
+                beats_per_bar,
+            } => {
+                if let Some(deck) = self.decks.get_mut(at) {
+                    let same = deck.bpm == bpm;
+                    deck.bpm = bpm;
+                    deck.beats_per_bar = beats_per_bar.max(1);
+                    // The same again (a song loaded once more) moves nothing.
+                    if !same {
+                        self.rewind_next();
+                        self.resync(at);
+                    }
+                }
+            }
+            Command::Next(next) => {
+                if next.is_none() {
+                    self.rewind_next();
+                }
+                self.next = next;
             }
             Command::Part {
                 project,
@@ -1419,6 +1645,17 @@ impl Renderer {
             Command::Remove(slot) => {
                 if let Some(b) = self.buses.get_mut(slot) {
                     b.on = false;
+                    let deck = self.deck_of[slot];
+                    let shared = (0..MAX_PROJECTS)
+                        .any(|p| p != slot && self.buses[p].on && self.deck_of[p] == deck);
+                    if deck != self.now && !shared {
+                        // The other deck is empty: ready for another song.
+                        self.next = None;
+                        self.decks[deck].playing = false;
+                        self.decks[deck].ring = None;
+                        self.decks[deck].frame = 0;
+                        self.decks[deck].wait = 0;
+                    }
                     self.deck_of[slot] = 0;
                     self.synth.cut_project(slot);
                     for i in 0..MAX_PARTS {
@@ -1447,7 +1684,12 @@ impl Renderer {
                 }
             }
             Command::MasterGain(gain) => self.master_gain = gain,
-            Command::Loop(bars) => self.loop_bars = bars.filter(|(a, b)| *a >= 1 && b > a),
+            Command::Loop(bars) => {
+                self.loop_bars = bars.filter(|(a, b)| *a >= 1 && b > a);
+                if self.loop_bars.is_some() {
+                    self.rewind_next();
+                }
+            }
             Command::Click { on, gain } => self.click = on.then_some(gain),
             Command::TestTone(on) => self.test_tone = on,
             Command::Send(settings) => self.send.set(settings),
@@ -1512,8 +1754,8 @@ impl Renderer {
     /// reached.
     fn start_notes(&mut self, deck: usize, tick_frames: f64) {
         let now = self.decks[deck].frame as f64 / tick_frames;
-        for (project, bus) in self.buses.iter().enumerate() {
-            if !bus.on || self.deck_of[project] != deck {
+        for project in 0..MAX_PROJECTS {
+            if !self.sounding[project] || self.deck_of[project] != deck {
                 continue;
             }
             for (i, part) in self.parts[project].iter_mut().enumerate() {
@@ -1533,9 +1775,9 @@ impl Renderer {
         }
     }
 
-    /// Frame `i` of the project's clips at its deck's frame: into
+    /// Frame `i` of the project's clips at its deck's frame, × `gain`: into
     /// their track's channel, or the bus.
-    fn clips(&mut self, project: usize, i: usize) {
+    fn clips(&mut self, project: usize, i: usize, gain: f32) {
         let frame = self.deck(project).frame;
         let mut left = self.clips_in[project];
         while left != 0 {
@@ -1553,7 +1795,8 @@ impl Renderer {
                 continue;
             }
             let [l, r] = audio.frame(at);
-            let v = [l * clip.place.gain, r * clip.place.gain];
+            let gain = clip.place.gain * gain;
+            let v = [l * gain, r * gain];
             match clip.place.channel.map(usize::from) {
                 Some(track) if track < TRACK_CHANNELS => {
                     self.blocks.add(project, FIRST_TRACK + track, i, v);
@@ -1653,7 +1896,9 @@ impl Renderer {
         let mut short_term = None;
         let mut done = 0;
         while done < frames {
-            let n = (frames - done).min(BLOCK);
+            let n = self.up_to_next((frames - done).min(BLOCK));
+            let ahead = self.ahead();
+            self.sounding = std::array::from_fn(|p| self.sounds(p));
             let block = &mut out[done * self.channels..(done + n) * self.channels];
             self.sources(done, n);
             self.mix(n, &mut peaks);
@@ -1663,8 +1908,8 @@ impl Renderer {
                 for side in 0..2 {
                     let song = &mut self.send.song(side)[..n];
                     song.fill(0.0);
-                    for (slot, bus) in self.buses.iter().enumerate() {
-                        if bus.on {
+                    for (slot, sounding) in self.sounding.into_iter().enumerate() {
+                        if sounding {
                             let at = (slot * 2 + side) * BLOCK;
                             for (o, v) in song.iter_mut().zip(&self.blocks.buses[at..at + n]) {
                                 *o += v;
@@ -1678,8 +1923,8 @@ impl Renderer {
             let b = &self.blocks;
             for (i, chunk) in block.chunks_exact_mut(self.channels).enumerate() {
                 let mut song = [0.0f32; 2];
-                for (slot, bus) in self.buses.iter().enumerate() {
-                    if bus.on {
+                for (slot, sounding) in self.sounding.into_iter().enumerate() {
+                    if sounding {
                         let at = slot * 2 * BLOCK + i;
                         song[0] += b.buses[at];
                         song[1] += b.buses[at + BLOCK];
@@ -1712,6 +1957,14 @@ impl Renderer {
                 }
             }
             done += n;
+            self.ring_on(n);
+            // The end was reached by playing up to it.
+            if let Some((next, end)) = ahead
+                && self.decks[self.now].playing
+                && self.decks[self.now].frame >= end
+            {
+                self.hand_over(next);
+            }
         }
         for (i, pair) in peaks.iter().enumerate() {
             self.shared.hold(2 * i, pair[0]);
@@ -1723,7 +1976,9 @@ impl Renderer {
             s.short_term.store((v as f32).to_bits(), Ordering::Relaxed);
         }
         let deck = &self.decks[self.now];
-        s.frame.store(deck.frame, Ordering::Relaxed);
+        s.set_place(self.now, deck.frame);
+        let ringing = self.decks.iter().any(|d| d.ring.is_some());
+        s.ringing.store(ringing, Ordering::Relaxed);
         s.playing.store(deck.playing, Ordering::Relaxed);
         s.count_left.store(self.count_left(), Ordering::Relaxed);
         s.callbacks.fetch_add(1, Ordering::Relaxed);
@@ -1743,8 +1998,8 @@ impl Renderer {
             return;
         };
         let now = *fade;
-        for (slot, bus) in self.buses.iter().enumerate() {
-            if bus.on {
+        for (slot, sounding) in self.sounding.into_iter().enumerate() {
+            if sounding {
                 for side in 0..2 {
                     for (i, v) in self.blocks.bus(slot, side)[..n].iter_mut().enumerate() {
                         *v *= now.gain(i);
@@ -1753,7 +2008,10 @@ impl Renderer {
             }
         }
         fade.left = now.left.saturating_sub(n as u32);
-        if fade.left == 0 && self.decks.iter().any(|d| d.playing) {
+        if fade.left == 0 {
+            self.end_ring();
+        }
+        if self.fade.is_some_and(|f| f.left == 0) && self.decks.iter().any(|d| d.playing) {
             self.halt();
             self.synth.release_all();
         }
@@ -1782,7 +2040,7 @@ impl Renderer {
             c[..n].fill(0.0);
         }
         for slot in 0..MAX_PROJECTS {
-            if self.buses[slot].on {
+            if self.sounding[slot] {
                 self.blocks.bus(slot, 0)[..n].fill(0.0);
                 self.blocks.bus(slot, 1)[..n].fill(0.0);
             }
@@ -1806,7 +2064,8 @@ impl Renderer {
                 self.tone_frame += 1;
             }
             for (deck, tick_frames) in tick_frames.into_iter().enumerate() {
-                if self.decks[deck].playing {
+                // An ended song starts no more notes.
+                if self.decks[deck].runs() && self.decks[deck].ring.is_none() {
                     self.start_notes(deck, tick_frames);
                 }
             }
@@ -1816,7 +2075,7 @@ impl Renderer {
             self.synth.render(&mut voices);
             if let Some(gain) = self.click {
                 for (deck, clicked) in self.decks.iter().zip(&mut clicked) {
-                    if deck.playing {
+                    if deck.runs() && deck.ring.is_none() {
                         *clicked += deck.click(self.sample_rate, deck.frame) * gain;
                     }
                 }
@@ -1829,27 +2088,32 @@ impl Renderer {
             }
             for slot in 0..MAX_PROJECTS {
                 let bus = self.buses[slot];
-                if !bus.on {
+                if !self.sounding[slot] {
                     continue;
                 }
                 let deck = *self.deck(slot);
-                if bus.settings.tone && deck.playing {
-                    let v = self.tone(slot, deck.frame);
+                let gain = deck.source_gain(self.sample_rate, i);
+                if bus.settings.tone && deck.runs() {
+                    let v = self.tone(slot, deck.frame) * gain;
                     self.blocks.bus(slot, 0)[i] += v;
                     self.blocks.bus(slot, 1)[i] += v;
                 }
-                if deck.playing {
-                    self.clips(slot, i);
+                if deck.runs() {
+                    self.clips(slot, i, gain);
                 }
                 for (part, v) in voices[slot].iter().enumerate() {
                     let mix = self.parts[slot][part].mix;
                     if *v != 0.0 && !mix.mute {
-                        self.blocks.add(slot, part, i, [v * mix.gain, 0.0]);
+                        self.blocks.add(slot, part, i, [v * mix.gain * gain, 0.0]);
                     }
                 }
             }
             for deck in 0..DECKS {
                 if !self.decks[deck].playing {
+                    continue;
+                }
+                if self.decks[deck].wait > 0 {
+                    self.decks[deck].wait -= 1;
                     continue;
                 }
                 self.decks[deck].frame += 1;
@@ -1889,9 +2153,10 @@ impl Renderer {
         let b = &mut self.blocks;
         for slot in 0..MAX_PROJECTS {
             let bus = self.buses[slot];
-            if !bus.on {
+            if !self.sounding[slot] {
                 continue;
             }
+            let ring = self.decks[self.deck_of[slot]];
             let playing = self.decks[self.deck_of[slot]].playing;
             let strips = &mut self.strips[slot];
             let chained = self.chained[slot];
@@ -2027,8 +2292,8 @@ impl Renderer {
             };
             for (side, p) in peaks[slot + 1].iter_mut().enumerate() {
                 let at = (slot * 2 + side) * BLOCK;
-                for v in &mut b.buses[at..at + n] {
-                    *v *= gain;
+                for (i, v) in b.buses[at..at + n].iter_mut().enumerate() {
+                    *v *= gain * ring.bus_gain(self.sample_rate, i);
                     *p = p.max(v.abs());
                 }
             }
@@ -2287,6 +2552,7 @@ mod tests {
         })
         .unwrap();
         tx.push(Command::Tempo {
+            deck: 0,
             bpm: 120.0,
             beats_per_bar: 4,
         })
@@ -2628,6 +2894,7 @@ mod tests {
 
         // At 60 bpm beat 2 is frame 48 000.
         tx.push(Command::Tempo {
+            deck: 0,
             bpm: 60.0,
             beats_per_bar: 4,
         })
@@ -2750,6 +3017,211 @@ mod tests {
         }
     }
 
+    /// Two bars of 120 as [`put_song`], without the test tone: silent before
+    /// [`END`].
+    fn quiet_song(r: &mut Renderer, tx: &mut Controls, slot: usize, deck: usize, bpm: f64) {
+        put_song(r, tx, slot, deck, bpm);
+        tx.push(Command::Project {
+            slot,
+            bus: BusSettings {
+                gain: 0.3,
+                ..BusSettings::default()
+            },
+        })
+        .unwrap();
+    }
+
+    /// 4 beats at 120 bpm.
+    const END: usize = 96_000;
+    const END_TICK: u64 = 3840;
+
+    /// Song 0 on deck 0, song 1 waiting on deck 1.
+    fn two_songs(lead: i64) -> (Renderer, Controls, Arc<Shared>) {
+        let (mut r, mut tx, shared) = renderer(2);
+        quiet_song(&mut r, &mut tx, 0, 0, 120.0);
+        quiet_song(&mut r, &mut tx, 1, 1, 93.0);
+        let end_tick = END_TICK;
+        tx.push(Command::Next(Some(Next { end_tick, lead })))
+            .unwrap();
+        tx.push(Command::Play).unwrap();
+        (r, tx, shared)
+    }
+
+    fn alone(slot: usize, bpm: f64, frames: usize) -> Vec<f32> {
+        let (mut r, mut tx, _) = renderer(2);
+        quiet_song(&mut r, &mut tx, slot, 0, bpm);
+        tx.push(Command::Play).unwrap();
+        render_left(&mut r, frames)
+    }
+
+    fn same(a: &[f32], b: &[f32]) {
+        assert_eq!(a.len(), b.len());
+        for (i, (a, b)) in a.iter().zip(b).enumerate() {
+            assert!((a - b).abs() < 1e-5, "frame {i}: {a} {b}");
+        }
+    }
+
+    #[test]
+    fn the_next_song_starts_on_the_frame_the_last_one_ends() {
+        const MORE: usize = 80_000;
+        let first = alone(0, 120.0, END);
+        let second = alone(1, 93.0, MORE + 1_000);
+        // Sounding as late, later by 300 frames, sooner by 200.
+        for lead in [0, 300, -200] {
+            let (mut r, _tx, shared) = two_songs(lead);
+            let out = render_left(&mut r, END + MORE);
+            let at = (END as i64 - lead) as usize;
+            same(&out[..END.min(at)], &first[..END.min(at)]);
+            same(
+                &out[at.max(END)..],
+                &second[at.max(END) - at..END + MORE - at],
+            );
+            assert_eq!(shared.place(), (1, (END + MORE - at) as u64), "{lead}");
+            assert!(shared.ringing.load(Ordering::Relaxed));
+            assert!(shared.playing.load(Ordering::Relaxed));
+        }
+    }
+
+    #[test]
+    fn the_place_is_the_next_songs_from_the_end_on() {
+        for (lead, after) in [(0, 0), (300, 300), (-200, 0)] {
+            let (mut r, _tx, shared) = two_songs(lead);
+            render_left(&mut r, END - 1);
+            assert_eq!(shared.place(), (0, END as u64 - 1));
+            render_left(&mut r, 1);
+            assert_eq!(shared.place(), (1, after));
+        }
+    }
+
+    #[test]
+    fn an_ended_song_fades_out_then_is_not_processed() {
+        let (mut r, mut tx, shared) = renderer(2);
+        let on = |slot| Command::Project {
+            slot,
+            bus: BusSettings::default(),
+        };
+        for command in [
+            on(0),
+            on(1),
+            Command::Deck { slot: 1, deck: 1 },
+            // A clip far past the end, and an insert that never stops.
+            Command::Clip {
+                project: 0,
+                clip: 0,
+                audio: clip_of(400_000),
+                place: ClipPlace::default(),
+            },
+            Command::Chain {
+                project: 0,
+                chain: BUS_CHAIN,
+                slots: chain(vec![(1, false, effect(1.0, 0.01, false))]),
+            },
+            Command::Next(Some(Next {
+                end_tick: END_TICK,
+                lead: 0,
+            })),
+            Command::Play,
+        ] {
+            tx.push(command).unwrap();
+        }
+        let out = render_left(&mut r, END + 48_000 * 5);
+        let at = |s: f64| out[END + (s * 48_000.0) as usize];
+        assert!((out[END - 1] - 0.51).abs() < 1e-3);
+        assert!((at(0.5) - 0.26).abs() < 1e-3, "{}", at(0.5));
+        assert!((at(1.5) - 0.01).abs() < 1e-4, "only the insert");
+        assert!((at(3.75) - 0.005).abs() < 1e-4, "its bus goes out");
+        assert_eq!(at(4.1), 0.0);
+        assert!(!shared.ringing.load(Ordering::Relaxed));
+        assert!(!r.sounds(0) && r.sounds(1));
+        assert!(!r.decks[0].playing);
+
+        // Its slot goes; the deck takes another song, then goes back to it.
+        for command in [
+            Command::Remove(0),
+            on(0),
+            Command::Next(Some(Next {
+                end_tick: 40_000,
+                lead: 0,
+            })),
+        ] {
+            tx.push(command).unwrap();
+        }
+        r.render(&mut []);
+        assert!(!r.sounds(0), "waiting");
+        render_left(&mut r, 1_000_000);
+        assert_eq!((r.now, r.next), (0, None));
+        assert_eq!(shared.place().0, 0);
+    }
+
+    #[test]
+    fn only_playing_up_to_the_end_goes_on() {
+        // Past the end by a jump.
+        let (mut r, mut tx, shared) = two_songs(0);
+        tx.push(Command::Seek(END as u64)).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!(shared.place(), (0, END as u64 + 1_000));
+        // Back before it, in a loop around the end: not yet.
+        tx.push(Command::Loop(Some((1, 3)))).unwrap();
+        tx.push(Command::Seek(END as u64 - 500)).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!(shared.place(), (0, END as u64 + 500));
+        // The loop off: the end goes on.
+        tx.push(Command::Loop(None)).unwrap();
+        tx.push(Command::Seek(END as u64 - 500)).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!(shared.place(), (1, 500));
+        // Taken back.
+        let (mut r, mut tx, shared) = two_songs(0);
+        tx.push(Command::Next(None)).unwrap();
+        render_left(&mut r, END + 10);
+        assert_eq!(shared.place(), (0, END as u64 + 10));
+    }
+
+    #[test]
+    fn a_stop_before_the_end_takes_back_a_song_that_began_early() {
+        let (mut r, mut tx, shared) = two_songs(1_000);
+        render_left(&mut r, END - 400);
+        assert_eq!((r.decks[1].playing, r.decks[1].frame), (true, 600));
+        tx.push(Command::Stop).unwrap();
+        render_left(&mut r, 5_000);
+        assert_eq!((r.decks[1].playing, r.decks[1].frame), (false, 0));
+        assert!(!r.sounds(1));
+        // From a little earlier it goes on as if nothing had been.
+        tx.push(Command::Seek(END as u64 - 10_000)).unwrap();
+        tx.push(Command::Play).unwrap();
+        let out = render_left(&mut r, 20_000);
+        same(&out[10_000..], &alone(1, 93.0, 11_000)[1_000..]);
+        assert_eq!(shared.place(), (1, 11_000));
+        // A stop now is for both.
+        tx.push(Command::Stop).unwrap();
+        render_left(&mut r, 1_000);
+        assert!(!r.decks[0].playing && !r.decks[1].playing);
+    }
+
+    #[test]
+    fn a_recording_drops_the_next_song() {
+        let (mut r, mut tx, _) = two_songs(0);
+        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        r.render(&mut []);
+        assert_eq!(r.next, None);
+    }
+
+    #[test]
+    fn the_same_tempo_again_moves_nothing() {
+        let (mut r, mut tx, _) = renderer(2);
+        quiet_song(&mut r, &mut tx, 0, 0, 120.0);
+        tx.push(Command::Play).unwrap();
+        let mut out = render_left(&mut r, 5_000);
+        tx.push(Command::Tempo {
+            deck: 0,
+            bpm: 120.0,
+            beats_per_bar: 4,
+        })
+        .unwrap();
+        out.extend(render_left(&mut r, 20_000));
+        same(&out, &alone(0, 120.0, 25_000));
+    }
+
     #[test]
     fn the_transport_moves_only_the_deck_that_plays() {
         let (mut r, mut tx, shared) = renderer(2);
@@ -2764,6 +3236,7 @@ mod tests {
         // While both play: a tempo, a seek and the loop are deck 0's.
         r.decks[1].playing = true;
         tx.push(Command::Tempo {
+            deck: 0,
             bpm: 60.0,
             beats_per_bar: 3,
         })
@@ -2778,7 +3251,7 @@ mod tests {
         tx.push(Command::Stop).unwrap();
         tx.push(Command::Remove(1)).unwrap();
         render_left(&mut r, 1_000);
-        assert_eq!((r.decks[0].frame, r.decks[1].frame), (500, 1_000));
+        assert_eq!((r.decks[0].frame, r.decks[1].frame), (500, 0));
         assert_eq!(r.deck_of[1], 0);
     }
 

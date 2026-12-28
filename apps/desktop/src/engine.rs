@@ -52,6 +52,10 @@
 //!   [`METHODS`]), `{waiting: true}` while the file has not come.
 //! - Loudness (D7-4): the page's `loudness.measure` (in [`METHODS`]) waits
 //!   up to [`CLIP_TIMEOUT`], as the engine reads every clip of the song.
+//! - The next song without a gap (#240, docs/attacca-design.md): the page's
+//!   `project.set {standby}` and `transport.next`. A restarted engine gets
+//!   back only the song that plays ([`Wanted::went_on`],
+//!   [`Wanted::only_current`]): the page prepares the next one again.
 //! - SYNCROOM (D8-3, docs/syncroom-design.md, [`crate::send`]):
 //!   `engine_set_send(settings, on)` keeps what is sent in `audio.json` and
 //!   gives the engine `send.set` with the bridge this PC found (not one of
@@ -60,7 +64,7 @@
 //!   "bridge"}`). `send.talk` is the page's, and never given back: a
 //!   restarted engine starts with the microphone shut.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
@@ -91,7 +95,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 24] = [
+const METHODS: [&str; 25] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -100,6 +104,7 @@ const METHODS: [&str; 24] = [
     "transport.tempo",
     "transport.loop",
     "transport.click",
+    "transport.next",
     "project.set",
     "project.remove",
     "master.gain",
@@ -326,6 +331,56 @@ struct Wanted {
     /// (project, kind, id; "" for the master).
     inserts: BTreeMap<(String, String, String), Map<String, Value>>,
     master: Option<Map<String, Value>>,
+    /// The projects whose song ended when the next one took over (#240).
+    ended: BTreeSet<String>,
+}
+
+impl Wanted {
+    /// Forgets a project and all it has.
+    fn forget(&mut self, id: &str) {
+        self.projects.remove(id);
+        self.parts.retain(|(project, _), _| project != id);
+        self.clips.retain(|(project, _), _| project != id);
+        self.channels.retain(|(project, _, _), _| project != id);
+        self.inserts.retain(|(project, _, _), _| project != id);
+        self.ended.remove(id);
+    }
+
+    /// Reads the meters' `songs`: once a waiting project plays, its tempo is
+    /// the transport's and the others have ended.
+    fn went_on(&mut self, meters: &Value) {
+        let waits = |p: &Map<String, Value>| p.contains_key("standby");
+        let plays = |id: &str| meters["songs"][id] == "current";
+        let Some((id, project)) = self
+            .projects
+            .iter_mut()
+            .find(|(id, p)| waits(p) && plays(id))
+        else {
+            return;
+        };
+        project.remove("standby");
+        let mut tempo = Map::new();
+        for key in ["bpm", "beatsPerBar"] {
+            tempo.extend(project.remove(key).map(|v| (key.to_string(), v)));
+        }
+        self.tempo = Some(tempo);
+        let id = id.clone();
+        let ended = self.projects.keys().filter(|o| **o != id && !plays(o));
+        self.ended = ended.cloned().collect();
+    }
+
+    /// Forgets the projects that wait or have ended.
+    fn only_current(&mut self) {
+        let mut gone = std::mem::take(&mut self.ended);
+        let waiting = self
+            .projects
+            .iter()
+            .filter(|(_, p)| p.contains_key("standby"));
+        gone.extend(waiting.map(|(id, _)| id.clone()));
+        for id in gone {
+            self.forget(&id);
+        }
+    }
 }
 
 type Pending = mpsc::Sender<Result<Value, String>>;
@@ -674,7 +729,11 @@ impl Engine {
             Err(_) if gone() => return Ok(()),
             Err(e) => return Err(e),
         };
-        let wanted = self.lock().wanted.clone();
+        let wanted = {
+            let mut i = self.lock();
+            i.wanted.only_current();
+            i.wanted.clone()
+        };
         for (method, params) in wanted
             .tempo
             .map(|p| ("transport.tempo", p))
@@ -769,7 +828,13 @@ impl Engine {
                 }
             } else {
                 match message.get("method").and_then(Value::as_str) {
-                    Some("engine.meters") => i.meters = message.get("params").cloned(),
+                    Some("engine.meters") => {
+                        i.meters = message.get("params").cloned();
+                        let Inner { meters, wanted, .. } = &mut *i;
+                        if let Some(meters) = meters {
+                            wanted.went_on(meters);
+                        }
+                    }
                     Some("engine.device") => i.hello = message.get("params").cloned(),
                     Some("engine.editor") => {
                         if let Some(params) = message.get("params") {
@@ -1045,13 +1110,7 @@ impl Engine {
                 entry.extend(params);
             }
             ("project.remove", Some(id)) => {
-                i.wanted.projects.remove(&id);
-                i.wanted.parts.retain(|(project, _), _| *project != id);
-                i.wanted.clips.retain(|(project, _), _| *project != id);
-                i.wanted
-                    .channels
-                    .retain(|(project, _, _), _| *project != id);
-                i.wanted.inserts.retain(|(project, _, _), _| *project != id);
+                i.wanted.forget(&id);
                 i.editors
                     .retain(|e| e.get("project").and_then(Value::as_str) != Some(&id));
                 // Another song may give its inserts the same ids: what this
@@ -2310,6 +2369,56 @@ mod tests {
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
         let _ = std::fs::remove_dir_all(clap.parent().unwrap());
+    }
+
+    #[test]
+    fn a_restarted_engine_gets_back_only_the_song_that_plays() {
+        let engine = engine();
+        engine.start().unwrap();
+        let call = |method: &str, params: Value| engine.call(method, params).unwrap();
+        let songs = |engine: &Engine, want: Value| {
+            wait_until(engine, |s| {
+                s.state == EngineState::Running
+                    && s.meters.as_ref().is_some_and(|m| m["songs"] == want)
+            })
+        };
+        call("master.gain", json!({ "gain": 0 }));
+        call("project.set", json!({ "id": "a" }));
+        call(
+            "project.set",
+            json!({ "id": "b", "standby": true, "bpm": 90, "beatsPerBar": 3 }),
+        );
+        call(
+            "part.set",
+            json!({ "project": "b", "id": "d", "instrument": "drums", "notes": [] }),
+        );
+        // A beat at 120: half a second.
+        call("transport.next", json!({ "project": "b", "endTick": 960 }));
+        call("transport.play", json!({}));
+        songs(&engine, json!({ "a": "ringing", "b": "current" }));
+        // The song after it waits.
+        call("project.remove", json!({ "id": "a" }));
+        call(
+            "project.set",
+            json!({ "id": "a", "standby": true, "bpm": 200 }),
+        );
+        songs(&engine, json!({ "a": "waiting", "b": "current" }));
+
+        call("debug.crash", Value::Null);
+        wait_until(&engine, |s| s.crashes == 1);
+        songs(&engine, json!({ "b": "current" }));
+        let i = engine.lock();
+        assert_eq!(
+            i.wanted.tempo.clone().map(Value::Object),
+            Some(json!({ "bpm": 90, "beatsPerBar": 3 }))
+        );
+        assert_eq!(
+            Value::Object(i.wanted.projects["b"].clone()),
+            json!({ "id": "b" })
+        );
+        assert_eq!((i.wanted.projects.len(), i.wanted.parts.len()), (1, 1));
+        drop(i);
+        engine.shutdown();
     }
 
     #[test]
