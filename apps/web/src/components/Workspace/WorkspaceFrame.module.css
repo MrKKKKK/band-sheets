@@ -228,6 +228,15 @@
   font-size: 0.75rem;
 }
 
+/* One line: the band's height is fixed, and a wrapped message would lie over
+   the side view. The whole of it is in the title. */
+.statusText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .srOnly {
   position: absolute;
   width: 1px;
@@ -386,10 +395,12 @@
 }
 
 .cpu {
+  flex-shrink: 0;
   margin-left: auto;
 }
 
 .sending {
+  flex-shrink: 0;
   margin-left: var(--space-4);
 }
 

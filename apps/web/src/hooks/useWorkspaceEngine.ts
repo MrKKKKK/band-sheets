@@ -161,6 +161,17 @@ function trackNames(names: readonly string[], t: Translate): string {
     .join(t('workspace.record.trackJoin'));
 }
 
+/**
+ * Many names in the one-line status: the first, and how many more. A take's
+ * file is named by a 64-digit hash, and up to 14 come at once (#303).
+ */
+function firstOf(names: readonly string[], t: Translate): string {
+  const [first = '', ...more] = names;
+  return more.length === 0
+    ? first
+    : t('workspace.record.andMore', { first, count: String(more.length) });
+}
+
 export type WorkspaceEngine = {
   /** The engine project the open song is in. */
   project: string;
@@ -1155,14 +1166,17 @@ export function useWorkspaceEngine(
                 ? 'workspace.record.notStoredTracks'
                 : 'workspace.record.notStored',
               {
-                tracks: trackNames(
-                  lost.map(({ track }) => track.name),
+                tracks: firstOf(
+                  lost.map(({ track }) => trackNames([track.name], t)),
                   t,
                 ),
                 error: [...new Set(lost.map(({ take }) => take.error))].join(
                   ', ',
                 ),
-                path: lost.map(({ take }) => take.path).join(', '),
+                path: firstOf(
+                  lost.map(({ take }) => take.path),
+                  t,
+                ),
               },
             );
       if (placed.length === 0) {
@@ -1188,7 +1202,10 @@ export function useWorkspaceEngine(
         });
       const outcome = !written
         ? t('workspace.record.notWritten', {
-            blob: placed.map((p) => p.blob).join(', '),
+            blob: firstOf(
+              placed.map((p) => p.blob),
+              t,
+            ),
           })
         : done.dropped > 0
           ? t('workspace.record.dropped', { frames: String(done.dropped) })
