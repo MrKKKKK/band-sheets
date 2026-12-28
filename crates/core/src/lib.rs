@@ -15,6 +15,7 @@
 //! - Issue #162: a desktop shares the web app's folder ([`Library::web`],
 //!   [`WebStore`], link files).
 //! - Issue #217: MIDI controls mapped to app actions ([`midi`]).
+//! - Issue #315: what is played on a MIDI instrument ([`play`]).
 //! - Issue #218: an MCP server's messages ([`mcp`]); AI drafts as layers
 //!   ([`Project::write_draft`]).
 
@@ -26,6 +27,7 @@ mod library;
 pub mod mcp;
 pub mod midi;
 mod order;
+pub mod play;
 mod project;
 pub mod report;
 mod song_doc;

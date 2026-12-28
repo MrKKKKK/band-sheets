@@ -14,9 +14,12 @@ use std::time::{Duration, Instant};
 use band_sheets_core::midi::{
     Mapping, Mappings, Phase, Presses, Trigger, is_action, is_held_action,
 };
+use band_sheets_core::play::PlayedAs;
 use midir::{MidiInput, MidiInputConnection};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
+
+use crate::play::{Heard, Play};
 
 /// How long one `midi_next_action` call waits before answering `None`.
 const POLL: Duration = Duration::from_secs(20);
@@ -48,13 +51,15 @@ struct Shared {
     learn: Mutex<Option<(u64, SyncSender<Learned>)>>,
     learns: AtomicU64,
     actions: Mutex<Sender<(Instant, MidiPress)>>,
+    /// What the visualizer hears (#315).
+    play: Play,
 }
 
 impl Shared {
     /// A control moved on `device`: a waiting learn takes a press, else its
     /// action (if it has one) waits for the page. A release goes only to a
-    /// held action.
-    fn moved(&self, trigger: Trigger, phase: Phase, device: &str) {
+    /// held action. True = the learn took it.
+    fn moved(&self, trigger: Trigger, phase: Phase, device: &str) -> bool {
         if phase != Phase::Up
             && let Some((_, learn)) = self.learn.lock().unwrap().take()
         {
@@ -62,7 +67,7 @@ impl Shared {
                 trigger,
                 device: device.to_string(),
             });
-            return;
+            return true;
         }
         let action = self
             .mappings
@@ -75,6 +80,18 @@ impl Shared {
         {
             let press = MidiPress { action, phase };
             let _ = self.actions.lock().unwrap().send((Instant::now(), press));
+        }
+        false
+    }
+
+    /// One message of the port `device`: a control, and something played,
+    /// unless a learn took it.
+    fn received(&self, presses: &mut Presses, bytes: &[u8], device: &str) {
+        let learned = presses
+            .read_bytes(bytes)
+            .is_some_and(|(trigger, phase)| self.moved(trigger, phase, device));
+        if !learned {
+            self.play.received(device, bytes);
         }
     }
 }
@@ -124,6 +141,7 @@ impl Midi {
                 learn: Mutex::new(None),
                 learns: AtomicU64::new(0),
                 actions: Mutex::new(tx),
+                play: Play::new(),
             }),
             inputs: Mutex::new(None),
             queue: Mutex::new(rx),
@@ -143,9 +161,29 @@ impl Midi {
         }
     }
 
-    /// Closes and opens every port again (「機器を探す」).
+    /// The ports as they are open now (opened first if none was yet).
+    pub fn inputs(&self) -> Devices {
+        self.ensure_open();
+        let inputs = self.inputs.lock().unwrap();
+        Devices {
+            inputs: inputs.as_ref().map_or_else(Vec::new, |i| i.names.clone()),
+            error: inputs.as_ref().and_then(|i| i.error.clone()),
+        }
+    }
+
+    /// Listens to one port for the visualizer.
+    pub fn play_open(&self, device: &str, played_as: PlayedAs) -> Result<u64, String> {
+        if !self.inputs().inputs.iter().any(|name| name == device) {
+            return Err(format!("no MIDI input: {device}"));
+        }
+        Ok(self.shared.play.open(device, played_as))
+    }
+
+    /// Closes and opens every port again (「機器を探す」). A visualizer
+    /// opens its port anew: a key held meanwhile would never end.
     pub fn rescan(&self) -> Devices {
         let mut inputs = self.inputs.lock().unwrap();
+        self.shared.play.close();
         *inputs = None; // close first: some drivers allow one opener per port
         let opened = open_all(&self.shared);
         let devices = Devices {
@@ -266,11 +304,7 @@ fn open_all(shared: &Arc<Shared>) -> Inputs {
         let connected = input.connect(
             &port,
             "band-sheets-in",
-            move |_, bytes, _| {
-                if let Some((trigger, phase)) = presses.read_bytes(bytes) {
-                    shared.moved(trigger, phase, &device);
-                }
-            },
+            move |_, bytes, _| shared.received(&mut presses, bytes, &device),
             (),
         );
         match connected {
@@ -316,6 +350,30 @@ pub fn midi_clear(midi: State<'_, Midi>, action: String) -> Result<Mappings, Str
 #[tauri::command(async)]
 pub fn midi_next_action(midi: State<'_, Midi>) -> Option<MidiPress> {
     midi.next_action()
+}
+
+#[tauri::command(async)]
+pub fn midi_inputs(midi: State<'_, Midi>) -> Devices {
+    midi.inputs()
+}
+
+#[tauri::command(async)]
+pub fn midi_play_open(
+    midi: State<'_, Midi>,
+    device: String,
+    played_as: PlayedAs,
+) -> Result<u64, String> {
+    midi.play_open(&device, played_as)
+}
+
+#[tauri::command(async)]
+pub fn midi_play_next(midi: State<'_, Midi>, listen: u64, after: u64) -> Heard {
+    midi.shared.play.next(listen, after)
+}
+
+#[tauri::command(async)]
+pub fn midi_play_close(midi: State<'_, Midi>) {
+    midi.shared.play.close();
 }
 
 #[cfg(test)]
@@ -417,6 +475,29 @@ mod tests {
         midi.shared.moved(PEDAL, Phase::Down, "FS-6");
         assert_eq!(midi.next_action(), press(VIEWER_NEXT, Phase::Down));
         assert!(midi.queue.lock().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn a_mapped_pad_is_played_too_but_a_learned_one_is_not() {
+        let midi = Midi::new(temp_file("play"));
+        assert!(midi.play_open("aD5", PlayedAs::Drums).is_err()); // not there
+        let listen = midi.shared.play.open("aD5", PlayedAs::Drums);
+        let mut presses = Presses::new();
+        let (tx, rx) = mpsc::sync_channel(1);
+        *midi.shared.learn.lock().unwrap() = Some((9, tx));
+        midi.shared.received(&mut presses, &[0x99, 39, 50], "aD5");
+        let learned = rx.try_recv().unwrap().trigger;
+        let mapped = Some("aD5".to_string());
+        let mut mappings = midi.shared.mappings.lock().unwrap();
+        mappings.set(VIEWER_NEXT, learned, mapped);
+        drop(mappings);
+
+        midi.shared.received(&mut presses, &[0x99, 39, 60], "aD5");
+        assert_eq!(midi.next_action(), press(VIEWER_NEXT, Phase::Down));
+        let heard = midi.shared.play.next(listen, 0);
+        assert_eq!(heard.events.len(), 1, "{heard:?}");
+        let json = serde_json::to_string(&heard.events[0]).unwrap();
+        assert!(json.contains(r#""velocity":60"#), "{json}");
     }
 
     #[test]
