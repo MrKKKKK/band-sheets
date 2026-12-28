@@ -1467,6 +1467,156 @@ describe('Root desktop workspace (#216)', () => {
     expect(within(frame).getByLabelText('曲一覧')).toBeVisible();
   });
 
+  describe('a setlist in the session mode (D8-5, #240)', () => {
+    async function folderWithSet() {
+      const desktop = await folderWithMine();
+      await desktop.open('set-live', 'parent');
+      await desktop.importText(
+        'set-live',
+        '{title: 冬ライブ}\n{kind: setlist}\n' +
+          '{song: s-mine | 自分の曲 | transpose: -2 | tempo: 120}\n' +
+          '{song: gone | 無い曲}\n{song: s-two | もう一曲}\n',
+      );
+      await desktop.adoptOwn('set-live');
+      await desktop.save('set-live');
+      await desktop.close('set-live');
+      return desktop;
+    }
+    const PEDAL = { kind: 'cc', number: 64, channel: 1 } as const;
+
+    async function openFirst(hash = '#/') {
+      const desktop = await folderWithSet();
+      const engine = createFakeAudioEngine();
+      const midi = createFakeMidi({
+        mappings: [{ action: 'session.nextSong', trigger: PEDAL }],
+      });
+      const got = setup({
+        status: 'unconfigured',
+        desktop,
+        engine,
+        midi,
+        hash,
+      });
+      await screen.findByTestId('song-row-s-mine');
+      act(() => {
+        window.history.pushState(null, '', '#/set/set-live/1');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      const frame = await screen.findByTestId('workspace');
+      return { ...got, engine, midi, frame };
+    }
+
+    it('plays song after song: fades out, stops, opens the next', async () => {
+      const { user, engine, midi, frame } = await openFirst();
+      expect(frame).toHaveAttribute('data-mode', 'session');
+      expect(frame).toHaveTextContent('冬ライブ（セットリスト）');
+      const list = within(frame).getByRole('complementary', {
+        name: 'セットリストの曲',
+      });
+      expect(within(list).getByTestId('set-song-1')).toHaveAttribute(
+        'aria-current',
+        'true',
+      );
+      expect(within(list).getByTestId('set-song-2')).toBeDisabled();
+      expect(within(list).getByTestId('set-song-3')).toHaveTextContent('次');
+      // G down two = F, at the setlist's tempo; no take of that.
+      await waitFor(() =>
+        expect(within(frame).getByTestId('transport-key')).toHaveTextContent(
+          'Key F',
+        ),
+      );
+      expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+        '♩120',
+      );
+      expect(within(frame).getByTestId('transport-record')).toBeDisabled();
+      const line = within(frame).getByTestId('next-song-line');
+      expect(line).toHaveTextContent('次：もう一曲');
+      await waitFor(() =>
+        expect(line).toHaveTextContent('CC 64 · ch1＝次の曲'),
+      );
+
+      await user.click(within(frame).getByTestId('transport-play'));
+      await within(frame).findByRole('button', { name: '停止' });
+      const before = engine.calls.length;
+      midi.press(PEDAL, 'FS-6');
+      await waitFor(() =>
+        expect(window.location.hash).toBe('#/set/set-live/3'),
+      );
+      expect(
+        engine.calls
+          .slice(before)
+          .filter((c) => c.method.startsWith('transport.'))
+          .slice(0, 2),
+      ).toEqual([
+        { method: 'transport.stop', params: { fadeMs: 300 } },
+        { method: 'transport.seek', params: { seconds: 0 } },
+      ]);
+      // The same frame: the engine and the sending go on.
+      expect(screen.getByTestId('workspace')).toBe(frame);
+      expect(within(frame).getByTestId('next-song-line')).toHaveTextContent(
+        '最後の曲です',
+      );
+      expect(within(frame).getByTestId('session-live')).toHaveTextContent(
+        '「もう一曲」を開きました',
+      );
+      await waitFor(() =>
+        expect(within(frame).getByTestId('transport-key')).toHaveTextContent(
+          'Key —',
+        ),
+      );
+      // The last one: nothing more.
+      midi.press(PEDAL, 'FS-6');
+      await waitFor(() =>
+        expect(within(frame).getByTestId('session-live')).toHaveTextContent(
+          '最後の曲です',
+        ),
+      );
+      await user.click(within(frame).getByRole('button', { name: '前の曲' }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe('#/set/set-live/1'),
+      );
+    });
+
+    it('goes to 制作 with the song by itself, and back to the setlist', async () => {
+      const { user, frame } = await openFirst();
+      await user.click(within(frame).getByRole('button', { name: '制作' }));
+      await waitFor(() => expect(window.location.hash).toBe('#/view/s-mine'));
+      expect(frame).toHaveAttribute('data-mode', 'production');
+      expect(within(frame).queryByTestId('next-song-line')).toBeNull();
+      act(() => {
+        window.history.replaceState(null, '', '#/set/set-live/3');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await waitFor(() =>
+        expect(screen.getByTestId('workspace')).toHaveAttribute(
+          'data-mode',
+          'session',
+        ),
+      );
+      await user.click(
+        await screen.findByRole('button', { name: '‹ セットリスト' }),
+      );
+      await waitFor(() => expect(window.location.hash).toBe('#/set/set-live'));
+    });
+
+    it('plays the open setlist from its first song on セッション', async () => {
+      const { user } = await openFirst();
+      act(() => {
+        window.history.pushState(null, '', '#/edit/set-live');
+        window.dispatchEvent(new PopStateEvent('popstate'));
+      });
+      await screen.findByTestId('set-row-0');
+      await user.click(screen.getByRole('button', { name: 'セッション' }));
+      await waitFor(() =>
+        expect(window.location.hash).toBe('#/set/set-live/1'),
+      );
+      expect(screen.getByTestId('workspace')).toHaveAttribute(
+        'data-mode',
+        'session',
+      );
+    });
+  });
+
   it('puts a recorded take into the open song as an edit (D6-2, #242)', async () => {
     const desktop = await folderWithMine();
     const engine = createFakeAudioEngine();

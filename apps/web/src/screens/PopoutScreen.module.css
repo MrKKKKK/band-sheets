@@ -101,3 +101,17 @@
   padding: var(--space-4);
   color: var(--text-muted);
 }
+
+/* A setlist's song (D8-5): 「次の曲」 under the chart. */
+.screen.inSet {
+  --next-line-h: 2rem;
+  grid-template-rows:
+    var(--popout-top-h) var(--session-strip-h) minmax(0, 1fr)
+    var(--next-line-h);
+}
+
+.inSet .view {
+  --app-height: calc(
+    100dvh - var(--popout-top-h) - var(--session-strip-h) - var(--next-line-h)
+  );
+}

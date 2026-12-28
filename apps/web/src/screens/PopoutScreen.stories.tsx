@@ -5,7 +5,13 @@ import type { ChannelFactory } from '../lib/popout/popout';
 import { PopoutScreen } from './PopoutScreen';
 import { saintsSampleText } from '../lib/saintsSample';
 import { createFakeChannels, createFakePopout } from '../lib/popout/fakePopout';
-import { hostChannel, type PopoutTransport } from '../lib/popout/popout';
+import {
+  hostChannel,
+  type PopoutSet,
+  type PopoutTransport,
+} from '../lib/popout/popout';
+import { parseBandset } from '../lib/bandset';
+import { setPlayContext } from '../lib/setPlay';
 import { createMemoryStorage } from '../lib/storage';
 
 const TRANSPORT: PopoutTransport = {
@@ -41,9 +47,11 @@ ${Array.from(
 function WithHost({
   channels,
   long = false,
+  set,
 }: {
   channels: ChannelFactory;
   long?: boolean;
+  set?: PopoutSet;
 }) {
   const [setup] = useState(() => {
     const popout = createFakePopout();
@@ -59,11 +67,12 @@ function WithHost({
         songId: long ? 'long' : 'saints',
         title: long ? '長い曲' : '聖者の行進',
         text: long ? LONG_SONG : saintsSampleText,
+        ...(set ? { set } : {}),
       });
       host.post({ type: 'transport', transport: TRANSPORT });
     });
     return unlisten;
-  }, [host, long]);
+  }, [host, long, set]);
   return (
     <PopoutScreen
       popout={setup.popout}
@@ -128,5 +137,36 @@ export const Pedal: Story = {
     main.post({ type: 'viewer', action: 'viewer.prev' });
     await waitFor(() => expect(page()).toBe(1));
     main.close();
+  },
+};
+
+/** A setlist plays (D8-5): the setlist bar, and the next song under it. */
+export const Setlist: Story = {
+  args: {
+    channels: createFakeChannels(),
+    set: {
+      context: setPlayContext(
+        parseBandset(
+          '{title: 冬ライブ}\n{song: saints | 聖者の行進 | transpose: -2}\n{song: b | 帰り道}\n',
+        ),
+        [
+          { songId: 'saints', title: '聖者の行進', summary: 'F', parts: '' },
+          { songId: 'b', title: '帰り道', summary: 'Bb', parts: '' },
+        ],
+        1,
+      )!,
+      next: '次：帰り道（キー B♭）',
+      pedal: 'ペダル・MIDI：CC 64 · ch1＝次の曲',
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const viewer = await c.findByTestId('viewer');
+    await expect(c.getByTestId('set-bar')).toBeVisible();
+    // The line under the chart takes its own room.
+    const line = c.getByTestId('next-song-line');
+    await expect(viewer.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      line.getBoundingClientRect().top + 1,
+    );
   },
 };

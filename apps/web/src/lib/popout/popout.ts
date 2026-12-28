@@ -11,6 +11,7 @@
  */
 import type { MidiAction } from '../midi/midi';
 import type { EngineSection } from '../engine/songParts';
+import type { SetPlayContext } from '../setPlay';
 import type { DesktopInvoke } from '../sync/desktopSync';
 
 export const POPOUT_HASH = '#/popout';
@@ -55,8 +56,23 @@ export interface PopoutTransport {
   timeSig?: string;
 }
 
+/** A setlist as the panel shows it (D8-5). */
+export interface PopoutSet {
+  context: SetPlayContext;
+  /** The line under the chart: 「次：…」 and what the pedal does. */
+  next: string;
+  pedal: string;
+}
+
 export type HostMessage =
-  | { type: 'song'; songId: string; title: string; text: string }
+  | {
+      type: 'song';
+      songId: string;
+      title: string;
+      text: string;
+      /** The song plays as one of a setlist (D8-5). */
+      set?: PopoutSet;
+    }
   | { type: 'transport'; transport: PopoutTransport }
   /** A viewer action from a MIDI control (the host runs the one poll). */
   | { type: 'viewer'; action: MidiAction };
@@ -65,6 +81,8 @@ export type PanelMessage =
   /** The panel opened (or reloaded): send me the song and the transport. */
   | { type: 'hello' }
   | { type: 'seek'; tick: number }
+  /** To the setlist's `at`-th song (D8-5). */
+  | { type: 'go'; at: number }
   /** The panel is going away. */
   | { type: 'bye' };
 
@@ -116,6 +134,10 @@ export function isPanelMessage(m: unknown): m is PanelMessage {
   if (type === 'seek') {
     const tick = (m as { tick?: unknown }).tick;
     return typeof tick === 'number' && Number.isFinite(tick) && tick >= 0;
+  }
+  if (type === 'go') {
+    const at = (m as { at?: unknown }).at;
+    return typeof at === 'number' && Number.isInteger(at) && at >= 1;
   }
   return type === 'hello' || type === 'bye';
 }

@@ -8,6 +8,8 @@ import {
   type PanelMessage,
   type PopoutTransport,
 } from '../lib/popout/popout';
+import { parseBandset } from '../lib/bandset';
+import { setPlayContext } from '../lib/setPlay';
 import { createMemoryStorage } from '../lib/storage';
 
 const SONG = `{title: 帰り道}
@@ -105,6 +107,40 @@ describe('PopoutScreen (#231 D5-3c)', () => {
     );
     await user.click(screen.getByRole('button', { name: '⇲ 元の窓に戻す' }));
     await waitFor(() => expect(popout.opened).toBe(false));
+    host.close();
+  });
+
+  it("shows a setlist's song, the line under it, and asks for another (D8-5)", async () => {
+    const user = userEvent.setup();
+    const { host, got } = setup();
+    const context = setPlayContext(
+      parseBandset(
+        '{title: 冬ライブ}\n{song: s1 | 帰り道 | transpose: -2}\n{song: s2 | 夜明け}\n',
+      ),
+      [
+        { songId: 's1', title: '帰り道', summary: 'G', parts: '' },
+        { songId: 's2', title: '夜明け', summary: 'C', parts: '' },
+      ],
+      1,
+    )!;
+    act(() =>
+      host.post({
+        type: 'song',
+        songId: 's1',
+        title: '帰り道',
+        text: SONG,
+        set: { context, next: '次：夜明け（キー C）', pedal: '' },
+      }),
+    );
+    expect(await screen.findByTestId('next-song-line')).toHaveTextContent(
+      '次：夜明け（キー C）',
+    );
+    // The chart in the setlist's key.
+    expect(await screen.findByText('F')).toBeInTheDocument();
+    await user.click(
+      screen.getAllByRole('button', { name: /^次の曲: 2 曲目/ })[0],
+    );
+    await waitFor(() => expect(got).toContainEqual({ type: 'go', at: 2 }));
     host.close();
   });
 

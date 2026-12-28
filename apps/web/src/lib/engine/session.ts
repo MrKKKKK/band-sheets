@@ -5,7 +5,7 @@
  * the engine is given; the section chips follow the engine's position.
  */
 import type { MessageKey, Translate } from '../i18n/i18n';
-import type { SessionMidiAction } from '../midi/midi';
+import type { SessionMidiAction, SetMidiAction } from '../midi/midi';
 import {
   TICKS_PER_QUARTER,
   type EngineInstrument,
@@ -261,7 +261,7 @@ const SCENE_OF: Partial<Record<SessionMidiAction, SessionScene>> = {
  * start (前 from the first section goes back to its start).
  */
 export function runSessionAction(
-  action: SessionMidiAction,
+  action: Exclude<SessionMidiAction, SetMidiAction>,
   state: SessionState,
   t: Translate,
 ): SessionActionResult {

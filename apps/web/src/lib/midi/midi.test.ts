@@ -3,6 +3,7 @@ import {
   desktopMidi,
   isMidiAction,
   isSessionAction,
+  isSetAction,
   isViewerAction,
   MIDI_ACTIONS,
   triggerLabel,
@@ -43,6 +44,8 @@ describe('actions', () => {
       'session.talk',
       'session.nextSection',
       'session.prevSection',
+      'session.nextSong',
+      'session.prevSong',
       'viewer.next',
       'viewer.prev',
       'viewer.togglePlay',
@@ -58,6 +61,9 @@ describe('actions', () => {
     expect(isSessionAction('session.unknown')).toBe(false);
     expect(isMidiAction('session.talk')).toBe(true);
     expect(isSessionAction('session.talk')).toBe(false);
+    expect(isSessionAction('session.nextSong')).toBe(true);
+    expect(isSetAction('session.nextSong')).toBe(true);
+    expect(isSetAction('session.nextSection')).toBe(false);
   });
 });
 

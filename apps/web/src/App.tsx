@@ -33,6 +33,7 @@ import { newSongText, serializeSong, UNTITLED } from './lib/serializeSong';
 import { sectionLabels } from './lib/sections';
 import type { AnalysisClient } from './analysis/types';
 import type { MicSession } from './audio/micSession.types';
+import type { ViewerSet } from './lib/setPlay';
 import type { Song, SongMeta } from './lib/song';
 import {
   LOCAL_SONG_ID,
@@ -108,6 +109,8 @@ export type AppProps = {
    */
   viewFirst?: boolean;
   onViewerBack?: () => void;
+  /** The song plays as one of a setlist (D8-5): the viewer's `set`. */
+  viewerSet?: ViewerSet;
   /**
    * Where a new sketch opens (#205), read once at mount: 'lyrics' = かんたん
    * 入力 step 1 with the lyrics field focused, 'chords' = テキスト入力 focused,
@@ -169,6 +172,7 @@ function App({
   viewBackLabel,
   viewFirst = false,
   onViewerBack,
+  viewerSet,
   start,
 }: AppProps) {
   const store = useMemo(
@@ -455,12 +459,20 @@ function App({
             onRequestTextEdit={requestTextEdit}
           >
             <Viewer
-              key={songId}
+              // A setlist may have one song twice.
+              key={viewerSet ? `${songId}:${viewerSet.at}` : songId}
               song={song}
               songId={songId}
               storage={store}
+              set={viewerSet}
               onExit={viewFirst && onViewerBack ? onViewerBack : exitView}
-              backLabel={viewFirst ? '‹ 曲の一覧' : viewBackLabel}
+              backLabel={
+                viewerSet
+                  ? '‹ セットリスト'
+                  : viewFirst
+                    ? '‹ 曲の一覧'
+                    : viewBackLabel
+              }
               onEdit={viewFirst ? exitView : undefined}
             />
           </EditorErrorBoundary>

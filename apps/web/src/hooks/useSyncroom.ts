@@ -24,7 +24,8 @@ import {
   type SyncroomState,
 } from '../lib/engine/syncroom';
 import { TALK_ACTION, type MidiTrigger } from '../lib/midi/midi';
-import { useMidi, useMidiActions } from './useMidiActions';
+import { useMidiActions } from './useMidiActions';
+import { useMidiMappings } from './useMidiMappings';
 import { useT } from './useT';
 
 /** Shutting the microphone is tried this often when a call fails. */
@@ -220,22 +221,10 @@ export function useSyncroom(
     (action) => action === TALK_ACTION,
   );
   // Which one it is; the settings may have changed it.
-  const midi = useMidi();
-  const [talkControl, setTalkControl] = useState<MidiTrigger | null>(null);
-  useEffect(() => {
-    if (!midi || !session || settingsOpen) return;
-    let gone = false;
-    midi
-      .mappings()
-      .then(({ mappings }) => {
-        const m = mappings.find((x) => x.action === TALK_ACTION);
-        if (!gone) setTalkControl(m?.trigger ?? null);
-      })
-      .catch(() => {});
-    return () => {
-      gone = true;
-    };
-  }, [midi, session, settingsOpen]);
+  const talkControl =
+    useMidiMappings(session && !settingsOpen).find(
+      (m) => m.action === TALK_ACTION,
+    )?.trigger ?? null;
   useEffect(() => {
     if (!canTalk) return;
     const letGo = () => {

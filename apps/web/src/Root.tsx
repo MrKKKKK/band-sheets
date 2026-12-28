@@ -51,7 +51,10 @@ import {
 import type { AnalysisClient } from './analysis/types';
 import type { AuthErrorKind, DriveAuth } from './lib/auth/gis';
 import type { DriveClient } from './lib/drive/driveClient';
+import { parseBandset } from './lib/bandset';
+import { isDirty } from './lib/draftState';
 import { parseRoute, routeHash, type Route } from './lib/route';
+import { setPlayContext } from './lib/setPlay';
 import { saintsSampleText } from './lib/saintsSample';
 import { isSetId, newSetId, newSetText } from './lib/setlist';
 import {
@@ -82,7 +85,7 @@ import {
 } from './lib/sync/promoteSketch';
 import { appCore } from './hooks/useDeviceSync';
 import noticeStyles from './screens/StaleNotice.module.css';
-import type { SortOrder } from './lib/syncTypes';
+import type { SongEntry, SortOrder } from './lib/syncTypes';
 import { EditorScreen } from './screens/EditorScreen';
 import type { SyncCore } from './lib/sync/syncTypes';
 import {
@@ -307,6 +310,21 @@ function actionError(
   return `${what}ができませんでした。${FAIL[r.reason]}`;
 }
 
+/** The songs a setlist can play. */
+function playableSongs(songs: readonly SongEntry[]): SongEntry[] {
+  return songs.filter((s) => !s.sketch && !isSetId(s.songId));
+}
+
+/** A song's (or setlist's) text on this device: unsaved changes first. */
+function localSongText(
+  storage: KeyValueStorage | null,
+  songId: string,
+): string | null {
+  const draft = loadDraftRecord(storage, songId);
+  const base = loadBase(storage, songId);
+  return isDirty(draft, base) ? draft!.text : (base?.text ?? null);
+}
+
 export function Root({
   auth,
   storage,
@@ -435,16 +453,62 @@ export function Root({
     [resolve],
   );
 
+  const [engine] = useState(() => {
+    if (engineProp !== undefined) return engineProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopEngine(invoke) : null;
+  });
   // The desktop workspace (#216): the open song's view, what the frame
   // shows of it, and the song to offer at start.
-  const wsSong =
-    workspace && (route.screen === 'edit' || route.screen === 'view')
+  // The open song's text for the engine (D5-2), outside React state.
+  const [songText] = useState(createSongTextStore);
+  // A setlist's song plays in the session mode (D8-5, #240).
+  const songs = library.songs;
+  const wsSetId =
+    workspace && engine && route.screen === 'set' && route.at !== undefined
+      ? route.setId
+      : null;
+  // The setlist's text as its editor had it when セッション was pressed: its
+  // last keys may not be in the draft yet. Until the list is read again.
+  const [handedSet, setHandedSet] = useState<{
+    setId: string;
+    text: string;
+    songs: readonly SongEntry[];
+  } | null>(null);
+  if (handedSet && handedSet.setId !== wsSetId) setHandedSet(null);
+  const wsSetText = useMemo(
+    () =>
+      wsSetId === null
+        ? null
+        : handedSet?.setId === wsSetId && handedSet.songs === songs
+          ? handedSet.text
+          : localSongText(storage, wsSetId),
+    [wsSetId, handedSet, songs, storage],
+  );
+  const wsSetAt = route.screen === 'set' ? (route.at ?? null) : null;
+  // null = shown as elsewhere (`SetPlayScreen`): the text is not on this
+  // device yet, or the song is missing.
+  const wsSet = useMemo(() => {
+    if (wsSetId === null || wsSetText === null || wsSetAt === null) return null;
+    const set = parseBandset(wsSetText);
+    const listed = playableSongs(songs);
+    const songId = set.songs[wsSetAt - 1]?.song;
+    const context = setPlayContext(set, listed, wsSetAt);
+    return context && listed.some((s) => s.songId === songId)
+      ? { setId: wsSetId, songId, context }
+      : null;
+  }, [wsSetId, wsSetText, wsSetAt, songs]);
+  const wsSong = wsSet
+    ? wsSet.songId
+    : workspace && (route.screen === 'edit' || route.screen === 'view')
       ? route.songId
       : null;
-  const [wsView, setWsView] = useState<WorkspaceView>('score');
+  const [chosenView, setWsView] = useState<WorkspaceView>('score');
+  const wsView = wsSet ? 'score' : chosenView;
   // 制作 / セッション (D5-3a): the session shows the song in the viewer, so
   // editing it (the viewer's 「✎ 編集」) goes back to 制作.
-  const [wsMode, setWsMode] = useState<WorkspaceMode>('production');
+  const [chosenMode, setWsMode] = useState<WorkspaceMode>('production');
+  const wsMode = wsSet ? 'session' : chosenMode;
   if (wsMode === 'session' && route.screen === 'edit') {
     setWsMode('production');
   }
@@ -453,8 +517,6 @@ export function Root({
   const [poppedOut, setPoppedOut] = useState(false);
   if (poppedOut && (wsMode !== 'session' || !wsSong)) setPoppedOut(false);
   const [songInfo, setSongInfo] = useState<TransportInfo>({});
-  // The open song's text for the engine (D5-2), outside React state.
-  const [songText] = useState(createSongTextStore);
   const [inboxWaiting, setInboxWaiting] = useState(0);
   const [wsFor, setWsFor] = useState<string | null>(null);
   if (wsSong !== wsFor) {
@@ -472,6 +534,25 @@ export function Root({
         at: (now?.() ?? new Date()).toISOString(),
       });
   }, [wsSong, storage, now]);
+  // To another song of the setlist (D8-5): the frame fades the song out
+  // and stops it first; one move at a time.
+  const leaveSong = useRef<(() => Promise<boolean>) | null>(null);
+  const movingSong = useRef(false);
+  const goToSetSong = async (at: number) => {
+    if (!wsSet || movingSong.current) return;
+    const { setId, context } = wsSet;
+    if (!context.list.some((s) => s.at === at && !s.missing)) return;
+    movingSong.current = true;
+    try {
+      if (leaveSong.current && !(await leaveSong.current())) return;
+      // Left meanwhile (the browser's back, the list): stay there.
+      const now = parseRoute(window.location.hash);
+      if (now.screen === 'set' && now.setId === setId && now.at === context.at)
+        navigate({ screen: 'set', setId, at }, { replace: true });
+    } finally {
+      movingSong.current = false;
+    }
+  };
   /** A song opens in the viewer; sketches and setlists in their editor. */
   const openSong = (songId: string) => {
     const sketch = library.songs.some((s) => s.songId === songId && s.sketch);
@@ -604,12 +685,12 @@ export function Root({
     saveListTab(storage, tab);
   };
   /** The tablet list's 「セットリスト / 曲」 (#178), per device. */
-  const [chosenMode, setTabletMode] = useState<TabletMode | null>(() =>
+  const [chosenTabletMode, setTabletMode] = useState<TabletMode | null>(() =>
     loadTabletMode(storage),
   );
   // Not chosen yet: the setlists first when there is one.
   const tabletMode: TabletMode =
-    chosenMode ??
+    chosenTabletMode ??
     (library.songs.some((s) => isSetId(s.songId)) ? 'sets' : 'songs');
   const changeTabletMode = (mode: TabletMode) => {
     setTabletMode(mode);
@@ -693,11 +774,6 @@ export function Root({
     if (pluginsProp !== undefined) return pluginsProp;
     const invoke = tauriInvoke();
     return invoke ? desktopPlugins(invoke) : null;
-  });
-  const [engine] = useState(() => {
-    if (engineProp !== undefined) return engineProp;
-    const invoke = tauriInvoke();
-    return invoke ? desktopEngine(invoke) : null;
   });
   const [popout] = useState<PopoutCommands | null>(() => {
     if (popoutProp !== undefined) return popoutProp;
@@ -874,12 +950,14 @@ export function Root({
       </main>
     );
   } else if (
+    wsSet ||
     route.screen === 'edit' ||
     (route.screen === 'view' && (wantEditor || isSetId(route.songId)))
   ) {
-    const songId = route.songId;
+    const songId = wsSet ? wsSet.songId : (route as { songId: string }).songId;
     // A setlist has no viewer of its own (yet): #/view opens its editor.
-    const viewing = route.screen === 'view' && !isSetId(songId);
+    const viewing =
+      wsSet !== null || (route.screen === 'view' && !isSetId(songId));
     // #190: a song is shown first and edited from the viewer (the tablet
     // too since #192); sketches and setlists are written, so they keep the
     // editor first.
@@ -904,6 +982,19 @@ export function Root({
           )
         }
         viewFirst={viewFirst}
+        viewerSet={
+          wsSet
+            ? {
+                ...wsSet.context,
+                // The viewer's own auto-scroll never cuts the music: its
+                // end waits.
+                after: { kind: 'card', seconds: null },
+                onGo: (at) => void goToSetSong(at),
+                noBar: true,
+                ownFullscreen: true,
+              }
+            : undefined
+        }
         start={sketchStart?.songId === songId ? sketchStart.start : undefined}
         {...(workspace
           ? {
@@ -946,7 +1037,11 @@ export function Root({
             navigate({ screen: 'edit', songId }, { replace: true });
           }
         }}
-        onBackToList={() => navigate({ screen: 'list' })}
+        onBackToList={() =>
+          navigate(
+            wsSet ? { screen: 'set', setId: wsSet.setId } : { screen: 'list' },
+          )
+        }
         shortcutLabel={shortcutLabel}
         touchOnly={tablet}
         analysisClient={analysisClient}
@@ -968,14 +1063,14 @@ export function Root({
     );
   } else if (route.screen === 'set') {
     const { setId, at } = route;
-    const songs = library.songs.filter((s) => !s.sketch && !isSetId(s.songId));
+    const listed = playableSongs(library.songs);
     screen =
       at === undefined ? (
         <SetViewScreen
           key={setId}
           session={session}
           setId={setId}
-          songs={songs}
+          songs={listed}
           onBack={() => navigate({ screen: 'list' })}
           onPlay={(n) => navigate({ screen: 'set', setId, at: n })}
         />
@@ -984,7 +1079,7 @@ export function Root({
           key={setId}
           session={session}
           setId={setId}
-          songs={songs}
+          songs={listed}
           at={at}
           onBackToSet={() => navigate({ screen: 'set', setId })}
           onGo={(n) =>
@@ -1274,7 +1369,31 @@ export function Root({
         songId={wsSong}
         storage={storage}
         mode={wsMode}
+        set={wsSet?.context}
+        onGoSong={(at) => void goToSetSong(at)}
+        leaveSongRef={leaveSong}
         onMode={(next) => {
+          if (wsSet) {
+            // 制作: this song by itself.
+            if (next === 'production') {
+              setWsMode(next);
+              navigate({ screen: 'view', songId: wsSet.songId });
+            }
+            return;
+          }
+          if (next === 'session' && isSetId(wsSong)) {
+            // A setlist plays from its first song.
+            const text = songText.get() ?? localSongText(storage, wsSong) ?? '';
+            const listed = playableSongs(library.songs);
+            const first = parseBandset(text).songs.findIndex((s) =>
+              listed.some((l) => l.songId === s.song),
+            );
+            if (first >= 0) {
+              setHandedSet({ setId: wsSong, text, songs: library.songs });
+              navigate({ screen: 'set', setId: wsSong, at: first + 1 });
+              return;
+            }
+          }
           if (next === 'session') {
             setWsView('score');
             if (route.screen === 'edit') {

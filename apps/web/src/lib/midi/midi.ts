@@ -52,7 +52,11 @@ export type SessionMidiAction =
   | 'session.scene.lead'
   | 'session.scene.all'
   | 'session.nextSection'
-  | 'session.prevSection';
+  | 'session.prevSection'
+  | SetMidiAction;
+
+/** Moving through a setlist's songs (D8-5, #240). */
+export type SetMidiAction = 'session.nextSong' | 'session.prevSong';
 
 /** Push to talk (D8-4, #283): open while its control is held. */
 export const TALK_ACTION = 'session.talk';
@@ -120,6 +124,8 @@ export const MIDI_ACTIONS: readonly {
     label: 'midi.action.prevSection',
     group: 'session',
   },
+  { id: 'session.nextSong', label: 'midi.action.nextSong', group: 'session' },
+  { id: 'session.prevSong', label: 'midi.action.prevSong', group: 'session' },
   { id: 'viewer.next', label: 'midi.action.viewerNext', group: 'all' },
   { id: 'viewer.prev', label: 'midi.action.viewerPrev', group: 'all' },
   {
@@ -144,6 +150,11 @@ export function isSessionAction(action: string): action is SessionMidiAction {
     action.startsWith('session.') &&
     action !== TALK_ACTION
   );
+}
+
+/** 次 / 前の曲 (the frame's own: `runSessionAction` knows one song). */
+export function isSetAction(action: string): action is SetMidiAction {
+  return action === 'session.nextSong' || action === 'session.prevSong';
 }
 
 export interface MidiCommands {

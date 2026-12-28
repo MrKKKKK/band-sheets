@@ -42,6 +42,7 @@ describe('setPlayContext', () => {
     expect(c.total).toBe(4);
     expect(c.prev).toEqual({ at: 1, title: '夜明けのうた' });
     expect(c.next).toEqual({ at: 4, title: 'きらきら星' });
+    expect(c.nextKey).toBe('C');
     expect(c.skipped).toEqual([{ at: 3, title: '古い夜明け' }]);
     expect(c.transpose).toBe(-2);
     expect(c.tempo).toBe(90);
@@ -52,11 +53,13 @@ describe('setPlayContext', () => {
     const first = setPlayContext(set, SONGS, 1)!;
     expect(first.prev).toBeNull();
     expect(first.next).toEqual({ at: 2, title: '帰り道' });
+    expect(first.nextKey).toBe('B♭ → A♭');
     expect(first.skipped).toEqual([]);
     expect(first.transpose).toBeUndefined();
     const last = setPlayContext(set, SONGS, 4)!;
     expect(last.prev).toEqual({ at: 2, title: '帰り道' });
     expect(last.next).toBeNull();
+    expect(last.nextKey).toBe('');
     expect(last.skipped).toEqual([]);
   });
 

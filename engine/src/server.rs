@@ -19,7 +19,9 @@
 //!   the output ([`Reply::Open`]), then [`Server::attach`] gives the new
 //!   output everything sent so far. The transport stops there, at the same
 //!   time.
-//! - `transport.play` / `transport.stop` / `transport.seek {seconds}` /
+//! - `transport.play` / `transport.stop {fadeMs?}` (protocol 18, D8-5: the
+//!   song fades out over that time, then stops; the answer does not wait) /
+//!   `transport.seek {seconds}` /
 //!   `transport.tempo {bpm, beatsPerBar}` / `transport.loop {on, startBar?,
 //!   endBar?}` (1-based bars, end not included) / `transport.click {on,
 //!   gain?}` (the metronome on the master).
@@ -199,7 +201,10 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 17;
+pub const PROTOCOL: u32 = 18;
+
+/// The longest fade before a stop.
+const MAX_FADE_MS: f64 = 5_000.0;
 
 /// The largest state `insert.state` writes (docs/mix-design.md §6): a
 /// plugin that gives more is answered with an error, nothing written.
@@ -1297,7 +1302,21 @@ impl Server {
                 "outputLost": self.shared.lost.load(Ordering::Relaxed),
             })),
             "transport.play" => self.send(Command::Play).map(|()| json!({})),
-            "transport.stop" => self.send(Command::Stop).map(|()| json!({})),
+            "transport.stop" => {
+                let ms = match p.get("fadeMs") {
+                    None | Some(Value::Null) => 0.0,
+                    Some(ms) => ms
+                        .as_f64()
+                        .filter(|ms| (0.0..=MAX_FADE_MS).contains(ms))
+                        .ok_or_else(|| invalid("fadeMs must be 0-5000"))?,
+                };
+                let frames = (ms / 1000.0 * f64::from(self.info.sample_rate)).round() as u32;
+                self.send(match frames {
+                    0 => Command::Stop,
+                    frames => Command::FadeStop(frames),
+                })
+                .map(|()| json!({}))
+            }
             "transport.seek" => {
                 let s = number("seconds")
                     .filter(|s| s.is_finite() && *s >= 0.0)
@@ -4082,6 +4101,26 @@ mod tests {
             take_answer(&cancelled, 0, None),
             json!({ "cancelled": true })
         );
+    }
+
+    #[test]
+    fn a_stop_takes_a_fade() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "transport.play", json!({}));
+        let mut out = vec![0.0; 2 * 4_800];
+        r.render(&mut out);
+        for bad in [json!(-1), json!(5_001), json!("300")] {
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "transport.stop",
+                               "params": { "fadeMs": bad } });
+            assert_eq!(answer(&mut s, &line.to_string())["error"]["code"], -32602);
+        }
+        call(&mut s, "transport.stop", json!({ "fadeMs": 300 }));
+        r.render(&mut out);
+        assert_eq!(s.meters(Instant::now())["params"]["playing"], true);
+        for _ in 0..3 {
+            r.render(&mut out);
+        }
+        assert_eq!(s.meters(Instant::now())["params"]["playing"], false);
     }
 
     #[test]

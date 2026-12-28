@@ -86,6 +86,7 @@ import {
   songToEngine,
   type EngineSong,
 } from '../lib/engine/songParts';
+import { playAs, playsAltered, type PlayAs } from '../lib/engine/playAs';
 import type { SongTextSource } from '../lib/engine/songText';
 import type { LoudnessMeasured } from '../lib/engine/balance';
 import {
@@ -121,6 +122,8 @@ export const LOAD_AFTER_MS = 1000;
  * state's file, D7-3b) are sent again.
  */
 export const WAITING_CLIPS_EVERY_MS = 5000;
+/** How long a song fades out before the setlist's next one (D8-5). */
+export const LEAVE_FADE_MS = 300;
 /** The engine project the open song plays in (one song at a time). */
 export const SONG_PROJECT = 'workspace';
 
@@ -165,6 +168,14 @@ export type WorkspaceEngine = {
   recordedSeconds: number;
   /** ● starts a take, or stops the one being recorded. */
   record(): void;
+  /** The setlist plays the song in another key or tempo: no ● then. */
+  altered: boolean;
+  /**
+   * Before the setlist's next song (D8-5): fades the song out, stops and
+   * puts the transport at the start without a loop. The live input and the
+   * sending to SYNCROOM go on. False while a take is being recorded.
+   */
+  leaveSong(): Promise<boolean>;
   /** The audio track a take goes on (the arrange view's R); none = 「録音」. */
   armed: string | null;
   /** Arms a track, or none (not while a take is being recorded). */
@@ -216,12 +227,16 @@ export function useWorkspaceEngine(
   song: { tempo?: number; timeSig?: string },
   songText: SongTextSource | null = null,
   songKey: string | null = null,
+  /** The setlist's transpose / tempo of the song (D8-5); stable. */
+  as: PlayAs | null = null,
 ): WorkspaceEngine {
   const t = useT();
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [message, setMessage] = useState('');
   const [speed, setSpeedState] = useState(100);
-  const bpm = speedBpm(song.tempo ?? DEFAULT_TEMPO, speed);
+  const songTempo = song.tempo ?? DEFAULT_TEMPO;
+  const bpm = speedBpm(as?.tempo ?? songTempo, speed);
+  const altered = playsAltered(songTempo, as);
   const speedRef = useRef(speed);
   useEffect(() => {
     speedRef.current = speed;
@@ -250,7 +265,7 @@ export function useWorkspaceEngine(
         if (text !== null) {
           const parsed = parseSong(text);
           const engineSong = songToEngine(parsed);
-          next = {
+          const whole: EngineSong = {
             ...engineSong,
             clips: engineClips(resolveClips(parsed, engineSong)),
             mix: engineMix(parsed, engineSong),
@@ -259,6 +274,7 @@ export function useWorkspaceEngine(
               .filter((tr) => !tr.duplicate && tr.kind === 'audio')
               .map((tr) => tr.id),
           };
+          next = playAs(whole, as);
         }
       } catch {
         next = null;
@@ -267,10 +283,15 @@ export function useWorkspaceEngine(
       return next;
     };
     read();
+    let opened = songText.get() !== null;
     const unsubscribe = songText.subscribe(() => {
       if (pending.current) window.clearTimeout(pending.current.timer);
+      // Only typing waits: a song just opened is read at once.
+      const now = songText.get() !== null;
+      const typing = opened && now;
+      opened = now;
       pending.current = {
-        timer: window.setTimeout(read, LOAD_AFTER_MS),
+        timer: window.setTimeout(read, typing ? LOAD_AFTER_MS : 0),
         read,
       };
     });
@@ -279,7 +300,7 @@ export function useWorkspaceEngine(
       if (pending.current) window.clearTimeout(pending.current.timer);
       pending.current = null;
     };
-  }, [songText]);
+  }, [songText, as]);
   // The mutes belong to one song: another song starts with every part on.
   const [mutes, setMutesState] = useState<PartMutes>({});
   const mutesRef = useRef<PartMutes>({});
@@ -488,10 +509,15 @@ export function useWorkspaceEngine(
   }, [sendClips]);
   const load = useCallback(
     (next: EngineSong | null): Promise<void> => {
+      // Another song opened meanwhile: this one is dropped where it is, and
+      // the project stays `fresh`, so the next load empties it first.
+      const key = keyLoaded.current;
+      const gone = () => keyLoaded.current !== key;
       const run = queue.current.then(async () => {
-        if (!engine || !next || loaded.current.song === next) return;
+        if (!engine || !next || gone() || loaded.current.song === next) return;
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
+          if (gone()) return;
           loaded.current = { ...loaded.current, ids: [], fresh: false };
           // The last song's plugins are gone: none of them is unsaved in
           // this one (not even in a status read before the removal).
@@ -517,6 +543,7 @@ export function useWorkspaceEngine(
           { ...next, tempo: speedBpm(next.tempo, speedRef.current) },
           loaded.current.ids,
         );
+        if (gone()) return;
         loaded.current = { song: next, ids, fresh: false };
         // The song's mutes again, every time: a frame's first load took
         // them out, and a restarted engine gets back the mix it had then.
@@ -543,7 +570,9 @@ export function useWorkspaceEngine(
           ? t('audio.callFailed', { error: channels.failed })
           : '';
         if (channels.failed) setMessage(channelFailure.current);
+        if (gone()) return;
         await sendInserts(next);
+        if (gone()) return;
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
@@ -1021,6 +1050,8 @@ export function useWorkspaceEngine(
   );
   // While a take runs the engine refuses the transport: so do we.
   const taking = Boolean(recordingMeters) || recordBusy;
+  // While a song fades out before the next one nothing starts in it.
+  const leaving = useRef(false);
 
   const recording: WorkspaceEngine['recording'] = recordBusy
     ? 'busy'
@@ -1197,7 +1228,7 @@ export function useWorkspaceEngine(
     song: engineSong,
     message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
     play: () => {
-      if (!taking) void send('transport.play');
+      if (!taking && !leaving.current) void send('transport.play');
     },
     // ■ also ends a take, like ● again.
     stop: () => {
@@ -1206,13 +1237,14 @@ export function useWorkspaceEngine(
       else void send('transport.stop');
     },
     toStart: () => {
-      if (!taking) void send('transport.seek', { seconds: 0 });
+      if (!taking && !leaving.current)
+        void send('transport.seek', { seconds: 0 });
     },
     setClick: (on) => {
       if (!taking) void send('transport.click', { on });
     },
     setLoop: (range) => {
-      if (taking) return;
+      if (taking || leaving.current) return;
       if (!range) {
         void send('transport.loop', { on: false });
         return;
@@ -1221,7 +1253,7 @@ export function useWorkspaceEngine(
       if (r) void send('transport.loop', { on: true, ...r });
     },
     seek: (seconds) => {
-      if (!taking)
+      if (!taking && !leaving.current)
         void send('transport.seek', { seconds: Math.max(0, seconds) });
     },
     mutes,
@@ -1237,9 +1269,36 @@ export function useWorkspaceEngine(
     recording,
     recordedSeconds,
     record: () => {
-      if (recordBusy) return;
+      if (recordBusy || leaving.current) return;
       if (recordingMeters) void stopTake();
-      else if (speed === 100 && !playing) void startTake();
+      else if (speed === 100 && !altered && !playing) void startTake();
+    },
+    altered,
+    leaveSong: async () => {
+      if (taking || leaving.current) return false;
+      if (!engine || !running) return true;
+      leaving.current = true;
+      try {
+        let now = await engine.status();
+        if (now.meters?.recording) return false;
+        if (now.meters?.playing) {
+          await engine.call('transport.stop', { fadeMs: LEAVE_FADE_MS });
+          await new Promise((r) => setTimeout(r, LEAVE_FADE_MS + 50));
+          now = await engine.status();
+          // Late callbacks: at once then.
+          if (now.meters?.playing) await engine.call('transport.stop');
+        }
+        if (now.meters?.loop)
+          await engine.call('transport.loop', { on: false });
+        await engine.call('transport.seek', { seconds: 0 });
+        setStatus(await engine.status());
+      } catch (e) {
+        // The next song opens anyway (the engine may be restarting).
+        setMessage(t('audio.callFailed', { error: String(e) }));
+      } finally {
+        leaving.current = false;
+      }
+      return true;
     },
     armed,
     setArmed,

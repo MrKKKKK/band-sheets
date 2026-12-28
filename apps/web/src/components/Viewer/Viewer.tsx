@@ -763,7 +763,8 @@ export function Viewer({
     viewportRef.current?.focus({ preventScroll: true });
     // A setlist's songs share one fullscreen (the document), so a move to
     // the next song (a new viewer) stays in it.
-    const root = set ? document.documentElement : rootRef.current;
+    const root =
+      set && !set.ownFullscreen ? document.documentElement : rootRef.current;
     if (root && typeof root.requestFullscreen === 'function') {
       root.requestFullscreen().then(
         () => {
@@ -971,7 +972,7 @@ export function Viewer({
           settingsRef={settingsBtnRef}
         />
       )}
-      {set && !playMode && (
+      {set && !set.noBar && !playMode && (
         <SetBar set={set} chips={setChips} onGo={(at) => goTo(at)} />
       )}
       <div className={styles.stage}>
