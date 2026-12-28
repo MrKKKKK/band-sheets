@@ -1601,16 +1601,20 @@ impl Server {
                 if !was {
                     self.send(Command::Deck { slot, deck })?;
                 }
-                if let Some(tempo) = standby {
-                    self.tempos[deck] = tempo;
-                    self.send(self.tempo_command(deck))?;
+                if let Some((bpm, beats_per_bar)) = standby {
+                    self.send(Command::Tempo {
+                        deck,
+                        bpm,
+                        beats_per_bar,
+                    })?;
                 }
                 self.send(Command::Project { slot, bus })?;
                 self.slots[slot] = Some(id.to_string());
                 self.buses[slot] = bus;
                 self.decks[slot] = deck;
-                if standby.is_some() {
+                if let Some(tempo) = standby {
                     self.waiting = Some(slot);
+                    self.tempos[deck] = tempo;
                 }
                 Ok(json!({ "slot": slot }))
             }

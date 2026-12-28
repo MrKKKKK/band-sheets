@@ -1997,7 +1997,8 @@ mod tests {
         assert!(insert_params(no_plugin, find, here).is_err());
     }
 
-    /// The engine's test CLAP plugin, built with cargo.
+    /// The engine's test CLAP plugin, built with cargo; a copy for each
+    /// test (one an engine has open cannot be written over).
     fn test_clap() -> PathBuf {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = Command::new(cargo)
@@ -2010,7 +2011,10 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target"))
             .join("debug")
             .join("ice_test_clap.dll");
-        let dir = std::env::temp_dir().join(format!("band-sheets-inserts-{}", std::process::id()));
+        static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("band-sheets-inserts-{pid}-{n}"));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("ICE Test Gain.clap");
         std::fs::copy(built, &file).unwrap();

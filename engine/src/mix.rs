@@ -1288,6 +1288,10 @@ impl Renderer {
             return None;
         }
         let deck = &self.decks[self.now];
+        // Stopped just before it, no block is cut short.
+        if !deck.playing {
+            return None;
+        }
         let end = (next.end_tick as f64 * deck.tick_frames(self.sample_rate)).round() as u64;
         (deck.frame < end).then_some((next, end))
     }
@@ -1686,6 +1690,9 @@ impl Renderer {
                         .any(|p| p != slot && self.buses[p].on && self.deck_of[p] == deck);
                     if deck != self.now && !shared {
                         // The other deck is empty: ready for another song.
+                        if let Some(delay) = &mut self.click_delays[deck] {
+                            delay.clear();
+                        }
                         self.next = None;
                         self.decks[deck].playing = false;
                         self.decks[deck].ring = None;
@@ -3247,6 +3254,20 @@ mod tests {
         tx.push(next(0, 1 << 20)).unwrap();
         r.render(&mut []);
         assert_eq!(r.next, None);
+    }
+
+    #[test]
+    fn stopped_just_before_the_end_no_block_is_cut_short() {
+        let (mut r, mut tx, _shared) = two_songs(0);
+        render_left(&mut r, END - 1);
+        assert_eq!(r.up_to_next(BLOCK), 1);
+        tx.push(Command::Stop).unwrap();
+        r.render(&mut []);
+        assert_eq!(r.up_to_next(BLOCK), BLOCK);
+        // The reservation stands: playing on, the next song starts there.
+        tx.push(Command::Play).unwrap();
+        r.render(&mut []);
+        assert_eq!(r.up_to_next(BLOCK), 1);
     }
 
     #[test]
