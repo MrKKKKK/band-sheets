@@ -688,7 +688,7 @@ impl Default for Shared {
 }
 
 /// The input channels whose own levels the meters carry.
-pub const INPUT_PEAKS: usize = 8;
+pub const INPUT_PEAKS: usize = 16;
 
 fn hold_peak(cell: &AtomicU32, value: f32) {
     let mut seen = cell.load(Ordering::Relaxed);

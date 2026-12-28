@@ -21,6 +21,67 @@ use crate::live::{LIVE_CHANNELS, LiveSink};
 use crate::mix::{INPUT_PEAKS, Shared};
 use crate::record::InputSink;
 
+/// The input that was opened.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InputInfo {
+    pub device: String,
+    pub input_id: Option<String>,
+    pub sample_rate: u32,
+    pub channels: u16,
+    /// The chosen input was not found: the default one is used (never in
+    /// exclusive mode).
+    pub fallback: bool,
+    /// Opened in exclusive mode ([`crate::exclusive`]).
+    pub exclusive: bool,
+}
+
+/// Why the input cannot be used (#257).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputFault {
+    /// Another app has it.
+    InUse,
+    /// Windows' settings of the device forbid the exclusive mode.
+    NotAllowed,
+    /// The chosen one is not connected (or there is none).
+    Absent,
+    /// It has no exclusive mode this engine can read.
+    Unsupported,
+    /// It has no such channel (from 1).
+    NoChannel(u16),
+    /// `record.stop` came before it was open.
+    Cancelled,
+    Other(String),
+}
+
+impl InputFault {
+    /// The word for the app (`data.reason`).
+    pub fn reason(&self) -> &'static str {
+        match self {
+            Self::InUse => "inUse",
+            Self::NotAllowed => "notAllowed",
+            Self::Absent => "absent",
+            Self::Unsupported => "unsupported",
+            Self::NoChannel(_) => "noChannel",
+            Self::Cancelled => "cancelled",
+            Self::Other(_) => "other",
+        }
+    }
+}
+
+impl std::fmt::Display for InputFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InUse => write!(f, "another app is using the input"),
+            Self::NotAllowed => write!(f, "Windows does not allow the exclusive mode here"),
+            Self::Absent => write!(f, "the chosen input is not connected"),
+            Self::Unsupported => write!(f, "the input has no exclusive mode"),
+            Self::NoChannel(n) => write!(f, "the input has no channel {n}"),
+            Self::Cancelled => write!(f, "stopped before the input was open"),
+            Self::Other(why) => write!(f, "{why}"),
+        }
+    }
+}
+
 /// Changes waiting for the callback at most (one packet takes them all).
 const RING: usize = 8;
 

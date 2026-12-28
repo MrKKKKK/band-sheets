@@ -14,8 +14,10 @@
 //! - `engine.ping` → `{}`; `engine.status` → the transport and counters.
 //! - `engine.devices` → `{outputs, inputs}` (answered by the main loop, which
 //!   owns the sound card: [`Reply::Devices`]).
-//! - `audio.open {output?, input?, sampleRate?, bufferFrames?}` (null or
-//!   missing = the default) → the new `engine.hello`: the main loop reopens
+//! - `audio.open {output?, input?, sampleRate?, bufferFrames?, inputMode?}`
+//!   (null or missing = the default; `inputMode` `exclusive` (protocol 21,
+//!   #257, docs/multichannel-input-design.md) opens the input alone with
+//!   every channel it has, `shared` as other apps use it) → the new `engine.hello`: the main loop reopens
 //!   the output ([`Reply::Open`]), then [`Server::attach`] gives the new
 //!   output everything sent so far. The transport stops there, at the same
 //!   time.
@@ -148,6 +150,13 @@
 //!   (stopped during the count-in; the file is gone). A take that reaches
 //!   60 minutes stops by itself and says so with an `engine.recording
 //!   {state: "limit"}` notification.
+//! - An input in exclusive mode (protocol 21) opens on its own thread:
+//!   `record.start`, `latency.measure` and `input.monitor` answer once it is
+//!   open. Until then the first two hold the transport as a take does, and
+//!   `record.stop` cancels a `record.start` that waits. An input that does
+//!   not open is -32007 with `data: {reason: inUse | notAllowed | absent |
+//!   unsupported | noChannel | cancelled | other}`: neither shared mode nor
+//!   another device nor another channel is taken instead.
 //! - `latency.measure {}` (D6-2, §5.2; stopped, not recording): the main
 //!   loop opens the input ([`Reply::Measure`]), the output plays
 //!   [`crate::detect::CLICKS`] clicks once the input flows, and the answer comes when they
@@ -158,7 +167,8 @@
 //! - `input.monitor {on}` (D6-2, §6): opens or closes the input for its
 //!   level only ([`Reply::Monitor`]); the meters carry `input` while it is
 //!   open (`{peak, clipped, lost, channels}`; `channels` (protocol 17,
-//!   D8-4) = the peak of each of its first 8 channels, `lost` = it went away and is tried
+//!   D8-4) = the peak of each of its first 16 channels
+//!   (8 before protocol 21), `lost` = it went away and is tried
 //!   again every second, but not during a take: that keeps what came). A
 //!   take or a measurement ends it. All of them share one stream
 //!   (`crate::input`, D8-1).
@@ -218,7 +228,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 20;
+pub const PROTOCOL: u32 = 21;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -267,11 +277,13 @@ pub struct AudioSettings {
     pub input: Option<String>,
     pub sample_rate: Option<u32>,
     pub buffer_frames: Option<u32>,
+    /// The input is opened in exclusive mode ([`crate::exclusive`]).
+    pub exclusive_input: bool,
 }
 
 impl AudioSettings {
-    /// Reads `{output, input, sampleRate, bufferFrames}`; null or missing
-    /// is the default.
+    /// Reads `{output, input, sampleRate, bufferFrames, inputMode}`; null or
+    /// missing is the default.
     pub fn from_json(p: &Map<String, Value>) -> Result<Self, String> {
         let text = |key: &str| -> Result<Option<String>, String> {
             match p.get(key) {
@@ -298,8 +310,25 @@ impl AudioSettings {
             input: text("input")?,
             sample_rate: number("sampleRate", 8_000..=384_000)?,
             buffer_frames: number("bufferFrames", 16..=8_192)?,
+            exclusive_input: match p.get("inputMode") {
+                None | Some(Value::Null) => false,
+                Some(v) => match v.as_str() {
+                    Some("shared") => false,
+                    Some("exclusive") => true,
+                    _ => return Err("inputMode must be shared, exclusive or null".into()),
+                },
+            },
         })
     }
+}
+
+/// What waits for the input to open (exclusive mode, #257).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Waiting {
+    /// `record.start`.
+    Take,
+    /// `latency.measure`.
+    Measurement,
 }
 
 /// What the main loop does after a line.
@@ -610,6 +639,8 @@ pub struct Server {
     recording_offset: Option<f64>,
     /// A loopback measurement is running.
     measuring: bool,
+    /// A take or a measurement waits for the input to open.
+    input_waits: Option<Waiting>,
     /// The input is open for its level (the settings page).
     monitoring: bool,
     /// The serials whose plugin says its state is not saved (D7-3b).
@@ -651,6 +682,15 @@ pub fn result(id: &Value, value: Value) -> Value {
 /// A failed answer (for the main loop's own replies).
 pub fn failure(id: &Value, message: impl Into<String>) -> Value {
     error(id, -32000, message)
+}
+
+/// The answer when the input cannot be used.
+pub fn input_failure(id: &Value, why: &crate::input::InputFault) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": {
+        "code": -32007,
+        "message": why.to_string(),
+        "data": { "reason": why.reason() },
+    } })
 }
 
 /// The answer to `loudness.measure`: `{parts: {id: LUFS}, tracks: {id:
@@ -715,6 +755,7 @@ impl Server {
             recording_limited: false,
             recording_offset: None,
             measuring: false,
+            input_waits: None,
             monitoring: false,
             unsaved: std::collections::BTreeSet::new(),
             peaks: VecDeque::new(),
@@ -1318,6 +1359,22 @@ impl Server {
             {
                 Reply::Answer(error(&id, -32005, "measuring the latency"))
             }
+            // As under the take or the measurement that comes; only
+            // `record.stop` gets through.
+            m if self.input_waits.is_some()
+                && (m.starts_with("transport.")
+                    || matches!(
+                        m,
+                        "audio.open"
+                            | "record.start"
+                            | "latency.measure"
+                            | "loudness.measure"
+                            | "input.monitor"
+                    )
+                    || m == "send.set" && self.input_waits == Some(Waiting::Measurement)) =>
+            {
+                Reply::Answer(error(&id, -32005, "the input is opening"))
+            }
             // A take or the loopback wants every core it can get.
             "record.start" | "latency.measure" if self.loudness_jobs > 0 => {
                 Reply::Answer(error(&id, -32005, "measuring the loudness"))
@@ -1366,7 +1423,7 @@ impl Server {
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "record.stop" => {
-                if self.recording.is_some() {
+                if self.recording.is_some() || self.input_waits == Some(Waiting::Take) {
                     Reply::RecordStop(id)
                 } else {
                     Reply::Answer(error(&id, -32005, "not recording"))
@@ -2244,6 +2301,11 @@ impl Server {
     pub fn end_measuring(&mut self) {
         let _ = self.send(Command::ProbeStop);
         self.measuring = false;
+    }
+
+    /// What waits for the input to open now.
+    pub fn set_waiting(&mut self, waiting: Option<Waiting>) {
+        self.input_waits = waiting;
     }
 
     pub fn measuring(&self) -> bool {
@@ -3830,7 +3892,8 @@ mod tests {
         assert_eq!(
             open(
                 &mut s,
-                json!({ "output": "wasapi:{x}", "sampleRate": 48000, "bufferFrames": 256 })
+                json!({ "output": "wasapi:{x}", "sampleRate": 48000, "bufferFrames": 256,
+                        "inputMode": "exclusive" })
             ),
             Reply::Open(
                 json!(3),
@@ -3839,11 +3902,12 @@ mod tests {
                     input: None,
                     sample_rate: Some(48_000),
                     buffer_frames: Some(256),
+                    exclusive_input: true,
                 }
             )
         );
         assert_eq!(
-            open(&mut s, json!({ "output": null })),
+            open(&mut s, json!({ "output": null, "inputMode": "shared" })),
             Reply::Open(json!(3), AudioSettings::default())
         );
         let Reply::Answer(bad) = open(&mut s, json!({ "bufferFrames": 4 })) else {
@@ -4369,6 +4433,46 @@ mod tests {
         r.render(&mut out);
         s.attach(None, DeviceInfo::default());
         assert!(s.meters(Instant::now())["params"]["countIn"].is_null());
+    }
+
+    #[test]
+    fn a_take_that_waits_for_its_input_holds_the_transport() {
+        let (mut s, _r) = engine();
+        let line = |method: &str, p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": p }).to_string()
+        };
+        s.set_waiting(Some(Waiting::Take));
+        for method in [
+            "transport.play",
+            "audio.open",
+            "record.start",
+            "latency.measure",
+            "loudness.measure",
+            "input.monitor",
+        ] {
+            assert_eq!(
+                answer(&mut s, &line(method, json!({})))["error"]["code"],
+                -32005,
+                "{method}"
+            );
+        }
+        // Stopped before it began.
+        assert_eq!(
+            s.handle(&line("record.stop", json!({}))),
+            Reply::RecordStop(json!(1))
+        );
+        s.set_waiting(Some(Waiting::Measurement));
+        for method in ["record.stop", "send.set"] {
+            assert_eq!(
+                answer(&mut s, &line(method, json!({})))["error"]["code"],
+                -32005,
+                "{method}"
+            );
+        }
+        s.set_waiting(None);
+        call(&mut s, "transport.play", json!({}));
+        let fault = input_failure(&json!(4), &crate::input::InputFault::NoChannel(15));
+        assert_eq!(fault["error"]["data"]["reason"], "noChannel");
     }
 
     #[test]

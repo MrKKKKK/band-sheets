@@ -2,7 +2,8 @@
 //! Windows: other apps keep sounding; the callback never gets shorter than
 //! Windows' period, ~10 ms, whatever buffer is asked for).
 //!
-//! - [`list`] = the outputs and inputs, for the audio settings.
+//! - [`list`] = the outputs and inputs, for the audio settings (an input
+//!   with what `exclusive` mode gives, #257).
 //! - [`open`] = the chosen output (else the default one, `fallback`) at the
 //!   chosen rate and buffer when it takes them, in its own sample format:
 //!   the renderer works in f32 and each callback converts. The stream lives
@@ -20,7 +21,7 @@ use std::time::Instant;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::{Value, json};
 
-use crate::input::{InputControls, Splitter, splitter};
+use crate::input::{InputControls, InputInfo, Splitter, splitter};
 use crate::mix::{Feed, Renderer, Shared};
 use crate::server::{AudioSettings, DeviceInfo};
 
@@ -88,7 +89,10 @@ fn entry(device: &cpal::Device, default: Option<&str>, output: bool) -> Option<V
         .collect();
     formats.sort();
     formats.dedup();
-    Some(json!({
+    let exclusive = (!output)
+        .then(|| crate::exclusive::offer(&id, config.sample_rate()))
+        .flatten();
+    let mut entry = json!({
         "isDefault": default == Some(id.as_str()),
         "id": id,
         "name": name_of(device),
@@ -96,7 +100,11 @@ fn entry(device: &cpal::Device, default: Option<&str>, output: bool) -> Option<V
         "defaultSampleRate": config.sample_rate(),
         "channels": config.channels(),
         "formats": formats,
-    }))
+    });
+    if let Some((channels, rate)) = exclusive {
+        entry["exclusive"] = json!({ "channels": channels, "sampleRate": rate });
+    }
+    Some(entry)
 }
 
 /// `engine.devices`: `{outputs, inputs}`.
@@ -268,17 +276,6 @@ where
         .map_err(|e| e.to_string())
 }
 
-/// The input that was opened.
-#[derive(Debug, Clone, PartialEq)]
-pub struct InputInfo {
-    pub device: String,
-    pub input_id: Option<String>,
-    pub sample_rate: u32,
-    pub channels: u16,
-    /// The chosen input was not found: the default one is used.
-    pub fallback: bool,
-}
-
 /// Opens the input `settings` ask for (WASAPI shared: at the mixer's rate)
 /// and starts it; what listens to it is put in through the returned
 /// controls. `Shared::input_lost` says when it went away.
@@ -316,6 +313,7 @@ pub fn open_input(
             sample_rate: rate,
             channels: config.channels,
             fallback,
+            exclusive: false,
         },
         controls,
     ))
