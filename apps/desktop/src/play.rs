@@ -99,6 +99,7 @@ impl Play {
         };
         if l.asked.elapsed() > GONE {
             state.listening = None;
+            self.changed.notify_all();
             return;
         }
         // Taken under the lock, so the times never go back.
@@ -127,6 +128,15 @@ impl Play {
     fn next_within(&self, listen: u64, after: u64, wait: Duration) -> Heard {
         let until = Instant::now() + wait;
         let mut state = self.state.lock().unwrap();
+        // Nobody asked for long (the PC slept): what is on the page is stale.
+        if state
+            .listening
+            .as_ref()
+            .is_some_and(|l| l.asked.elapsed() > GONE)
+        {
+            state.listening = None;
+            self.changed.notify_all();
+        }
         loop {
             let Some(l) = state.listening.as_mut().filter(|l| l.id == listen) else {
                 return Heard {
@@ -220,18 +230,19 @@ mod tests {
 
     #[test]
     fn a_page_that_is_gone_is_no_longer_listened_for() {
-        let play = Play::new();
-        let listen = play.open("aD5", PlayedAs::Drums);
-        {
-            let mut state = play.state.lock().unwrap();
-            let l = state.listening.as_mut().unwrap();
-            let Some(long_ago) = Instant::now().checked_sub(GONE * 2) else {
-                return; // the PC has only just started
-            };
-            l.asked = long_ago;
+        let Some(long_ago) = Instant::now().checked_sub(GONE * 2) else {
+            return; // the PC has only just started
+        };
+        for hit in [true, false] {
+            let play = Play::new();
+            let listen = play.open("aD5", PlayedAs::Drums);
+            play.state.lock().unwrap().listening.as_mut().unwrap().asked = long_ago;
+            if hit {
+                play.received("aD5", &[0x90, 36, 90]);
+                assert!(play.state.lock().unwrap().listening.is_none());
+            }
+            assert!(play.next_within(listen, 0, SHORT).closed);
         }
-        play.received("aD5", &[0x90, 36, 90]);
-        assert!(play.next(listen, 0).closed);
     }
 
     #[test]

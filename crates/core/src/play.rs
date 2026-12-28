@@ -319,6 +319,15 @@ impl Reader {
             }
         }
         let known = kit.notes.iter().find(|n| n.note == note);
+        if let Some((pedal, shock)) = kit.pedal_shock
+            && note != pedal
+            && note != shock
+            && known.is_some_and(|n| n.pad == Pad::HiHat)
+        {
+            // Now the hi-hat's last hit is this one: a pedal must not
+            // replace it.
+            self.last_shock = None;
+        }
         let open = known
             .filter(|n| n.pad == Pad::HiHat)
             .and_then(|n| n.open.or(self.open));
@@ -469,6 +478,17 @@ mod tests {
 
         // A stick's hit after the pedal is one of its own.
         assert!(r.read(3_061_000, &[0x95, 46, 40]).is_some());
+
+        // The edge, struck between the two, is never replaced.
+        r.read(4_000_000, &[0x95, 46, 40]);
+        r.read(4_002_000, &[0x95, 26, 90]);
+        assert!(matches!(
+            r.read(4_004_000, &[0x95, 44, 20]),
+            Some(Played::Hit {
+                replaces: false,
+                ..
+            })
+        ));
     }
 
     #[test]

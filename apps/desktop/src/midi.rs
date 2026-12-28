@@ -63,11 +63,14 @@ impl Shared {
         if phase != Phase::Up
             && let Some((_, learn)) = self.learn.lock().unwrap().take()
         {
-            let _ = learn.try_send(Learned {
+            let learned = Learned {
                 trigger,
                 device: device.to_string(),
-            });
-            return true;
+            };
+            // A learn that has just given up takes nothing.
+            if learn.try_send(learned).is_ok() {
+                return true;
+            }
         }
         let action = self
             .mappings
@@ -173,7 +176,13 @@ impl Midi {
 
     /// Listens to one port for the visualizer.
     pub fn play_open(&self, device: &str, played_as: PlayedAs) -> Result<u64, String> {
-        if !self.inputs().inputs.iter().any(|name| name == device) {
+        self.ensure_open();
+        // Held until it listens, so a rescan comes before or after it.
+        let inputs = self.inputs.lock().unwrap();
+        let there = inputs
+            .as_ref()
+            .is_some_and(|i| i.names.iter().any(|name| name == device));
+        if !there {
             return Err(format!("no MIDI input: {device}"));
         }
         Ok(self.shared.play.open(device, played_as))
