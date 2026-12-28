@@ -1099,8 +1099,20 @@ export function useWorkspaceEngine(
     try {
       const done = await engine.recordStop();
       recordingRef.current = false;
+      const at = takePlace.current;
+      const inSong = takeSong.current;
+      const tracks = takeTracks.current;
+      takePlace.current = null;
+      takeSong.current = null;
+      takeTracks.current = [];
       // The files are stored: a status that cannot be read loses no take.
-      await engine.status().then(setStatus, () => {});
+      await engine
+        .status()
+        .then(setStatus, () =>
+          setStatus((s) =>
+            s?.meters ? { ...s, meters: { ...s.meters, recording: null } } : s,
+          ),
+        );
       // Why it stopped by itself: said next to what became of the take.
       const stopped = done.error
         ? [t('workspace.record.stopped', { error: done.error })]
@@ -1113,7 +1125,7 @@ export function useWorkspaceEngine(
       }
       const to = done.takes.map((take, i) => ({
         take,
-        track: takeTracks.current[i] ?? { id: null, name: '' },
+        track: tracks[i] ?? { id: null, name: '' },
       }));
       const lost = to.flatMap(({ take, track }) =>
         isStored(take) ? [] : [{ take, track }],
@@ -1143,8 +1155,7 @@ export function useWorkspaceEngine(
         say(notStored);
         return;
       }
-      const at = takePlace.current;
-      const sameSong = takeSong.current === songKeyRef.current;
+      const sameSong = inSong === songKeyRef.current;
       const written =
         sameSong &&
         songText?.edit((text) => {
@@ -1174,8 +1185,10 @@ export function useWorkspaceEngine(
     } catch (e) {
       // Where the takes go is kept: if it still records, ■ can try again.
       const now = await engine.status().catch(() => null);
-      if (now) setStatus(now);
-      recordingRef.current = Boolean(now?.meters?.recording);
+      if (now) {
+        setStatus(now);
+        recordingRef.current = Boolean(now.meters?.recording);
+      }
       setMessage(t('workspace.record.stopFailed', { error: String(e) }));
     } finally {
       taskRunning.current = false;
