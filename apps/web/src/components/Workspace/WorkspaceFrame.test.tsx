@@ -1221,6 +1221,35 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     expect(text.get()).toBe(SONG);
   });
 
+  it('stops a take when an older status answers after it began', async () => {
+    const engine = createFakeAudioEngine();
+    const status = engine.status;
+    const text = editable(SONG);
+    const { rerender } = render(frame(engine, text, 'song-a'));
+    await engine.start();
+    // Reads from before the take that answer late; the later ones never do.
+    const late: (() => void)[] = [];
+    const start = engine.recordStart;
+    engine.recordStart = async (takes) => {
+      const old = await status();
+      engine.status = () => new Promise((done) => late.push(() => done(old)));
+      await waitFor(() => expect(late.length).toBeGreaterThan(0), {
+        timeout: 2000,
+      });
+      engine.status = status;
+      return start(takes);
+    };
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await screen.findByRole('button', { name: '録音を止める' });
+    await screen.findByText(/録音：カウントイン/);
+    engine.status = () => new Promise(() => {});
+    await act(async () => late.forEach((answer) => answer()));
+    expect(screen.getByText(/録音：カウントイン/)).toBeInTheDocument();
+    engine.status = status;
+    rerender(frame(engine, text, 'song-b'));
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
+  });
+
   it('stops a take once, also when its song is left while it is stored', async () => {
     const engine = createFakeAudioEngine();
     const stop = engine.recordStop;

@@ -296,6 +296,23 @@ export function useWorkspaceEngine(
   const opening = useRef(false);
   const openedKey = useRef(songKey);
   const [status, setStatus] = useState<EngineStatus | null>(null);
+  // Reads overlap (the timer's and the ones after a call), and one asked for
+  // earlier may answer later: only answers newer than the shown one count.
+  // An old one would hide a take that just began, so that nobody stops it.
+  const reads = useRef({ asked: 0, shown: 0 });
+  /** Shows what `read` (just asked for) answers, unless a newer one shows. */
+  const showStatus = useCallback(
+    async (read: Promise<EngineStatus>, wanted: () => boolean = () => true) => {
+      const n = ++reads.current.asked;
+      const next = await read;
+      if (n > reads.current.shown && wanted()) {
+        reads.current.shown = n;
+        setStatus(next);
+      }
+      return next;
+    },
+    [],
+  );
   const [message, setMessage] = useState('');
   const [speed, setSpeedState] = useState(100);
   // The open song's engine project: the two take turns through a setlist.
@@ -763,12 +780,7 @@ export function useWorkspaceEngine(
     if (!engine) return;
     let cancelled = false;
     const read = () =>
-      engine
-        .status()
-        .then((s) => {
-          if (!cancelled) setStatus(s);
-        })
-        .catch(() => {});
+      showStatus(engine.status(), () => !cancelled).catch(() => {});
     void read();
     const timer = window.setInterval(
       () => void read(),
@@ -778,10 +790,10 @@ export function useWorkspaceEngine(
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [engine, lively]);
+  }, [engine, lively, showStatus]);
   const refresh = useCallback(async () => {
-    if (engine) setStatus(await engine.status());
-  }, [engine]);
+    if (engine) await showStatus(engine.status());
+  }, [engine, showStatus]);
 
   // The open song's tempo, whenever the engine runs or the song changes.
   useEffect(() => {
@@ -817,15 +829,14 @@ export function useWorkspaceEngine(
     if (!engine) return;
     let s = status;
     if (s?.state !== 'running') {
-      s = await engine.start();
-      setStatus(s);
+      s = await showStatus(engine.start());
       if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
       await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
     }
     // The latest song first, even when a change is still waiting (a song
     // just opened or edited): nothing when it is loaded already.
     await load(songNow());
-  }, [engine, status, bpm, beats, load, songNow]);
+  }, [engine, status, bpm, beats, load, songNow, showStatus]);
 
   const send = useCallback(
     async (
@@ -838,7 +849,7 @@ export function useWorkspaceEngine(
         await prepare();
         if (wanted && !wanted()) return false;
         await engine.call(method, params);
-        setStatus(await engine.status());
+        await showStatus(engine.status());
         setMessage(channelFailure.current || clipFailure.current);
         return true;
       } catch (e) {
@@ -846,7 +857,7 @@ export function useWorkspaceEngine(
         return false;
       }
     },
-    [engine, t, prepare],
+    [engine, t, prepare, showStatus],
   );
 
   // Recording: the place the take starts at (the beat ● put the transport
@@ -1106,13 +1117,13 @@ export function useWorkspaceEngine(
       takeSong.current = null;
       takeTracks.current = [];
       // The files are stored: a status that cannot be read loses no take.
-      await engine
-        .status()
-        .then(setStatus, () =>
-          setStatus((s) =>
-            s?.meters ? { ...s, meters: { ...s.meters, recording: null } } : s,
-          ),
+      await showStatus(engine.status()).catch(() => {
+        // What was asked for while it recorded would show the take again.
+        reads.current.shown = reads.current.asked;
+        setStatus((s) =>
+          s?.meters ? { ...s, meters: { ...s.meters, recording: null } } : s,
         );
+      });
       // Why it stopped by itself: said next to what became of the take.
       const stopped = done.error
         ? [t('workspace.record.stopped', { error: done.error })]
@@ -1184,9 +1195,8 @@ export function useWorkspaceEngine(
       say([notStored, outcome].filter(Boolean).join(' '));
     } catch (e) {
       // Where the takes go is kept: if it still records, ■ can try again.
-      const now = await engine.status().catch(() => null);
+      const now = await showStatus(engine.status()).catch(() => null);
       if (now) {
-        setStatus(now);
         recordingRef.current = Boolean(now.meters?.recording);
       }
       setMessage(t('workspace.record.stopFailed', { error: String(e) }));
@@ -1194,7 +1204,7 @@ export function useWorkspaceEngine(
       taskRunning.current = false;
       setRecordBusy(false);
     }
-  }, [engine, songText, t]);
+  }, [engine, songText, t, showStatus]);
 
   const startTake = useCallback(async () => {
     if (!engine || taskRunning.current) return;
@@ -1261,7 +1271,7 @@ export function useWorkspaceEngine(
       takePlace.current = place;
       takeSong.current = inSong;
       takeTracks.current = wanted;
-      await engine.status().then(setStatus, () => {});
+      await showStatus(engine.status()).catch(() => {});
       setMessage(
         started.channelFallback
           ? t('workspace.record.channelFallback', {
@@ -1295,7 +1305,7 @@ export function useWorkspaceEngine(
     }
     // The song was left before the take ran: nobody else stops it.
     if (recordingRef.current && songGone()) await stopTake();
-  }, [engine, prepare, bpm, t, stopTake, songText]);
+  }, [engine, prepare, bpm, t, stopTake, songText, showStatus]);
 
   // A take that stopped by itself (its 60 minutes, a file that cannot be
   // written on) is stored like any.
@@ -1588,7 +1598,7 @@ export function useWorkspaceEngine(
         if (now.meters?.loop)
           await engine.call('transport.loop', { on: false });
         await engine.call('transport.seek', { seconds: 0 });
-        setStatus(await engine.status());
+        await showStatus(engine.status());
       } catch (e) {
         // The next song opens anyway (the engine may be restarting).
         setMessage(t('audio.callFailed', { error: String(e) }));
@@ -1645,7 +1655,7 @@ export function useWorkspaceEngine(
       }
       // The status lists the window at once, so closing it (or Ctrl+S)
       // right after still stores its state.
-      setStatus(await engine.status());
+      await showStatus(engine.status());
     },
   };
 }
