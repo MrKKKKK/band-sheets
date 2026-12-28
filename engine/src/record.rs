@@ -363,7 +363,12 @@ struct Track {
 impl Track {
     fn create(wanted: &TakeFile, first: usize, rate: u32) -> io::Result<Self> {
         let mut file = File::create(&wanted.path)?;
-        file.write_all(&wav::header_pcm24(rate, wanted.channels.len() as u16, 0))?;
+        let header = wav::header_pcm24(rate, wanted.channels.len() as u16, 0);
+        if let Err(e) = file.write_all(&header) {
+            drop(file);
+            let _ = std::fs::remove_file(&wanted.path);
+            return Err(e);
+        }
         Ok(Self {
             file,
             path: wanted.path.clone(),
@@ -466,9 +471,10 @@ impl Writer {
             match Track::create(file, first, rate) {
                 Ok(track) => tracks.push(track),
                 Err(e) => {
-                    for made in tracks {
-                        drop(made.file);
-                        let _ = std::fs::remove_file(made.path);
+                    let made = tracks.len();
+                    drop(tracks);
+                    for file in &files[..made] {
+                        let _ = std::fs::remove_file(&file.path);
                     }
                     return Err(format!("{}: {e}", file.path.display()));
                 }
@@ -586,7 +592,10 @@ impl Writer {
         }
     }
 
-    /// After a failure: every file is cut to the frames all of them have.
+    /// After a failure: every file is cut to the frames all of them have (an
+    /// even number: no byte more for an even length, the disk may be full).
+    /// A file that cannot be cut either stays as it is: longer than its
+    /// header says, but what the header says can be read.
     fn settle(&mut self) {
         for track in &mut self.tracks {
             // What still fits; the one that failed keeps what it has.
@@ -594,9 +603,11 @@ impl Writer {
         }
         self.frames = (self.tracks.iter().map(Track::frames).min())
             .unwrap_or(0)
-            .min(self.frames);
+            .min(self.frames)
+            & !1;
         for track in &mut self.tracks {
-            if let Err(e) = track.cut(self.rate, self.frames) {
+            let cut = track.cut(self.rate, self.frames);
+            if let Err(e) = cut.and_then(|()| track.file.sync_all()) {
                 eprintln!("ice-engine: {}: {e}", track.path.display());
             }
         }
@@ -1019,8 +1030,8 @@ mod tests {
         let paths = [temp("full-a"), temp("full-b")];
         let files = [file(&paths[0], &[1]), file(&paths[1], &[2, 3])];
         let mut writer = Writer::create(&files, 48_000, source, shared.clone(), 60).unwrap();
-        // Room for 1 000 stereo frames and a bit.
-        writer.tracks[1].room = Some(44 + 6_004);
+        // Room for 1 001 stereo frames and a bit: an even number is kept.
+        writer.tracks[1].room = Some(44 + 6_010);
         let (tell, told) = std::sync::mpsc::channel();
         let recorder = Recorder::run(writer, move |end| tell.send(end).unwrap());
         for i in 0..100u64 {

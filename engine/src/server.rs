@@ -2323,9 +2323,11 @@ impl Server {
 
     /// The recording ended by itself: the transport stops (the takes wait
     /// for `record.stop`); the `engine.recording` notification to send. None
-    /// when it has not begun or was stopped meanwhile.
+    /// when it has not begun, was stopped meanwhile or has said so already.
     pub fn recording_ended(&mut self, end: Ended) -> Option<Value> {
-        self.recording?;
+        if self.recording.is_none() || self.recording_ended.is_some() {
+            return None;
+        }
         let _ = self.send(Command::Disarm);
         self.recording_ended = Some(end);
         let state = match end {
@@ -4378,20 +4380,30 @@ mod tests {
         assert_eq!(meters["params"]["recording"]["limited"], false);
         assert!(meters["params"]["input"].is_object());
         // A take at its limit says so until record.stop.
-        for (end, state, meter) in [
-            (Ended::Limit, "limit", "limited"),
-            (Ended::Failed, "failed", "failed"),
-        ] {
-            let notice = s.recording_ended(end).unwrap();
-            assert_eq!(notice["params"]["state"], state);
-            assert_eq!(s.meters(Instant::now())["params"]["recording"][meter], true);
-        }
+        let notice = s.recording_ended(Ended::Limit).unwrap();
+        assert_eq!(notice["params"]["state"], "limit");
+        assert_eq!(
+            s.meters(Instant::now())["params"]["recording"]["limited"],
+            true
+        );
+        assert_eq!(s.recording_ended(Ended::Limit), None, "said once");
         assert!(matches!(
             s.handle(&line("record.stop", json!({}))),
             Reply::RecordStop(_)
         ));
         assert_eq!(s.end_recording(), Some((3_840, None)));
         assert!(s.meters(Instant::now())["params"]["recording"].is_null());
+        assert_eq!(s.recording_ended(Ended::Failed), None, "stopped");
+        // A file that cannot be written on, the same way.
+        s.begin_recording(0, vec![1]).unwrap();
+        let notice = s.recording_ended(Ended::Failed).unwrap();
+        assert_eq!(notice["params"]["state"], "failed");
+        let recording = s.meters(Instant::now())["params"]["recording"].clone();
+        assert_eq!(
+            (&recording["failed"], &recording["limited"]),
+            (&json!(true), &json!(false))
+        );
+        s.end_recording();
         match s.handle(&line("record.stop", json!({}))) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),

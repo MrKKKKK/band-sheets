@@ -16,6 +16,7 @@
   "workspace.record.failed": "Workspace status line: starting or stopping a take failed; {error} = the reason from the app (English).",
   "workspace.record.stopped": "Workspace status line: the recording stopped by itself because its file could not be written on (e.g. the disk is full); what was recorded until then is kept. {error} = the reason from the app (English). Another sentence may follow.",
   "workspace.record.notStored": "Workspace status line: a finished take could not be copied into the sync folder; the recorded file stays on this PC. {error} = the reason from the app, {path} = the file.",
+  "workspace.record.stopFailed": "Workspace status line: stopping a take failed (e.g. the engine crashed meanwhile). The recorded file may still be on this PC, in the folder named \"takes\" (keep the name) in the app's data folder. {error} = the reason from the app (English).",
   "workspace.record.noSong": "Reason shown inside workspace.record.failed: the song has not been read yet.",
   "workspace.record.channelFallback": "Workspace status line after ● when the input device lacks the channel chosen for the armed track: channel 1 is recorded instead. {input} = the input device name, {channel} = the chosen channel number.",
   "workspace.transport.loop": "Workspace top band: accessible name of the ⟲ button (loop on/off).",

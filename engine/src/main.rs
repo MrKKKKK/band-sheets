@@ -988,10 +988,6 @@ fn main() {
                                 .begin_recording(tick, channels.collect());
                             match begun {
                                 Ok(()) => {
-                                    // It may have ended before it began.
-                                    if let Some(end) = recorder.ended() {
-                                        say_ended(end);
-                                    }
                                     recording = Some(recorder);
                                     info["tick"] = tick.into();
                                     result(&id, info)
@@ -1006,6 +1002,10 @@ fn main() {
                         }
                     };
                     write_line(&out, &answer);
+                    // It may have ended before it began: nobody heard it.
+                    if let Some(end) = recording.as_ref().and_then(Recorder::ended) {
+                        say_ended(end);
+                    }
                 }
                 // Before the input was open: nothing was recorded.
                 Reply::RecordStop(id)

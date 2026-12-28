@@ -16,6 +16,7 @@
   "workspace.record.failed": "録音できませんでした（{error}）",
   "workspace.record.stopped": "ファイルに書けなくなったため、録音を途中で止めました（{error}）。",
   "workspace.record.notStored": "テイクを同期フォルダに保存できませんでした（{error}）。録った音は {path} に残っています。",
+  "workspace.record.stopFailed": "録音を止めるときに失敗しました（{error}）。録った音は、このパソコンのアプリのデータフォルダ（takes）に残っていることがあります。",
   "workspace.record.noSong": "曲が読み込まれていません",
   "workspace.record.channelFallback": "{input} には {channel} チャンネル目がないので、1 チャンネル目を録っています",
   "workspace.transport.loop": "ループ",

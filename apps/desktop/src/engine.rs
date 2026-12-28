@@ -1486,12 +1486,12 @@ impl Engine {
             .get_mut("takes")
             .and_then(Value::as_array_mut)
             .ok_or("the engine gave no takes")?;
-        for take in takes {
-            let path = take
-                .get("path")
-                .and_then(Value::as_str)
-                .map(PathBuf::from)
-                .ok_or("the engine gave no path")?;
+        // All of them first: nothing is stored of an answer that is wrong.
+        let paths: Vec<PathBuf> = (takes.iter())
+            .map(|t| t.get("path").and_then(Value::as_str).map(PathBuf::from))
+            .collect::<Option<_>>()
+            .ok_or("the engine gave no path")?;
+        for (take, path) in takes.iter_mut().zip(paths) {
             let channels = take.get("channels").cloned();
             *take = match put(&path) {
                 Ok(blob) => {

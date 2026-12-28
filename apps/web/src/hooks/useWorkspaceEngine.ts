@@ -1062,8 +1062,15 @@ export function useWorkspaceEngine(
     if (wentOn) onWentOnRef.current?.();
   }, [wentOn]);
   const recordingMeters = status?.meters?.recording ?? null;
+  // A take is started or stopped once at a time (`recordBusy` shows only
+  // with the next render): a second stop would fail, and say so over the
+  // first one's outcome.
+  const taskRunning = useRef(false);
+  // Counts the songs left: a take whose song went while it was starting.
+  const songsLeft = useRef(0);
   const stopTake = useCallback(async () => {
-    if (!engine) return;
+    if (!engine || taskRunning.current) return;
+    taskRunning.current = true;
     setRecordBusy(true);
     try {
       const done = await engine.recordStop();
@@ -1116,18 +1123,22 @@ export function useWorkspaceEngine(
               : '',
       );
     } catch (e) {
-      setMessage(t('workspace.record.failed', { error: String(e) }));
+      setMessage(t('workspace.record.stopFailed', { error: String(e) }));
     } finally {
       takePlace.current = null;
       takeSong.current = null;
       takeTrack.current = null;
+      taskRunning.current = false;
       setRecordBusy(false);
     }
   }, [engine, songText, t]);
 
   const startTake = useCallback(async () => {
-    if (!engine) return;
+    if (!engine || taskRunning.current) return;
+    taskRunning.current = true;
     setRecordBusy(true);
+    const left = songsLeft.current;
+    const songGone = () => songsLeft.current !== left;
     try {
       await prepare();
       const song = loaded.current.song;
@@ -1157,9 +1168,11 @@ export function useWorkspaceEngine(
               track,
             )
           : 1;
+      if (songGone()) return;
+      const inSong = songKeyRef.current;
       const started = await engine.recordStart([{ channels: [channel] }]);
       takePlace.current = place;
-      takeSong.current = songKeyRef.current;
+      takeSong.current = inSong;
       takeTrack.current = track;
       setStatus(await engine.status());
       setMessage(
@@ -1177,9 +1190,12 @@ export function useWorkspaceEngine(
           : t('workspace.record.failed', { error: engineErrorText(e, t) }),
       );
     } finally {
+      taskRunning.current = false;
       setRecordBusy(false);
     }
-  }, [engine, prepare, bpm, t]);
+    // The song was left before the take ran: nobody else stops it.
+    if (takePlace.current && songGone()) await stopTake();
+  }, [engine, prepare, bpm, t, stopTake]);
 
   // A take that stopped by itself (its 60 minutes, a file that cannot be
   // written on) is stored like any.
@@ -1205,6 +1221,7 @@ export function useWorkspaceEngine(
   }, [stopTake]);
   useEffect(
     () => () => {
+      songsLeft.current += 1;
       if (recordingRef.current) void stopTakeRef.current();
     },
     [songKey],

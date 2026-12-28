@@ -1197,6 +1197,54 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     expect(text.get()).toBe(SONG);
   });
 
+  it('stops a take whose song was left while it was starting', async () => {
+    const engine = createFakeAudioEngine();
+    const start = engine.recordStart;
+    let open = () => {};
+    const opened = new Promise<void>((done) => (open = done));
+    const asked = vi.fn();
+    engine.recordStart = async (takes) => {
+      asked();
+      await opened;
+      return start(takes);
+    };
+    const text = editable(SONG);
+    const { rerender } = render(frame(engine, text, 'song-a'));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await waitFor(() => expect(asked).toHaveBeenCalled());
+    rerender(frame(engine, text, 'song-b'));
+    open();
+    await waitFor(() => expect(engine.records).toEqual(['start', 'stop']));
+    expect(text.get()).toBe(SONG);
+  });
+
+  it('stops a take once, also when its song is left while it is stored', async () => {
+    const engine = createFakeAudioEngine();
+    const stop = engine.recordStop;
+    let store = () => {};
+    const stored = new Promise<void>((done) => (store = done));
+    const asked = vi.fn();
+    engine.recordStop = async () => {
+      asked();
+      await stored;
+      return stop();
+    };
+    const text = editable(SONG);
+    const { rerender } = render(frame(engine, text, 'song-a'));
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    const button = await screen.findByRole('button', { name: '録音を止める' });
+    engine.countInDone();
+    await screen.findByText(/録音中/, {}, { timeout: 2000 });
+    fireEvent.click(button);
+    rerender(frame(engine, text, 'song-b'));
+    store();
+    // What became of it stays said.
+    expect(
+      await screen.findByText(/テイクを曲に書けませんでした/),
+    ).toBeInTheDocument();
+    expect(asked).toHaveBeenCalledTimes(1);
+  });
+
   it('records onto the track R chose, with its channel (D6-3c)', async () => {
     const engine = createFakeAudioEngine();
     await engine.setTrackInput('s1', 'g1', 2);
