@@ -1,11 +1,13 @@
 mod engine;
 mod mcp;
 mod midi;
+mod panel;
 mod play;
 mod plugins;
 mod popout;
 mod send;
 mod sync;
+mod visualizer;
 
 use tauri::Manager;
 
@@ -37,14 +39,14 @@ pub fn run() {
             app.manage(std::sync::Arc::new(plugins::state(
                 app.path().app_config_dir().ok(),
             )));
-            app.manage(popout::state(app.path().app_config_dir().ok()));
+            app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
         })
         .on_window_event(|window, event| {
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
-                popout::main_closing(window.app_handle());
+                panel::main_closing(window.app_handle());
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -119,6 +121,10 @@ pub fn run() {
             popout::popout_settings,
             popout::popout_set_on_top,
             popout::popout_set_fullscreen,
+            visualizer::visualizer_open,
+            visualizer::visualizer_settings,
+            visualizer::visualizer_set_on_top,
+            visualizer::visualizer_set_fullscreen,
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

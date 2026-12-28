@@ -160,6 +160,8 @@ export type WorkspaceFrameProps = {
   storage?: KeyValueStorage | null;
   /** The pop-out window's commands (desktop app); none = no 「⧉ ポップアウト」. */
   popout?: PopoutCommands | null;
+  /** Opens the MIDI visualizer's window (#315, desktop app). */
+  onOpenVisualizer?(): void;
   /** The performance panel is in its own window (Root's state). */
   poppedOut?: boolean;
   onPoppedOut?(open: boolean): void;
@@ -210,6 +212,7 @@ export function WorkspaceFrame({
   leaveSongRef,
   storage = null,
   popout = null,
+  onOpenVisualizer,
   poppedOut = false,
   onPoppedOut,
   popoutChannels,
@@ -837,19 +840,31 @@ export function WorkspaceFrame({
               disabled={off || recording !== null}
               onSeek={(s) => audio.seek(secondsAt(s.startTick, audio.bpm))}
               end={
-                popout ? (
-                  <button
-                    type="button"
-                    className={styles.popoutButton}
-                    aria-label={t('popout.open.label')}
-                    aria-pressed={popped}
-                    disabled={opening}
-                    onClick={() => void openPopout()}
-                    data-testid="popout-open"
-                  >
-                    {t('popout.open')}
-                  </button>
-                ) : null
+                <>
+                  {popout ? (
+                    <button
+                      type="button"
+                      className={styles.popoutButton}
+                      aria-label={t('popout.open.label')}
+                      aria-pressed={popped}
+                      disabled={opening}
+                      onClick={() => void openPopout()}
+                      data-testid="popout-open"
+                    >
+                      {t('popout.open')}
+                    </button>
+                  ) : null}
+                  {onOpenVisualizer ? (
+                    <button
+                      type="button"
+                      className={styles.popoutButton}
+                      title={t('visualizer.open.title')}
+                      onClick={onOpenVisualizer}
+                    >
+                      {t('visualizer.open')}
+                    </button>
+                  ) : null}
+                </>
               }
             />
           </div>
@@ -917,15 +932,27 @@ export function WorkspaceFrame({
             );
           })}
         </nav>
-        {onOpenSettings ? (
-          <button
-            type="button"
-            className={`${styles.activityButton} ${styles.settings}`}
-            onClick={() => onOpenSettings()}
-          >
-            {t('workspace.appSettings')}
-          </button>
-        ) : null}
+        <div className={styles.settings}>
+          {onOpenVisualizer ? (
+            <button
+              type="button"
+              className={styles.activityButton}
+              title={t('visualizer.open.title')}
+              onClick={onOpenVisualizer}
+            >
+              {t('visualizer.open.plain')}
+            </button>
+          ) : null}
+          {onOpenSettings ? (
+            <button
+              type="button"
+              className={styles.activityButton}
+              onClick={() => onOpenSettings()}
+            >
+              {t('workspace.appSettings')}
+            </button>
+          ) : null}
+        </div>
       </div>
       <aside
         className={styles.side}

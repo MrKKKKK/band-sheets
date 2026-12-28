@@ -76,6 +76,7 @@ const LIVE_SET = parseBandset(`{title: 2026冬ライブ}
 function Frame({
   onOpen,
   onOpenSettings,
+  onOpenVisualizer,
   engine = null,
   initialMode = 'production',
   withPopout = false,
@@ -83,6 +84,7 @@ function Frame({
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
+  onOpenVisualizer?: () => void;
   engine?: EngineCommands | null;
   initialMode?: WorkspaceMode;
   /** 「⧉ ポップアウト」 on a window in memory (D5-3c). */
@@ -115,6 +117,7 @@ function Frame({
       onView={setView}
       inboxCount={2}
       onOpenSettings={onOpenSettings}
+      onOpenVisualizer={onOpenVisualizer}
       engine={engine}
       songText={songText}
       songId="s1"
@@ -154,7 +157,7 @@ const meta = {
   title: 'Desktop/WorkspaceFrame',
   component: Frame,
   parameters: { layout: 'fullscreen' },
-  args: { onOpen: fn(), onOpenSettings: fn() },
+  args: { onOpen: fn(), onOpenSettings: fn(), onOpenVisualizer: fn() },
 } satisfies Meta<typeof Frame>;
 
 export default meta;
@@ -187,6 +190,8 @@ export const Default: Story = {
     ).toBeNull();
     await userEvent.click(c.getByRole('button', { name: 'アプリの設定' }));
     await expect(args.onOpenSettings).toHaveBeenCalled();
+    await userEvent.click(c.getByRole('button', { name: 'ビジュアライザー' }));
+    await expect(args.onOpenVisualizer).toHaveBeenCalledOnce();
   },
 };
 

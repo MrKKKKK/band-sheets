@@ -155,8 +155,11 @@
   gap: var(--space-1);
 }
 
-/* 「設定」 is not a view: it sits at the foot of the bar. */
+/* 「設定」 and the visualizer are not views: they sit at the foot of the bar. */
 .settings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
   margin-top: auto;
 }
 
