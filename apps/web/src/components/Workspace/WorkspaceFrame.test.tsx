@@ -1221,6 +1221,30 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
     expect(text.get()).toBe(SONG);
   });
 
+  it('records though a status from before the engine ran answers late', async () => {
+    const engine = createFakeAudioEngine();
+    const status = engine.status;
+    render(frame(engine, editable(SONG)));
+    const late: (() => void)[] = [];
+    const start = engine.start;
+    engine.start = async () => {
+      const old = await status();
+      engine.status = () => new Promise((done) => late.push(() => done(old)));
+      await waitFor(() => expect(late.length).toBeGreaterThan(0), {
+        timeout: 2000,
+      });
+      engine.status = status;
+      const now = await start();
+      setTimeout(() => late.forEach((answer) => answer()));
+      return now;
+    };
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    expect(
+      await screen.findByText(/録音：カウントイン/, {}, { timeout: 3000 }),
+    ).toBeInTheDocument();
+    expect(engine.records).toEqual(['start']);
+  });
+
   it('stops a take when an older status answers after it began', async () => {
     const engine = createFakeAudioEngine();
     const status = engine.status;

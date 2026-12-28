@@ -829,7 +829,10 @@ export function useWorkspaceEngine(
     if (!engine) return;
     let s = status;
     if (s?.state !== 'running') {
-      s = await showStatus(engine.start());
+      s = await engine.start();
+      // Its answer is of when it had started: newer than any read asked for
+      // meanwhile.
+      await showStatus(Promise.resolve(s));
       if (s.state !== 'running') throw new Error(s.lastExit ?? s.state);
       await engine.call('transport.tempo', { bpm, beatsPerBar: beats });
     }
