@@ -11,6 +11,7 @@ import {
   readLayout,
   sizeOf,
 } from './layout';
+import type { Pad } from './visualizer';
 
 describe('layout', () => {
   it('has every pad inside the picture at first', () => {
@@ -69,18 +70,27 @@ describe('laneOrder', () => {
     expect(laneOrder(FIRST_LAYOUT, true)).toContain('china');
   });
 
+  const move = (l: typeof FIRST_LAYOUT, pad: Pad, to: number, china = false) =>
+    moveLane(l, china, pad, to);
+
   it('moves a lane, and stays inside', () => {
-    const lanes = moveLane(standing, 'splash', 2);
-    expect(lanes.slice(0, 4)).toEqual(['hiHat', 'crash1', 'splash', 'snare']);
-    expect(moveLane(lanes, 'splash', 4)).toEqual(standing);
-    expect(moveLane(standing, 'hiHat', 99).at(-1)).toBe('hiHat');
-    expect(moveLane(standing, 'hiHat', -1)).toBe(standing);
-    expect(moveLane(standing, 'kick', 3)).toBe(standing);
+    const own = move(FIRST_LAYOUT, 'splash', 2);
+    expect(laneOrder(own, false).slice(0, 4)).toEqual([
+      'hiHat',
+      'crash1',
+      'splash',
+      'snare',
+    ]);
+    expect(laneOrder(move(own, 'splash', 4), false)).toEqual(standing);
+    expect(laneOrder(move(own, 'hiHat', 99), false).at(-1)).toBe('hiHat');
+    expect(move(FIRST_LAYOUT, 'hiHat', -1)).toBe(FIRST_LAYOUT);
+    expect(move(FIRST_LAYOUT, 'kick', 3)).toBe(FIRST_LAYOUT);
   });
 
   it('keeps an order of its own, wherever the pads go', () => {
-    const lanes = moveLane(standing, 'ride', 0);
-    const own = { ...FIRST_LAYOUT, lanes };
+    const own = move(FIRST_LAYOUT, 'ride', 0);
+    const lanes = laneOrder(own, false);
+    expect(lanes[0]).toBe('ride');
     expect(laneOrder(placePad(own, 'ride', { x: 100 }), false)).toEqual(lanes);
     // A china hit later comes last.
     expect(laneOrder(own, true)).toEqual([...lanes, 'china']);
@@ -89,8 +99,25 @@ describe('laneOrder', () => {
     expect(firstPlaces(mirror(FIRST_LAYOUT))).toEqual(FIRST_LAYOUT);
   });
 
+  it('keeps the place of a china not hit yet', () => {
+    const own = move(FIRST_LAYOUT, 'china', 1, true);
+    const right = move(own, 'hiHat', 2);
+    expect(laneOrder(right, false).slice(0, 3)).toEqual([
+      'crash1',
+      'snare',
+      'hiHat',
+    ]);
+    expect(laneOrder(right, true)[0]).toBe('china');
+    const left = move(own, 'ride', 0);
+    expect(laneOrder(left, true).slice(0, 3)).toEqual([
+      'ride',
+      'hiHat',
+      'china',
+    ]);
+  });
+
   it('is read as written; what is broken is as the pads stand', () => {
-    const own = { ...FIRST_LAYOUT, lanes: moveLane(standing, 'ride', 0) };
+    const own = move(FIRST_LAYOUT, 'ride', 0);
     expect(readLayout(JSON.parse(JSON.stringify(own)))).toEqual(own);
     expect(readLayout({ lanes: ['ride', 'ride', 'kick', 7] }).lanes).toEqual([
       'ride',

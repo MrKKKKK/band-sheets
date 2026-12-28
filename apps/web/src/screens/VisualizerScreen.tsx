@@ -195,10 +195,11 @@ export function VisualizerScreen({
     };
   }, [paint]);
 
-  const choosing = useRef(false);
+  /** The view whose layout is changed. */
+  const choosing = useRef<VisualizerSettings['view'] | null>(null);
   useEffect(() => {
-    choosing.current = isEditing;
-  }, [isEditing]);
+    choosing.current = isEditing ? view : null;
+  }, [isEditing, view]);
 
   // --- the instrument ----------------------------------------------------
   useEffect(
@@ -216,8 +217,13 @@ export function VisualizerScreen({
             trace(trails, event, now);
             if (event.type !== 'hit' || !event.pad) continue;
             if (event.pad === 'china') setChina(true);
-            // While the layout is changed, a hit chooses its pad.
-            if (choosing.current) setSelected(event.pad);
+            // While the layout is changed, a hit chooses its pad (the kick
+            // has no lane).
+            if (
+              choosing.current === 'kit' ||
+              (choosing.current === 'lanes' && event.pad !== 'kick')
+            )
+              setSelected(event.pad);
           }
           paint();
         },

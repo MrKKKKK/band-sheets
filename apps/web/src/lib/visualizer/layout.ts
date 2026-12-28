@@ -101,15 +101,24 @@ export function laneOrder(
   ];
 }
 
-/** `lanes` with `pad` at `to` (the same array when nothing moves). */
+/**
+ * `pad` is the lane number `to` of those shown (the same layout when nothing
+ * moves). A china that has not been hit yet keeps its place among the others.
+ */
 export function moveLane(
-  lanes: readonly Pad[],
+  layout: SavedLayout,
+  china: boolean,
   pad: Pad,
   to: number,
-): readonly Pad[] {
-  const at = clamp(to, 0, lanes.length - 1);
-  if (lanes[at] === pad || !lanes.includes(pad)) return lanes;
-  return lanes.filter((other) => other !== pad).toSpliced(at, 0, pad);
+): SavedLayout {
+  const shown = laneOrder(layout, china);
+  const over = shown[clamp(to, 0, shown.length - 1)];
+  if (over === pad || !shown.includes(pad)) return layout;
+  const all = laneOrder(layout, china || !!layout.lanes?.includes('china'));
+  const lanes = all
+    .filter((other) => other !== pad)
+    .toSpliced(all.indexOf(over), 0, pad);
+  return { ...layout, lanes };
 }
 
 /** A layout read from storage; a pad it lacks or has wrong is where it was first. */

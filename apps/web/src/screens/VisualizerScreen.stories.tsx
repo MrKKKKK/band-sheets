@@ -422,7 +422,8 @@ export const LaneOrder: Story = {
 
     await open();
     await drag('スプラッシュ', -2);
-    fake.play(hit('ride', 'bow', 90));
+    // The kick has no lane to choose.
+    fake.play(hit('ride', 'bow', 90), hit('kick', 'head', 90));
     await waitFor(() =>
       expect(lane('ライド')).toHaveAttribute('aria-pressed', 'true'),
     );

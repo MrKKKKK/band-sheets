@@ -44,8 +44,8 @@ export function LaneOrderEditor({
   const frames = [...first, ...lanes.filter((pad) => !first.includes(pad))];
 
   const move = (pad: Pad, to: number) => {
-    const next = moveLane(lanes, pad, to);
-    if (next !== lanes) onLayout({ ...layout, lanes: next });
+    const next = moveLane(layout, china, pad, to);
+    if (next !== layout) onLayout(next);
   };
   const onMove = (e: PointerEvent) => {
     const d = drag.current;
