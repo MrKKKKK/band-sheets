@@ -1,6 +1,7 @@
 mod engine;
 mod mcp;
 mod midi;
+mod play;
 mod plugins;
 mod popout;
 mod send;
@@ -85,6 +86,10 @@ pub fn run() {
             midi::midi_learn_cancel,
             midi::midi_clear,
             midi::midi_next_action,
+            midi::midi_inputs,
+            midi::midi_play_open,
+            midi::midi_play_next,
+            midi::midi_play_close,
             mcp::mcp_status,
             engine::engine_start,
             engine::engine_restart,
