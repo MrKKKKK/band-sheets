@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import type { SongEntry, SongStatus, SortOrder } from '../../lib/syncTypes';
+import { useT } from '../../hooks/useT';
 import {
   filterSets,
   filterSongs,
@@ -135,6 +136,8 @@ export type SongListProps = {
     root: string | null;
     /** 「設定」 (#216 D1-2: the desktop settings, on 同期・端末). */
     onOpenSettings: () => void;
+    /** 「ビジュアライザー」 (#315): the MIDI visualizer's window. */
+    onOpenVisualizer?: () => void;
     /**
      * The desktop columns of a song (この端末の立場 / 状態 / 本線の書き手);
      * without it the table keeps the web columns.
@@ -308,6 +311,7 @@ export function SongList({
   onTabChange,
   sets,
 }: SongListProps) {
+  const t = useT();
   const [queries, setQueries] = useState<Record<ListTab, string>>({
     songs: '',
     sets: '',
@@ -930,6 +934,15 @@ export function SongList({
         {onOpenSettings && !desktopFolder ? (
           <Button variant="secondary" onClick={onOpenSettings}>
             設定
+          </Button>
+        ) : null}
+        {desktopFolder?.onOpenVisualizer ? (
+          <Button
+            variant="secondary"
+            onClick={desktopFolder.onOpenVisualizer}
+            title={t('visualizer.open.title')}
+          >
+            {t('visualizer.open.plain')}
           </Button>
         ) : null}
         {desktopFolder ? (

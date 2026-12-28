@@ -110,13 +110,20 @@ pub struct Midi {
 }
 
 /// The open ports (closed when dropped).
+#[derive(Default)]
 struct Inputs {
-    names: Vec<String>,
+    open: Vec<OpenPort>,
     error: Option<String>,
-    _connections: Vec<MidiInputConnection<()>>,
 }
 
-#[derive(Serialize)]
+struct OpenPort {
+    /// The system's id of the port (names repeat).
+    id: String,
+    name: String,
+    _connection: MidiInputConnection<()>,
+}
+
+#[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Devices {
     /// The input ports open now, by name.
@@ -153,6 +160,11 @@ impl Midi {
         }
     }
 
+    /// Ends the visualizer's listening (its window closed).
+    pub fn play_close(&self) {
+        self.shared.play.close();
+    }
+
     fn ensure_open(&self) {
         #[cfg(test)]
         if self.no_ports {
@@ -164,14 +176,18 @@ impl Midi {
         }
     }
 
-    /// The ports as they are open now (opened first if none was yet).
+    /// The ports there are now: one plugged in since is opened, one gone is
+    /// closed, the others stay as they are (nothing played is lost).
     pub fn inputs(&self) -> Devices {
-        self.ensure_open();
-        let inputs = self.inputs.lock().unwrap();
-        Devices {
-            inputs: inputs.as_ref().map_or_else(Vec::new, |i| i.names.clone()),
-            error: inputs.as_ref().and_then(|i| i.error.clone()),
+        let mut inputs = self.inputs.lock().unwrap();
+        #[cfg(test)]
+        if self.no_ports {
+            return Inputs::default().devices();
         }
+        inputs
+            .get_or_insert_with(Inputs::default)
+            .follow(&self.shared);
+        inputs.as_ref().map(Inputs::devices).unwrap_or_default()
     }
 
     /// Listens to one port for the visualizer.
@@ -181,7 +197,7 @@ impl Midi {
         let inputs = self.inputs.lock().unwrap();
         let there = inputs
             .as_ref()
-            .is_some_and(|i| i.names.iter().any(|name| name == device));
+            .is_some_and(|i| i.open.iter().any(|p| p.name == device));
         if !there {
             return Err(format!("no MIDI input: {device}"));
         }
@@ -195,10 +211,7 @@ impl Midi {
         self.shared.play.close();
         *inputs = None; // close first: some drivers allow one opener per port
         let opened = open_all(&self.shared);
-        let devices = Devices {
-            inputs: opened.names.clone(),
-            error: opened.error.clone(),
-        };
+        let devices = opened.devices();
         *inputs = Some(opened);
         devices
     }
@@ -278,57 +291,77 @@ impl Midi {
     }
 }
 
-/// Opens every input port; one that cannot be opened is reported, not fatal.
-fn open_all(shared: &Arc<Shared>) -> Inputs {
-    let mut names = Vec::new();
-    let mut connections = Vec::new();
-    let mut errors = Vec::new();
-    let count = match MidiInput::new("band-sheets") {
-        Ok(input) => input.port_count(),
-        Err(e) => {
-            return Inputs {
-                names,
-                error: Some(e.to_string()),
-                _connections: connections,
-            };
+impl Inputs {
+    fn devices(&self) -> Devices {
+        Devices {
+            inputs: self.open.iter().map(|p| p.name.clone()).collect(),
+            error: self.error.clone(),
         }
-    };
-    for i in 0..count {
-        let input = match MidiInput::new("band-sheets") {
-            Ok(input) => input,
+    }
+
+    /// Closes the ports that are gone and opens the new ones; one that
+    /// cannot be opened is reported, not fatal (tried again next time).
+    fn follow(&mut self, shared: &Arc<Shared>) {
+        let ports = match MidiInput::new("band-sheets") {
+            Ok(input) => input.ports(),
             Err(e) => {
-                errors.push(e.to_string());
+                self.error = Some(e.to_string());
+                return;
+            }
+        };
+        let ids: Vec<String> = ports.iter().map(|p| p.id()).collect();
+        let (open, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|p| ids.contains(&p.id));
+        self.open = open;
+        for port in gone {
+            // Another port of that name may still be listened to.
+            if !self.open.iter().any(|p| p.name == port.name) {
+                shared.play.close_device(&port.name);
+            }
+        }
+        let mut errors = Vec::new();
+        for (i, (port, id)) in ports.iter().zip(ids).enumerate() {
+            if self.open.iter().any(|p| p.id == id) {
                 continue;
             }
-        };
-        let Some(port) = input.ports().into_iter().nth(i) else {
-            continue;
-        };
-        let name = input
-            .port_name(&port)
-            .unwrap_or_else(|_| format!("MIDI {}", i + 1));
-        let shared = Arc::clone(shared);
-        let device = name.clone();
-        let mut presses = Presses::new();
-        let connected = input.connect(
-            &port,
-            "band-sheets-in",
-            move |_, bytes, _| shared.received(&mut presses, bytes, &device),
-            (),
-        );
-        match connected {
-            Ok(c) => {
-                names.push(name);
-                connections.push(c);
+            let input = match MidiInput::new("band-sheets") {
+                Ok(input) => input,
+                Err(e) => {
+                    errors.push(e.to_string());
+                    continue;
+                }
+            };
+            let name = input
+                .port_name(port)
+                .unwrap_or_else(|_| format!("MIDI {}", i + 1));
+            let shared = Arc::clone(shared);
+            let device = name.clone();
+            let mut presses = Presses::new();
+            let connected = input.connect(
+                port,
+                "band-sheets-in",
+                move |_, bytes, _| shared.received(&mut presses, bytes, &device),
+                (),
+            );
+            match connected {
+                Ok(connection) => self.open.push(OpenPort {
+                    id,
+                    name,
+                    _connection: connection,
+                }),
+                Err(e) => errors.push(format!("{name}: {e}")),
             }
-            Err(e) => errors.push(format!("{name}: {e}")),
         }
+        self.error = (!errors.is_empty()).then(|| errors.join(" / "));
     }
-    Inputs {
-        names,
-        error: (!errors.is_empty()).then(|| errors.join(" / ")),
-        _connections: connections,
-    }
+}
+
+/// Opens every input port.
+fn open_all(shared: &Arc<Shared>) -> Inputs {
+    let mut inputs = Inputs::default();
+    inputs.follow(shared);
+    inputs
 }
 
 #[tauri::command(async)]
@@ -381,8 +414,8 @@ pub fn midi_play_next(midi: State<'_, Midi>, listen: u64, after: u64) -> Heard {
 }
 
 #[tauri::command(async)]
-pub fn midi_play_close(midi: State<'_, Midi>) {
-    midi.shared.play.close();
+pub fn midi_play_close(midi: State<'_, Midi>, listen: u64) {
+    midi.shared.play.close_listen(listen);
 }
 
 #[cfg(test)]

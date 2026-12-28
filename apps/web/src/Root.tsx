@@ -112,6 +112,11 @@ import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage'
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
 import { createSongTextStore } from './lib/engine/songText';
 import { desktopPopout, type PopoutCommands } from './lib/popout/popout';
+import {
+  desktopOpenVisualizer,
+  isVisualizerKey,
+  type OpenVisualizer,
+} from './lib/visualizer/visualizer';
 import { SettingsDialog } from './components/SettingsDialog/SettingsDialog';
 import { useDesktopLinks } from './hooks/useDesktopLinks';
 import { useInboxScan } from './hooks/useInboxScan';
@@ -173,6 +178,8 @@ export type RootProps = {
   engine?: EngineCommands | null;
   /** The pop-out performance panel's window (D5-3c). Default: Tauri's in the desktop app, else none. */
   popout?: PopoutCommands | null;
+  /** Tests: opens the MIDI visualizer's window (desktop app). */
+  visualizer?: OpenVisualizer | null;
 };
 
 // 「鼻歌で残す」 (#205) opens the humming screens before the sketch exists. Loaded only when opened (the
@@ -345,6 +352,7 @@ export function Root({
   plugins: pluginsProp,
   engine: engineProp,
   popout: popoutProp,
+  visualizer: visualizerProp,
 }: RootProps) {
   const t = useT();
   // Once, before the library first reads the index (a second call — e.g.
@@ -807,6 +815,31 @@ export function Root({
     const invoke = tauriInvoke();
     return invoke ? desktopPopout(invoke) : null;
   });
+  const [visualizer] = useState<OpenVisualizer | null>(() => {
+    if (visualizerProp !== undefined) return visualizerProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopOpenVisualizer(invoke) : null;
+  });
+  const openVisualizer = useMemo(
+    () =>
+      visualizer
+        ? () =>
+            void visualizer().catch((e: unknown) =>
+              setMessage(t('visualizer.failed', { message: String(e) })),
+            )
+        : undefined,
+    [visualizer, t],
+  );
+  useEffect(() => {
+    if (!openVisualizer) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!isVisualizerKey(e)) return;
+      e.preventDefault();
+      openVisualizer();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [openVisualizer]);
   const [desktopSettingsOpen, setDesktopSettingsOpen] = useState<
     false | { register: DesktopDevice | null; page?: DesktopSettingsPage }
   >(false);
@@ -1332,6 +1365,7 @@ export function Root({
           desktopApp.commands && desktopApp.settings
             ? {
                 root: desktopApp.settings.root,
+                onOpenVisualizer: openVisualizer,
                 onOpenSettings: () =>
                   setDesktopSettingsOpen({ register: null }),
                 rowOf: desktop
@@ -1439,6 +1473,7 @@ export function Root({
         settingsOpen={desktopSettingsOpen !== false}
         engine={engine}
         popout={popout}
+        onOpenVisualizer={openVisualizer}
         poppedOut={poppedOut}
         onPoppedOut={setPoppedOut}
         side={

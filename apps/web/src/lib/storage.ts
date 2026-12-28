@@ -678,6 +678,36 @@ export function saveViewerSettings(
   return write(storage, viewerSettingsKey(songId), JSON.stringify(s));
 }
 
+/** The MIDI visualizer's choices on this device (#315). */
+export const VISUALIZER_KEY = `${PREFIX}visualizer`;
+
+export interface VisualizerSettings {
+  background: 'dark' | 'green' | 'blue';
+  /** The port chosen for the drums; null = an aD5 when there is one. */
+  drums: string | null;
+}
+
+export function loadVisualizerSettings(
+  storage: KeyValueStorage | null,
+): VisualizerSettings {
+  const v = readJson(storage, VISUALIZER_KEY);
+  const r = isRecord(v) ? v : {};
+  return {
+    background:
+      r.background === 'green' || r.background === 'blue'
+        ? r.background
+        : 'dark',
+    drums: typeof r.drums === 'string' && r.drums ? r.drums : null,
+  };
+}
+
+export function saveVisualizerSettings(
+  storage: KeyValueStorage | null,
+  s: VisualizerSettings,
+): boolean {
+  return write(storage, VISUALIZER_KEY, JSON.stringify(s));
+}
+
 /** In-memory storage for tests and stories. */
 export function createMemoryStorage(
   initial: Record<string, string> = {},

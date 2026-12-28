@@ -91,6 +91,24 @@ impl Play {
         self.changed.notify_all();
     }
 
+    /// Ends the listening `listen`, not one begun since.
+    pub fn close_listen(&self, listen: u64) {
+        let mut state = self.state.lock().unwrap();
+        if state.listening.as_ref().is_some_and(|l| l.id == listen) {
+            state.listening = None;
+            self.changed.notify_all();
+        }
+    }
+
+    /// The port `device` is gone: whoever listens to it has to open again.
+    pub fn close_device(&self, device: &str) {
+        let mut state = self.state.lock().unwrap();
+        if state.listening.as_ref().is_some_and(|l| l.device == device) {
+            state.listening = None;
+            self.changed.notify_all();
+        }
+    }
+
     /// A message came in on `device` (called in the port's callback).
     pub fn received(&self, device: &str, bytes: &[u8]) {
         let mut state = self.state.lock().unwrap();
@@ -256,5 +274,26 @@ mod tests {
         let heard = play.next_within(listen, 0, SHORT);
         assert_eq!(heard.events.len(), KEPT);
         assert_eq!(heard.events[0].seq, 6);
+    }
+
+    #[test]
+    fn a_port_that_goes_away_ends_only_its_own_listening() {
+        let play = Play::new();
+        let listen = play.open("aD5", PlayedAs::Drums);
+        play.close_device("UM-ONE");
+        assert!(!play.next_within(listen, 0, SHORT).closed);
+        play.close_device("aD5");
+        assert!(play.next_within(listen, 0, SHORT).closed);
+    }
+
+    #[test]
+    fn a_late_close_leaves_the_next_listening_alone() {
+        let play = Play::new();
+        let first = play.open("aD5", PlayedAs::Drums);
+        let second = play.open("UM-ONE", PlayedAs::Drums);
+        play.close_listen(first);
+        assert!(!play.next_within(second, 0, SHORT).closed);
+        play.close_listen(second);
+        assert!(play.next_within(second, 0, SHORT).closed);
     }
 }

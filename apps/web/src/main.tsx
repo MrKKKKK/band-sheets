@@ -12,6 +12,11 @@ import { createGisAuth } from './lib/auth/gis.ts';
 import { getLocalStorage } from './lib/storage.ts';
 import { tauriInvoke } from './lib/sync/desktopSync.ts';
 import { PopoutScreen } from './screens/PopoutScreen.tsx';
+import { VisualizerScreen } from './screens/VisualizerScreen.tsx';
+import {
+  VISUALIZER_HASH,
+  desktopVisualizer,
+} from './lib/visualizer/visualizer.ts';
 import { POPOUT_HASH, desktopPopout } from './lib/popout/popout.ts';
 
 const storage = getLocalStorage();
@@ -29,6 +34,8 @@ const auth = createGisAuth({
 const invoke = tauriInvoke();
 // The desktop app's second window (D5-3c): the performance panel only.
 const popout = invoke && location.hash === POPOUT_HASH;
+// Its third: the MIDI visualizer (#315).
+const visualizer = invoke && location.hash === VISUALIZER_HASH;
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
@@ -36,6 +43,11 @@ createRoot(document.getElementById('root')!).render(
     <I18nProvider storage={storage}>
       {popout ? (
         <PopoutScreen popout={desktopPopout(invoke)} storage={storage} />
+      ) : visualizer ? (
+        <VisualizerScreen
+          commands={desktopVisualizer(invoke)}
+          storage={storage}
+        />
       ) : (
         /* No `client`: Root uses the fetch Drive client (real Drive API). */
         <Root auth={auth} storage={storage} />

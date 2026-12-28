@@ -1,0 +1,362 @@
+/**
+ * The MIDI visualizer's window (#315, docs/midi-visualizer-design.md §4–§5;
+ * canvas 「ICE デスクトップUI案」 › MIDI ビジュアライザー): `#/visualizer`,
+ * the drum kit from above, whose pads light up as they are hit.
+ *
+ * What is played never goes through React: `listenToDevice` hands the events
+ * to the stage (`lib/visualizer/stage.ts`), and frames are drawn on the
+ * canvas only while something moves. The bar shows while the mouse moves, so
+ * a stream does not show it.
+ */
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useT } from '../hooks/useT';
+import {
+  loadVisualizerSettings,
+  saveVisualizerSettings,
+  type KeyValueStorage,
+  type VisualizerSettings,
+} from '../lib/storage';
+import { drawKit, type KitOptions } from '../lib/visualizer/drawKit';
+import { DEFAULT_LAYOUT, PAD_NAMES, PADS } from '../lib/visualizer/kit';
+import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
+import { hear, moving, newStage } from '../lib/visualizer/stage';
+import type { Pad, VisualizerCommands } from '../lib/visualizer/visualizer';
+import styles from './VisualizerScreen.module.css';
+
+export type VisualizerScreenProps = {
+  commands: VisualizerCommands;
+  storage: KeyValueStorage | null;
+  /** How long the bar stays after the mouse stops. */
+  barMs?: number;
+};
+
+const BAR_MS = 3000;
+const BACKGROUND_CHOICES = [
+  { value: 'dark', label: 'visualizer.background.dark' },
+  { value: 'green', label: 'visualizer.background.green' },
+  { value: 'blue', label: 'visualizer.background.blue' },
+] as const;
+/** The bar is in use: under the pointer, reached by Tab, or a list is open. */
+const IN_USE =
+  ':hover, :has(:focus-visible)' +
+  (globalThis.CSS?.supports?.('selector(select:open)')
+    ? ', :has(select:open)'
+    : '');
+const REDUCED = '(prefers-reduced-motion: reduce)';
+
+function sameState(a: ListenState | null, b: ListenState): boolean {
+  return (
+    a !== null &&
+    a.device === b.device &&
+    a.error === b.error &&
+    a.inputs.join('\n') === b.inputs.join('\n')
+  );
+}
+
+export function VisualizerScreen({
+  commands,
+  storage,
+  barMs = BAR_MS,
+}: VisualizerScreenProps) {
+  const t = useT();
+  const [settings, setSettings] = useState(() =>
+    loadVisualizerSettings(storage),
+  );
+  const [found, setFound] = useState<ListenState | null>(null);
+  const [onTop, setOnTop] = useState(false);
+  const [fullscreen, setFullscreen] = useState(false);
+  const [error, setError] = useState('');
+  const [barShown, setBarShown] = useState(false);
+  const [unknown, setUnknown] = useState('');
+  const canvas = useRef<HTMLCanvasElement>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const device = useRef<HTMLSelectElement>(null);
+  const [stage] = useState(newStage);
+  const { background, drums } = settings;
+  const offline = found !== null && found.device === null;
+
+  // --- the picture -------------------------------------------------------
+  const options = useRef<Omit<KitOptions, 'width' | 'height'> | null>(null);
+  const frame = useRef(0);
+  const paint = useCallback(() => {
+    if (frame.current) return;
+    const draw = () => {
+      frame.current = 0;
+      const c = canvas.current;
+      const ctx = c?.getContext('2d');
+      if (!c || !ctx || !options.current) return;
+      const { clientWidth: width, clientHeight: height } = c;
+      const dpr = window.devicePixelRatio || 1;
+      const w = Math.round(width * dpr);
+      const h = Math.round(height * dpr);
+      if (c.width !== w || c.height !== h) {
+        c.width = w;
+        c.height = h;
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      const now = performance.now();
+      drawKit(ctx, stage, now, { ...options.current, width, height });
+      if (moving(stage, now)) frame.current = requestAnimationFrame(draw);
+    };
+    frame.current = requestAnimationFrame(draw);
+  }, [stage]);
+
+  useEffect(() => {
+    const motion = window.matchMedia?.(REDUCED);
+    const update = () => {
+      options.current = {
+        background,
+        layout: DEFAULT_LAYOUT,
+        names: Object.fromEntries(
+          PADS.map((pad) => [pad, t(PAD_NAMES[pad])]),
+        ) as Record<Pad, string>,
+        gauge: [
+          t('visualizer.gauge.open'),
+          t('visualizer.gauge.half'),
+          t('visualizer.gauge.closed'),
+        ],
+        dim: offline,
+        still: motion?.matches ?? false,
+      };
+      paint();
+    };
+    update();
+    motion?.addEventListener('change', update);
+    return () => motion?.removeEventListener('change', update);
+  }, [background, offline, paint, t]);
+
+  useEffect(() => {
+    const c = canvas.current;
+    // The names' font may come after the first frame.
+    void document.fonts?.ready.then(paint);
+    window.addEventListener('resize', paint);
+    const seen =
+      typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(paint);
+    if (c) seen?.observe(c);
+    return () => {
+      window.removeEventListener('resize', paint);
+      seen?.disconnect();
+      cancelAnimationFrame(frame.current);
+      frame.current = 0;
+    };
+  }, [paint]);
+
+  // --- the instrument ----------------------------------------------------
+  useEffect(
+    () =>
+      listenToDevice({
+        commands,
+        playedAs: 'drums',
+        chosen: drums,
+        onState: (next) =>
+          setFound((last) => (sameState(last, next) ? last : next)),
+        onEvents: (events) => {
+          const now = performance.now();
+          for (const event of events) hear(stage, event, now);
+          paint();
+        },
+        onReset: () => {
+          Object.assign(stage, newStage());
+          paint();
+        },
+      }),
+    [commands, drums, stage, paint],
+  );
+
+  // --- the bar -----------------------------------------------------------
+  const hide = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const showBar = useCallback(() => {
+    setBarShown(true);
+    clearTimeout(hide.current);
+    const later = () => {
+      hide.current = setTimeout(() => {
+        if (bar.current?.matches(IN_USE)) later();
+        else setBarShown(false);
+      }, barMs);
+    };
+    later();
+  }, [barMs]);
+  useEffect(() => () => clearTimeout(hide.current), []);
+
+  // Read while the bar shows: a hit never renders anything.
+  useEffect(() => {
+    if (!barShown) return;
+    const read = () => {
+      const u = stage.unknown;
+      setUnknown(
+        u
+          ? t('visualizer.unknown', {
+              note: u.note,
+              velocity: u.velocity,
+              count: u.count,
+            })
+          : '',
+      );
+    };
+    read();
+    const timer = setInterval(read, 500);
+    return () => clearInterval(timer);
+  }, [barShown, stage, t]);
+
+  // --- the window --------------------------------------------------------
+  useEffect(() => {
+    document.title = 'ICE · MIDI ビジュアライザー';
+    let gone = false;
+    const read = (first: boolean) =>
+      commands
+        .settings()
+        .then((s) => {
+          if (gone) return;
+          if (first) setOnTop(s.onTop);
+          setFullscreen(s.fullscreen);
+        })
+        .catch(() => {});
+    void read(true);
+    const onResize = () => void read(false);
+    window.addEventListener('resize', onResize);
+    return () => {
+      gone = true;
+      window.removeEventListener('resize', onResize);
+    };
+  }, [commands]);
+  const run = async (action: () => Promise<void>) => {
+    setError('');
+    try {
+      await action();
+    } catch (e) {
+      setError(t('popout.actionFailed', { message: String(e) }));
+    }
+  };
+  const changeFullscreen = (on: boolean) =>
+    void run(async () => {
+      await commands.setFullscreen(on);
+      setFullscreen(on);
+    });
+
+  const change = (next: Partial<VisualizerSettings>) => {
+    const changed = { ...settings, ...next };
+    setSettings(changed);
+    saveVisualizerSettings(storage, changed);
+  };
+  const inputs = [...new Set(found?.inputs ?? [])];
+
+  return (
+    <div
+      className={`${styles.screen} ${barShown || offline ? '' : styles.quiet}`}
+      onPointerMove={showBar}
+      onPointerDown={showBar}
+      onFocus={showBar}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape' && fullscreen) changeFullscreen(false);
+      }}
+      data-testid="visualizer-screen"
+    >
+      <canvas
+        ref={canvas}
+        className={styles.canvas}
+        role="img"
+        aria-label={t('visualizer.kit')}
+      />
+      {offline ? (
+        <section className={styles.offline} aria-labelledby="offline-title">
+          <h1 id="offline-title">{t('visualizer.offline.title')}</h1>
+          <p>
+            {drums === null
+              ? t('visualizer.offline.auto')
+              : t('visualizer.offline.chosen', { name: drums })}
+          </p>
+          {inputs.length > 0 ? (
+            <p className={styles.found}>
+              {t('visualizer.offline.found', { names: inputs.join(' / ') })}
+            </p>
+          ) : null}
+          {found.error ? (
+            <p className={styles.error}>
+              {t('visualizer.offline.error', { message: found.error })}
+            </p>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => {
+              showBar();
+              device.current?.focus();
+            }}
+          >
+            {t('visualizer.offline.choose')}
+          </button>
+        </section>
+      ) : null}
+      <div
+        ref={bar}
+        className={`${styles.bar} ${barShown ? '' : styles.hidden}`}
+        role="toolbar"
+        aria-label={t('visualizer.bar')}
+        data-testid="visualizer-bar"
+      >
+        <label className={styles.field}>
+          {t('visualizer.device')}
+          <select
+            ref={device}
+            value={drums ?? ''}
+            onChange={(e) => change({ drums: e.target.value || null })}
+          >
+            <option value="">{t('visualizer.device.auto')}</option>
+            {drums !== null && !inputs.includes(drums) ? (
+              <option value={drums}>
+                {t('visualizer.device.missing', { name: drums })}
+              </option>
+            ) : null}
+            {inputs.map((name) => (
+              <option key={name} value={name}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div
+          role="group"
+          aria-label={t('visualizer.background')}
+          className={styles.choices}
+        >
+          {BACKGROUND_CHOICES.map(({ value, label }) => (
+            <button
+              key={value}
+              type="button"
+              aria-pressed={value === background}
+              onClick={() => change({ background: value })}
+            >
+              {t(label)}
+            </button>
+          ))}
+        </div>
+        <label className={styles.field}>
+          <input
+            type="checkbox"
+            checked={onTop}
+            onChange={(e) => {
+              const on = e.target.checked;
+              void run(async () => {
+                await commands.setOnTop(on);
+                setOnTop(on);
+              });
+            }}
+          />
+          {t('popout.onTop')}
+        </label>
+        <button
+          type="button"
+          aria-pressed={fullscreen}
+          onClick={() => changeFullscreen(!fullscreen)}
+        >
+          {t('popout.fullscreen')}
+        </button>
+        {unknown ? <span className={styles.unknown}>{unknown}</span> : null}
+        {error ? (
+          <span className={styles.error} role="alert">
+            {error}
+          </span>
+        ) : null}
+      </div>
+    </div>
+  );
+}
