@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createTranslate } from '../i18n/i18n';
 import {
   activeScene,
+  carriedMutes,
   clampSessionSpeed,
   mixParams,
   numberKeyIndex,
@@ -85,6 +86,14 @@ describe('session scenes (#231 D5-3a)', () => {
     expect(sceneAvailable('rhythm', [part('歌', 'lead')], null)).toBe(false);
     expect(sceneAvailable('lead', [part('ドラム', 'drums')], null)).toBe(false);
     expect(sceneAvailable('all', [], null)).toBe(false);
+  });
+
+  it('carries a scene to a song that can have it (#240)', () => {
+    expect(carriedMutes('withoutMine', PARTS, '歌')).toEqual(
+      sceneMutes('withoutMine', PARTS, '歌'),
+    );
+    expect(carriedMutes('withoutMine', PARTS, null)).toEqual({});
+    expect(carriedMutes(null, PARTS, '歌')).toEqual({});
   });
 
   it('sends every part in part.mix', () => {
@@ -205,6 +214,7 @@ describe('runSessionAction (D5-3b)', () => {
       Lead: true,
       'Lead 2': true,
     });
+    expect(r.scene).toBe('rhythm');
     expect(r.message).toBe('シーン「リズム隊だけ」にしました');
     const none = runSessionAction('session.scene.withoutMine', state, t);
     expect(none.mutes).toBeUndefined();

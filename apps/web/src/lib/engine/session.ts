@@ -83,6 +83,20 @@ export function activeScene(
   return null;
 }
 
+/**
+ * The mutes a song of a setlist opens with: those of the scene chosen
+ * before it (#240). None where the song cannot have it: every part plays.
+ */
+export function carriedMutes(
+  scene: SessionScene | null,
+  parts: readonly EnginePart[],
+  mine: string | null,
+): PartMutes {
+  return scene !== null && sceneAvailable(scene, parts, mine)
+    ? sceneMutes(scene, parts, mine)
+    : {};
+}
+
 /** `part.mix`'s `parts` for every part of the song. */
 export function mixParams(
   parts: readonly EnginePart[],
@@ -234,6 +248,8 @@ export interface SessionState {
 /** What a MIDI action changes, and what the live region says. */
 export interface SessionActionResult {
   mutes?: PartMutes;
+  /** The scene the mutes are (absent = parts turned on or off by hand). */
+  scene?: SessionScene;
   click?: boolean;
   /** Seek to this tick. */
   seekTick?: number;
@@ -293,6 +309,7 @@ export function runSessionAction(
       return { message: t('session.live.sceneUnavailable', { scene: label }) };
     return {
       mutes: sceneMutes(scene, state.parts, state.mine),
+      scene,
       message: t('session.live.scene', { scene: label }),
     };
   }

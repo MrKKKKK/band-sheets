@@ -8,7 +8,7 @@ import {
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
-import { createMemoryStorage } from '../../lib/storage';
+import { createMemoryStorage, saveSessionPart } from '../../lib/storage';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import type { EngineCommands, InsertEditor } from '../../lib/engine/engine';
 import { fakeStateName } from '../../lib/engine/fakeEngine';
@@ -1737,6 +1737,112 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
     await waitFor(() => expect(keysSent(engine)).toHaveLength(2));
     expect(removes()).toBe(2);
     expect(keysSent(engine)[1]).toEqual([67, 69, 64, 65]);
+  });
+
+  describe('the chosen scene (#240)', () => {
+    const CHORDS = '{title: 夜明け}\n{key: C}\n{sov: A}\n[C]あ\n{eov}\n';
+    async function play(set: SetPlayContext | null) {
+      const engine = createFakeAudioEngine();
+      const text = createSongTextStore();
+      const storage = createMemoryStorage();
+      const at = (songId: string, now = set) => (
+        <WorkspaceFrame
+          title=""
+          transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
+          place=""
+          view="score"
+          onView={() => {}}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId={songId}
+          storage={storage}
+          mode="session"
+          set={now}
+        >
+          <p>view</p>
+        </WorkspaceFrame>
+      );
+      text.set(SONG);
+      const { rerender } = render(at('s1'));
+      fireEvent.click(screen.getByRole('button', { name: '再生' }));
+      await screen.findByRole('button', { name: '停止' });
+      return {
+        storage,
+        /** Opens another song; the mix the engine gets with it. */
+        async open(songId: string, song: string, now = set, early = false) {
+          const before = engine.calls.length;
+          text.set(null);
+          if (early) text.set(song);
+          rerender(at(songId, now));
+          act(() => text.set(song));
+          const sent = () =>
+            engine.calls
+              .slice(before)
+              .filter((c) => c.method === 'part.mix')
+              .map((c) => c.params!.parts as Record<string, { mute: boolean }>);
+          await waitFor(() => expect(sent().length).toBeGreaterThan(0));
+          return sent();
+        },
+      };
+    }
+    const scene = (name: string) =>
+      fireEvent.click(screen.getByTestId(`session-scene-${name}`));
+
+    it('goes on to the next songs, through one that cannot have it', async () => {
+      const { storage, open } = await play(CONTEXT);
+      saveSessionPart(storage, 's3', 'Lead');
+      fireEvent.change(screen.getByLabelText('自分のパート'), {
+        target: { value: 'Lead' },
+      });
+      scene('withoutMine');
+      // No part of mine in this one: all of it plays.
+      expect((await open('s2', SONG))[0]).toEqual({
+        Lead: { mute: false },
+      });
+      // The first mix the engine gets already leaves my part out.
+      expect((await open('s3', SONG))[0]).toEqual({
+        Lead: { mute: true },
+      });
+      expect(screen.getByTestId('session-scene-withoutMine')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+    });
+
+    it('holds when the text is there as the song changes', async () => {
+      const { open } = await play(CONTEXT);
+      scene('lead');
+      const both = CHORDS + SONG.split('{key: C}\n')[1];
+      const [mix] = await open('s2', both, { ...CONTEXT, transpose: -1 }, true);
+      expect(mix['chart:chords']).toEqual({ mute: true });
+    });
+
+    it('is forgotten once a part is turned on or off by hand', async () => {
+      const { open } = await play(CONTEXT);
+      scene('lead');
+      fireEvent.click(screen.getByTestId('session-part-1'));
+      const [mix] = await open('s2', CHORDS + SONG.split('{key: C}\n')[1]);
+      expect(Object.values(mix).some((p) => p.mute)).toBe(false);
+    });
+
+    it('mutes the parts of the next song, not outside a setlist', async () => {
+      const both = CHORDS + SONG.split('{key: C}\n')[1];
+      const { open } = await play(CONTEXT);
+      scene('lead');
+      const [mix] = await open('s2', both);
+      expect(mix.Lead).toEqual({ mute: false });
+      expect(mix['chart:chords']).toEqual({ mute: true });
+      const [other] = await open('s3', both, {
+        ...CONTEXT,
+        name: '別のライブ',
+      });
+      expect(Object.values(other).some((p) => p.mute)).toBe(false);
+      scene('lead');
+      const [alone] = await open('s4', both, null);
+      expect(Object.values(alone).some((p) => p.mute)).toBe(false);
+    });
   });
 
   it('does not leave a song that is being recorded', async () => {

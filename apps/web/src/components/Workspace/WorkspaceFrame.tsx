@@ -71,6 +71,9 @@ import { SYNCROOM_FOOTER } from '../../lib/engine/syncroom';
 import type { DesktopSettingsPage } from '../../lib/desktopSettingsPages';
 import type { SongTextSource } from '../../lib/engine/songText';
 import {
+  carriedMutes,
+  type PartMutes,
+  type SessionScene,
   numberKeyIndex,
   secondsAt,
   sectionIndexAt,
@@ -208,7 +211,30 @@ export function WorkspaceFrame({
     () => ({ transpose: setTranspose, tempo: setTempo }),
     [setTranspose, setTempo],
   );
-  const audio = useWorkspaceEngine(engine, written, songText, songId, as);
+  // The scene chosen last while a setlist plays (#240): each song opens
+  // with it. Parts turned on or off by hand forget it, so does leaving.
+  const scene = useRef<SessionScene | null>(null);
+  const sceneSet = session && set ? set.name : null;
+  useEffect(() => {
+    scene.current = null;
+  }, [sceneSet]);
+  const audio = useWorkspaceEngine(
+    engine,
+    written,
+    songText,
+    songId,
+    as,
+    (parts) =>
+      carriedMutes(
+        scene.current,
+        parts,
+        songId ? loadSessionPart(storage, songId) : null,
+      ),
+  );
+  const changeMutes = (next: PartMutes, chosen: SessionScene | null = null) => {
+    scene.current = sceneSet !== null ? chosen : null;
+    audio.setMutes(next);
+  };
   const transport = useMemo(
     () => ({
       ...written,
@@ -366,7 +392,7 @@ export function WorkspaceFrame({
       const parts = engineSong?.parts ?? [];
       if (i < parts.length) {
         const r = togglePart(parts[i], audio.mutes, t);
-        audio.setMutes(r.next);
+        changeMutes(r.next);
         say(r.message);
       } else if (i === parts.length) {
         audio.setClick(!clickOn);
@@ -408,7 +434,7 @@ export function WorkspaceFrame({
         },
         t,
       );
-      if (r.mutes) audio.setMutes(r.mutes);
+      if (r.mutes) changeMutes(r.mutes, r.scene);
       if (r.click !== undefined) audio.setClick(r.click);
       if (r.seekTick !== undefined)
         audio.seek(secondsAt(r.seekTick, audio.bpm));
@@ -801,7 +827,7 @@ export function WorkspaceFrame({
                 parts={engineSong?.parts ?? null}
                 skipped={engineSong?.skipped.length ?? 0}
                 mutes={audio.mutes}
-                onMutes={audio.setMutes}
+                onMutes={changeMutes}
                 click={clickOn}
                 onClick={audio.setClick}
                 mine={mine}
