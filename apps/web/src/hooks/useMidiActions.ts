@@ -9,9 +9,10 @@
  * miss it). Outside the desktop app there is no provider and nothing runs.
  */
 import { createContext, useContext, useEffect, useRef } from 'react';
-import type { MidiAction, MidiCommands } from '../lib/midi/midi';
+import type { MidiAction, MidiCommands, MidiPhase } from '../lib/midi/midi';
 
-export type MidiListener = (action: MidiAction) => void;
+/** `phase` matters only to an action that lasts while it is held. */
+export type MidiListener = (action: MidiAction, phase: MidiPhase) => void;
 export type MidiAccepts = (action: MidiAction) => boolean;
 
 export interface MidiHub {
@@ -32,7 +33,7 @@ export function useMidi(): MidiCommands | null {
  * `accepts` may look at the current state (the session mode is on).
  */
 export function useMidiActions(
-  onAction: (action: MidiAction) => void,
+  onAction: MidiListener,
   accepts: MidiAccepts = () => true,
 ): void {
   const hub = useContext(MidiContext);
@@ -43,7 +44,7 @@ export function useMidiActions(
   useEffect(() => {
     if (!hub) return;
     return hub.listen(
-      (a) => handler.current.onAction(a),
+      (a, phase) => handler.current.onAction(a, phase),
       (a) => handler.current.accepts(a),
     );
   }, [hub]);

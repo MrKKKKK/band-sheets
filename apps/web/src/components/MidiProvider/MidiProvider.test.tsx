@@ -42,10 +42,14 @@ describe('MidiProvider', () => {
       </MidiProvider>,
     );
     midi.press(pedal, 'any port');
-    await waitFor(() => expect(onAction).toHaveBeenCalledWith('viewer.next'));
+    await waitFor(() =>
+      expect(onAction).toHaveBeenCalledWith('viewer.next', 'down'),
+    );
     midi.press(back, 'another port'); // learned on FS-6 only
     midi.press(back, 'FS-6');
-    await waitFor(() => expect(onAction).toHaveBeenCalledWith('viewer.prev'));
+    await waitFor(() =>
+      expect(onAction).toHaveBeenCalledWith('viewer.prev', 'down'),
+    );
     expect(onAction).toHaveBeenCalledTimes(2);
   });
 
@@ -86,7 +90,9 @@ describe('MidiProvider', () => {
       </MidiProvider>,
     );
     midi.press(pedal, 'p');
-    await waitFor(() => expect(viewer).toHaveBeenCalledWith('viewer.next'));
+    await waitFor(() =>
+      expect(viewer).toHaveBeenCalledWith('viewer.next', 'down'),
+    );
     expect(session).not.toHaveBeenCalled();
   });
 

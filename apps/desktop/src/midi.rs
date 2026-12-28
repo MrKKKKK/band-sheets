@@ -1,7 +1,7 @@
 //! MIDI controls on the desktop (issue #217, D2): every MIDI input port is
 //! opened with `midir`; each message goes through the core's
-//! [`band_sheets_core::midi`] (press or not, which action). Mapped presses
-//! wait in a queue for the page, which long-polls `midi_next_action` (no
+//! [`band_sheets_core::midi`] (press or release, which action). Mapped presses
+//! (and the releases of held actions) wait in a queue for the page, which long-polls `midi_next_action` (no
 //! `@tauri-apps/api` events, like the sync commands). The mappings are this
 //! installation's, in `midi.json` next to `sync.json`.
 
@@ -11,7 +11,9 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use band_sheets_core::midi::{Mapping, Mappings, Presses, Trigger, is_action};
+use band_sheets_core::midi::{
+    Mapping, Mappings, Phase, Presses, Trigger, is_action, is_held_action,
+};
 use midir::{MidiInput, MidiInputConnection};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -21,13 +23,21 @@ const POLL: Duration = Duration::from_secs(20);
 /// How long `midi_learn` waits for a control to move.
 const LEARN: Duration = Duration::from_secs(60);
 /// A press older than this when the page asks is dropped: nobody was
-/// listening (no viewer open), and turning pages later would surprise.
+/// listening (no viewer open), and turning pages later would surprise. A
+/// release is never dropped: the microphone would stay open.
 const STALE: Duration = Duration::from_secs(2);
 
 /// What the learn mode saw.
 struct Learned {
     trigger: Trigger,
     device: String,
+}
+
+/// What the page is told: an action's control was pressed or let go of.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct MidiPress {
+    pub action: String,
+    pub phase: Phase,
 }
 
 /// Shared with every port's callback.
@@ -37,14 +47,17 @@ struct Shared {
     /// goes there, not to its action.
     learn: Mutex<Option<(u64, SyncSender<Learned>)>>,
     learns: AtomicU64,
-    actions: Mutex<Sender<(Instant, String)>>,
+    actions: Mutex<Sender<(Instant, MidiPress)>>,
 }
 
 impl Shared {
-    /// A press on `device`: a waiting learn takes it, else its action (if
-    /// it has one) waits for the page.
-    fn pressed(&self, trigger: Trigger, device: &str) {
-        if let Some((_, learn)) = self.learn.lock().unwrap().take() {
+    /// A control moved on `device`: a waiting learn takes a press, else its
+    /// action (if it has one) waits for the page. A release goes only to a
+    /// held action.
+    fn moved(&self, trigger: Trigger, phase: Phase, device: &str) {
+        if phase != Phase::Up
+            && let Some((_, learn)) = self.learn.lock().unwrap().take()
+        {
             let _ = learn.try_send(Learned {
                 trigger,
                 device: device.to_string(),
@@ -57,8 +70,11 @@ impl Shared {
             .unwrap()
             .action_for(&trigger, device)
             .map(str::to_string);
-        if let Some(action) = action {
-            let _ = self.actions.lock().unwrap().send((Instant::now(), action));
+        if let Some(action) = action
+            && (phase != Phase::Up || is_held_action(&action))
+        {
+            let press = MidiPress { action, phase };
+            let _ = self.actions.lock().unwrap().send((Instant::now(), press));
         }
     }
 }
@@ -67,7 +83,7 @@ pub struct Midi {
     file: PathBuf,
     shared: Arc<Shared>,
     inputs: Mutex<Option<Inputs>>,
-    queue: Mutex<Receiver<(Instant, String)>>,
+    queue: Mutex<Receiver<(Instant, MidiPress)>>,
     /// Tests: never open the machine's ports.
     #[cfg(test)]
     no_ports: bool,
@@ -197,15 +213,17 @@ impl Midi {
         Ok(mappings.clone())
     }
 
-    /// The next mapped press, waiting up to [`POLL`].
-    pub fn next_action(&self) -> Option<String> {
+    /// The next mapped press (or release), waiting up to [`POLL`].
+    pub fn next_action(&self) -> Option<MidiPress> {
         self.ensure_open();
         let queue = self.queue.lock().unwrap();
         let until = Instant::now() + POLL;
         loop {
             let left = until.saturating_duration_since(Instant::now());
             match queue.recv_timeout(left) {
-                Ok((at, action)) if at.elapsed() <= STALE => return Some(action),
+                Ok((at, press)) if press.phase == Phase::Up || at.elapsed() <= STALE => {
+                    return Some(press);
+                }
                 Ok(_) => continue,
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => return None,
             }
@@ -249,8 +267,8 @@ fn open_all(shared: &Arc<Shared>) -> Inputs {
             &port,
             "band-sheets-in",
             move |_, bytes, _| {
-                if let Some(trigger) = presses.press_bytes(bytes) {
-                    shared.pressed(trigger, &device);
+                if let Some((trigger, phase)) = presses.read_bytes(bytes) {
+                    shared.moved(trigger, phase, &device);
                 }
             },
             (),
@@ -296,14 +314,14 @@ pub fn midi_clear(midi: State<'_, Midi>, action: String) -> Result<Mappings, Str
 }
 
 #[tauri::command(async)]
-pub fn midi_next_action(midi: State<'_, Midi>) -> Option<String> {
+pub fn midi_next_action(midi: State<'_, Midi>) -> Option<MidiPress> {
     midi.next_action()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use band_sheets_core::midi::{TriggerKind, VIEWER_NEXT, VIEWER_PREV};
+    use band_sheets_core::midi::{SESSION_TALK, TriggerKind, VIEWER_NEXT, VIEWER_PREV};
     use std::thread;
 
     const PEDAL: Trigger = Trigger {
@@ -319,13 +337,20 @@ mod tests {
         dir.join("midi.json")
     }
 
+    fn press(action: &str, phase: Phase) -> Option<MidiPress> {
+        Some(MidiPress {
+            action: action.to_string(),
+            phase,
+        })
+    }
+
     /// Presses once a learn is waiting (the slot is filled).
     fn press_when_learning(midi: &Midi, trigger: Trigger, device: &'static str) {
         let shared = Arc::clone(&midi.shared);
         thread::spawn(move || {
             for _ in 0..200 {
                 if shared.learn.lock().unwrap().is_some() {
-                    shared.pressed(trigger, device);
+                    shared.moved(trigger, Phase::Down, device);
                     return;
                 }
                 thread::sleep(Duration::from_millis(5));
@@ -375,19 +400,61 @@ mod tests {
         press_when_learning(&midi, PEDAL, "FS-6");
         midi.learn(VIEWER_NEXT).unwrap();
 
-        midi.shared.pressed(PEDAL, "FS-6");
-        assert_eq!(midi.next_action().as_deref(), Some(VIEWER_NEXT));
+        midi.shared.moved(PEDAL, Phase::Down, "FS-6");
+        assert_eq!(midi.next_action(), press(VIEWER_NEXT, Phase::Down));
         // Another port: not mapped there.
-        midi.shared.pressed(PEDAL, "nanoKONTROL2");
+        midi.shared.moved(PEDAL, Phase::Down, "nanoKONTROL2");
         // A press nobody asked for in time is dropped.
         midi.shared
             .actions
             .lock()
             .unwrap()
-            .send((Instant::now() - STALE * 2, VIEWER_NEXT.to_string()))
+            .send((
+                Instant::now() - STALE * 2,
+                press(VIEWER_NEXT, Phase::Down).unwrap(),
+            ))
             .unwrap();
-        midi.shared.pressed(PEDAL, "FS-6");
-        assert_eq!(midi.next_action().as_deref(), Some(VIEWER_NEXT));
+        midi.shared.moved(PEDAL, Phase::Down, "FS-6");
+        assert_eq!(midi.next_action(), press(VIEWER_NEXT, Phase::Down));
         assert!(midi.queue.lock().unwrap().try_recv().is_err());
+    }
+
+    #[test]
+    fn a_held_action_hears_its_release_however_old() {
+        let midi = Midi::new(temp_file("held"));
+        press_when_learning(&midi, PEDAL, "FS-6");
+        midi.learn(SESSION_TALK).unwrap();
+        midi.shared.moved(PEDAL, Phase::Down, "FS-6");
+        midi.shared.moved(PEDAL, Phase::Up, "FS-6");
+        assert_eq!(midi.next_action(), press(SESSION_TALK, Phase::Down));
+        assert_eq!(midi.next_action(), press(SESSION_TALK, Phase::Up));
+
+        // The press was missed, its release still comes.
+        for phase in [Phase::Down, Phase::Up] {
+            let old = (
+                Instant::now() - STALE * 2,
+                press(SESSION_TALK, phase).unwrap(),
+            );
+            midi.shared.actions.lock().unwrap().send(old).unwrap();
+        }
+        assert_eq!(midi.next_action(), press(SESSION_TALK, Phase::Up));
+
+        // A waiting learn takes a press, never a release.
+        let (tx, rx) = mpsc::sync_channel(1);
+        *midi.shared.learn.lock().unwrap() = Some((9, tx));
+        midi.shared.moved(PEDAL, Phase::Up, "FS-6");
+        assert!(rx.try_recv().is_err());
+        assert_eq!(midi.next_action(), press(SESSION_TALK, Phase::Up));
+        midi.cancel_learn();
+
+        // Another action's release is nobody's.
+        press_when_learning(&midi, PEDAL, "FS-6");
+        midi.learn(VIEWER_NEXT).unwrap();
+        midi.shared.moved(PEDAL, Phase::Up, "FS-6");
+        assert!(midi.queue.lock().unwrap().try_recv().is_err());
+        assert_eq!(
+            serde_json::to_string(&press(SESSION_TALK, Phase::Toggle)).unwrap(),
+            r#"{"action":"session.talk","phase":"toggle"}"#
+        );
     }
 }

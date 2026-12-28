@@ -67,10 +67,22 @@ pub fn parse(bytes: &[u8]) -> Option<Message> {
     })
 }
 
-/// Tells presses from the other messages of one input port: a note on (not
-/// its note off), a program change, and a controller crossing from below 64
-/// to 64 or above (a footswitch sends 127 then 0 per press; a held one does
-/// not repeat). A controller is taken as up until it is seen.
+/// What a control did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Phase {
+    /// Pressed; an [`Phase::Up`] follows when it is let go of.
+    Down,
+    Up,
+    /// Pressed by a control that never says it was let go of (a program
+    /// change): a held action opens and shuts by turns.
+    Toggle,
+}
+
+/// Tells presses and releases from the other messages of one input port: a
+/// note on / off, a program change (a press without a release), and a
+/// controller crossing 64 (a footswitch sends 127 then 0 per press; a held
+/// one does not repeat). A controller is taken as up until it is seen.
 #[derive(Debug, Default)]
 pub struct Presses {
     held: HashSet<(u8, u8)>,
@@ -81,27 +93,28 @@ impl Presses {
         Self::default()
     }
 
-    /// The trigger this message presses, if it is a press.
-    pub fn press(&mut self, message: &Message) -> Option<Trigger> {
+    /// The control this message presses or lets go of, if it does.
+    pub fn read(&mut self, message: &Message) -> Option<(Trigger, Phase)> {
         let t = message.trigger;
-        match t.kind {
-            TriggerKind::Note => (message.value > 0).then_some(t),
-            TriggerKind::Program => Some(t),
+        let phase = match t.kind {
+            TriggerKind::Note if message.value > 0 => Phase::Down,
+            TriggerKind::Note => Phase::Up,
+            TriggerKind::Program => Phase::Toggle,
             TriggerKind::Cc => {
                 let key = (t.channel, t.number);
                 if message.value >= 64 {
-                    self.held.insert(key).then_some(t)
+                    self.held.insert(key).then_some(Phase::Down)?
                 } else {
-                    self.held.remove(&key);
-                    None
+                    self.held.remove(&key).then_some(Phase::Up)?
                 }
             }
-        }
+        };
+        Some((t, phase))
     }
 
-    /// The message bytes, read and checked for a press in one go.
-    pub fn press_bytes(&mut self, bytes: &[u8]) -> Option<Trigger> {
-        parse(bytes).and_then(|m| self.press(&m))
+    /// The message bytes, parsed and read in one go.
+    pub fn read_bytes(&mut self, bytes: &[u8]) -> Option<(Trigger, Phase)> {
+        parse(bytes).and_then(|m| self.read(&m))
     }
 }
 
@@ -120,6 +133,7 @@ pub const ACTIONS: &[&str] = &[
     SESSION_SCENE_RHYTHM,
     SESSION_SCENE_LEAD,
     SESSION_SCENE_ALL,
+    SESSION_TALK,
     SESSION_NEXT_SECTION,
     SESSION_PREV_SECTION,
 ];
@@ -151,6 +165,8 @@ pub const SESSION_SCENE_RHYTHM: &str = "session.scene.rhythm";
 pub const SESSION_SCENE_LEAD: &str = "session.scene.lead";
 /// The scene 「全部」.
 pub const SESSION_SCENE_ALL: &str = "session.scene.all";
+/// Push to talk (D8-4, #283): open while the control is held.
+pub const SESSION_TALK: &str = "session.talk";
 /// The start of the next section.
 pub const SESSION_NEXT_SECTION: &str = "session.nextSection";
 /// The start of the previous section.
@@ -233,6 +249,12 @@ pub fn is_action(action: &str) -> bool {
     ACTIONS.contains(&action)
 }
 
+/// Whether `action` lasts while its control is held, so that its release
+/// matters too.
+pub fn is_held_action(action: &str) -> bool {
+    action == SESSION_TALK
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -288,24 +310,37 @@ mod tests {
     }
 
     #[test]
-    fn a_footswitch_presses_once_per_step() {
+    fn a_footswitch_presses_and_releases_once_per_step() {
         let mut p = Presses::new();
-        assert_eq!(p.press_bytes(&[0xB0, 64, 127]), Some(cc(64, 1)));
+        // Up before it was ever down: nothing.
+        assert_eq!(p.read_bytes(&[0xB0, 64, 0]), None);
+        assert_eq!(
+            p.read_bytes(&[0xB0, 64, 127]),
+            Some((cc(64, 1), Phase::Down))
+        );
         // Held: no repeat; a second "on" without an "off" is not a press.
-        assert_eq!(p.press_bytes(&[0xB0, 64, 127]), None);
-        assert_eq!(p.press_bytes(&[0xB0, 64, 0]), None);
-        assert_eq!(p.press_bytes(&[0xB0, 64, 100]), Some(cc(64, 1)));
+        assert_eq!(p.read_bytes(&[0xB0, 64, 127]), None);
+        assert_eq!(p.read_bytes(&[0xB0, 64, 63]), Some((cc(64, 1), Phase::Up)));
+        assert_eq!(p.read_bytes(&[0xB0, 64, 0]), None);
+        assert_eq!(
+            p.read_bytes(&[0xB0, 64, 100]),
+            Some((cc(64, 1), Phase::Down))
+        );
         // Another channel is another control.
-        assert_eq!(p.press_bytes(&[0xB1, 64, 127]), Some(cc(64, 2)));
+        assert_eq!(
+            p.read_bytes(&[0xB1, 64, 127]),
+            Some((cc(64, 2), Phase::Down))
+        );
     }
 
     #[test]
-    fn notes_press_on_note_on_only() {
+    fn notes_have_a_release_and_programs_have_none() {
         let mut p = Presses::new();
-        assert!(p.press_bytes(&[0x90, 36, 90]).is_some());
-        assert!(p.press_bytes(&[0x90, 36, 0]).is_none()); // note off as note on
-        assert!(p.press_bytes(&[0x80, 36, 0]).is_none());
-        assert!(p.press_bytes(&[0xC0, 1]).is_some());
+        let mut phase = |bytes: &[u8]| p.read_bytes(bytes).map(|(_, phase)| phase);
+        assert_eq!(phase(&[0x90, 36, 90]), Some(Phase::Down));
+        assert_eq!(phase(&[0x90, 36, 0]), Some(Phase::Up)); // note off as note on
+        assert_eq!(phase(&[0x80, 36, 0]), Some(Phase::Up));
+        assert_eq!(phase(&[0xC0, 1]), Some(Phase::Toggle));
     }
 
     #[test]
@@ -347,5 +382,7 @@ mod tests {
         assert!(is_action(VIEWER_NEXT));
         assert!(is_action(SESSION_SCENE_RHYTHM));
         assert!(is_action("session.mute.drums"));
+        assert!(is_action(SESSION_TALK) && is_held_action(SESSION_TALK));
+        assert!(!is_held_action(SESSION_CLICK));
     }
 }

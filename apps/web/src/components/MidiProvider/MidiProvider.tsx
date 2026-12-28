@@ -44,12 +44,14 @@ export function MidiProvider({
       let failures = 0;
       while (!stopped) {
         try {
-          const action = await commands.nextAction();
+          const press = await commands.nextAction();
           failures = 0;
-          if (stopped || !action || !isMidiAction(action)) continue;
+          if (stopped || !press) continue;
+          const { action, phase } = press;
+          if (!isMidiAction(action)) continue;
           listeners.current
             .findLast((l) => l.accepts(action))
-            ?.listener(action);
+            ?.listener(action, phase);
         } catch (e) {
           // No MIDI (or no shell): back off, give up after a few tries.
           console.warn('[midi]', e);

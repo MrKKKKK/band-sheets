@@ -1,6 +1,8 @@
+import { createFakeMidi } from '../../lib/midi/fakeMidi';
+import { MidiProvider } from '../MidiProvider/MidiProvider';
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, fn, userEvent, within } from 'storybook/test';
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import type { EngineCommands } from '../../lib/engine/engine';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import {
@@ -299,6 +301,12 @@ const sendingEngine = (
   return engine;
 };
 
+const PEDAL = { kind: 'cc', number: 64, channel: 1 } as const;
+const pedalMidi = createFakeMidi({
+  inputs: ['FS-6'],
+  mappings: [{ action: 'session.talk', trigger: PEDAL, device: 'FS-6' }],
+});
+
 /** Before it starts (canvas SyncroomStart). */
 export const SyncroomStart: Story = {
   args: { engine: sendingEngine('running', 'off'), initialMode: 'session' },
@@ -325,6 +333,28 @@ export const Syncroom: Story = {
     const panel = await c.findByRole('region', { name: '自分の送出' });
     await expect(panel).toHaveTextContent('つながっています');
     await expect(await c.findByTestId('talk')).toBeEnabled();
+  },
+};
+
+/** … with a pedal mapped to push to talk. */
+export const SyncroomPedal: Story = {
+  args: { engine: sendingEngine('running'), initialMode: 'session' },
+  decorators: [
+    (Story) => (
+      <MidiProvider commands={pedalMidi}>
+        <Story />
+      </MidiProvider>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const talk = await c.findByTestId('talk');
+    await waitFor(() => expect(talk).toHaveTextContent('CC 64 · ch1'));
+    await waitFor(() => expect(talk).toBeEnabled());
+    pedalMidi.press(PEDAL, 'FS-6');
+    await waitFor(() => expect(talk).toHaveTextContent('話しています'));
+    pedalMidi.release(PEDAL, 'FS-6');
+    await waitFor(() => expect(talk).toHaveTextContent('押して話す'));
   },
 };
 
