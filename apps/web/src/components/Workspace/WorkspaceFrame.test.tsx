@@ -1494,6 +1494,34 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       expect(screen.queryByText(/テイクを保存しています/)).toBeNull();
     });
 
+    it('says it is storing also when stopped the moment 録音中 shows', async () => {
+      const engine = four();
+      render(arrange(engine, editable(THREE)));
+      arm('ギター');
+      fireEvent.click(screen.getByRole('button', { name: '録音' }));
+      await screen.findByRole('button', { name: '録音を止める' });
+      engine.recordStop = () => new Promise(() => {});
+      // Pressed right after the page was drawn, before anything else ran.
+      const pressed = new Promise<void>((done) => {
+        const seen = new MutationObserver(() => {
+          if (!screen.queryByText(/録音中/)) return;
+          seen.disconnect();
+          screen.getByRole('button', { name: '録音を止める' }).click();
+          done();
+        });
+        seen.observe(document.body, {
+          childList: true,
+          subtree: true,
+          characterData: true,
+        });
+      });
+      engine.countInDone();
+      await pressed;
+      expect(
+        await screen.findByText(/テイクを保存しています/),
+      ).toBeInTheDocument();
+    });
+
     it('does not start when two armed tracks have the same input', async () => {
       const engine = four();
       await engine.setTrackInput('s1', 'g1', 3, true);
@@ -1789,6 +1817,36 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
     expect(screen.getByText('songs').closest('aside')).not.toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: '制作' }));
     expect(onMode).toHaveBeenCalledWith('production');
+  });
+
+  it('sends a mute changed before the page shows the engine running (#318)', async () => {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    render(session(engine, text));
+    const call = engine.call;
+    let pressed = false;
+    engine.call = async (method, params) => {
+      const answer = await call(method, params);
+      // The song's mix has just gone out with the old mutes.
+      if (method === 'part.mix' && !pressed) {
+        pressed = true;
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            code: 'Digit1',
+            key: '1',
+            bubbles: true,
+          }),
+        );
+      }
+      return answer;
+    };
+    // Not wrapped in `act`, which would draw the page at once.
+    screen.getByRole('button', { name: '再生' }).click();
+    await waitFor(() => expect(pressed).toBe(true));
+    await waitFor(() =>
+      expect(mixes(engine).at(-1)).toMatchObject({ Lead: { mute: true } }),
+    );
   });
 
   it('mutes parts by button and number key, and picks scenes', async () => {

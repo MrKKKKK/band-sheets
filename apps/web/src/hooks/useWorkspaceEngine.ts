@@ -58,7 +58,14 @@
  * and the project it plays in is taken over as it is: nothing is loaded
  * again, only what its text turns out to say differently.
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
 import {
   beatsPerBar,
@@ -1118,7 +1125,8 @@ export function useWorkspaceEngine(
   const recordingRef = useRef(false);
   // Its count-in is over: there is something to store.
   const startedRef = useRef(false);
-  useEffect(() => {
+  // In the commit that shows it: 「録音を止める」 may be pressed right after.
+  useLayoutEffect(() => {
     startedRef.current = Boolean(recordingMeters?.started);
   }, [recordingMeters]);
   const stopTake = useCallback(async () => {
@@ -1393,11 +1401,13 @@ export function useWorkspaceEngine(
   /**
    * Sends the loaded song's mix again: the parts' (`part.mix`), and the
    * clips' when `clips` (a track's M / a solo). A stopped engine gets it
-   * with the song when it runs.
+   * with the song when it runs: no song is loaded then. The queue decides
+   * that, not the page's `running`, which comes later than the first load
+   * (#318: a mute pressed in between was lost).
    */
   const remix = useCallback(
     (clips: boolean) => {
-      if (!engine || !running) return;
+      if (!engine) return;
       const run = queue.current.then(async () => {
         const loadedSong = loaded.current.song;
         if (!loadedSong) return;
@@ -1414,7 +1424,7 @@ export function useWorkspaceEngine(
         setMessage(t('audio.callFailed', { error: String(e) })),
       );
     },
-    [engine, running, t, partMix, sendClips],
+    [engine, t, partMix, sendClips],
   );
   const { remix: remixNext } = ahead;
   const setMutes = useCallback(
@@ -1434,17 +1444,20 @@ export function useWorkspaceEngine(
     },
     [remix],
   );
-  /** Runs `job` in the queue while the engine runs; a failure is said. */
+  /**
+   * Runs `job` in the queue; a failure is said. A job checks itself that
+   * a song is loaded (as in `remix`).
+   */
   const enqueue = useCallback(
     (job: () => Promise<void>) => {
-      if (!engine || !running) return;
+      if (!engine) return;
       const run = queue.current.then(job);
       queue.current = run.catch(() => {});
       run.catch((e: unknown) =>
         setMessage(t('audio.callFailed', { error: String(e) })),
       );
     },
-    [engine, running, t],
+    [engine, t],
   );
   const setReturnMutes = useCallback(
     (next: PartMutes) => {
@@ -1477,6 +1490,8 @@ export function useWorkspaceEngine(
       setMasterMuteState(on);
       const at = projectRef.current;
       enqueue(async () => {
+        // A load gives it with the song.
+        if (!loaded.current.song) return;
         // The next song went on meanwhile (#240): `at` is no longer the open
         // song's, and `project.set` would make it again once it is removed.
         if (projectRef.current !== at) return;
@@ -1535,7 +1550,7 @@ export function useWorkspaceEngine(
     previews.current.clear();
   }, [running, songKey]);
   const takingRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     takingRef.current = taking;
   }, [taking]);
   const setArmed = useCallback((ids: readonly string[]) => {
