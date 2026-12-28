@@ -1,4 +1,5 @@
-/* Changing where the visualizer's pads are (#315): frames over the picture. */
+/* Changing where the visualizer's pads and lanes are (#315): frames over the
+   picture. */
 .editor {
   position: absolute;
   inset: 0;
@@ -35,6 +36,27 @@
   stroke-width: 4;
 }
 
+/* A lane, from top to bottom. */
+.lane {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  padding: 0;
+  border: 1px dashed var(--frame-text-muted);
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.lane.chosen {
+  border: 2px solid var(--frame-accent);
+}
+
+.lane:focus-visible {
+  outline: 4px solid var(--frame-focus);
+  outline-offset: -4px;
+}
+
 .corner {
   fill: var(--frame-accent);
   touch-action: none;
@@ -67,6 +89,11 @@
   border-radius: var(--radius-sm);
   background: var(--frame-surface);
   color: var(--frame-text);
+}
+
+.head button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
 }
 
 .head .done {

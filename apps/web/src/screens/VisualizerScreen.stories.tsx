@@ -227,7 +227,6 @@ export const LanesFlow: Story = {
     );
     await userEvent.click(c.getByRole('button', { name: 'レーン' }));
     await expect(c.getByRole('img', { name: 'ドラムのレーン' })).toBeVisible();
-    await expect(c.queryByRole('button', { name: '配置を直す' })).toBeNull();
     await userEvent.selectOptions(c.getByLabelText('流れる速さ'), '速い');
     await expect(loadVisualizerSettings(args.storage)).toMatchObject({
       view: 'lanes',
@@ -376,6 +375,87 @@ export const ChangeLayout: Story = {
     await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
     await userEvent.click(c.getByRole('button', { name: '完了' }));
     await expect(saved()!.hiHat.x).toBe(720);
+  },
+};
+
+/** 「レーンを並べ替える」: a drag, the keyboard, a hit; kept per instrument. */
+export const LaneOrder: Story = {
+  args: setup(['aD5'], { view: 'lanes' }),
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
+    const saved = () => loadVisualizerSettings(args.storage).layouts.aD5?.lanes;
+    const lane = (name: string) =>
+      c.getByRole('button', { name: new RegExp(`^${name}（`) });
+    const open = async () => {
+      const edit = c.getByRole('button', { name: 'レーンを並べ替える' });
+      await waitFor(() => expect(edit).toBeEnabled());
+      await fireEvent.click(edit);
+    };
+    // A made-up pointer cannot be captured.
+    Element.prototype.setPointerCapture = () => {};
+    const drag = async (name: string, lanes: number) => {
+      const target = lane(name);
+      const box = target.getBoundingClientRect();
+      const x = box.x + box.width / 2;
+      const init = { pointerId: 1, button: 0, bubbles: true };
+      await fireEvent.pointerDown(target, { ...init, clientX: x });
+      const step = Math.sign(lanes);
+      for (let i = step; i !== lanes + step; i += step)
+        await fireEvent.pointerMove(target, {
+          ...init,
+          clientX: x + i * box.width,
+        });
+      await fireEvent.pointerUp(target, init);
+    };
+
+    await open();
+    await drag('スプラッシュ', -2);
+    await expect(lane('スプラッシュ')).toHaveAccessibleName(
+      'スプラッシュ（左から 3 番目）',
+    );
+    // Given up: nothing is kept.
+    await userEvent.keyboard('{Escape}');
+    await expect(c.queryByTestId('lane-order-editor')).toBeNull();
+    await expect(saved()).toBeUndefined();
+
+    await open();
+    await drag('スプラッシュ', -2);
+    fake.play(hit('ride', 'bow', 90));
+    await waitFor(() =>
+      expect(lane('ライド')).toHaveAttribute('aria-pressed', 'true'),
+    );
+    await userEvent.keyboard('{ArrowLeft}');
+    await userEvent.click(c.getByRole('button', { name: '完了' }));
+    await expect(saved()).toEqual([
+      'hiHat',
+      'crash1',
+      'splash',
+      'snare',
+      'tom1',
+      'tom2',
+      'tom3',
+      'ride',
+      'crash2',
+    ]);
+
+    await open();
+    await userEvent.click(c.getByRole('button', { name: '俯瞰図の順に戻す' }));
+    await userEvent.click(c.getByRole('button', { name: '完了' }));
+    await expect(saved()).toBeUndefined();
+  },
+};
+
+/** The lanes' frames, to look at. */
+export const LaneOrderBand: Story = {
+  args: setup(['aD5'], { view: 'lanes' }),
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const edit = c.getByRole('button', { name: 'レーンを並べ替える' });
+    await waitFor(() => expect(edit).toBeEnabled());
+    await fireEvent.click(edit);
+    c.getByRole('button', { name: /^スネア/ }).focus();
   },
 };
 

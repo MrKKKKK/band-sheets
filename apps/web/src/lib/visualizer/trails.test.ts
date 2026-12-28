@@ -1,7 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { flowing } from './drawLanes';
-import { DEFAULT_LAYOUT } from './kit';
-import { FIRST_LAYOUT, laneOrder, mirror } from './layout';
 import { ageOf, newTrails, trace } from './trails';
 import type { PlayedEvent } from './visualizer';
 
@@ -87,26 +85,5 @@ describe('trails', () => {
     expect(flowing(t, 6500, { ...o, height: 1280 })).toBe(true);
     // Hidden: nothing to draw.
     expect(flowing(t, 0, { ...o, width: 0 })).toBe(false);
-  });
-});
-
-describe('laneOrder', () => {
-  it('goes as the pads stand, without the kick', () => {
-    const order = laneOrder(DEFAULT_LAYOUT, false);
-    expect(order).toEqual([
-      'hiHat',
-      'crash1',
-      'snare',
-      'tom1',
-      'splash',
-      'tom2',
-      'tom3',
-      'crash2',
-      'ride',
-    ]);
-    expect(laneOrder(mirror(FIRST_LAYOUT).places, false)).toEqual(
-      order.toReversed(),
-    );
-    expect(laneOrder(DEFAULT_LAYOUT, true)).toContain('china');
   });
 });

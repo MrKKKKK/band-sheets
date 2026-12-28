@@ -18,6 +18,8 @@ export interface SavedLayout {
   places: KitLayout;
   /** Left and right are swapped (the hi-hat's gauge goes along). */
   mirrored: boolean;
+  /** The lanes from left to right; none = as the pads stand. */
+  lanes?: readonly Pad[];
 }
 
 export const FIRST_LAYOUT: SavedLayout = {
@@ -67,19 +69,56 @@ export function mirror(layout: SavedLayout): SavedLayout {
   const places = { ...layout.places };
   for (const pad of PADS)
     places[pad] = { ...places[pad], x: KIT_WIDTH - places[pad].x };
-  return { places, mirrored: !layout.mirrored };
+  return {
+    ...layout,
+    places,
+    mirrored: !layout.mirrored,
+    ...(layout.lanes ? { lanes: layout.lanes.toReversed() } : {}),
+  };
 }
 
-/** The lanes from left to right, as the pads stand (the kick has none). */
-export function laneOrder(places: KitLayout, china: boolean): Pad[] {
-  return PADS.filter(
+/** The pads as they were first; lanes with an order of their own keep it. */
+export function firstPlaces(layout: SavedLayout): SavedLayout {
+  const { lanes } = layout.mirrored ? mirror(layout) : layout;
+  return { ...FIRST_LAYOUT, ...(lanes ? { lanes } : {}) };
+}
+
+/**
+ * The lanes from left to right (the kick has none): in the order chosen, else
+ * as the pads stand. One the chosen order lacks (a china hit later) comes last.
+ */
+export function laneOrder(
+  { places, lanes }: SavedLayout,
+  china: boolean,
+): readonly Pad[] {
+  const standing = PADS.filter(
     (pad) => pad !== 'kick' && (pad !== 'china' || china),
   ).sort((a, b) => places[a].x - places[b].x);
+  if (!lanes) return standing;
+  return [
+    ...lanes.filter((pad) => standing.includes(pad)),
+    ...standing.filter((pad) => !lanes.includes(pad)),
+  ];
+}
+
+/** `lanes` with `pad` at `to` (the same array when nothing moves). */
+export function moveLane(
+  lanes: readonly Pad[],
+  pad: Pad,
+  to: number,
+): readonly Pad[] {
+  const at = clamp(to, 0, lanes.length - 1);
+  if (lanes[at] === pad || !lanes.includes(pad)) return lanes;
+  return lanes.filter((other) => other !== pad).toSpliced(at, 0, pad);
 }
 
 /** A layout read from storage; a pad it lacks or has wrong is where it was first. */
 export function readLayout(value: unknown): SavedLayout {
-  const v = (value ?? {}) as { places?: unknown; mirrored?: unknown };
+  const v = (value ?? {}) as {
+    places?: unknown;
+    mirrored?: unknown;
+    lanes?: unknown;
+  };
   const mirrored = v.mirrored === true;
   const first = mirrored ? mirror(FIRST_LAYOUT).places : DEFAULT_LAYOUT;
   const saved = (v.places ?? {}) as Partial<Record<Pad, Partial<Place>>>;
@@ -89,5 +128,9 @@ export function readLayout(value: unknown): SavedLayout {
     if ([p?.x, p?.y, p?.r].every((n) => Number.isFinite(n)))
       places[pad] = fit(pad, p as Place);
   }
-  return { places, mirrored };
+  const order: unknown[] = Array.isArray(v.lanes) ? v.lanes : [];
+  const lanes = PADS.filter(
+    (pad) => pad !== 'kick' && order.includes(pad),
+  ).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return { places, mirrored, ...(lanes.length > 0 ? { lanes } : {}) };
 }

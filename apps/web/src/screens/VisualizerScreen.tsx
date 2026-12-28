@@ -10,6 +10,7 @@
  * a stream does not show it.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { LaneOrderEditor } from '../components/Visualizer/LaneOrderEditor';
 import { LayoutEditor } from '../components/Visualizer/LayoutEditor';
 import { useT } from '../hooks/useT';
 import {
@@ -94,7 +95,7 @@ export function VisualizerScreen({
   const [trails] = useState(newTrails);
   const { background, drums, speed, view } = settings;
   const offline = found !== null && found.device === null;
-  /** 「配置を直す」: the instrument it is for and what it looks like now. */
+  /** 「配置を直す」, or the lanes' order: the instrument it is for and what it looks like now. */
   const [editing, setEditing] = useState<{
     device: string;
     layout: SavedLayout;
@@ -115,6 +116,7 @@ export function VisualizerScreen({
   const options = useRef<
     | (Omit<KitOptions, 'width' | 'height'> & {
         view: VisualizerSettings['view'];
+        lanes: SavedLayout;
         flow: number;
       })
     | null
@@ -140,7 +142,7 @@ export function VisualizerScreen({
       const o = { ...options.current, width, height };
       let more = moving(stage, now);
       if (o.view === 'lanes') {
-        const lanes = laneOrder(o.layout, stage.china);
+        const lanes = laneOrder(o.lanes, stage.china);
         drawLanes(ctx, stage, trails, now, { ...o, lanes });
         more ||= flowing(trails, now, o);
       } else drawKit(ctx, stage, now, o);
@@ -157,6 +159,7 @@ export function VisualizerScreen({
         flow: FLOW[speed],
         background,
         layout: layout.places,
+        lanes: layout,
         mirrored: layout.mirrored,
         names: Object.fromEntries(
           PADS.map((pad) => [pad, t(PAD_NAMES[pad])]),
@@ -371,7 +374,18 @@ export function VisualizerScreen({
           </button>
         </section>
       ) : null}
-      {editing ? (
+      {editing && view === 'lanes' ? (
+        <LaneOrderEditor
+          layout={editing.layout}
+          onLayout={(next) => setEditing({ ...editing, layout: next })}
+          china={china}
+          selected={selected}
+          onSelect={setSelected}
+          onCancel={() => setEditing(null)}
+          onDone={finish}
+        />
+      ) : null}
+      {editing && view === 'kit' ? (
         <LayoutEditor
           layout={editing.layout}
           onLayout={(next) => setEditing({ ...editing, layout: next })}
@@ -462,19 +476,21 @@ export function VisualizerScreen({
             </button>
           ))}
         </div>
-        {view === 'kit' ? (
-          <button
-            type="button"
-            disabled={instrument === null}
-            onClick={() => {
-              if (instrument === null) return;
-              setSelected(null);
-              setEditing({ device: instrument, layout });
-            }}
-          >
-            {t('visualizer.layout.edit')}
-          </button>
-        ) : null}
+        <button
+          type="button"
+          disabled={instrument === null}
+          onClick={() => {
+            if (instrument === null) return;
+            setSelected(null);
+            setEditing({ device: instrument, layout });
+          }}
+        >
+          {t(
+            view === 'lanes'
+              ? 'visualizer.order.edit'
+              : 'visualizer.layout.edit',
+          )}
+        </button>
         <label className={styles.field}>
           <input
             type="checkbox"

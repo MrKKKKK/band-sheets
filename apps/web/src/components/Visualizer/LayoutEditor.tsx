@@ -15,7 +15,7 @@ import {
   PADS,
 } from '../../lib/visualizer/kit';
 import {
-  FIRST_LAYOUT,
+  firstPlaces,
   halfWidth,
   mirror,
   placePad,
@@ -163,7 +163,7 @@ export function LayoutEditor({
         <button type="button" onClick={() => onLayout(mirror(layout))}>
           {t('visualizer.layout.mirror')}
         </button>
-        <button type="button" onClick={() => onLayout(FIRST_LAYOUT)}>
+        <button type="button" onClick={() => onLayout(firstPlaces(layout))}>
           {t('visualizer.layout.reset')}
         </button>
         <button type="button" onClick={onCancel}>
