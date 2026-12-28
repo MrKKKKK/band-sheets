@@ -1672,6 +1672,7 @@ dependencies = [
  "rubato",
  "serde_json",
  "vst3",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
 ]
 

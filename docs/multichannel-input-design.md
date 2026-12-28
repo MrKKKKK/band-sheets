@@ -38,6 +38,7 @@ ASIO のドライバーが返す名前では、1・2 が Master L / R、3〜14 �
 - `AudioSettings` に `inputMode`（`shared` / `exclusive`、なければ `shared`）を足す。出力はいつも共有。プロトコルは 21。
 - 排他の入力は `cpal` にないので、自分で書く。`engine/src/exclusive.rs`（feature `device`、Windows だけ）。COM の呼び出しには、`cpal` がすでに使っている `windows` クレートを同じ版で使う。
   - 自分のスレッドで開き、イベントを待って読む。区切りは 10 ms から始める（`AUDCLNT_E_BUFFER_SIZE_NOT_ALIGNED` なら、言われた長さで開き直す）。
+  - 合図 1 回につき、読むのは 1 回だけ。続けて読むと同じ区切りがもう一度返り、録音が長くなる（実機で分かった）。
   - 届いたものは f32 に直して、いまの `input::Splitter` に渡す（無音の印があれば 0）。録音・ライブ入力・レベル・遅れの測定は、そのまま全チャンネルで動く。
   - 時刻は `IAudioCaptureClient::GetBuffer` の QPC の値を、区切りの最後のフレームの時刻に直して使う。時刻が誤りだという印があれば使わない。そのあとは、いまの `record::stamp` の確かめ方に通す。
   - 閉じるときは、スレッドをイベントで起こし、`IAudioClient` を放してから終わるのを待つ。待たないと、すぐ開き直したときに自分とぶつかる。

@@ -23,8 +23,11 @@
 //! !Send): one for everything that listens to it (`Input`, D8-1), a take
 //! (its writer is a thread of its own, `record::Recorder`), the loopback
 //! measurement (a `record::Collector`) and the level, open while one of
-//! them needs it and reopened like the output when it went away.
+//! them needs it and reopened like the output when it went away. In
+//! exclusive mode (#257) it opens on a thread of its own: what needs it
+//! waits in a queue meanwhile, the loop goes on.
 
+use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
@@ -32,12 +35,14 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use ice_engine::exclusive::Exclusive;
 use ice_engine::host::{Host, run_loads};
+use ice_engine::input::{InputControls, InputFault, InputInfo};
 use ice_engine::mix::{Controls, Shared};
 use ice_engine::send::LiveWant;
 use ice_engine::server::{
-    AudioSettings, DeviceInfo, Load, Reply, Server, editor_notice, failure, measure_answer, result,
-    take_answer,
+    AudioSettings, DeviceInfo, Load, Reply, Server, Waiting, editor_notice, failure, input_failure,
+    measure_answer, result, take_answer,
 };
 
 const RING: usize = 1024;
@@ -234,21 +239,72 @@ struct Output {
 struct InputLine {
     /// The live input the audio thread reads from this stream.
     live: Option<LiveWant>,
-    #[cfg(feature = "device")]
-    _stream: cpal::Stream,
-    controls: ice_engine::input::InputControls,
+    _stream: InputStream,
+    controls: InputControls,
     rate: u32,
     channels: u16,
+    exclusive: bool,
     /// `{inputRate, input, inputId, fallback}`.
     info: serde_json::Value,
+}
+
+/// Held only to keep the input open.
+#[allow(dead_code)]
+enum InputStream {
+    #[cfg(feature = "device")]
+    Shared(cpal::Stream),
+    Exclusive(Exclusive),
+}
+
+impl InputLine {
+    fn new(stream: InputStream, info: InputInfo, controls: InputControls) -> Self {
+        Self {
+            live: None,
+            _stream: stream,
+            controls,
+            rate: info.sample_rate,
+            channels: info.channels,
+            exclusive: info.exclusive,
+            info: serde_json::json!({
+                "inputRate": info.sample_rate,
+                "input": info.device,
+                "inputId": info.input_id,
+                "fallback": info.fallback,
+            }),
+        }
+    }
 }
 
 /// How long the input's callback has to let go of a capture (it runs
 /// every ~10 ms; longer = the device is gone).
 const CAPTURE_END: Duration = Duration::from_millis(500);
 
+/// How long an exclusive input is tried while another app has it: the
+/// first try already puts out one that shares it (~1 s).
+const PATIENCE: Duration = Duration::from_secs(2);
+
+struct Opening {
+    input: Exclusive,
+    /// Something waits for it (or it is the first try): its failure is
+    /// said, not only tried again.
+    patient: bool,
+}
+
+/// Whether the input can be used now.
+enum Ready {
+    Open,
+    /// It is opening: ask again once [`Input::opening`] ended.
+    Wait,
+    Failed(InputFault),
+}
+
 struct Input {
     line: Option<InputLine>,
+    opening: Option<Opening>,
+    /// Why the last patient opening failed, for what waited for it.
+    failed: Option<InputFault>,
+    /// An opening given up that still lets go of its device.
+    leaving: Option<std::thread::JoinHandle<()>>,
     shared: Arc<Shared>,
     last_try: Instant,
 }
@@ -256,49 +312,124 @@ struct Input {
 impl Input {
     fn close(&mut self) {
         self.line = None;
+        if let Some(opening) = self.opening.take() {
+            self.leave(opening);
+        }
         self.shared.input_lost.store(false, Ordering::Relaxed);
     }
 
-    /// The stream for `settings`: the open one, unless it went away.
-    fn open(&mut self, settings: &AudioSettings) -> Result<&mut InputLine, String> {
+    fn leave(&mut self, opening: Opening) {
+        self.leaving = opening.input.leave();
+    }
+
+    /// Starts opening `settings`' input in exclusive mode.
+    fn start(&mut self, settings: &AudioSettings, patient: bool) {
+        self.line = None;
+        self.last_try = Instant::now();
+        self.opening = Some(Opening {
+            input: Exclusive::open(
+                settings.input.clone(),
+                if patient { PATIENCE } else { Duration::ZERO },
+                self.shared.clone(),
+                self.leaving.take(),
+            ),
+            patient,
+        });
+    }
+
+    /// Takes what an exclusive opening gave.
+    fn poll(&mut self) {
+        let Some(answer) = self.opening.as_ref().and_then(|o| o.input.answer()) else {
+            return;
+        };
+        let opening = self.opening.take().expect("opening");
+        match answer {
+            Ok((info, controls)) => {
+                let stream = InputStream::Exclusive(opening.input);
+                self.line = Some(InputLine::new(stream, info, controls));
+            }
+            Err(why) => {
+                eprintln!("ice-engine: input: {why}");
+                self.shared.input_lost.store(true, Ordering::Relaxed);
+                self.last_try = Instant::now();
+                if opening.patient {
+                    self.failed = Some(why);
+                }
+                self.leave(opening);
+            }
+        }
+    }
+
+    /// The stream for `settings`: the open one, unless it went away. A
+    /// shared one opens here, an exclusive one on its thread.
+    fn ready(&mut self, settings: &AudioSettings) -> Ready {
+        if let Some(why) = &self.failed {
+            return Ready::Failed(why.clone());
+        }
         if self.shared.input_lost.load(Ordering::Relaxed) {
             self.line = None;
         }
-        if self.line.is_none() {
-            self.last_try = Instant::now();
-            self.line = Some(open_line(settings, &self.shared)?);
+        if self.line.is_some() {
+            return Ready::Open;
         }
-        Ok(self.line.as_mut().expect("just opened"))
+        if settings.exclusive_input {
+            if self.opening.is_none() {
+                self.start(settings, true);
+            }
+            return Ready::Wait;
+        }
+        self.last_try = Instant::now();
+        // An exclusive one given up may still hold the device.
+        if let Some(leaving) = self.leaving.take() {
+            let _ = leaving.join();
+        }
+        match open_line(settings, &self.shared) {
+            Ok(line) => {
+                self.line = Some(line);
+                Ready::Open
+            }
+            Err(why) => Ready::Failed(InputFault::Other(why)),
+        }
     }
 
     /// While something listens: opens the stream again when it went away
     /// (or could not be opened), every [`REOPEN_EVERY`].
     fn keep_open(&mut self, settings: &AudioSettings) {
         let lost = self.shared.input_lost.load(Ordering::Relaxed);
-        if self.line.is_some() && !lost || lost && self.last_try.elapsed() < REOPEN_EVERY {
+        if self.opening.is_some()
+            || self.line.is_some() && !lost
+            || lost && self.last_try.elapsed() < REOPEN_EVERY
+        {
             return;
         }
-        if let Err(why) = self.open(settings) {
+        if settings.exclusive_input {
+            self.start(settings, !lost);
+        } else if let Ready::Failed(why) = self.ready(settings) {
             eprintln!("ice-engine: input: {why}");
             self.shared.input_lost.store(true, Ordering::Relaxed);
         }
     }
 
-    /// Captures channel `channel` (from 1, else the first) from now on;
-    /// what the input is, with the `channel` captured.
+    /// Captures channel `channel` of the open stream (from 1; one it does
+    /// not have = the first, in exclusive mode a fault) from now on; what
+    /// the input is, with the `channel` captured.
     fn capture(
         &mut self,
-        settings: &AudioSettings,
         channel: u16,
-    ) -> Result<(ice_engine::record::InputSource, u32, serde_json::Value), String> {
+    ) -> Result<(ice_engine::record::InputSource, u32, serde_json::Value), InputFault> {
         let shared = self.shared.clone();
-        let line = self.open(settings)?;
+        let Some(line) = &mut self.line else {
+            return Err(InputFault::Other("the input is not open".into()));
+        };
         let (index, used, fallback) = ice_engine::record::input_channel(channel, line.channels);
+        if fallback && line.exclusive {
+            return Err(InputFault::NoChannel(channel));
+        }
         shared.reset_recording();
         let (sink, source) = ice_engine::record::input_ring(line.rate, shared);
         if !line.controls.capture(sink, index) {
             self.line = None;
-            return Err("the input stopped".into());
+            return Err(InputFault::Other("the input stopped".into()));
         }
         let mut info = line.info.clone();
         info["channel"] = used.into();
@@ -351,19 +482,7 @@ impl Input {
 #[cfg(feature = "device")]
 fn open_line(settings: &AudioSettings, shared: &Arc<Shared>) -> Result<InputLine, String> {
     let (stream, info, controls) = ice_engine::device::open_input(settings, shared.clone())?;
-    Ok(InputLine {
-        live: None,
-        _stream: stream,
-        controls,
-        rate: info.sample_rate,
-        channels: info.channels,
-        info: serde_json::json!({
-            "inputRate": info.sample_rate,
-            "input": info.device,
-            "inputId": info.input_id,
-            "fallback": info.fallback,
-        }),
-    })
+    Ok(InputLine::new(InputStream::Shared(stream), info, controls))
 }
 
 #[cfg(not(feature = "device"))]
@@ -391,12 +510,11 @@ const MEASURE_KEEP_SECONDS: u64 = 15;
 /// channelFallback}`).
 fn start_take(
     input: &mut Input,
-    settings: &AudioSettings,
     channel: u16,
     path: &std::path::Path,
     on_limit: impl FnOnce() + Send + 'static,
-) -> Result<(ice_engine::record::Recorder, serde_json::Value), String> {
-    let (source, rate, info) = input.capture(settings, channel)?;
+) -> Result<(ice_engine::record::Recorder, serde_json::Value), InputFault> {
+    let (source, rate, info) = input.capture(channel)?;
     let started = ice_engine::record::Recorder::start(
         path,
         rate,
@@ -409,7 +527,7 @@ fn start_take(
         Ok(recorder) => Ok((recorder, info)),
         Err(why) => {
             input.end_capture();
-            Err(why)
+            Err(InputFault::Other(why))
         }
     }
 }
@@ -556,42 +674,61 @@ fn main() {
     let mut recording: Option<ice_engine::record::Recorder> = None;
     let mut input = Input {
         line: None,
+        opening: None,
+        failed: None,
+        leaving: None,
         shared: shared.clone(),
         last_try: Instant::now(),
     };
     // The settings page shows the input's level.
     let mut monitoring = false;
     let mut measuring: Option<Measuring> = None;
+    // What needs the input while it opens (exclusive mode).
+    let mut waiting: VecDeque<Reply> = VecDeque::new();
     let mut last_try = Instant::now();
     let mut host = Host::new();
-    loop {
-        let wait = if measuring.is_some() {
+    'run: loop {
+        let wait = if measuring.is_some() || input.opening.is_some() {
             Duration::from_millis(20)
         } else if host.busy() {
             PLUGIN_IDLE
         } else {
             Duration::from_millis(250)
         };
-        let line = match lines.recv_timeout(wait) {
+        let mut line = match lines.recv_timeout(wait) {
             Ok(line) => Some(line),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
-        if let Some(line) = line {
-            let line = line.trim();
-            if line.is_empty() {
-                continue;
-            }
-            let reply = server
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .handle(line);
+        // First what waited for the input, if it opened (or did not).
+        input.poll();
+        let mut todo = if input.opening.is_none() {
+            std::mem::take(&mut waiting)
+        } else {
+            VecDeque::new()
+        };
+        loop {
+            let reply = if let Some(reply) = todo.pop_front() {
+                reply
+            } else {
+                // Said to everything that waited; the next one tries again.
+                input.failed = None;
+                let Some(line) = line.take() else { break };
+                let line = line.trim();
+                if line.is_empty() {
+                    break;
+                }
+                server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .handle(line)
+            };
             match reply {
                 Reply::Answer(v) => write_line(&out, &v),
                 Reply::Nothing => {}
                 Reply::Shutdown(v) => {
                     write_line(&out, &v);
-                    break;
+                    break 'run;
                 }
                 Reply::Crash => std::process::abort(),
                 Reply::Hang => {
@@ -668,11 +805,26 @@ fn main() {
                 }
                 Reply::Monitor(id, on) => {
                     let answer = if on {
-                        match input.open(&settings) {
-                            Ok(line) => result(&id, line.info.clone()),
-                            Err(why) => failure(&id, why),
+                        match input.ready(&settings) {
+                            Ready::Wait => {
+                                waiting.push_back(Reply::Monitor(id, on));
+                                continue;
+                            }
+                            Ready::Open => {
+                                let line = input.line.as_ref().expect("open");
+                                result(&id, line.info.clone())
+                            }
+                            Ready::Failed(why) => input_failure(&id, &why),
                         }
                     } else {
+                        // One that still waits for the input is over too.
+                        waiting.retain(|w| match w {
+                            Reply::Monitor(id, _) => {
+                                write_line(&out, &result(id, serde_json::json!({})));
+                                false
+                            }
+                            _ => true,
+                        });
                         result(&id, serde_json::json!({}))
                     };
                     monitoring = on && answer.get("error").is_none();
@@ -688,8 +840,16 @@ fn main() {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .set_monitoring(false);
-                    match input.capture(&settings, 1) {
-                        Err(why) => write_line(&out, &failure(&id, why)),
+                    let captured = match input.ready(&settings) {
+                        Ready::Wait => {
+                            waiting.push_back(Reply::Measure(id));
+                            continue;
+                        }
+                        Ready::Open => input.capture(1),
+                        Ready::Failed(why) => Err(why),
+                    };
+                    match captured {
+                        Err(why) => write_line(&out, &input_failure(&id, &why)),
                         Ok((source, rate, info)) => {
                             let collector = ice_engine::record::Collector::start(
                                 source,
@@ -729,6 +889,19 @@ fn main() {
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .set_monitoring(false);
+                    let ready = match input.ready(&settings) {
+                        Ready::Wait => {
+                            waiting.push_back(Reply::RecordStart {
+                                id,
+                                path,
+                                tick,
+                                channel,
+                            });
+                            continue;
+                        }
+                        Ready::Open => Ok(()),
+                        Ready::Failed(why) => Err(why),
+                    };
                     let on_limit = {
                         let (server, out) = (server.clone(), out.clone());
                         move || {
@@ -739,8 +912,10 @@ fn main() {
                             write_line(&out, &notice);
                         }
                     };
-                    let answer = match start_take(&mut input, &settings, channel, &path, on_limit) {
-                        Err(why) => failure(&id, why),
+                    let started =
+                        ready.and_then(|()| start_take(&mut input, channel, &path, on_limit));
+                    let answer = match started {
+                        Err(why) => input_failure(&id, &why),
                         Ok((recorder, mut info)) => {
                             let used = info["channel"].as_u64().unwrap_or(1) as u16;
                             let begun = server
@@ -762,6 +937,22 @@ fn main() {
                             }
                         }
                     };
+                    write_line(&out, &answer);
+                }
+                // Before the input was open: nothing was recorded.
+                Reply::RecordStop(id)
+                    if waiting
+                        .iter()
+                        .any(|w| matches!(w, Reply::RecordStart { .. })) =>
+                {
+                    waiting.retain(|w| match w {
+                        Reply::RecordStart { id, .. } => {
+                            write_line(&out, &input_failure(id, &InputFault::Cancelled));
+                            false
+                        }
+                        _ => true,
+                    });
+                    let answer = result(&id, serde_json::json!({ "cancelled": true }));
                     write_line(&out, &answer);
                 }
                 Reply::RecordStop(id) => {
@@ -790,7 +981,8 @@ fn main() {
                     write_line(&out, &answer);
                 }
                 Reply::Open(id, wanted) => {
-                    let input_changed = wanted.input != settings.input;
+                    let input_changed = wanted.input != settings.input
+                        || wanted.exclusive_input != settings.exclusive_input;
                     settings = wanted;
                     // What listens gets the input chosen now, opened below
                     // (refused while a take or a measurement runs).
@@ -813,6 +1005,14 @@ fn main() {
             // channel removed).
             run_jobs(&server, &mut host);
         }
+        server
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_waiting(waiting.iter().find_map(|w| match w {
+                Reply::RecordStart { .. } => Some(Waiting::Take),
+                Reply::Measure(_) => Some(Waiting::Measurement),
+                _ => None,
+            }));
         for who in run_send(&server, &mut host) {
             write_line(&out, &editor_notice(&who));
         }
@@ -834,8 +1034,10 @@ fn main() {
         // A measurement answers once its clicks are done (or gives up).
         if let Some(m) = &measuring {
             let done = shared.probe_done.load(Ordering::Acquire);
-            let silent = !shared.input_flowing.load(Ordering::Relaxed)
-                && m.since.elapsed() >= MEASURE_NO_INPUT;
+            // Nothing came, or the input went away meanwhile.
+            let silent = shared.input_lost.load(Ordering::Relaxed)
+                || !shared.input_flowing.load(Ordering::Relaxed)
+                    && m.since.elapsed() >= MEASURE_NO_INPUT;
             if done || silent || m.since.elapsed() >= MEASURE_LIMIT {
                 let m = measuring.take().expect("measuring");
                 server
@@ -862,7 +1064,7 @@ fn main() {
         // The input closes once nothing listens, and is tried again when it
         // went away — not under a take, whose times a new stream would
         // break: it keeps what came.
-        if recording.is_none() && measuring.is_none() {
+        if recording.is_none() && measuring.is_none() && waiting.is_empty() {
             let live = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())

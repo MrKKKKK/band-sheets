@@ -32,6 +32,7 @@ pub mod compensate;
 pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
+pub mod exclusive;
 pub mod guard;
 pub mod host;
 pub mod input;
