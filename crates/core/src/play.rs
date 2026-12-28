@@ -258,6 +258,13 @@ impl Kit {
         for &KitChange { note, pad, zone } in changes {
             let before = self.notes.iter().position(|n| n.note == note);
             let before = before.map(|i| self.notes.remove(i));
+            // Another pad's note is no shock, and shakes nothing.
+            if let Some((pedal, shock)) = self.pedal_shock
+                && (note == pedal || note == shock)
+                && pad.is_some_and(|pad| pad != Pad::HiHat)
+            {
+                self.pedal_shock = None;
+            }
             // The pressure of a cymbal's own note damps it; the pedal's key
             // stays the pedal's.
             self.chokes.retain(|(key, _)| *key != note);
@@ -787,6 +794,19 @@ mod tests {
                 Played::Choke { pad: Pad::Crash1 },
             ]
         );
+    }
+
+    #[test]
+    fn a_pedals_note_given_to_another_pad_takes_no_hit_away() {
+        for (note, order) in [(46, [44, 46]), (44, [46, 44])] {
+            let mut kits = Kits::default();
+            kits.set("aD5", vec![change(note, Some(Pad::Tom1), None)]);
+            let mut r = Reader::new(PlayedAs::Drums, "aD5", &kits);
+            let messages = [(0, [0x90, order[0], 90]), (100, [0x90, order[1], 80])];
+            let played = read_all(&mut r, &messages);
+            assert_eq!(played.len(), 2);
+            assert_eq!(played[1], hit(Pad::Tom1, Zone::Head, note, 80, None));
+        }
     }
 
     #[test]

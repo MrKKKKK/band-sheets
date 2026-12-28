@@ -24,6 +24,8 @@ export type KitPanelProps = {
   device: string;
   /** The last hit; a new object for each one. */
   hit: { note: number; velocity: number } | null;
+  /** A button is pressed down: no hit may change the note under it. */
+  onHold(held: boolean): void;
   /** A note was made something else. */
   onChange(note: number): void;
   onClose(): void;
@@ -33,6 +35,7 @@ export function KitPanel({
   commands,
   device,
   hit,
+  onHold,
   onChange,
   onClose,
 }: KitPanelProps) {
@@ -66,16 +69,30 @@ export function KitPanel({
     root.current?.focus();
   }, []);
 
+  useEffect(() => {
+    const letGo = () => onHold(false);
+    window.addEventListener('pointerup', letGo);
+    window.addEventListener('pointercancel', letGo);
+    return () => {
+      window.removeEventListener('pointerup', letGo);
+      window.removeEventListener('pointercancel', letGo);
+      letGo();
+    };
+  }, [onHold]);
+
   const byHand = picked && picked.hit === hit ? picked.note : null;
   const note = byHand ?? hit?.note ?? null;
   const now = kit?.notes.find((n) => n.note === note);
   const ignored = kit?.notes.filter((n) => !n.pad) ?? [];
 
   const save = async (changes: readonly KitChange[], changed?: number) => {
+    if (busy) return;
     setBusy(true);
     setError('');
     try {
       setKit(await commands.setKit(device, changes));
+      // Stays the one shown, though it is ignored now, until the next hit.
+      setPicked(changed === undefined ? null : { note: changed, hit });
       if (changed !== undefined) onChange(changed);
     } catch (e) {
       setError(t('visualizer.assign.failed', { error: String(e) }));
@@ -84,10 +101,8 @@ export function KitPanel({
     }
   };
   const assign = (change: KitChange) => {
-    if (!kit || busy) return;
+    if (!kit) return;
     const others = kit.changes.filter((c) => c.note !== change.note);
-    // Stays the one shown, though it is hit no more.
-    setPicked({ note: change.note, hit });
     void save([...others, change], change.note);
   };
 
@@ -96,6 +111,7 @@ export function KitPanel({
       ref={root}
       className={styles.panel}
       tabIndex={-1}
+      onPointerDown={() => onHold(true)}
       aria-labelledby="kit-panel-title"
       data-testid="kit-panel"
     >
@@ -192,14 +208,7 @@ export function KitPanel({
         </div>
       ) : null}
       {kit && kit.changes.length > 0 ? (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => {
-            setPicked(null);
-            void save([]);
-          }}
-        >
+        <button type="button" disabled={busy} onClick={() => void save([])}>
           {t('visualizer.assign.reset')}
         </button>
       ) : null}

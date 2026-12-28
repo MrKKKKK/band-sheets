@@ -51,6 +51,8 @@ export type VisualizerScreenProps = {
 };
 
 const BAR_MS = 3000;
+/** Hits this close together may be one, felt by several pads. */
+const SHAKE_MS = 50;
 const VIEW_CHOICES = [
   { value: 'kit', label: 'visualizer.view.kit' },
   { value: 'lanes', label: 'visualizer.view.lanes' },
@@ -145,6 +147,9 @@ export function VisualizerScreen({
     velocity: number;
   } | null>(null);
   const [notes, setNotes] = useState<KitChange[]>([]);
+  // Unplugged, or another one is heard: its hits are not this kit's.
+  if (assigning !== null && heard && heard.device !== assigning)
+    setAssigning(null);
 
   // --- the picture -------------------------------------------------------
   const options = useRef<
@@ -242,6 +247,11 @@ export function VisualizerScreen({
     choosing.current = isEditing ? view : null;
   }, [isEditing, view]);
   const teaching = useRef(false);
+  const held = useRef(false);
+  const onHold = useCallback((on: boolean) => {
+    held.current = on;
+  }, []);
+  const strongest = useRef({ at: -Infinity, velocity: 0 });
   useEffect(() => {
     teaching.current = assigning !== null;
   }, [assigning]);
@@ -274,8 +284,15 @@ export function VisualizerScreen({
           trace(trails, event, now);
           if (event.type !== 'hit') continue;
           // The panel shows what was hit, only while it is open.
-          if (teaching.current)
-            setLastHit({ note: event.note, velocity: event.velocity });
+          if (teaching.current && !held.current) {
+            const { note, velocity } = event;
+            // A pad shakes its neighbours: the hardest of them counts.
+            const last = strongest.current;
+            if (now - last.at > SHAKE_MS || velocity > last.velocity) {
+              strongest.current = { at: now, velocity };
+              setLastHit({ note, velocity });
+            }
+          }
           if (!event.pad) continue;
           if (event.pad === 'china') setChina(true);
           // While the layout is changed, a hit chooses its pad (the kick
@@ -477,6 +494,7 @@ export function VisualizerScreen({
           commands={commands}
           device={assigning}
           hit={lastHit}
+          onHold={onHold}
           onChange={(note) => {
             known(stage, note);
             paint();
@@ -613,11 +631,11 @@ export function VisualizerScreen({
         {view !== 'roll' ? (
           <button
             type="button"
-            disabled={instrument === null}
+            disabled={!heard?.device}
             onClick={() => {
               const { unknown: u } = stage;
               setLastHit(u && { note: u.note, velocity: u.velocity });
-              setAssigning(instrument);
+              setAssigning(heard?.device ?? null);
             }}
           >
             {t('visualizer.assign.edit')}

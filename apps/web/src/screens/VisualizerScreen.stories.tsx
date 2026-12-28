@@ -402,7 +402,49 @@ export const AssignPads: Story = {
     );
     await userEvent.click(pad('初めの割り当てに戻す'));
     await waitFor(() => expect(fake.changes['TD-17']).toEqual([]));
+
+    // A neighbour that only shook, and a hit while a button is pressed down,
+    // change nothing.
+    await new Promise((r) => setTimeout(r, 80));
+    fake.play(strange, { type: 'hit', note: 60, velocity: 5 });
+    await c.findByText('ノート 58');
+    await fireEvent.pointerDown(pad('ライド'));
+    fake.play({ type: 'hit', note: 61, velocity: 127 });
+    await new Promise((r) => setTimeout(r, 80));
+    await fireEvent.pointerUp(pad('ライド'));
+    await fireEvent.click(pad('ライド'));
+    await waitFor(() =>
+      expect(fake.changes['TD-17']).toEqual([
+        { note: 58, pad: 'ride', zone: 'bow' },
+      ]),
+    );
+
+    // Not saved: said, and the same note stays.
+    fake.play(strange);
+    await c.findByText('強さ 88');
+    const { setKit } = fake;
+    fake.setKit = async () => {
+      throw new Error('disk full');
+    };
+    await userEvent.click(pad('タム 1'));
+    await expect(await c.findByRole('alert')).toHaveTextContent('disk full');
+    await expect(pad('ライド')).toHaveAttribute('aria-pressed', 'true');
+    await expect(c.getByText('強さ 88')).toBeVisible();
+    fake.setKit = setKit;
+
     await userEvent.keyboard('{Escape}');
+    await expect(c.queryByTestId('kit-panel')).toBeNull();
+    // Unplugged: the panel gives way to the notice.
+    await fireEvent.click(open);
+    await c.findByTestId('kit-panel');
+    fake.ports.length = 0;
+    fake.end();
+    // The ports are looked at every 2 s.
+    await c.findByRole(
+      'heading',
+      { name: 'MIDI の楽器がつながっていません' },
+      { timeout: 5000 },
+    );
     await expect(c.queryByTestId('kit-panel')).toBeNull();
   },
 };
