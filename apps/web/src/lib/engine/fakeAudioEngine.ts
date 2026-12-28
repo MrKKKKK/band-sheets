@@ -17,6 +17,7 @@ import {
   type AudioSettings,
   type EngineCommands,
   type EngineDevices,
+  type EngineMeters,
   type EngineMethod,
   type EngineStatus,
   type InsertEditor,
@@ -76,8 +77,13 @@ export interface FakeAudioEngine extends EngineCommands {
   saved: AudioSettings[];
   /** Merges into what `status()` answers next. */
   set(over: Partial<EngineStatus>): void;
-  /** Moves the playing transport on. */
+  /**
+   * Moves the playing transport on, over the end into the next song when
+   * one is reserved (`transport.next`, #240).
+   */
   advance(seconds: number): void;
+  /** The song that ended rings no longer. */
+  ringOut(): void;
   /** Makes the next `setAudio` fail with this message. */
   failNextSet(message: string): void;
   /** `recordStart` / `recordStop` calls, in order. */
@@ -215,6 +221,11 @@ export function createFakeAudioEngine(
   };
   const unsavedKey = (who: InsertEditor) =>
     `${who.project}/${who.kind}:${who.id ?? ''}/${who.insert}`;
+  // The songs (#240): what each project is, and the reserved end.
+  const songs: NonNullable<EngineMeters['songs']> = {};
+  const standby = new Map<string, number>();
+  let endTick: number | null = null;
+  const setSongs = () => setMeters({ songs: { ...songs } });
   let takeFrom = 0;
   const setMeters = (over: Partial<NonNullable<EngineStatus['meters']>>) => {
     state = {
@@ -422,7 +433,26 @@ export function createFakeAudioEngine(
     },
     advance: (seconds) => {
       const m = meters();
-      if (m.playing) setMeters({ seconds: m.seconds + seconds });
+      if (!m.playing) return;
+      const to = m.seconds + seconds;
+      const end = endTick === null ? null : (endTick / 960) * (60 / bpm);
+      const next = Object.keys(songs).find((id) => songs[id] === 'next');
+      if (end === null || !next || m.loop || m.seconds >= end || to < end) {
+        setMeters({ seconds: to });
+        return;
+      }
+      for (const id of Object.keys(songs))
+        if (songs[id] === 'current') songs[id] = 'ringing';
+      songs[next] = 'current';
+      bpm = standby.get(next) ?? bpm;
+      standby.delete(next);
+      endTick = null;
+      setMeters({ seconds: to - end, songs: { ...songs } });
+    },
+    ringOut: () => {
+      for (const id of Object.keys(songs))
+        if (songs[id] === 'ringing') songs[id] = 'ended';
+      setSongs();
     },
     failNextSet: (message) => {
       failSet = message;
@@ -496,8 +526,33 @@ export function createFakeAudioEngine(
       }
       if (method === 'transport.click') setMeters({ click: Boolean(p.on) });
       if (method === 'transport.tempo') bpm = Number(p.bpm ?? bpm);
+      if (method === 'project.set') {
+        const id = String(p.id);
+        if (p.standby) {
+          const taken = Object.keys(songs).some(
+            (o) => o !== id && songs[o] !== 'current',
+          );
+          if (taken || songs[id] === 'current')
+            throw new Error('another song waits or rings: remove it first');
+          songs[id] ??= 'waiting';
+          standby.set(id, Number(p.bpm));
+        } else songs[id] ??= 'current';
+        setSongs();
+      }
+      if (method === 'transport.next') {
+        const id = p.project === null ? null : String(p.project);
+        if (id !== null && !standby.has(id))
+          throw new Error(`${id} does not wait`);
+        for (const o of standby.keys())
+          songs[o] = o === id ? 'next' : 'waiting';
+        endTick = id === null ? null : Number(p.endTick);
+        setSongs();
+      }
       // A removed project's plugins go, with their changes.
       if (method === 'project.remove') {
+        delete songs[String(p.id)];
+        if (standby.delete(String(p.id))) endTick = null;
+        setSongs();
         const prefix = `${String(p.id)}\u0000`;
         for (const key of [...partsSet])
           if (key.startsWith(prefix)) partsSet.delete(key);

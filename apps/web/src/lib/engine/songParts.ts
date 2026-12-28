@@ -460,32 +460,60 @@ export function songToEngine(song: Song): EngineSong {
   };
 }
 
-/**
- * Sends a song to the engine as project `project` (which must have been
- * `project.set`): its tempo and every part; parts in `previous` that are
- * gone are removed. Answers the ids now in the engine.
- */
-export async function loadSong(
-  engine: Pick<EngineCommands, 'call'>,
-  project: string,
-  song: EngineSong,
-  previous: readonly string[] = [],
-): Promise<string[]> {
-  await engine.call('transport.tempo', {
+/** What the engine was sent of each part, by id (as JSON; '' = send again). */
+export type SentParts = Map<string, string>;
+
+/** The song's tempo as the engine takes it. */
+export function tempoParams(song: Pick<EngineSong, 'tempo' | 'beatsPerBar'>): {
+  bpm: number;
+  beatsPerBar: number;
+} {
+  return {
     bpm: Math.min(400, Math.max(20, song.tempo)),
     beatsPerBar: Math.min(16, Math.max(1, song.beatsPerBar)),
-  });
-  const ids = song.parts.map((p) => p.id);
-  for (const id of previous) {
-    if (!ids.includes(id)) await engine.call('part.remove', { project, id });
+  };
+}
+
+/**
+ * Sends the parts that changed since `sent` (which it keeps up to date) to
+ * project `project` (which must have been `project.set`) and removes the
+ * ones gone. A part sent again has its sounding notes cut, so one that
+ * reads the same is left alone.
+ */
+export async function loadParts(
+  engine: Pick<EngineCommands, 'call'>,
+  project: string,
+  parts: readonly EnginePart[],
+  sent: SentParts,
+): Promise<void> {
+  const ids = new Set(parts.map((p) => p.id));
+  for (const id of [...sent.keys()]) {
+    if (ids.has(id)) continue;
+    await engine.call('part.remove', { project, id });
+    sent.delete(id);
   }
-  for (const p of song.parts) {
-    await engine.call('part.set', {
+  for (const p of parts) {
+    const params = {
       project,
       id: p.id,
       instrument: p.instrument,
       notes: p.notes,
-    });
+    };
+    const json = JSON.stringify(params);
+    if (sent.get(p.id) === json) continue;
+    sent.set(p.id, '');
+    await engine.call('part.set', params);
+    sent.set(p.id, json);
   }
-  return ids;
+}
+
+/** The song that plays: the transport's tempo, then its parts. */
+export async function loadSong(
+  engine: Pick<EngineCommands, 'call'>,
+  project: string,
+  song: EngineSong,
+  sent: SentParts,
+): Promise<void> {
+  await engine.call('transport.tempo', tempoParams(song));
+  await loadParts(engine, project, song.parts, sent);
 }

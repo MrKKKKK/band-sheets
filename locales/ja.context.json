@@ -355,6 +355,7 @@
   "session.live.lastSong": "Session mode, announcement: 次の曲 was pressed on the setlist's last song.",
   "session.live.noSet": "Session mode, announcement: a control for the next / previous song was pressed while no setlist plays.",
   "session.live.songRecording": "Session mode, announcement: another song of the setlist was chosen while recording.",
+  "session.set.notGapless": "Session mode, small note after 'Next: <title>' in the line under the chart, when the setlist says the next song follows at once (attacca) but it could not be loaded in time: there will be a short break before it. Keep it short.",
   "session.set.waiting": "Line under the score at a setlist song's end: the next song starts by itself in {seconds} seconds (the setlist's gap).",
   "session.set.starting": "The same line while the next song is being opened and starts at once after that.",
   "session.set.counting": "The same line while clicks count in the next song; {beats} = beats left.",

@@ -68,6 +68,41 @@ function frame(
   );
 }
 
+it('says under the sheet that the next song cannot follow at once (#240)', () => {
+  const set = setPlayContext(
+    parseBandset('{song: a | A | next: attacca}\n{song: b | B}\n'),
+    ['a', 'b'].map((songId) => ({
+      songId,
+      title: songId,
+      summary: '',
+      parts: '',
+    })),
+    1,
+  );
+  render(
+    <WorkspaceFrame
+      title="A"
+      transport={{ tempo: 120 }}
+      place=""
+      view="score"
+      onView={() => {}}
+      inboxCount={0}
+      side={null}
+      engine={createFakeAudioEngine()}
+      songText={createSongTextStore()}
+      songId="a"
+      mode="session"
+      set={set}
+      following={{ songId: 'b', text: null }}
+    >
+      <p>view</p>
+    </WorkspaceFrame>,
+  );
+  expect(screen.getByTestId('next-song-line')).toHaveTextContent(
+    '次：b短い間を空けて始めます',
+  );
+});
+
 describe('WorkspaceFrame transport (#231 D5-1b)', () => {
   it('stays off without an engine', () => {
     render(frame(null));

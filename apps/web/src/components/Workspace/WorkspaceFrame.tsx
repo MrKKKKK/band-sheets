@@ -57,10 +57,7 @@ import { SendPanel } from '../Syncroom/SendPanel';
 import { SyncroomSwitch } from '../Syncroom/SyncroomSwitch';
 import { useSyncroom } from '../../hooks/useSyncroom';
 import { useT } from '../../hooks/useT';
-import {
-  SONG_PROJECT,
-  useWorkspaceEngine,
-} from '../../hooks/useWorkspaceEngine';
+import { useWorkspaceEngine } from '../../hooks/useWorkspaceEngine';
 import {
   AUDIO_STATE_LABELS,
   barBeatTick,
@@ -69,6 +66,7 @@ import {
 import type { EngineCommands } from '../../lib/engine/engine';
 import { SYNCROOM_FOOTER } from '../../lib/engine/syncroom';
 import type { DesktopSettingsPage } from '../../lib/desktopSettingsPages';
+import type { EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import {
   carriedMutes,
@@ -149,6 +147,10 @@ export type WorkspaceFrameProps = {
    * `fadeMs`); answers whether it moved.
    */
   onGoSong?(at: number, fadeMs?: number): void | Promise<boolean>;
+  /** The setlist's next song when it follows at once (「すぐ続ける」, #240). */
+  following?: FollowingSong | null;
+  /** The engine went on to it by itself: open it, it plays already. */
+  onWentOn?(): void;
   /**
    * Filled by the frame: fades the song out and stops it before the
    * setlist's next song; false = not now (a take is being recorded).
@@ -165,6 +167,15 @@ export type WorkspaceFrameProps = {
   popoutChannels?: ChannelFactory;
   children: ReactNode;
 };
+
+/** The setlist's next song as this device has it, and as the set plays it. */
+export interface FollowingSong {
+  songId: string;
+  /** null = never opened on this device. */
+  text: string | null;
+  transpose?: number;
+  tempo?: number;
+}
 
 /** What the line under the chart says a control does (D8-5). */
 const PEDAL_ACTIONS: readonly MidiAction[] = [
@@ -194,6 +205,8 @@ export function WorkspaceFrame({
   onMode,
   set = null,
   onGoSong,
+  following = null,
+  onWentOn,
   leaveSongRef,
   storage = null,
   popout = null,
@@ -218,6 +231,27 @@ export function WorkspaceFrame({
   useEffect(() => {
     scene.current = null;
   }, [sceneSet]);
+  const nextId = session ? (following?.songId ?? null) : null;
+  const nextText = following?.text ?? null;
+  const nextTranspose = following?.transpose ?? 0;
+  const nextTempo = following?.tempo;
+  const nextSong = useMemo(
+    () =>
+      nextId === null
+        ? null
+        : {
+            songId: nextId,
+            text: nextText,
+            as: { transpose: nextTranspose, tempo: nextTempo },
+            mutes: (parts: readonly EnginePart[]) =>
+              carriedMutes(
+                scene.current,
+                parts,
+                loadSessionPart(storage, nextId),
+              ),
+          },
+    [nextId, nextText, nextTranspose, nextTempo, storage],
+  );
   const audio = useWorkspaceEngine(
     engine,
     written,
@@ -230,6 +264,8 @@ export function WorkspaceFrame({
         parts,
         songId ? loadSessionPart(storage, songId) : null,
       ),
+    nextSong,
+    onWentOn,
   );
   const changeMutes = (next: PartMutes, chosen: SessionScene | null = null) => {
     scene.current = sceneSet !== null ? chosen : null;
@@ -305,6 +341,7 @@ export function WorkspaceFrame({
     tick,
     endTick: engineSong?.endTick ?? 0,
     looping: loopOn,
+    reserved: audio.nextReserved,
     hasText: () => typeof songText?.get() === 'string',
     onGo: async (at, fadeMs) => (await onGoSong?.(at, fadeMs)) ?? false,
     onStopped: (next) =>
@@ -358,6 +395,9 @@ export function WorkspaceFrame({
             key: set.nextKey,
           })
         : t('session.set.nextLine', { title: set.next.title });
+  // 「すぐ続ける」 that cannot follow at once is said as soon as it is known.
+  const nextNote =
+    audio.next === 'cannot' ? t('session.set.notGapless') : undefined;
   const pedalItems = set
     ? PEDAL_ACTIONS.flatMap((id) => {
         const m = mappings.find((x) => x.action === id);
@@ -461,6 +501,7 @@ export function WorkspaceFrame({
       beats: audio.beats,
       playing: audio.playing,
       waiting: waitingLine,
+      nextNote,
       sections: [...sections],
       current: currentSection,
       progress: songProgress(tick, engineSong?.endTick ?? 0),
@@ -775,6 +816,7 @@ export function WorkspaceFrame({
           <div className={styles.nextSong}>
             <NextSongLine
               next={nextLine}
+              note={nextNote}
               pedal={pedalLine}
               waiting={waitingLine}
               onStart={
@@ -938,7 +980,7 @@ export function WorkspaceFrame({
           <MixView
             songText={songText}
             meters={running ? meters : null}
-            project={SONG_PROJECT}
+            project={audio.project}
             recording={recording !== null}
             onPreview={audio.preview}
             mutes={audio.mutes}

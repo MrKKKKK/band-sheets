@@ -221,7 +221,9 @@ describe('loadSong', () => {
     await engine.start();
     await engine.call('project.set', { id: 'song' });
     const s = songToEngine(parseSong(saintsSampleText));
-    const ids = await loadSong(engine, 'song', s, ['old part']);
+    const sent = new Map([['old part', '']]);
+    await loadSong(engine, 'song', s, sent);
+    const ids = [...sent.keys()];
     expect(ids).toHaveLength(4);
     expect(engine.calls[1]).toEqual({
       method: 'transport.tempo',
@@ -239,5 +241,16 @@ describe('loadSong', () => {
     });
     expect(mix).toEqual({ missing: ['ギター'] });
     expect(engine.parts.song.Drums.mute).toBe(true);
+
+    // Once more: only the part that reads differently goes again.
+    const before = engine.calls.length;
+    const parts = s.parts.map((p) =>
+      p.id === 'Vocal' ? { ...p, notes: p.notes.slice(1) } : { ...p },
+    );
+    await loadSong(engine, 'song', { ...s, parts }, sent);
+    expect(engine.calls.slice(before).map((c) => c.params?.id)).toEqual([
+      undefined,
+      'Vocal',
+    ]);
   });
 });

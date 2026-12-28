@@ -9,12 +9,15 @@ import styles from './NextSongLine.module.css';
 
 export function NextSongLine({
   next,
+  note,
   pedal,
   waiting = '',
   onStart,
   onStop,
 }: {
   next: string;
+  /** What to know about it (it cannot follow without a break). */
+  note?: string;
   /** '' = nothing is mapped. */
   pedal: string;
   /** 「…が 5 秒後に始まります」 / 「カウント…」; '' = nothing starts by itself. */
@@ -46,7 +49,14 @@ export function NextSongLine({
         </>
       ) : (
         <>
-          <span className={styles.next}>{next}</span>
+          <span className={styles.next}>
+            {next}
+            {note ? (
+              <span className={styles.note} data-testid="next-song-note">
+                {note}
+              </span>
+            ) : null}
+          </span>
           {pedal ? <span className={styles.pedal}>{pedal}</span> : null}
         </>
       )}

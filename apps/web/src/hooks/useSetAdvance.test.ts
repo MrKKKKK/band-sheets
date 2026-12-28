@@ -33,6 +33,7 @@ function setup(after: SetAfter, last = false) {
     recording: null as null | 'running',
     tick: 100,
     looping: false,
+    reserved: false,
     text: true,
   };
   const h = renderHook(
@@ -50,6 +51,7 @@ function setup(after: SetAfter, last = false) {
         tick: p.tick,
         endTick: END,
         looping: p.looping,
+        reserved: p.reserved,
         hasText: () => p.text,
         onGo,
         onStopped,
@@ -146,6 +148,16 @@ describe('useSetAdvance (#240)', () => {
     await s.change({ recording: null, playing: false });
     await s.change({ playing: true });
     expect(s.onGo).not.toHaveBeenCalled();
+  });
+
+  it('leaves the end to the engine while the next song is reserved', async () => {
+    const { change, onGo, leaveSong } = setup({ kind: 'go', countIn: 0 });
+    await change({ reserved: true, tick: END });
+    expect(onGo).not.toHaveBeenCalled();
+    expect(leaveSong).not.toHaveBeenCalled();
+    // Dropped at the last moment: the short break after all.
+    await change({ reserved: false });
+    expect(onGo).toHaveBeenCalledOnce();
   });
 
   it('starts now, or not at all', async () => {

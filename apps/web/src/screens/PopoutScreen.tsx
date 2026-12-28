@@ -267,6 +267,7 @@ export function PopoutScreen({
         <NextSongLine
           next={song.set.next}
           pedal={song.set.pedal}
+          note={transport?.nextNote}
           waiting={transport?.waiting}
         />
       ) : null}

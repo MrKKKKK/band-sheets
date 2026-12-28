@@ -50,6 +50,12 @@
  * channels, only when it changed (`loadInserts`); `insertStates` = how each
  * insert runs as the last answer said (by strip key), `openEditor` opens a
  * plugin's window.
+ *
+ * A setlist's 「すぐ続ける」 (#240, docs/attacca-design.md §3): `next` is made
+ * ready in the other of the {@link SONG_PROJECTS} (`useNextSong`) and the
+ * engine starts it at the open song's end. `onWentOn` then opens it here,
+ * and the project it plays in is taken over as it is: nothing is loaded
+ * again, only what its text turns out to say differently.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DEFAULT_TEMPO } from '../lib/autoScroll';
@@ -64,17 +70,16 @@ import {
 import { isSaveShortcut } from '../lib/saveShortcut';
 import { SAVE_MAX_MS } from '../lib/sync/saveCadence';
 import { parseSong } from '../lib/parseSong';
+import { readEngineSong } from '../lib/engine/readSong';
 import {
   channelKey,
   channelParams,
-  engineMix,
   loadChannels,
   masterGain,
   type EngineChannel,
 } from '../lib/engine/mix';
 import { addTake, isCancelled } from '../lib/engine/takes';
 import {
-  engineInserts,
   chainKey,
   loadInserts,
   unsavedInserts,
@@ -87,16 +92,15 @@ import {
   songToEngine,
   type EngineSong,
   type EnginePart,
+  type SentParts,
 } from '../lib/engine/songParts';
-import { playAs, playsAltered, type PlayAs } from '../lib/engine/playAs';
+import { playsAltered, type PlayAs } from '../lib/engine/playAs';
 import type { SongTextSource } from '../lib/engine/songText';
 import type { LoudnessMeasured } from '../lib/engine/balance';
 import {
-  engineClips,
   loadClips,
   placeOfTick,
   removeGoneClips,
-  resolveClips,
   tickOf,
 } from '../lib/engine/timeline';
 import {
@@ -114,6 +118,12 @@ import {
   type RowKey,
 } from '../lib/arrange';
 import { useT } from './useT';
+import {
+  SONG_PROJECTS,
+  useNextSong,
+  type LoadedSong,
+  type NextSong,
+} from './useNextSong';
 
 export const IDLE_EVERY_MS = 500;
 export const PLAYING_EVERY_MS = 50;
@@ -126,10 +136,21 @@ export const LOAD_AFTER_MS = 1000;
 export const WAITING_CLIPS_EVERY_MS = 5000;
 /** How long a song fades out before the setlist's next one (D8-5). */
 export const LEAVE_FADE_MS = 300;
-/** The engine project the open song plays in (one song at a time). */
-export const SONG_PROJECT = 'workspace';
+/** The engine project the first open song plays in. */
+export const SONG_PROJECT = SONG_PROJECTS[0];
+/** How long before the end the plugins' states are saved (#240). */
+export const SAVE_BEFORE_END_S = 5;
 
 export type WorkspaceEngine = {
+  /** The engine project the open song is in. */
+  project: string;
+  /**
+   * The setlist's next song (「すぐ続ける」, #240): being made ready, ready, or
+   * it cannot follow without a break.
+   */
+  next: 'none' | 'loading' | 'ready' | 'cannot';
+  /** The engine starts it at the song's end by itself. */
+  nextReserved: boolean;
   status: EngineStatus | null;
   /** Reads the status now (after a call made elsewhere). */
   refresh(): Promise<void>;
@@ -240,6 +261,10 @@ export function useWorkspaceEngine(
   as: PlayAs | null = null,
   /** The mutes another song opens with (#240: a setlist's scene). */
   openingMutes: ((parts: readonly EnginePart[]) => PartMutes) | null = null,
+  /** The song that follows without a gap (#240); stable. */
+  nextSong: NextSong | null = null,
+  /** The engine went on to it: open it. */
+  onWentOn: (() => void) | null = null,
 ): WorkspaceEngine {
   const t = useT();
   const openingMutesRef = useRef(openingMutes);
@@ -250,22 +275,36 @@ export function useWorkspaceEngine(
   // mutes are set then, before the engine gets it).
   const opening = useRef(false);
   const openedKey = useRef(songKey);
-  useEffect(() => {
-    if (openedKey.current === songKey) return;
-    openedKey.current = songKey;
-    opening.current = true;
-  }, [songKey]);
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [message, setMessage] = useState('');
   const [speed, setSpeedState] = useState(100);
-  const songTempo = song.tempo ?? DEFAULT_TEMPO;
+  // The open song's engine project: the two take turns through a setlist.
+  const [project, setProject] = useState<string>(SONG_PROJECT);
+  const projectRef = useRef<string>(SONG_PROJECT);
+  const [engineSong, setEngineSong] = useState<EngineSong | null>(null);
+  const ahead = useNextSong({
+    engine,
+    status,
+    songId: songKey,
+    next: nextSong,
+    project: projectRef,
+    playing: status?.state === 'running' && Boolean(status.meters?.playing),
+    endTick: engineSong?.endTick ?? 0,
+    speed,
+  });
+  // A song that went on plays before its editor says its tempo.
+  const known = ahead.known?.songId === songKey ? ahead.known : null;
+  const songTempo = song.tempo ?? known?.tempo ?? DEFAULT_TEMPO;
   const bpm = speedBpm(as?.tempo ?? songTempo, speed);
   const altered = playsAltered(songTempo, as);
   const speedRef = useRef(speed);
   useEffect(() => {
     speedRef.current = speed;
   }, [speed]);
-  const beats = beatsPerBar(song.timeSig);
+  const beats =
+    song.timeSig === undefined && known
+      ? known.beats
+      : beatsPerBar(song.timeSig);
   const running = status?.state === 'running';
   const playing = Boolean(running && status?.meters?.playing);
   const counting = (running && status?.meters?.countIn) || null;
@@ -284,9 +323,82 @@ export function useWorkspaceEngine(
     mutesRef.current = mutes;
   }, [mutes]);
 
+  // What the engine was last given; loads run one after another. `fresh`
+  // until this frame's first load (and again after a song switch), which
+  // first clears what an earlier frame or song left in the project.
+  const loaded = useRef<{ song: EngineSong | null; fresh: boolean }>({
+    song: null,
+    fresh: true,
+  });
+  // The song whose plugins the engine's project holds (its key), once the
+  // last song's were removed (D7-3b: their unsaved changes are not this one's).
+  const [projectSong, setProjectSong] = useState<string | null>(null);
+  const songKeyRef = useRef(songKey);
+  useEffect(() => {
+    songKeyRef.current = songKey;
+  }, [songKey]);
+  // The unsaved inserts as last read (below), for the saves.
+  const unsavedRef = useRef<InsertEditor[]>([]);
+  const queue = useRef<Promise<void>>(Promise.resolve());
+  // The parts as last sent (by id).
+  const partsSent = useRef<SentParts>(new Map());
+  // The clips as last sent (by id), and whether some wait for their file.
+  const clipsSent = useRef<Map<string, string>>(new Map());
+  // The channels as last sent (D7-1), like the clips.
+  const channelsSent = useRef<Map<string, string>>(new Map());
+  // The inserts' chains as last sent (D7-3), and how they run.
+  const insertsSent = useRef<Map<string, string>>(new Map());
+  const [insertStates, setInsertStates] = useState<
+    Record<string, readonly InsertState[]>
+  >({});
+  // Another song's states never show; its chains are sent again (and
+  // answered) even where they read the same.
+  const [statesFor, setStatesFor] = useState(songKey);
+  if (statesFor !== songKey) {
+    setStatesFor(songKey);
+    setInsertStates({});
+  }
+  const keyLoaded = useRef(songKey);
+  // A song that went on, until its editor gives its text.
+  const wentOnSong = useRef<EngineSong | null>(null);
+  const { take, forgetKnown } = ahead;
+  const takeOver = useCallback((next: LoadedSong) => {
+    // The next song plays already (#240): its project is the open one now.
+    loaded.current = { song: next.song, fresh: false };
+    projectRef.current = next.project;
+    setProject(next.project);
+    setProjectSong(next.songId);
+    unsavedRef.current = [];
+    partsSent.current = next.parts;
+    clipsSent.current = next.clips;
+    channelsSent.current = next.channels;
+    insertsSent.current = next.inserts;
+    setInsertStates(Object.fromEntries(next.states));
+    setMutesState(next.mutes);
+    setEngineSong(next.song);
+  }, []);
+  useEffect(() => {
+    if (openedKey.current === songKey) return;
+    openedKey.current = songKey;
+    keyLoaded.current = songKey;
+    const next = take(songKey);
+    wentOnSong.current = next?.song ?? null;
+    opening.current = next === null;
+    if (!next) {
+      // Another song starts from an empty project: no plugin of the last
+      // song keeps running (with that song's state) under an id the next one
+      // has. Nothing of the last song is sent again meanwhile (a waiting clip
+      // or chain): the next load is the new song's.
+      loaded.current = { song: null, fresh: true };
+      return;
+    }
+    // What it was given lives in refs until the song is opened here.
+    // eslint-disable-next-line react/set-state-in-effect
+    takeOver(next);
+  }, [songKey, take, takeOver]);
+
   // The song as the engine plays it: read at once, then again after a pause
   // in typing (reading it imports every part, too slow for each key).
-  const [engineSong, setEngineSong] = useState<EngineSong | null>(null);
   const pending = useRef<{ timer: number; read: () => EngineSong | null }>(
     null,
   );
@@ -295,24 +407,12 @@ export function useWorkspaceEngine(
     const read = () => {
       pending.current = null;
       const text = songText.get();
-      let next: EngineSong | null = null;
-      try {
-        if (text !== null) {
-          const parsed = parseSong(text);
-          const engineSong = songToEngine(parsed);
-          const whole: EngineSong = {
-            ...engineSong,
-            clips: engineClips(resolveClips(parsed, engineSong)),
-            mix: engineMix(parsed, engineSong),
-            inserts: engineInserts(parsed, engineSong),
-            trackIds: (parsed.timeline?.tracks ?? [])
-              .filter((tr) => !tr.duplicate && tr.kind === 'audio')
-              .map((tr) => tr.id),
-          };
-          next = playAs(whole, as);
-        }
-      } catch {
-        next = null;
+      // Went on: shown as it plays until its editor gives its text.
+      if (text === null && wentOnSong.current) return wentOnSong.current;
+      const next = text === null ? null : readEngineSong(text, as);
+      if (next && wentOnSong.current) {
+        wentOnSong.current = null;
+        forgetKnown();
       }
       if (next && opening.current) {
         opening.current = false;
@@ -341,7 +441,7 @@ export function useWorkspaceEngine(
       if (pending.current) window.clearTimeout(pending.current.timer);
       pending.current = null;
     };
-  }, [songText, as]);
+  }, [songText, as, forgetKnown]);
   const [trackMutes, setTrackMutesState] = useState<PartMutes>({});
   const trackMutesRef = useRef<PartMutes>({});
   const [solo, setSoloState] = useState<readonly RowKey[]>([]);
@@ -421,50 +521,6 @@ export function useWorkspaceEngine(
     return p.read();
   }, [engineSong]);
 
-  // What the engine was last given; loads run one after another. `fresh`
-  // until this frame's first load (and again after a song switch), which
-  // first clears what an earlier frame or song left in the project.
-  const loaded = useRef<{
-    song: EngineSong | null;
-    ids: string[];
-    fresh: boolean;
-  }>({ song: null, ids: [], fresh: true });
-  // The song whose plugins the engine's project holds (its key), once the
-  // last song's were removed (D7-3b: their unsaved changes are not this one's).
-  const [projectSong, setProjectSong] = useState<string | null>(null);
-  const songKeyRef = useRef(songKey);
-  useEffect(() => {
-    songKeyRef.current = songKey;
-  }, [songKey]);
-  // The unsaved inserts as last read (below), for the saves.
-  const unsavedRef = useRef<InsertEditor[]>([]);
-  const queue = useRef<Promise<void>>(Promise.resolve());
-  // The clips as last sent (by id), and whether some wait for their file.
-  const clipsSent = useRef<Map<string, string>>(new Map());
-  // The channels as last sent (D7-1), like the clips.
-  const channelsSent = useRef<Map<string, string>>(new Map());
-  // The inserts' chains as last sent (D7-3), and how they run.
-  const insertsSent = useRef<Map<string, string>>(new Map());
-  const [insertStates, setInsertStates] = useState<
-    Record<string, readonly InsertState[]>
-  >({});
-  // Another song's states never show; its chains are sent again (and
-  // answered) even where they read the same.
-  const [statesFor, setStatesFor] = useState(songKey);
-  if (statesFor !== songKey) {
-    setStatesFor(songKey);
-    setInsertStates({});
-  }
-  // Another song starts from an empty project: no plugin of the last song
-  // keeps running (with that song's state) under an id the next one has.
-  const keyLoaded = useRef(songKey);
-  useEffect(() => {
-    if (keyLoaded.current === songKey) return;
-    keyLoaded.current = songKey;
-    // Nothing of the last song is sent again meanwhile (a waiting clip or
-    // chain): the next load is the new song's.
-    loaded.current = { ...loaded.current, song: null, fresh: true };
-  }, [songKey]);
   const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
@@ -476,9 +532,10 @@ export function useWorkspaceEngine(
     async (of: EngineSong) => {
       if (!engine) return;
       const clips = of.clips ?? [];
+      const at = projectRef.current;
       const result = await loadClips(
         engine,
-        SONG_PROJECT,
+        projectRef.current,
         clips,
         clipsSent.current,
         speedRef.current !== 100,
@@ -488,6 +545,8 @@ export function useWorkspaceEngine(
           soloOf(of),
         ),
       );
+      // The next song went on meanwhile (#240): its own were sent already.
+      if (projectRef.current !== at) return;
       clipsSent.current = result.sent;
       setClipsWaiting(result.waiting.length > 0);
       const failed = result.failed[0];
@@ -503,12 +562,14 @@ export function useWorkspaceEngine(
   const sendInserts = useCallback(
     async (of: EngineSong) => {
       if (!engine) return;
+      const at = projectRef.current;
       const inserts = await loadInserts(
         engine,
-        SONG_PROJECT,
+        projectRef.current,
         of.inserts ?? [],
         insertsSent.current,
       );
+      if (projectRef.current !== at) return;
       insertsSent.current = inserts.sent;
       setInsertsWaiting(inserts.waiting);
       if (inserts.states.size > 0) {
@@ -553,9 +614,10 @@ export function useWorkspaceEngine(
       const run = queue.current.then(async () => {
         if (!engine || !next || gone() || loaded.current.song === next) return;
         if (loaded.current.fresh) {
-          await engine.call('project.remove', { id: SONG_PROJECT });
+          await engine.call('project.remove', { id: projectRef.current });
           if (gone()) return;
-          loaded.current = { ...loaded.current, ids: [], fresh: false };
+          loaded.current = { ...loaded.current, fresh: false };
+          partsSent.current = new Map();
           // The last song's plugins are gone: none of them is unsaved in
           // this one (not even in a status read before the removal).
           setProjectSong(songKeyRef.current);
@@ -569,39 +631,42 @@ export function useWorkspaceEngine(
           setInsertStates({});
         }
         await engine.call('project.set', {
-          id: SONG_PROJECT,
+          id: projectRef.current,
           gain: masterGain(next.mix?.masterDb ?? 0),
           mute: masterMuteRef.current,
         });
         // `loadSong` sends the song's tempo: at the practice speed.
-        const ids = await loadSong(
+        await loadSong(
           engine,
-          SONG_PROJECT,
+          projectRef.current,
           { ...next, tempo: speedBpm(next.tempo, speedRef.current) },
-          loaded.current.ids,
+          partsSent.current,
         );
         if (gone()) return;
-        loaded.current = { song: next, ids, fresh: false };
+        loaded.current = { song: next, fresh: false };
         // The song's mutes again, every time: a frame's first load took
         // them out, and a restarted engine gets back the mix it had then.
         await engine.call('part.mix', {
-          project: SONG_PROJECT,
+          project: projectRef.current,
           parts: partMix(next),
         });
         // Gone clips first: they may free a track's slot for a new channel.
-        clipsSent.current = await removeGoneClips(
+        const kept = await removeGoneClips(
           engine,
-          SONG_PROJECT,
+          projectRef.current,
           next.clips ?? [],
           clipsSent.current,
         );
+        if (gone()) return;
+        clipsSent.current = kept;
         const channels = await loadChannels(
           engine,
-          SONG_PROJECT,
+          projectRef.current,
           next.mix?.channels ?? [],
           channelsSent.current,
           mutedReturns(),
         );
+        if (gone()) return;
         channelsSent.current = channels.sent;
         channelFailure.current = channels.failed
           ? t('audio.callFailed', { error: channels.failed })
@@ -647,6 +712,9 @@ export function useWorkspaceEngine(
     // parts the song lost meanwhile are still removed.
     if (!running) {
       loaded.current = { ...loaded.current, song: null };
+      partsSent.current = new Map(
+        [...partsSent.current.keys()].map((id) => [id, '']),
+      );
       // Every clip is sent again when it runs (one the restarted engine
       // could not get back is said then); gone ones are still removed.
       clipsSent.current = new Map(
@@ -708,13 +776,13 @@ export function useWorkspaceEngine(
         void engine.call('transport.stop').catch(() => {});
       }
       if (
-        loaded.current.ids.length > 0 ||
+        partsSent.current.size > 0 ||
         clipsSent.current.size > 0 ||
         channelsSent.current.size > 0 ||
         insertsSent.current.size > 0
       ) {
         void engine
-          .call('project.remove', { id: SONG_PROJECT })
+          .call('project.remove', { id: projectRef.current })
           .catch(() => {});
       }
     },
@@ -825,7 +893,7 @@ export function useWorkspaceEngine(
   // nothing.
   const unsavedText =
     running && projectSong === songKey
-      ? JSON.stringify(unsavedInserts(status?.meters, SONG_PROJECT))
+      ? JSON.stringify(unsavedInserts(status?.meters, project))
       : '[]';
   const unsaved = useMemo(
     () => JSON.parse(unsavedText) as InsertEditor[],
@@ -855,7 +923,7 @@ export function useWorkspaceEngine(
   // 「エンジンを再起動」).
   // Kept as text, so a status read that changes nothing changes nothing.
   const faults = JSON.stringify([
-    (status?.stopped ?? []).filter((s) => s.project === SONG_PROJECT),
+    (status?.stopped ?? []).filter((s) => s.project === project),
     status?.withoutPlugins ?? false,
   ]);
   const faultsSeen = useRef(faults);
@@ -896,7 +964,7 @@ export function useWorkspaceEngine(
   const restarting = status?.state === 'restarting' || status?.state === 'down';
   // The insert the engine is restarting from, as text (see `faults`).
   const crashedHere =
-    restarting && crashedIn?.project === SONG_PROJECT ? crashedIn.insert : '';
+    restarting && crashedIn?.project === project ? crashedIn.insert : '';
   const faultNotice = useMemo(() => {
     const [stopped, withoutPlugins] = JSON.parse(faults) as [
       InsertEditor[],
@@ -938,9 +1006,7 @@ export function useWorkspaceEngine(
       return;
     }
     const open = new Set(
-      (editorsNow ?? [])
-        .filter((e) => e.project === SONG_PROJECT)
-        .map(editorKey),
+      (editorsNow ?? []).filter((e) => e.project === project).map(editorKey),
     );
     for (const [key, entry] of opened.current) {
       if (open.has(key)) {
@@ -951,7 +1017,7 @@ export function useWorkspaceEngine(
       opened.current.delete(key);
       saveOnce(entry.who, entry.song);
     }
-  }, [editorsNow, running, saveOnce]);
+  }, [editorsNow, running, saveOnce, project]);
   // Ctrl+S also stores the states of the windows still open and of every
   // plugin changed since (the editor's own handler saves the song first;
   // these lines go with the next save).
@@ -967,6 +1033,24 @@ export function useWorkspaceEngine(
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [running, saveOnce, saveUnsaved]);
+  // Going on without a gap (#240), the song's plugins go with it: what they
+  // changed is written shortly before its end.
+  const nearEnd =
+    ahead.reserved &&
+    playing &&
+    tickAt((status?.meters?.seconds ?? 0) + SAVE_BEFORE_END_S, bpm) >=
+      (engineSong?.endTick ?? Infinity);
+  useEffect(() => {
+    if (nearEnd) saveUnsaved();
+  }, [nearEnd, saveUnsaved]);
+  const onWentOnRef = useRef(onWentOn);
+  useEffect(() => {
+    onWentOnRef.current = onWentOn;
+  });
+  const { wentOn } = ahead;
+  useEffect(() => {
+    if (wentOn) onWentOnRef.current?.();
+  }, [wentOn]);
   const recordingMeters = status?.meters?.recording ?? null;
   const stopTake = useCallback(async () => {
     if (!engine) return;
@@ -1125,7 +1209,7 @@ export function useWorkspaceEngine(
         const loadedSong = loaded.current.song;
         if (!loadedSong) return;
         await engine.call('part.mix', {
-          project: SONG_PROJECT,
+          project: projectRef.current,
           parts: partMix(loadedSong),
         });
         if (clips) await sendClips(loadedSong);
@@ -1137,13 +1221,15 @@ export function useWorkspaceEngine(
     },
     [engine, running, t, partMix, sendClips],
   );
+  const { remix: remixNext } = ahead;
   const setMutes = useCallback(
     (next: PartMutes) => {
       mutesRef.current = next;
       setMutesState(next);
       remix(false);
+      remixNext();
     },
-    [remix],
+    [remix, remixNext],
   );
   const setTrackMutes = useCallback(
     (next: PartMutes) => {
@@ -1172,13 +1258,15 @@ export function useWorkspaceEngine(
       enqueue(async () => {
         const loadedSong = loaded.current.song;
         if (!engine || !loadedSong) return;
+        const at = projectRef.current;
         const result = await loadChannels(
           engine,
-          SONG_PROJECT,
+          projectRef.current,
           loadedSong.mix?.channels ?? [],
           channelsSent.current,
           mutedReturns(),
         );
+        if (projectRef.current !== at) return;
         channelsSent.current = result.sent;
         channelFailure.current = result.failed
           ? t('audio.callFailed', { error: result.failed })
@@ -1193,7 +1281,7 @@ export function useWorkspaceEngine(
       masterMuteRef.current = on;
       setMasterMuteState(on);
       enqueue(async () => {
-        await engine?.call('project.set', { id: SONG_PROJECT, mute: on });
+        await engine?.call('project.set', { id: projectRef.current, mute: on });
       });
     },
     [enqueue, engine],
@@ -1207,14 +1295,14 @@ export function useWorkspaceEngine(
       if (!engine || !running) return;
       if (target.kind === 'master') {
         previews.current.set('master', {
-          id: SONG_PROJECT,
+          id: projectRef.current,
           gain: masterGain(target.gain),
         });
       } else {
         previews.current.set(
           channelKey(target),
           channelParams(
-            SONG_PROJECT,
+            projectRef.current,
             target,
             Object.hasOwn(returnMutesRef.current, target.id) &&
               Boolean(returnMutesRef.current[target.id]),
@@ -1265,6 +1353,9 @@ export function useWorkspaceEngine(
   );
 
   return {
+    project,
+    next: ahead.state,
+    nextReserved: ahead.reserved,
     status,
     refresh,
     playing,
@@ -1329,6 +1420,8 @@ export function useWorkspaceEngine(
       try {
         let now = await engine.status();
         if (now.meters?.recording) return false;
+        // Where it goes is decided here, not at the song's end.
+        await ahead.drop();
         if (now.meters?.playing) {
           await engine.call('transport.stop', { fadeMs });
           await new Promise((r) => setTimeout(r, fadeMs + 50));
@@ -1364,7 +1457,7 @@ export function useWorkspaceEngine(
       const song = loaded.current.song;
       if (!song) throw new Error('no song');
       return (await engine.call('loudness.measure', {
-        project: SONG_PROJECT,
+        project: projectRef.current,
         // As `loadSong` sends it (the engine takes 20–400).
         bpm: Math.max(20, Math.min(400, song.tempo)),
         clips: (song.clips ?? []).filter((c) => !c.mute).map((c) => c.id),
@@ -1373,7 +1466,7 @@ export function useWorkspaceEngine(
     openEditor: async (kind, id, insert, title) => {
       if (!engine || !running) return;
       const who: InsertEditor = {
-        project: SONG_PROJECT,
+        project: projectRef.current,
         kind,
         ...(kind === 'master' ? {} : { id }),
         insert,
@@ -1383,7 +1476,7 @@ export function useWorkspaceEngine(
         opened.current.set(key, { who, song: songKeyRef.current, seen: false });
       try {
         await engine.call('insert.editor', {
-          project: SONG_PROJECT,
+          project: projectRef.current,
           kind,
           ...(kind === 'master' ? {} : { id }),
           insert,
