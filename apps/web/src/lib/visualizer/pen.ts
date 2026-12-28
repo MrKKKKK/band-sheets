@@ -122,7 +122,7 @@ export class Pen<O extends PenOptions = PenOptions> {
           ? x - w / 2
           : align === 'right'
             ? x - w + size / 2
-            : x;
+            : x - size / 2;
       this.path((c) => c.roundRect(left, y - size * 0.8, w, size * 1.6, size));
       ctx.fillStyle = EDGE;
       ctx.fill();

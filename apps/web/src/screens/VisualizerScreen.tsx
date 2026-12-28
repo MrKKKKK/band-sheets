@@ -2,7 +2,7 @@
  * The MIDI visualizer's window (#315, docs/midi-visualizer-design.md §4–§5;
  * canvas 「ICE デスクトップUI案」 › MIDI ビジュアライザー): `#/visualizer`,
  * the drum kit from above, whose pads light up as they are hit, or a lane per
- * pad, up which each hit flows.
+ * pad, up which each hit flows; or the piano roll of a keyboard.
  *
  * What is played never goes through React: `listenToDevice` hands the events
  * to the stage (`lib/visualizer/stage.ts`), and frames are drawn on the
@@ -21,7 +21,9 @@ import {
   type VisualizerSettings,
 } from '../lib/storage';
 import { drawKit, type KitOptions } from '../lib/visualizer/drawKit';
-import { drawLanes, FLOW, flowing } from '../lib/visualizer/drawLanes';
+import { drawLanes, flowing } from '../lib/visualizer/drawLanes';
+import { drawRoll } from '../lib/visualizer/drawRoll';
+import { FLOW } from '../lib/visualizer/flow';
 import { PAD_NAMES, PADS } from '../lib/visualizer/kit';
 import {
   FIRST_LAYOUT,
@@ -29,9 +31,14 @@ import {
   type SavedLayout,
 } from '../lib/visualizer/layout';
 import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
+import { newRoll, press, rolling } from '../lib/visualizer/roll';
 import { hear, moving, newStage } from '../lib/visualizer/stage';
 import { newTrails, trace } from '../lib/visualizer/trails';
-import type { Pad, VisualizerCommands } from '../lib/visualizer/visualizer';
+import type {
+  Pad,
+  PlayedAs,
+  VisualizerCommands,
+} from '../lib/visualizer/visualizer';
 import styles from './VisualizerScreen.module.css';
 
 export type VisualizerScreenProps = {
@@ -45,6 +52,16 @@ const BAR_MS = 3000;
 const VIEW_CHOICES = [
   { value: 'kit', label: 'visualizer.view.kit' },
   { value: 'lanes', label: 'visualizer.view.lanes' },
+  { value: 'roll', label: 'visualizer.view.roll' },
+] as const;
+const PICTURES = {
+  kit: 'visualizer.kit',
+  lanes: 'visualizer.lanes',
+  roll: 'visualizer.roll',
+} as const;
+const RANGE_CHOICES = [
+  { value: 'all', label: 'visualizer.range.all' },
+  { value: 'played', label: 'visualizer.range.played' },
 ] as const;
 const SPEED_NAMES = {
   slow: 'visualizer.speed.slow',
@@ -64,9 +81,13 @@ const IN_USE =
     : '');
 const REDUCED = '(prefers-reduced-motion: reduce)';
 
-function sameState(a: ListenState | null, b: ListenState): boolean {
+/** `as` = what was listened for: another view's state is not this one's. */
+type Found = ListenState & { as: PlayedAs };
+
+function sameState(a: Found | null, b: Found): boolean {
   return (
     a !== null &&
+    a.as === b.as &&
     a.device === b.device &&
     a.error === b.error &&
     a.inputs.join('\n') === b.inputs.join('\n')
@@ -82,7 +103,7 @@ export function VisualizerScreen({
   const [settings, setSettings] = useState(() =>
     loadVisualizerSettings(storage),
   );
-  const [found, setFound] = useState<ListenState | null>(null);
+  const [found, setFound] = useState<Found | null>(null);
   const [onTop, setOnTop] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   const [error, setError] = useState('');
@@ -93,8 +114,12 @@ export function VisualizerScreen({
   const device = useRef<HTMLSelectElement>(null);
   const [stage] = useState(newStage);
   const [trails] = useState(newTrails);
-  const { background, drums, speed, view } = settings;
-  const offline = found !== null && found.device === null;
+  const [roll] = useState(newRoll);
+  const { background, range, speed, view } = settings;
+  const playedAs: PlayedAs = view === 'roll' ? 'keys' : 'drums';
+  const chosen = settings[playedAs];
+  const heard = found?.as === playedAs ? found : null;
+  const offline = heard !== null && heard.device === null;
   /** 「配置を直す」, or the lanes' order: the instrument it is for and what it looks like now. */
   const [editing, setEditing] = useState<{
     device: string;
@@ -104,7 +129,7 @@ export function VisualizerScreen({
   /** A china was hit: it has a frame too. */
   const [china, setChina] = useState(false);
   /** Whose layout is shown; null = no instrument yet. */
-  const instrument = found?.device ?? drums;
+  const instrument = heard?.device ?? chosen;
   const layout =
     editing?.layout ??
     (instrument !== null && Object.hasOwn(settings.layouts, instrument)
@@ -118,6 +143,8 @@ export function VisualizerScreen({
         view: VisualizerSettings['view'];
         lanes: SavedLayout;
         flow: number;
+        range: VisualizerSettings['range'];
+        damper: string;
       })
     | null
   >(null);
@@ -141,7 +168,10 @@ export function VisualizerScreen({
       const now = performance.now();
       const o = { ...options.current, width, height };
       let more = moving(stage, now);
-      if (o.view === 'lanes') {
+      if (o.view === 'roll') {
+        drawRoll(ctx, roll, now, o);
+        more = rolling(roll, now, o);
+      } else if (o.view === 'lanes') {
         const lanes = laneOrder(o.lanes, stage.china);
         drawLanes(ctx, stage, trails, now, { ...o, lanes });
         more ||= flowing(trails, now, o);
@@ -149,7 +179,7 @@ export function VisualizerScreen({
       if (more) frame.current = requestAnimationFrame(draw);
     };
     frame.current = requestAnimationFrame(draw);
-  }, [stage, trails]);
+  }, [stage, trails, roll]);
 
   useEffect(() => {
     const motion = window.matchMedia?.(REDUCED);
@@ -157,6 +187,8 @@ export function VisualizerScreen({
       options.current = {
         view,
         flow: FLOW[speed],
+        range,
+        damper: t('visualizer.damper'),
         background,
         layout: layout.places,
         lanes: layout,
@@ -177,7 +209,7 @@ export function VisualizerScreen({
     update();
     motion?.addEventListener('change', update);
     return () => motion?.removeEventListener('change', update);
-  }, [view, speed, background, offline, isEditing, layout, paint, t]);
+  }, [view, speed, range, background, offline, isEditing, layout, paint, t]);
 
   useEffect(() => {
     const c = canvas.current;
@@ -206,13 +238,19 @@ export function VisualizerScreen({
     () =>
       listenToDevice({
         commands,
-        playedAs: 'drums',
-        chosen: drums,
-        onState: (next) =>
-          setFound((last) => (sameState(last, next) ? last : next)),
+        playedAs,
+        chosen,
+        onState: (state) => {
+          const next = { ...state, as: playedAs };
+          setFound((last) => (sameState(last, next) ? last : next));
+        },
         onEvents: (events) => {
           const now = performance.now();
           for (const event of events) {
+            if (playedAs === 'keys') {
+              press(roll, event, now);
+              continue;
+            }
             hear(stage, event, now);
             trace(trails, event, now);
             if (event.type !== 'hit' || !event.pad) continue;
@@ -231,10 +269,11 @@ export function VisualizerScreen({
           // The pads stay the same: only what is lit is over.
           Object.assign(stage, { ...newStage(), china: stage.china });
           Object.assign(trails, newTrails());
+          Object.assign(roll, newRoll());
           paint();
         },
       }),
-    [commands, drums, stage, trails, paint],
+    [commands, playedAs, chosen, stage, trails, roll, paint],
   );
 
   // --- the bar -----------------------------------------------------------
@@ -349,24 +388,32 @@ export function VisualizerScreen({
         ref={canvas}
         className={styles.canvas}
         role="img"
-        aria-label={t(view === 'lanes' ? 'visualizer.lanes' : 'visualizer.kit')}
+        aria-label={t(PICTURES[view])}
       />
       {offline && !isEditing ? (
         <section className={styles.offline} aria-labelledby="offline-title">
-          <h1 id="offline-title">{t('visualizer.offline.title')}</h1>
+          <h1 id="offline-title">
+            {t(
+              playedAs === 'keys' && chosen === null
+                ? 'visualizer.offline.keysTitle'
+                : 'visualizer.offline.title',
+            )}
+          </h1>
           <p>
-            {drums === null
-              ? t('visualizer.offline.auto')
-              : t('visualizer.offline.chosen', { name: drums })}
+            {chosen !== null
+              ? t('visualizer.offline.chosen', { name: chosen })
+              : playedAs === 'keys'
+                ? t('visualizer.offline.keys')
+                : t('visualizer.offline.auto')}
           </p>
           {inputs.length > 0 ? (
             <p className={styles.found}>
               {t('visualizer.offline.found', { names: inputs.join(' / ') })}
             </p>
           ) : null}
-          {found.error ? (
+          {heard.error ? (
             <p className={styles.error}>
-              {t('visualizer.offline.error', { message: found.error })}
+              {t('visualizer.offline.error', { message: heard.error })}
             </p>
           ) : null}
           <button
@@ -426,7 +473,7 @@ export function VisualizerScreen({
             </button>
           ))}
         </div>
-        {view === 'lanes' ? (
+        {view !== 'kit' ? (
           <label className={styles.field}>
             {t('visualizer.speed')}
             <select
@@ -446,17 +493,41 @@ export function VisualizerScreen({
             </select>
           </label>
         ) : null}
+        {view === 'roll' ? (
+          <div
+            role="group"
+            aria-label={t('visualizer.range')}
+            className={styles.choices}
+          >
+            {RANGE_CHOICES.map(({ value, label }) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={value === range}
+                onClick={() => change({ range: value })}
+              >
+                {t(label)}
+              </button>
+            ))}
+          </div>
+        ) : null}
         <label className={styles.field}>
           {t('visualizer.device')}
           <select
             ref={device}
-            value={drums ?? ''}
-            onChange={(e) => change({ drums: e.target.value || null })}
+            value={chosen ?? ''}
+            onChange={(e) => change({ [playedAs]: e.target.value || null })}
           >
-            <option value="">{t('visualizer.device.auto')}</option>
-            {drums !== null && !inputs.includes(drums) ? (
-              <option value={drums}>
-                {t('visualizer.device.missing', { name: drums })}
+            <option value="">
+              {t(
+                playedAs === 'keys'
+                  ? 'visualizer.device.none'
+                  : 'visualizer.device.auto',
+              )}
+            </option>
+            {chosen !== null && !inputs.includes(chosen) ? (
+              <option value={chosen}>
+                {t('visualizer.device.missing', { name: chosen })}
               </option>
             ) : null}
             {inputs.map((name) => (
@@ -482,21 +553,23 @@ export function VisualizerScreen({
             </button>
           ))}
         </div>
-        <button
-          type="button"
-          disabled={instrument === null}
-          onClick={() => {
-            if (instrument === null) return;
-            setSelected(null);
-            setEditing({ device: instrument, layout });
-          }}
-        >
-          {t(
-            view === 'lanes'
-              ? 'visualizer.order.edit'
-              : 'visualizer.layout.edit',
-          )}
-        </button>
+        {view !== 'roll' ? (
+          <button
+            type="button"
+            disabled={instrument === null}
+            onClick={() => {
+              if (instrument === null) return;
+              setSelected(null);
+              setEditing({ device: instrument, layout });
+            }}
+          >
+            {t(
+              view === 'lanes'
+                ? 'visualizer.order.edit'
+                : 'visualizer.layout.edit',
+            )}
+          </button>
+        ) : null}
         <label className={styles.field}>
           <input
             type="checkbox"
@@ -518,7 +591,9 @@ export function VisualizerScreen({
         >
           {t('popout.fullscreen')}
         </button>
-        {unknown ? <span className={styles.unknown}>{unknown}</span> : null}
+        {unknown && view !== 'roll' ? (
+          <span className={styles.unknown}>{unknown}</span>
+        ) : null}
         {error ? (
           <span className={styles.error} role="alert">
             {error}

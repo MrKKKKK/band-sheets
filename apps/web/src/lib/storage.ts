@@ -682,17 +682,21 @@ export function saveViewerSettings(
 /** The MIDI visualizer's choices on this device (#315). */
 export const VISUALIZER_KEY = `${PREFIX}visualizer`;
 
-export const VISUALIZER_VIEWS = ['kit', 'lanes'] as const;
-/** How fast the lanes flow. */
+export const VISUALIZER_VIEWS = ['kit', 'lanes', 'roll'] as const;
+/** How fast the lanes and the piano roll flow. */
 export const VISUALIZER_SPEEDS = ['slow', 'normal', 'fast'] as const;
 
 export interface VisualizerSettings {
-  /** The kit from above, or a lane per pad. */
+  /** The kit from above, a lane per pad, or the piano roll. */
   view: (typeof VISUALIZER_VIEWS)[number];
   speed: (typeof VISUALIZER_SPEEDS)[number];
   background: 'dark' | 'green' | 'blue';
   /** The port chosen for the drums; null = an aD5 when there is one. */
   drums: string | null;
+  /** The port chosen for the keys; null = none yet. */
+  keys: string | null;
+  /** The piano roll's keyboard: all of it, or the octaves played. */
+  range: 'all' | 'played';
   /** Where the pads are, per port. */
   layouts: Record<string, SavedLayout>;
 }
@@ -710,6 +714,8 @@ export function loadVisualizerSettings(
         ? r.background
         : 'dark',
     drums: typeof r.drums === 'string' && r.drums ? r.drums : null,
+    keys: typeof r.keys === 'string' && r.keys ? r.keys : null,
+    range: r.range === 'played' ? 'played' : 'all',
     // fromEntries defines own properties, so a name like "__proto__" is just a key
     layouts: Object.fromEntries(
       Object.entries(isRecord(r.layouts) ? r.layouts : {}).map(([name, l]) => [

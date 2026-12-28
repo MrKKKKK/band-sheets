@@ -11,7 +11,8 @@
  * known).
  */
 import { drawUnknown } from './drawKit';
-import { isCymbal, KIT_HEIGHT, KIT_WIDTH, PAD_COLORS } from './kit';
+import { unitsIn, type Size } from './flow';
+import { isCymbal, PAD_COLORS } from './kit';
 import {
   arc,
   BACKGROUNDS,
@@ -26,9 +27,6 @@ import { GHOST, lightMs, openingAt, type Stage } from './stage';
 import { ageOf, type Trail, type Trails } from './trails';
 import type { Pad } from './visualizer';
 
-/** How far up a mark goes in a second (the picture is about 640 high). */
-export const FLOW = { slow: 120, normal: 185, fast: 280 };
-
 /** From the bottom: the line, the pads and the kick. */
 const LINE = 92;
 const FACE = '#1c1f26';
@@ -36,10 +34,7 @@ const GREY = '#596170';
 /** Up to here the hi-hat counts as closed. */
 const CLOSED = 0.12;
 
-export interface LanesOptions extends PenOptions {
-  /** The canvas's size in CSS pixels. */
-  width: number;
-  height: number;
+export interface LanesOptions extends PenOptions, Size {
   /** From left to right, without the kick. */
   lanes: readonly Pad[];
   names: Record<Pad, string>;
@@ -47,21 +42,15 @@ export interface LanesOptions extends PenOptions {
   flow: number;
 }
 
-/** The window in units: at least 900 × 640, wider or higher as it is. */
-function sizeIn(o: LanesOptions) {
-  const scale = Math.min(o.width / KIT_WIDTH, o.height / KIT_HEIGHT);
-  return { scale, w: o.width / scale, h: o.height / scale };
-}
-
 /** A mark is still on its way: another frame is needed. */
 export function flowing(
   trails: Trails,
   now: number,
-  o: Pick<LanesOptions, 'width' | 'height' | 'flow'>,
+  o: Size & { flow: number },
 ): boolean {
   const last = trails.list.at(-1);
   if (!last || o.width <= 0 || o.height <= 0) return false;
-  const { h } = sizeIn(o as LanesOptions);
+  const { h } = unitsIn(o);
   return (ageOf(trails, last, now) / 1000) * o.flow < h;
 }
 
@@ -189,7 +178,7 @@ export function drawLanes(
   ctx.globalAlpha = 1;
   ctx.fillStyle = BACKGROUNDS[o.background];
   ctx.fillRect(0, 0, o.width, o.height);
-  const { scale, w, h } = sizeIn(o);
+  const { scale, w, h } = unitsIn(o);
   ctx.scale(scale, scale);
   const pen = new Pen(ctx, o);
   const small = isSmall(o.width, o.height);

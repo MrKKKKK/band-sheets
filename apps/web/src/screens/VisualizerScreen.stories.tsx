@@ -13,7 +13,9 @@ import {
 import { drawKit } from '../lib/visualizer/drawKit';
 import { DEFAULT_LAYOUT, PADS } from '../lib/visualizer/kit';
 import { drawLanes } from '../lib/visualizer/drawLanes';
+import { drawRoll } from '../lib/visualizer/drawRoll';
 import { hear, newStage } from '../lib/visualizer/stage';
+import { newRoll, press } from '../lib/visualizer/roll';
 import { newTrails, trace } from '../lib/visualizer/trails';
 import type { Pad, Played, Zone } from '../lib/visualizer/visualizer';
 import {
@@ -34,6 +36,13 @@ const hit = (
   note: 0,
   ...(open === undefined ? {} : { open }),
 });
+
+const on = (key: number, velocity: number): Played => ({
+  type: 'noteOn',
+  key,
+  velocity,
+});
+const off = (key: number): Played => ({ type: 'noteOff', key });
 
 /** Every shape at once (canvas VizBusy). */
 const BUSY: Played[] = [
@@ -56,6 +65,8 @@ const setup = (
     drums?: string;
     view?: string;
     speed?: string;
+    keys?: string;
+    range?: string;
   } = {},
 ) => ({
   commands: createFakeVisualizer(ports),
@@ -156,6 +167,27 @@ export const EveryFrame: Story = {
                 names: {} as Record<Pad, string>,
                 gauge: ['', '', ''],
               });
+            const roll = newRoll();
+            const events: Played[] = [
+              { type: 'sustain', depth: velocity / 127 },
+              on(0, velocity),
+              on(61, velocity),
+              off(61),
+              on(127, velocity),
+            ];
+            for (const event of events)
+              press(roll, { ...event, seq: 1, at: 0 }, 0);
+            for (let now = 0; now <= 5200; now += 400)
+              for (const range of ['all', 'played'] as const)
+                drawRoll(ctx, roll, now, {
+                  width: 60,
+                  height: 40,
+                  background,
+                  dim: still,
+                  range,
+                  damper: '',
+                  flow: 185,
+                });
             const trails = newTrails();
             for (const pad of PADS)
               for (const open of [undefined, 0, 0.5, 1])
@@ -295,6 +327,8 @@ export const BarAndChoices: Story = {
       speed: 'normal',
       background: 'green',
       drums: 'TD-17',
+      keys: null,
+      range: 'all',
       layouts: {},
     });
     await userEvent.click(c.getByLabelText('常に手前'));
@@ -375,6 +409,100 @@ export const ChangeLayout: Story = {
     await userEvent.click(c.getByRole('button', { name: '⇆ 左右を反転' }));
     await userEvent.click(c.getByRole('button', { name: '完了' }));
     await expect(saved()!.hiHat.x).toBe(720);
+  },
+};
+
+/** Chords and a melody, with the damper (canvas VizPiano). */
+const TUNE: Played[][] = [
+  [{ type: 'sustain', depth: 0 }, on(48, 70), on(52, 60), on(55, 60)],
+  [on(72, 110)],
+  [off(72), on(71, 40)],
+  [off(71), off(48), off(52), off(55), { type: 'sustain', depth: 0.6 }],
+  [on(60, 100)],
+  [off(60), on(64, 80)],
+  [off(64), on(66, 80)],
+  [off(66), on(67, 120)],
+  [on(36, 127), on(43, 90)],
+  [off(67), off(36), off(43)],
+];
+function Tune(args: VisualizerScreenProps) {
+  const fake = args.commands as FakeVisualizer;
+  useEffect(() => {
+    let i = 0;
+    const timer = setInterval(() => fake.play(...TUNE[i++ % TUNE.length]), 300);
+    return () => clearInterval(timer);
+  }, [fake]);
+  return <VisualizerScreen {...args} />;
+}
+export const PianoRoll: Story = {
+  args: setup(['UM-ONE'], { view: 'roll', keys: 'UM-ONE' }),
+  render: (args) => <Tune {...args} />,
+};
+export const PianoRollPlayedGreen: Story = {
+  args: setup(['UM-ONE'], {
+    view: 'roll',
+    keys: 'UM-ONE',
+    range: 'played',
+    background: 'green',
+  }),
+  render: (args) => <Tune {...args} />,
+};
+
+export const PianoRollFlows: Story = {
+  args: { ...setup(['aD5', 'UM-ONE']), barMs: 60_000 },
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
+    await userEvent.pointer({
+      target: c.getByTestId('visualizer-screen'),
+      coords: { x: 50, y: 50 },
+    });
+    await waitFor(() =>
+      expect(getComputedStyle(c.getByTestId('visualizer-bar')).opacity).toBe(
+        '1',
+      ),
+    );
+    await userEvent.click(c.getByRole('button', { name: 'ピアノロール' }));
+    // No keyboard is chosen for the user; the drums' choice stays.
+    await c.findByRole('heading', { name: '鍵盤を選んでください' });
+    await waitFor(() => expect(fake.listening).toBeNull());
+    await userEvent.selectOptions(c.getByLabelText('楽器'), 'UM-ONE');
+    await waitFor(() => expect(fake.listening).toBe('UM-ONE'));
+    await waitFor(() => expect(c.queryByRole('heading')).toBeNull());
+    await expect(loadVisualizerSettings(args.storage)).toMatchObject({
+      view: 'roll',
+      keys: 'UM-ONE',
+      drums: null,
+    });
+    await expect(c.queryByRole('button', { name: '配置を直す' })).toBeNull();
+
+    /** From where to where (0 – 1 of the height) middle C's band is. */
+    const band = (): [number, number] | null => {
+      const canvas = canvasElement.querySelector('canvas')!;
+      const x = Math.round((canvas.width * 23.5) / 52);
+      const scale = Math.min(canvas.width / 900, canvas.height / 640);
+      const line = Math.floor(canvas.height - 108 * scale);
+      const { data } = canvas.getContext('2d')!.getImageData(x, 0, 1, line);
+      const lit = [];
+      for (let y = 0; y < line; y++) if (data[y * 4 + 2] > 150) lit.push(y);
+      return lit.length > 0 ? [lit[0] / line, lit.at(-1)! / line] : null;
+    };
+    await expect(band()).toBeNull();
+    fake.play(on(60, 120));
+    // It grows from its key while the key is down, then leaves it.
+    await waitFor(() => expect(band()?.[0]).toBeLessThan(0.7), {
+      timeout: 3000,
+    });
+    await expect(band()![1]).toBeGreaterThan(0.97);
+    fake.play(off(60));
+    await waitFor(() => expect(band()![1]).toBeLessThan(0.7), {
+      timeout: 3000,
+    });
+
+    // Back to the drums: their instrument again.
+    await userEvent.click(c.getByRole('button', { name: '俯瞰図' }));
+    await waitFor(() => expect(fake.listening).toBe('aD5'));
   },
 };
 
