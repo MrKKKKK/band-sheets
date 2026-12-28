@@ -23,7 +23,7 @@ import {
 } from '../../hooks/useWorkspaceEngine';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { MidiProvider } from '../MidiProvider/MidiProvider';
-import { useState } from 'react';
+import { createRef, useState } from 'react';
 import type { MidiCommands } from '../../lib/midi/midi';
 import {
   createFakeChannels,
@@ -36,6 +36,8 @@ import {
   type HostMessage,
 } from '../../lib/popout/popout';
 import { POPOUT_CHECK_MS } from '../../hooks/usePopoutHost';
+import { parseBandset } from '../../lib/bandset';
+import { setPlayContext, type SetPlayContext } from '../../lib/setPlay';
 import { SAVE_MAX_MS } from '../../lib/sync/saveCadence';
 
 const user = () => userEvent.setup();
@@ -1592,6 +1594,150 @@ describe('WorkspaceFrame session mode (#231 D5-3a)', () => {
         '最後のセクションです',
       ),
     );
+  });
+});
+
+describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
+  const SONG = `{title: 帰り道}
+{key: C}
+{start_of_part: Lead}
+\\section "A"
+:4 C4 D4 E4 F4 |
+{end_of_part}
+`;
+  const NEXT = { kind: 'cc', number: 65, channel: 1 } as const;
+  const SET = parseBandset(
+    '{title: 冬ライブ}\n{song: s1 | 帰り道 | transpose: 2}\n{song: s2 | 夜明け}\n',
+  );
+  const CONTEXT = setPlayContext(
+    SET,
+    [
+      { songId: 's1', title: '帰り道', summary: 'C', parts: '' },
+      { songId: 's2', title: '夜明け', summary: 'C', parts: '' },
+    ],
+    1,
+  )!;
+  function setup(set: SetPlayContext | null) {
+    const engine = createFakeAudioEngine();
+    const text = createSongTextStore();
+    text.set(SONG);
+    const midi = createFakeMidi({
+      mappings: [{ action: 'session.nextSong', trigger: NEXT }],
+    });
+    const onGoSong = vi.fn();
+    const leave = createRef<() => Promise<boolean>>();
+    const popout = createFakePopout();
+    const channels = createFakeChannels();
+    render(
+      <MidiProvider commands={midi}>
+        <WorkspaceFrame
+          title="帰り道"
+          transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
+          place=""
+          view="score"
+          onView={() => {}}
+          inboxCount={0}
+          side={null}
+          engine={engine}
+          songText={text}
+          songId="s1"
+          mode="session"
+          set={set}
+          onGoSong={onGoSong}
+          leaveSongRef={leave}
+          popout={popout}
+          poppedOut
+          onPoppedOut={() => {}}
+          popoutChannels={channels}
+        >
+          <p>view</p>
+        </WorkspaceFrame>
+      </MidiProvider>,
+    );
+    return { engine, midi, onGoSong, leave, popout, channels };
+  }
+  const keysSent = (engine: ReturnType<typeof createFakeAudioEngine>) =>
+    engine.calls
+      .filter((c) => c.method === 'part.set' && c.params?.id === 'Lead')
+      .map((c) => (c.params!.notes as number[][]).map((n) => n[2]));
+
+  it("plays the song in the setlist's key", async () => {
+    const { engine } = setup(CONTEXT);
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await waitFor(() => expect(keysSent(engine)).toEqual([[62, 64, 66, 67]]));
+    expect(screen.getByRole('button', { name: '録音' })).toBeDisabled();
+  });
+
+  it('leaves the song faded out, without a loop, at its start', async () => {
+    const { engine, leave } = setup(null);
+    // Nothing to stop while the engine does not run.
+    await expect(leave.current!()).resolves.toBe(true);
+    expect(engine.calls).toEqual([]);
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    fireEvent.click(screen.getByRole('button', { name: 'ループ' }));
+    await waitFor(() => expect(lastLoop(engine)).toBeDefined());
+    await act(async () => {
+      await leave.current!();
+    });
+    expect(
+      engine.calls.filter((c) => c.method.startsWith('transport.')).slice(-3),
+    ).toEqual([
+      { method: 'transport.stop', params: { fadeMs: 300 } },
+      { method: 'transport.loop', params: { on: false } },
+      { method: 'transport.seek', params: { seconds: 0 } },
+    ]);
+  });
+
+  it('does not leave a song that is being recorded', async () => {
+    const { leave, midi, onGoSong } = setup({
+      ...CONTEXT,
+      transpose: undefined,
+    });
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await screen.findByText('録音：カウントイン');
+    expect(screen.getByRole('button', { name: '次の曲' })).toBeDisabled();
+    expect(screen.getByTestId('set-song-2')).toBeDisabled();
+    midi.press(NEXT, 'FS-6');
+    await waitFor(() =>
+      expect(screen.getByTestId('session-live')).toHaveTextContent(
+        '録音中は曲を移れません',
+      ),
+    );
+    expect(onGoSong).not.toHaveBeenCalled();
+    await expect(leave.current!()).resolves.toBe(false);
+  });
+
+  it('says that 次の曲 needs a setlist', async () => {
+    const { midi, onGoSong } = setup(null);
+    midi.press(NEXT, 'FS-6');
+    await waitFor(() =>
+      expect(screen.getByTestId('session-live')).toHaveTextContent(
+        'セットリストを演奏しているときに使えます',
+      ),
+    );
+    expect(onGoSong).not.toHaveBeenCalled();
+  });
+
+  it('gives the pop-out the setlist and takes its move', async () => {
+    const { onGoSong, channels } = setup(CONTEXT);
+    const panel = panelChannel(channels);
+    const got: HostMessage[] = [];
+    panel.listen((m) => got.push(m));
+    panel.post({ type: 'hello' });
+    await waitFor(() =>
+      expect(got.findLast((m) => m.type === 'song')).toMatchObject({
+        songId: 's1',
+        set: {
+          context: { at: 1, transpose: 2 },
+          next: '次：夜明け（キー C）',
+          pedal: 'ペダル・MIDI：CC 65 · ch1＝次の曲',
+        },
+      }),
+    );
+    panel.post({ type: 'go', at: 2 });
+    await waitFor(() => expect(onGoSong).toHaveBeenCalledWith(2));
+    panel.close();
   });
 });
 

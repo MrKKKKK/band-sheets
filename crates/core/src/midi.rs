@@ -136,6 +136,8 @@ pub const ACTIONS: &[&str] = &[
     SESSION_TALK,
     SESSION_NEXT_SECTION,
     SESSION_PREV_SECTION,
+    SESSION_NEXT_SONG,
+    SESSION_PREV_SONG,
 ];
 
 /// The viewer's 次へ: the next page, or a scroll down (as the pedal keys).
@@ -171,6 +173,10 @@ pub const SESSION_TALK: &str = "session.talk";
 pub const SESSION_NEXT_SECTION: &str = "session.nextSection";
 /// The start of the previous section.
 pub const SESSION_PREV_SECTION: &str = "session.prevSection";
+/// The setlist's next song (D8-5, #240).
+pub const SESSION_NEXT_SONG: &str = "session.nextSong";
+/// The setlist's previous song.
+pub const SESSION_PREV_SONG: &str = "session.prevSong";
 
 /// One action's control.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -381,6 +387,7 @@ mod tests {
         assert!(!is_action("mixer.mute"));
         assert!(is_action(VIEWER_NEXT));
         assert!(is_action(SESSION_SCENE_RHYTHM));
+        assert!(is_action(SESSION_NEXT_SONG) && is_action("session.prevSong"));
         assert!(is_action("session.mute.drums"));
         assert!(is_action(SESSION_TALK) && is_held_action(SESSION_TALK));
         assert!(!is_held_action(SESSION_CLICK));

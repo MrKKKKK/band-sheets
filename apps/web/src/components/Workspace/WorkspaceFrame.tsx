@@ -39,9 +39,18 @@
  * between the bands), which the screens use instead of the window height.
  */
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ArrangeView } from '../Arrange/ArrangeView';
 import { MixView } from '../Mix/MixView';
+import { NextSongLine } from '../Session/NextSongLine';
+import { SetSongs } from '../Session/SetSongs';
 import { SessionPanel } from '../Session/SessionPanel';
 import { SessionStrip } from '../Session/SessionStrip';
 import { SendPanel } from '../Syncroom/SendPanel';
@@ -71,7 +80,17 @@ import {
   togglePart,
 } from '../../lib/engine/session';
 import { useMidiActions } from '../../hooks/useMidiActions';
-import { isSessionAction, isViewerAction } from '../../lib/midi/midi';
+import { useMidiMappings } from '../../hooks/useMidiMappings';
+import {
+  MIDI_ACTIONS,
+  isSessionAction,
+  isSetAction,
+  isViewerAction,
+  triggerLabel,
+  type MidiAction,
+} from '../../lib/midi/midi';
+import type { SetPlayContext } from '../../lib/setPlay';
+import { displayKey, transposeKey } from '../../lib/transpose';
 import { usePopoutHost } from '../../hooks/usePopoutHost';
 import { isSetId } from '../../lib/setlist';
 import type { ChannelFactory, PopoutCommands } from '../../lib/popout/popout';
@@ -119,6 +138,15 @@ export type WorkspaceFrameProps = {
   /** 制作 / セッション (D5-3a). */
   mode?: WorkspaceMode;
   onMode?(mode: WorkspaceMode): void;
+  /** The setlist the song plays in (D8-5, session mode); stable. */
+  set?: SetPlayContext | null;
+  /** To the setlist's `at`-th song (the caller waits for `leaveSong`). */
+  onGoSong?(at: number): void;
+  /**
+   * Filled by the frame: fades the song out and stops it before the
+   * setlist's next song; false = not now (a take is being recorded).
+   */
+  leaveSongRef?: RefObject<(() => Promise<boolean>) | null>;
   /** Where 自分のパート is kept (per song). */
   storage?: KeyValueStorage | null;
   /** The pop-out window's commands (desktop app); none = no 「⧉ ポップアウト」. */
@@ -131,11 +159,19 @@ export type WorkspaceFrameProps = {
   children: ReactNode;
 };
 
+/** What the line under the chart says a control does (D8-5). */
+const PEDAL_ACTIONS: readonly MidiAction[] = [
+  'session.nextSection',
+  'session.prevSection',
+  'session.nextSong',
+  'session.prevSong',
+];
+
 export type WorkspaceMode = 'production' | 'session';
 
 export function WorkspaceFrame({
   title,
-  transport,
+  transport: written,
   place,
   view,
   onView,
@@ -149,6 +185,9 @@ export function WorkspaceFrame({
   songId = null,
   mode = 'production',
   onMode,
+  set = null,
+  onGoSong,
+  leaveSongRef,
   storage = null,
   popout = null,
   poppedOut = false,
@@ -157,8 +196,26 @@ export function WorkspaceFrame({
   children,
 }: WorkspaceFrameProps) {
   const t = useT();
-  const audio = useWorkspaceEngine(engine, transport, songText, songId);
   const session = mode === 'session';
+  // A setlist may play the song in another key and tempo (D8-5).
+  const setTranspose = set?.transpose ?? 0;
+  const setTempo = set?.tempo;
+  const as = useMemo(
+    () => ({ transpose: setTranspose, tempo: setTempo }),
+    [setTranspose, setTempo],
+  );
+  const audio = useWorkspaceEngine(engine, written, songText, songId, as);
+  const transport = useMemo(
+    () => ({
+      ...written,
+      tempo: setTempo ?? written.tempo,
+      key:
+        written.key !== undefined && setTranspose !== 0
+          ? displayKey(transposeKey(written.key, setTranspose) ?? written.key)
+          : written.key,
+    }),
+    [written, setTempo, setTranspose],
+  );
   const syncroom = useSyncroom(
     engine,
     audio.status,
@@ -196,6 +253,59 @@ export function WorkspaceFrame({
   const [live, setLive] = useState('');
   const say = (message: string) =>
     setLive((cur) => (cur === message ? `${message}\u00a0` : message));
+  // Moving through a setlist (D8-5).
+  const setAt = set?.at ?? null;
+  const [songSaid, setSongSaid] = useState(setAt);
+  if (songSaid !== setAt) {
+    setSongSaid(setAt);
+    if (songSaid !== null && setAt !== null)
+      setLive(t('session.live.song', { title }));
+  }
+  const goSong = (at: number) => {
+    if (audio.recording !== null) say(t('session.live.songRecording'));
+    else onGoSong?.(at);
+  };
+  const leave = audio.leaveSong;
+  useEffect(() => {
+    if (!leaveSongRef) return;
+    leaveSongRef.current = leave;
+    return () => {
+      leaveSongRef.current = null;
+    };
+  });
+  const mappings = useMidiMappings(session && set !== null && !settingsOpen);
+  const nextLine = !set
+    ? ''
+    : !set.next
+      ? t('session.set.lastLine')
+      : set.nextKey
+        ? t('session.set.nextLineKey', {
+            title: set.next.title,
+            key: set.nextKey,
+          })
+        : t('session.set.nextLine', { title: set.next.title });
+  const pedalItems = set
+    ? PEDAL_ACTIONS.flatMap((id) => {
+        const m = mappings.find((x) => x.action === id);
+        const a = MIDI_ACTIONS.find((x) => x.id === id);
+        return m && a
+          ? [
+              t('session.set.pedalItem', {
+                control: triggerLabel(m.trigger),
+                action: t(a.label),
+              }),
+            ]
+          : [];
+      })
+    : [];
+  const pedalLine =
+    pedalItems.length > 0
+      ? t('session.set.pedal', { list: pedalItems.join(' · ') })
+      : '';
+  const popoutSet = useMemo(
+    () => (set ? { context: set, next: nextLine, pedal: pedalLine } : null),
+    [set, nextLine, pedalLine],
+  );
   const engineSong = audio.song;
   const tick = tickAt(meters?.seconds ?? 0, audio.bpm);
   const sections = engineSong?.sections ?? [];
@@ -223,6 +333,22 @@ export function WorkspaceFrame({
   useMidiActions(
     (action) => {
       if (!isSessionAction(action)) return;
+      if (isSetAction(action)) {
+        const forward = action === 'session.nextSong';
+        const to = forward ? set?.next : set?.prev;
+        if (to) goSong(to.at);
+        else
+          say(
+            t(
+              !set
+                ? 'session.live.noSet'
+                : forward
+                  ? 'session.live.lastSong'
+                  : 'session.live.firstSong',
+            ),
+          );
+        return;
+      }
       const parts = engineSong?.parts ?? [];
       const r = runSessionAction(
         action,
@@ -256,6 +382,7 @@ export function WorkspaceFrame({
     songText,
     songId,
     title,
+    set: popoutSet,
     transport: {
       seconds: meters?.seconds ?? 0,
       bpm: audio.bpm,
@@ -270,6 +397,7 @@ export function WorkspaceFrame({
     onSeek: (seekTick) => {
       if (!off) audio.seek(secondsAt(seekTick, audio.bpm));
     },
+    onGo: goSong,
     channels: popoutChannels,
   });
   // The viewer is in the other window: its MIDI actions go there.
@@ -320,7 +448,7 @@ export function WorkspaceFrame({
   const recordOff =
     off ||
     recording === 'busy' ||
-    (!recording && (audio.playing || audio.speed !== 100));
+    (!recording && (audio.playing || audio.speed !== 100 || audio.altered));
   // A take's own line, with what its start had to say (another channel).
   const statusLine =
     [recordLine, audio.message].filter(Boolean).join(' · ') ||
@@ -353,30 +481,50 @@ export function WorkspaceFrame({
   ]
     .filter(Boolean)
     .join(' · ');
+  const heading = set
+    ? t('session.set.title', { name: set.name, kind: set.kindLabel })
+    : title;
   return (
     <div
-      className={`${styles.frame} ${session ? styles.session : ''}`}
+      className={[
+        styles.frame,
+        session ? styles.session : '',
+        session && set ? styles.inSet : '',
+      ].join(' ')}
       data-testid="workspace"
       data-mode={mode}
     >
       <header className={styles.top}>
         <span className={styles.brand}>{t('workspace.brand')}</span>
-        <span className={styles.title} title={title}>
-          {title}
+        <span className={styles.title} title={heading}>
+          {heading}
         </span>
         <div
           className={styles.transport}
           role="group"
           aria-label={t('workspace.transport.group')}
         >
-          <button
-            type="button"
-            disabled={off || recording !== null}
-            aria-label={t('workspace.transport.toStart')}
-            onClick={audio.toStart}
-          >
-            ⏮
-          </button>
+          {set ? (
+            <button
+              type="button"
+              disabled={off || recording !== null || !set.prev}
+              aria-label={t('session.set.prevSong')}
+              title={set.prev?.title}
+              onClick={() => set.prev && goSong(set.prev.at)}
+              data-testid="transport-prev-song"
+            >
+              ⏮
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={off || recording !== null}
+              aria-label={t('workspace.transport.toStart')}
+              onClick={audio.toStart}
+            >
+              ⏮
+            </button>
+          )}
           <button
             type="button"
             disabled={off || recording === 'busy'}
@@ -391,6 +539,18 @@ export function WorkspaceFrame({
           >
             {audio.playing || recording ? '■' : '▶'}
           </button>
+          {set ? (
+            <button
+              type="button"
+              disabled={off || recording !== null || !set.next}
+              aria-label={t('session.set.nextSong')}
+              title={set.next?.title}
+              onClick={() => set.next && goSong(set.next.at)}
+              data-testid="transport-next-song"
+            >
+              ⏭
+            </button>
+          ) : null}
           <button
             type="button"
             disabled={recordOff}
@@ -403,7 +563,9 @@ export function WorkspaceFrame({
             title={
               !recording && audio.speed !== 100
                 ? t('workspace.record.speedOnly')
-                : undefined
+                : !recording && audio.altered
+                  ? t('session.set.altered')
+                  : undefined
             }
             className={recording ? styles.rec : undefined}
             onClick={audio.record}
@@ -524,6 +686,20 @@ export function WorkspaceFrame({
         ) : null}
         {session ? null : <span className={styles.place}>{place}</span>}
       </header>
+      {session && set ? (
+        <>
+          <div className={styles.setSongs}>
+            <SetSongs
+              set={set}
+              disabled={off || recording !== null}
+              onGo={goSong}
+            />
+          </div>
+          <div className={styles.nextSong}>
+            <NextSongLine next={nextLine} pedal={pedalLine} />
+          </div>
+        </>
+      ) : null}
       {session ? (
         <>
           <div className={styles.strip}>

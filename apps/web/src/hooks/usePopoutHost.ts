@@ -13,6 +13,7 @@ import {
   type ChannelFactory,
   type HostMessage,
   type PopoutCommands,
+  type PopoutSet,
   type PopoutTransport,
 } from '../lib/popout/popout';
 
@@ -24,11 +25,17 @@ function sendSong(
     songText,
     songId,
     title,
-  }: { songText: SongTextSource | null; songId: string | null; title: string },
+    set,
+  }: {
+    songText: SongTextSource | null;
+    songId: string | null;
+    title: string;
+    set: PopoutSet | null;
+  },
 ) {
   const text = songText?.get();
   if (songId && typeof text === 'string')
-    ch.post({ type: 'song', songId, title, text });
+    ch.post({ type: 'song', songId, title, text, ...(set ? { set } : {}) });
 }
 /** After a 「bye」: long enough for a reload to come back. */
 export const BYE_CHECK_MS = 500;
@@ -41,8 +48,12 @@ export interface PopoutHostOptions {
   songText: SongTextSource | null;
   songId: string | null;
   title: string;
+  /** The setlist the song plays in (D8-5); stable while nothing changes. */
+  set?: PopoutSet | null;
   transport: PopoutTransport;
   onSeek(tick: number): void;
+  /** To the setlist's `at`-th song. */
+  onGo?(at: number): void;
   channels?: ChannelFactory;
 }
 
@@ -53,13 +64,25 @@ export function usePopoutHost({
   songText,
   songId,
   title,
+  set = null,
   transport,
   onSeek,
+  onGo,
   channels,
 }: PopoutHostOptions): { post(message: HostMessage): void } {
-  const live = useRef({ onClosed, songText, songId, title, transport, onSeek });
+  const now = {
+    onClosed,
+    songText,
+    songId,
+    title,
+    set,
+    transport,
+    onSeek,
+    onGo,
+  };
+  const live = useRef(now);
   useEffect(() => {
-    live.current = { onClosed, songText, songId, title, transport, onSeek };
+    live.current = now;
   });
   const channel = useRef<ReturnType<typeof hostChannel> | null>(null);
   const active = open && popout !== null;
@@ -83,6 +106,8 @@ export function usePopoutHost({
         ch.post({ type: 'transport', transport: live.current.transport });
       } else if (m.type === 'seek') {
         live.current.onSeek(m.tick);
+      } else if (m.type === 'go') {
+        live.current.onGo?.(m.at);
       } else {
         clearTimeout(byeTimer);
         byeTimer = setTimeout(() => void check(), BYE_CHECK_MS);
@@ -106,10 +131,10 @@ export function usePopoutHost({
   useEffect(() => {
     const ch = channel.current;
     if (!active || !ch) return;
-    const send = () => sendSong(ch, { songText, songId, title });
+    const send = () => sendSong(ch, { songText, songId, title, set });
     send();
     return songText?.subscribe(send);
-  }, [active, songText, songId, title]);
+  }, [active, songText, songId, title, set]);
 
   const sent = useRef('');
   const json = active ? JSON.stringify(transport) : '';

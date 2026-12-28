@@ -41,6 +41,8 @@ export interface SetPlayContext {
   total: number;
   prev: SetStep | null;
   next: SetStep | null;
+  /** The next song's key as this setlist plays it: 「B♭ → A♭」, 「C」, ''. */
+  nextKey: string;
   /** Missing songs between this one and `next`. */
   skipped: SetStep[];
   list: SetJumpItem[];
@@ -75,6 +77,15 @@ function playedKey(key: string | undefined, transpose: number): string {
   return to === null
     ? `移調 ${formatTranspose(transpose)}`
     : `${displayKey(to)}（${formatTranspose(transpose)}）`;
+}
+
+/** 「B♭ → A♭」: the song's key and the one it is played in. */
+function keyChange(key: string | undefined, transpose: number): string {
+  if (key === undefined) return '';
+  const to = transpose === 0 ? null : transposeKey(key, transpose);
+  return to === null
+    ? displayKey(key)
+    : `${displayKey(key)} → ${displayKey(to)}`;
 }
 
 /**
@@ -114,6 +125,7 @@ export function setPlayContext(
     total: set.songs.length,
     prev: prev && step(prev),
     next: next && step(next),
+    nextKey: next ? keyChange(entryKey(next.found!), next.transpose) : '',
     skipped,
     list: steps.map((s) => {
       const key = s.found ? playedKey(entryKey(s.found), s.transpose) : '';
@@ -172,4 +184,11 @@ export interface SetCarry {
 /** A setlist as the viewer gets it: the context and how to move. */
 export interface ViewerSet extends SetPlayContext {
   onGo: (at: number, carry: SetCarry) => void;
+  /** No setlist bar: the frame around the viewer shows the songs (D8-5). */
+  noBar?: boolean;
+  /**
+   * Play mode's fullscreen is this viewer's own, not the document's: the
+   * viewer sits in the workspace or the pop-out (D8-5).
+   */
+  ownFullscreen?: boolean;
 }

@@ -1,7 +1,7 @@
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { MidiProvider } from '../MidiProvider/MidiProvider';
 import type { Meta, StoryObj } from '@storybook/react-vite';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { expect, fn, userEvent, waitFor, within } from 'storybook/test';
 import type { EngineCommands } from '../../lib/engine/engine';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
@@ -9,6 +9,8 @@ import {
   DEFAULT_AUDIO_SETTINGS,
   type SendMeters,
 } from '../../lib/engine/engine';
+import { parseBandset } from '../../lib/bandset';
+import { setPlayContext } from '../../lib/setPlay';
 import type { SongEntry } from '../../lib/syncTypes';
 import type { WorkspaceView } from '../../lib/workspace';
 import { ProjectSideView } from './ProjectSideView';
@@ -38,7 +40,7 @@ const songs: SongEntry[] = [
   entry('set-1', '2026冬ライブ'),
   entry('s1', 'スラーの確認'),
   entry('s2', '帰り道'),
-  entry('s3', '週末ブルース'),
+  entry('s3', '週末ブルース', { summary: 'Bb ・ ♩=96' }),
   entry('k1', '無題のスケッチ', { sketch: true }),
 ];
 
@@ -63,12 +65,21 @@ const SESSION_SONG = `{title: スラーの確認}
 {end_of_part}
 `;
 
+const LIVE_SET = parseBandset(`{title: 2026冬ライブ}
+{kind: setlist}
+{song: s2 | 帰り道}
+{song: s1 | スラーの確認 | transpose: -2 | tempo: 112}
+{song: gone | 古い夜明け}
+{song: s3 | 週末ブルース | transpose: -2}
+`);
+
 function Frame({
   onOpen,
   onOpenSettings,
   engine = null,
   initialMode = 'production',
   withPopout = false,
+  setlist = false,
 }: {
   onOpen: (id: string) => void;
   onOpenSettings: () => void;
@@ -76,7 +87,14 @@ function Frame({
   initialMode?: WorkspaceMode;
   /** 「⧉ ポップアウト」 on a window in memory (D5-3c). */
   withPopout?: boolean;
+  /** The song plays as the second of a setlist (D8-5). */
+  setlist?: boolean;
 }) {
+  const [songAt, setSongAt] = useState(2);
+  const set = useMemo(
+    () => (setlist ? setPlayContext(LIVE_SET, songs, songAt) : null),
+    [setlist, songAt],
+  );
   const [popout] = useState(() => (withPopout ? createFakePopout() : null));
   const [channels] = useState(createFakeChannels);
   const [poppedOut, setPoppedOut] = useState(false);
@@ -102,6 +120,8 @@ function Frame({
       songId="s1"
       storage={storage}
       mode={mode}
+      set={set}
+      onGoSong={setSongAt}
       onMode={(m) => {
         if (m !== 'session') setPoppedOut(false);
         setMode(m);
@@ -223,6 +243,21 @@ export const Transport: Story = {
   },
 };
 
+const setMidi = createFakeMidi({
+  mappings: [
+    {
+      action: 'session.nextSection',
+      trigger: { kind: 'cc', number: 64, channel: 1 },
+      device: 'FS-6',
+    },
+    {
+      action: 'session.nextSong',
+      trigger: { kind: 'cc', number: 65, channel: 1 },
+      device: 'FS-6',
+    },
+  ],
+});
+
 /**
  * Session mode (D5-3a; canvas SessionStudio): the section strip, the parts
  * and scenes on the right, the number keys.
@@ -249,6 +284,44 @@ export const Session: Story = {
     await expect(
       c.queryByRole('region', { name: 'パートとシーン' }),
     ).toBeNull();
+  },
+};
+
+/**
+ * A setlist plays (D8-5; canvas SessionMode): its songs on the left, ⏮ / ⏭
+ * go from song to song, the next one and the pedal under the chart.
+ */
+export const Setlist: Story = {
+  args: {
+    engine: createFakeAudioEngine(),
+    initialMode: 'session',
+    setlist: true,
+  },
+  decorators: [
+    (Story) => (
+      <MidiProvider commands={setMidi}>
+        <Story />
+      </MidiProvider>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const line = c.getByTestId('next-song-line');
+    await expect(line).toHaveTextContent('次：週末ブルース（キー B♭ → A♭）');
+    await waitFor(() =>
+      expect(line).toHaveTextContent('CC 64 · ch1＝次のセクション'),
+    );
+    await expect(c.getByTestId('transport-key')).toHaveTextContent('Key B♭');
+    await expect(c.getByTestId('set-song-3')).toBeDisabled();
+    await userEvent.click(c.getByRole('button', { name: '次の曲' }));
+    await expect(c.getByTestId('set-song-4')).toHaveAttribute(
+      'aria-current',
+      'true',
+    );
+    await expect(line).toHaveTextContent('最後の曲です');
+    await expect(c.getByRole('button', { name: '次の曲' })).toBeDisabled();
+    await userEvent.click(c.getByTestId('set-song-2'));
+    await expect(c.getByTestId('set-song-4')).toHaveTextContent('次');
   },
 };
 

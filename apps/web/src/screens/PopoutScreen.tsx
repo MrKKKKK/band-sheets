@@ -13,6 +13,7 @@
  * shows the viewer in the main window again.
  */
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { NextSongLine } from '../components/Session/NextSongLine';
 import { SessionStrip } from '../components/Session/SessionStrip';
 import { Viewer } from '../components/Viewer/Viewer';
 import {
@@ -30,6 +31,7 @@ import {
   type ChannelFactory,
   type PanelMessage,
   type PopoutCommands,
+  type PopoutSet,
   type PopoutTransport,
 } from '../lib/popout/popout';
 import type { KeyValueStorage } from '../lib/storage';
@@ -66,6 +68,7 @@ export function PopoutScreen({
     songId: string;
     title: string;
     text: string;
+    set?: PopoutSet;
   } | null>(null);
   const [transport, setTransport] = useState<PopoutTransport | null>(null);
   const [onTop, setOnTop] = useState(false);
@@ -158,7 +161,10 @@ export function PopoutScreen({
     : '';
 
   return (
-    <div className={styles.screen} data-testid="popout-screen">
+    <div
+      className={`${styles.screen} ${song?.set ? styles.inSet : ''}`}
+      data-testid="popout-screen"
+    >
       <header className={styles.top}>
         <span className={styles.brand}>{t('popout.brand')}</span>
         <span
@@ -230,7 +236,19 @@ export function PopoutScreen({
         {song && parsed ? (
           <MidiContext.Provider value={hub}>
             <Viewer
-              key={song.songId}
+              key={
+                song.set ? `${song.songId}:${song.set.context.at}` : song.songId
+              }
+              set={
+                song.set
+                  ? {
+                      ...song.set.context,
+                      after: { kind: 'card', seconds: null },
+                      onGo: (at) => send.current({ type: 'go', at }),
+                      ownFullscreen: true,
+                    }
+                  : undefined
+              }
               song={parsed}
               songId={song.songId}
               storage={storage}
@@ -245,6 +263,9 @@ export function PopoutScreen({
           </p>
         )}
       </main>
+      {song?.set ? (
+        <NextSongLine next={song.set.next} pedal={song.set.pedal} />
+      ) : null}
     </div>
   );
 }

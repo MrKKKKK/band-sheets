@@ -322,6 +322,9 @@ pub enum Command {
     TestTone(bool),
     Play,
     Stop,
+    /// Fades the song out over this many frames, then stops (moving to
+    /// another song, D8-5). The live input and the bridge go on.
+    FadeStop(u32),
     /// Move to this frame (sample position).
     Seek(u64),
     Tempo {
@@ -894,11 +897,20 @@ pub fn click_wave(t: f64, first: bool) -> f32 {
     ((-t / 0.008).exp() * (TAU * freq * t).sin()) as f32
 }
 
+/// The fade before a stop ([`Command::FadeStop`]), in frames.
+#[derive(Debug, Clone, Copy)]
+struct Fade {
+    left: u32,
+    total: u32,
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
     channels: usize,
     playing: bool,
+    /// The song going out before a stop, or silent since one.
+    fade: Option<Fade>,
     frame: u64,
     bpm: f64,
     beats_per_bar: u32,
@@ -945,6 +957,7 @@ impl Renderer {
             sample_rate: f64::from(sample_rate),
             channels: usize::from(channels.max(1)),
             playing: false,
+            fade: None,
             frame: 0,
             bpm: 120.0,
             beats_per_bar: 4,
@@ -1140,14 +1153,26 @@ impl Renderer {
         match command {
             Command::Play => {
                 self.playing = true;
+                self.fade = None;
                 self.resync();
             }
             Command::Stop => {
                 self.playing = false;
                 self.synth.release_all();
+                // Cut short: what still rings stays silent.
+                if let Some(fade) = &mut self.fade {
+                    fade.left = 0;
+                }
+            }
+            Command::FadeStop(frames) => {
+                if self.playing && self.fade.is_none() {
+                    let total = frames.max(1);
+                    self.fade = Some(Fade { left: total, total });
+                }
             }
             Command::Arm { count_in_beats } => {
                 self.playing = false;
+                self.fade = None;
                 self.arm = Some(Arm {
                     beats: count_in_beats.max(1),
                     counted: None,
@@ -1486,6 +1511,7 @@ impl Renderer {
             let block = &mut out[done * self.channels..(done + n) * self.channels];
             self.sources(done, n);
             self.mix(n, &mut peaks);
+            self.fade_out(n);
             let sending = self.send.active();
             if sending {
                 for side in 0..2 {
@@ -1557,6 +1583,31 @@ impl Renderer {
             let spent = s.now_ns().saturating_sub(began) as f64;
             let length = frames as f64 * 1e9 / self.sample_rate;
             hold_peak(&s.cpu, (spent / length) as f32);
+        }
+    }
+
+    /// The song's fade before a stop ([`Command::FadeStop`]): on the buses,
+    /// so what is sent to the others fades too. Once out the transport
+    /// stops, and the song stays silent (a plugin's tail) until it plays.
+    fn fade_out(&mut self, n: usize) {
+        let Some(fade) = self.fade.as_mut() else {
+            return;
+        };
+        let from = fade.left;
+        let gain = |i: usize| from.saturating_sub(i as u32) as f32 / fade.total as f32;
+        for (slot, bus) in self.buses.iter().enumerate() {
+            if bus.on {
+                for side in 0..2 {
+                    for (i, v) in self.blocks.bus(slot, side)[..n].iter_mut().enumerate() {
+                        *v *= gain(i);
+                    }
+                }
+            }
+        }
+        fade.left = from.saturating_sub(n as u32);
+        if fade.left == 0 && self.playing {
+            self.playing = false;
+            self.synth.release_all();
         }
     }
 
@@ -1933,6 +1984,43 @@ mod tests {
         r.render(&mut out[..10]);
         assert!(out[..10].iter().any(|v| v.abs() > 1e-6));
         assert!(tx.empty_trash().is_empty());
+    }
+
+    #[test]
+    fn a_stop_can_fade_the_song_out_first() {
+        let (mut r, mut tx, shared) = renderer(1);
+        let tone = BusSettings {
+            tone: true,
+            ..BusSettings::default()
+        };
+        tx.push(Command::Project { slot: 0, bus: tone }).unwrap();
+        tx.push(Command::Play).unwrap();
+        let mut out = vec![0.0; 4_800];
+        r.render(&mut out);
+        let peak = |out: &[f32]| out.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        let full = peak(&out);
+        tx.push(Command::FadeStop(4_800)).unwrap();
+        // A second one does not start the fade again.
+        r.render(&mut out[..2_400]);
+        tx.push(Command::FadeStop(4_800)).unwrap();
+        r.render(&mut out[2_400..]);
+        assert!(peak(&out[..480]) > full * 0.85);
+        let middle = peak(&out[2_160..2_640]);
+        assert!((middle / full - 0.5).abs() < 0.1, "{middle} of {full}");
+        assert!(peak(&out[4_700..]) < full * 0.05);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        r.render(&mut out);
+        assert_eq!(peak(&out), 0.0);
+        // It plays again at its level.
+        tx.push(Command::Play).unwrap();
+        r.render(&mut out);
+        assert!((peak(&out) - full).abs() < 1e-3);
+        // A plain stop during a fade stops at once.
+        tx.push(Command::FadeStop(4_800)).unwrap();
+        r.render(&mut out[..480]);
+        tx.push(Command::Stop).unwrap();
+        r.render(&mut out);
+        assert_eq!(peak(&out), 0.0);
     }
 
     #[test]

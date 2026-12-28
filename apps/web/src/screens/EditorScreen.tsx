@@ -57,6 +57,7 @@ import { ProposalsNotice } from './ProposalsNotice';
 import { SketchNotice } from './SketchNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
 import type { SongEditor } from '../lib/engine/songText';
+import type { ViewerSet } from '../lib/setPlay';
 
 export type EditorScreenProps = {
   session: DriveSession;
@@ -68,6 +69,8 @@ export type EditorScreenProps = {
    * confirm) and its 「✎ 編集」 calls `onExitView`. Not for setlists.
    */
   viewFirst?: boolean;
+  /** The song plays as one of a setlist (D8-5): passed on to the viewer. */
+  viewerSet?: ViewerSet;
   /** Where a new sketch opens (#205, App `start`). */
   start?: AppStart;
   onEnterView: () => void;
@@ -130,6 +133,7 @@ export function EditorScreen({
   songId,
   viewing,
   viewFirst = false,
+  viewerSet,
   start,
   onEnterView,
   onExitView,
@@ -537,6 +541,7 @@ export function EditorScreen({
             headerEnd={header}
             viewFirst={viewFirst}
             onViewerBack={leave}
+            viewerSet={viewerSet}
             start={start}
           />
         )}

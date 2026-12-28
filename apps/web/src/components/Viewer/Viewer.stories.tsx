@@ -692,6 +692,7 @@ function setOf(after: ViewerSet['after']): ViewerSet {
     total: 4,
     prev: { at: 1, title: '夜明けのうた' },
     next: { at: 4, title: 'きらきら星' },
+    nextKey: 'C',
     skipped: [{ at: 3, title: '古い夜明け' }],
     list: [
       {

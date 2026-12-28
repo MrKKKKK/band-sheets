@@ -258,6 +258,46 @@
   );
 }
 
+/* A setlist plays (D8-5): its songs on the left, 「次の曲」 under the view. */
+.frame.session.inSet {
+  --next-line-h: 2rem;
+  grid-template-columns: 12.5rem minmax(0, 1fr) 17.5rem;
+  grid-template-rows:
+    var(--frame-top-h) var(--session-strip-h) minmax(0, 1fr)
+    var(--next-line-h) var(--frame-status-h);
+  grid-template-areas:
+    'top top top'
+    'songs strip panel'
+    'songs view panel'
+    'songs next panel'
+    'status status status';
+}
+
+.frame.session.inSet .view {
+  --app-height: calc(
+    100dvh - var(--frame-top-h) - var(--session-strip-h) - var(--next-line-h) -
+      var(--frame-status-h)
+  );
+}
+
+.setSongs {
+  grid-area: songs;
+  display: grid;
+  min-height: 0;
+}
+
+.nextSong {
+  grid-area: next;
+  display: grid;
+  min-width: 0;
+}
+
+@media (max-width: 1100px) {
+  .frame.session.inSet {
+    grid-template-columns: 9rem minmax(0, 1fr) 15rem;
+  }
+}
+
 .strip {
   grid-area: strip;
   min-width: 0;
