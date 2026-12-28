@@ -475,6 +475,7 @@ export function Root({
     text: string;
     songs: readonly SongEntry[];
   } | null>(null);
+  if (handedSet && handedSet.setId !== wsSetId) setHandedSet(null);
   const wsSetText = useMemo(
     () =>
       wsSetId === null

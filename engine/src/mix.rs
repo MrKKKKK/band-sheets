@@ -904,6 +904,13 @@ struct Fade {
     total: u32,
 }
 
+impl Fade {
+    /// The gain `i` frames into this block.
+    fn gain(&self, i: usize) -> f32 {
+        self.left.saturating_sub(i as u32) as f32 / self.total as f32
+    }
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
@@ -1593,18 +1600,17 @@ impl Renderer {
         let Some(fade) = self.fade.as_mut() else {
             return;
         };
-        let from = fade.left;
-        let gain = |i: usize| from.saturating_sub(i as u32) as f32 / fade.total as f32;
+        let now = *fade;
         for (slot, bus) in self.buses.iter().enumerate() {
             if bus.on {
                 for side in 0..2 {
                     for (i, v) in self.blocks.bus(slot, side)[..n].iter_mut().enumerate() {
-                        *v *= gain(i);
+                        *v *= now.gain(i);
                     }
                 }
             }
         }
-        fade.left = from.saturating_sub(n as u32);
+        fade.left = now.left.saturating_sub(n as u32);
         if fade.left == 0 && self.playing {
             self.playing = false;
             self.synth.release_all();
@@ -1706,6 +1712,12 @@ impl Renderer {
             delay.run(&mut l[..n], &mut r[..n]);
         }
         for side in 0..2 {
+            // The click goes out with the song (`fade_out`).
+            if let Some(fade) = self.fade {
+                for (i, c) in b.click[side][..n].iter_mut().enumerate() {
+                    *c *= fade.gain(i);
+                }
+            }
             for (d, c) in b.direct[side][..n].iter_mut().zip(&b.click[side][..n]) {
                 *d += c;
             }
@@ -2021,6 +2033,27 @@ mod tests {
         tx.push(Command::Stop).unwrap();
         r.render(&mut out);
         assert_eq!(peak(&out), 0.0);
+    }
+
+    #[test]
+    fn the_click_fades_out_with_the_song() {
+        let (mut r, mut tx, _) = renderer(1);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        let peak = |out: &[f32]| out.iter().fold(0.0_f32, |m, v| m.max(v.abs()));
+        // The next beat (120 bpm: 0.5 s) falls late in the fade.
+        let mut out = vec![0.0; 14_400];
+        r.render(&mut out);
+        let first = peak(&out);
+        tx.push(Command::FadeStop(12_000)).unwrap();
+        r.render(&mut out);
+        let late = peak(&out);
+        assert!(late > 0.0 && late < first * 0.3, "{late} of {first}");
+        assert_eq!(peak(&out[12_000..]), 0.0);
     }
 
     #[test]

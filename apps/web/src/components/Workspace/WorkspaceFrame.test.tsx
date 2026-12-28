@@ -1689,6 +1689,56 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
     ]);
   });
 
+  it('starts nothing while the song fades out', async () => {
+    const { engine, leave } = setup(null);
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    let left: Promise<boolean>;
+    act(() => {
+      left = leave.current!();
+    });
+    const play = await screen.findByRole('button', { name: '再生' });
+    const plays = () =>
+      engine.calls.filter((c) => c.method === 'transport.play').length;
+    fireEvent.click(play);
+    fireEvent.click(screen.getByRole('button', { name: '録音' }));
+    await expect(leave.current!()).resolves.toBe(false);
+    await act(async () => {
+      expect(await left).toBe(true);
+    });
+    expect(plays()).toBe(1);
+    expect(engine.records).toEqual([]);
+    // Then it plays again.
+    fireEvent.click(play);
+    await waitFor(() => expect(plays()).toBe(2));
+  });
+
+  it('empties the project for a song opened while the last one loads', async () => {
+    const engine = createFakeAudioEngine();
+    await engine.start();
+    let hold: (() => void) | null = null;
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      const answer = await call(method, params);
+      if (method === 'part.set' && hold === null)
+        await new Promise<void>((r) => (hold = r));
+      return answer;
+    };
+    const text = createSongTextStore();
+    text.set(SONG);
+    const { rerender } = render(frame(engine, text, 's1'));
+    await waitFor(() => expect(hold).not.toBeNull());
+    text.set(null);
+    rerender(frame(engine, text, 's2'));
+    act(() => text.set(SONG.replace('C4 D4', 'G4 A4')));
+    await act(async () => hold!());
+    const removes = () =>
+      engine.calls.filter((c) => c.method === 'project.remove').length;
+    await waitFor(() => expect(keysSent(engine)).toHaveLength(2));
+    expect(removes()).toBe(2);
+    expect(keysSent(engine)[1]).toEqual([67, 69, 64, 65]);
+  });
+
   it('does not leave a song that is being recorded', async () => {
     const { leave, midi, onGoSong } = setup({
       ...CONTEXT,

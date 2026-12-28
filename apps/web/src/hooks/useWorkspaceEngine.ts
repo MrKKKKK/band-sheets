@@ -509,10 +509,15 @@ export function useWorkspaceEngine(
   }, [sendClips]);
   const load = useCallback(
     (next: EngineSong | null): Promise<void> => {
+      // Another song opened meanwhile: this one is dropped where it is, and
+      // the project stays `fresh`, so the next load empties it first.
+      const key = keyLoaded.current;
+      const gone = () => keyLoaded.current !== key;
       const run = queue.current.then(async () => {
-        if (!engine || !next || loaded.current.song === next) return;
+        if (!engine || !next || gone() || loaded.current.song === next) return;
         if (loaded.current.fresh) {
           await engine.call('project.remove', { id: SONG_PROJECT });
+          if (gone()) return;
           loaded.current = { ...loaded.current, ids: [], fresh: false };
           // The last song's plugins are gone: none of them is unsaved in
           // this one (not even in a status read before the removal).
@@ -538,6 +543,7 @@ export function useWorkspaceEngine(
           { ...next, tempo: speedBpm(next.tempo, speedRef.current) },
           loaded.current.ids,
         );
+        if (gone()) return;
         loaded.current = { song: next, ids, fresh: false };
         // The song's mutes again, every time: a frame's first load took
         // them out, and a restarted engine gets back the mix it had then.
@@ -564,7 +570,9 @@ export function useWorkspaceEngine(
           ? t('audio.callFailed', { error: channels.failed })
           : '';
         if (channels.failed) setMessage(channelFailure.current);
+        if (gone()) return;
         await sendInserts(next);
+        if (gone()) return;
         await sendClips(next);
       });
       queue.current = run.catch(() => {});
@@ -1042,6 +1050,8 @@ export function useWorkspaceEngine(
   );
   // While a take runs the engine refuses the transport: so do we.
   const taking = Boolean(recordingMeters) || recordBusy;
+  // While a song fades out before the next one nothing starts in it.
+  const leaving = useRef(false);
 
   const recording: WorkspaceEngine['recording'] = recordBusy
     ? 'busy'
@@ -1218,7 +1228,7 @@ export function useWorkspaceEngine(
     song: engineSong,
     message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
     play: () => {
-      if (!taking) void send('transport.play');
+      if (!taking && !leaving.current) void send('transport.play');
     },
     // ■ also ends a take, like ● again.
     stop: () => {
@@ -1227,13 +1237,14 @@ export function useWorkspaceEngine(
       else void send('transport.stop');
     },
     toStart: () => {
-      if (!taking) void send('transport.seek', { seconds: 0 });
+      if (!taking && !leaving.current)
+        void send('transport.seek', { seconds: 0 });
     },
     setClick: (on) => {
       if (!taking) void send('transport.click', { on });
     },
     setLoop: (range) => {
-      if (taking) return;
+      if (taking || leaving.current) return;
       if (!range) {
         void send('transport.loop', { on: false });
         return;
@@ -1242,7 +1253,7 @@ export function useWorkspaceEngine(
       if (r) void send('transport.loop', { on: true, ...r });
     },
     seek: (seconds) => {
-      if (!taking)
+      if (!taking && !leaving.current)
         void send('transport.seek', { seconds: Math.max(0, seconds) });
     },
     mutes,
@@ -1258,19 +1269,24 @@ export function useWorkspaceEngine(
     recording,
     recordedSeconds,
     record: () => {
-      if (recordBusy) return;
+      if (recordBusy || leaving.current) return;
       if (recordingMeters) void stopTake();
       else if (speed === 100 && !altered && !playing) void startTake();
     },
     altered,
     leaveSong: async () => {
-      if (taking) return false;
+      if (taking || leaving.current) return false;
       if (!engine || !running) return true;
+      leaving.current = true;
       try {
-        const now = await engine.status();
+        let now = await engine.status();
+        if (now.meters?.recording) return false;
         if (now.meters?.playing) {
           await engine.call('transport.stop', { fadeMs: LEAVE_FADE_MS });
           await new Promise((r) => setTimeout(r, LEAVE_FADE_MS + 50));
+          now = await engine.status();
+          // Late callbacks: at once then.
+          if (now.meters?.playing) await engine.call('transport.stop');
         }
         if (now.meters?.loop)
           await engine.call('transport.loop', { on: false });
@@ -1279,6 +1295,8 @@ export function useWorkspaceEngine(
       } catch (e) {
         // The next song opens anyway (the engine may be restarting).
         setMessage(t('audio.callFailed', { error: String(e) }));
+      } finally {
+        leaving.current = false;
       }
       return true;
     },

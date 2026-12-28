@@ -131,9 +131,14 @@ export function usePopoutHost({
   useEffect(() => {
     const ch = channel.current;
     if (!active || !ch) return;
-    const send = () => sendSong(ch, { songText, songId, title, set });
-    send();
-    return songText?.subscribe(send);
+    sendSong(ch, { songText, songId, title, set });
+    // A song switch changes the text before this window's effects ran: sent
+    // after them, so the new text never goes with the last song's id.
+    return songText?.subscribe(() =>
+      queueMicrotask(() => {
+        if (channel.current === ch) sendSong(ch, live.current);
+      }),
+    );
   }, [active, songText, songId, title, set]);
 
   const sent = useRef('');
