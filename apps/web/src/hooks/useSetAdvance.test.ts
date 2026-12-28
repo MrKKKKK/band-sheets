@@ -21,7 +21,9 @@ function context(at: number, after: SetAfter, last = false): SetPlayContext {
 }
 
 function setup(after: SetAfter, last = false) {
-  const play = vi.fn();
+  const play = vi.fn(
+    async (_countIn?: number, _wanted?: () => boolean) => true,
+  );
   const leaveSong = vi.fn(async () => true);
   const onGo = vi.fn(async (_at: number, _fadeMs: number) => true);
   const onStopped = vi.fn();
@@ -77,7 +79,11 @@ describe('useSetAdvance (#240)', () => {
     await s.change({ tick: END });
     await s.change({ tick: END + 50 });
     expect(s.onGo.mock.calls).toEqual([[2, 1000]]);
-    expect(s.h.result.current.waiting).toEqual({ title: '曲2', seconds: 5 });
+    expect(s.h.result.current.waiting).toEqual({
+      title: '曲2',
+      seconds: 5,
+      started: false,
+    });
     await s.change({
       set: context(2, { kind: 'card', seconds: null }),
       playing: false,
@@ -87,7 +93,16 @@ describe('useSetAdvance (#240)', () => {
     expect(s.h.result.current.waiting?.seconds).toBe(2);
     expect(s.play).not.toHaveBeenCalled();
     await s.pass(2100);
-    expect(s.play.mock.calls).toEqual([[0]]);
+    expect(s.play.mock.calls.map((c) => c[0])).toEqual([0]);
+    // Shown until the engine has loaded it and plays.
+    expect(s.h.result.current.waiting).toEqual({
+      title: '曲2',
+      seconds: 0,
+      started: true,
+    });
+    await s.pass(3000);
+    expect(s.play).toHaveBeenCalledTimes(1);
+    await s.change({ playing: true });
     expect(s.h.result.current.waiting).toBeNull();
   });
 
@@ -105,7 +120,7 @@ describe('useSetAdvance (#240)', () => {
     expect(s.play).not.toHaveBeenCalled();
     await s.change({ text: true });
     await s.pass(300);
-    expect(s.play.mock.calls).toEqual([[4]]);
+    expect(s.play.mock.calls.map((c) => c[0])).toEqual([4]);
   });
 
   it('only stops before 止まって待つ and after the last song', async () => {
@@ -154,6 +169,44 @@ describe('useSetAdvance (#240)', () => {
     act(() => s.h.result.current.cancel());
     await s.pass(40_000);
     expect(s.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the meters to say that the last song stopped', async () => {
+    const s = setup({ kind: 'go', countIn: 0 });
+    await s.change({ tick: END });
+    // Moved, with the meters of a moment ago.
+    await s.change({ set: context(2, { kind: 'go', countIn: 0 }) });
+    await s.pass(500);
+    expect(s.h.result.current.waiting).not.toBeNull();
+    expect(s.play).not.toHaveBeenCalled();
+    await s.change({ playing: false, tick: 0 });
+    await s.pass(300);
+    expect(s.play).toHaveBeenCalledTimes(1);
+  });
+
+  it('takes its ▶ back while the song loads, and ends when it fails', async () => {
+    const s = setup({ kind: 'go', countIn: 0 });
+    const next = {
+      set: context(2, { kind: 'go', countIn: 0 }),
+      playing: false,
+      tick: 0,
+    };
+    await s.change({ tick: END });
+    await s.change(next);
+    await s.pass(300);
+    const wanted = s.play.mock.calls[0][1]!;
+    expect(wanted()).toBe(true);
+    act(() => s.h.result.current.cancel());
+    expect(wanted()).toBe(false);
+    s.h.unmount();
+
+    const f = setup({ kind: 'go', countIn: 0 });
+    f.play.mockResolvedValueOnce(false);
+    await f.change({ tick: END });
+    await f.change(next);
+    await f.pass(300);
+    expect(f.play).toHaveBeenCalledTimes(1);
+    expect(f.h.result.current.waiting).toBeNull();
   });
 
   it('is over when another song is chosen, ▶ is pressed or it did not move', async () => {

@@ -1610,11 +1610,20 @@ describe('Root desktop workspace (#216)', () => {
       await waitFor(() =>
         expect(line).toHaveTextContent('カウント：あと 4 拍'),
       );
-      act(() => engine.countInDone());
-      await waitFor(() => expect(line).toHaveTextContent('最後の曲です'));
       expect(
-        within(frame).getByRole('button', { name: '停止' }),
-      ).toBeInTheDocument();
+        within(frame).queryByRole('button', { name: '今すぐ始める' }),
+      ).toBeNull();
+      await user.click(
+        within(frame).getByRole('button', { name: 'ここで止める' }),
+      );
+      expect(within(frame).getByTestId('session-live')).toHaveTextContent(
+        'ここで止めました',
+      );
+      await waitFor(() => expect(line).toHaveTextContent('最後の曲です'));
+      await user.click(
+        await within(frame).findByRole('button', { name: '再生' }),
+      );
+      await within(frame).findByRole('button', { name: '停止' });
     });
 
     it('goes to 制作 with the song by itself, and back to the setlist', async () => {

@@ -142,8 +142,12 @@ export type WorkspaceEngine = {
   song: EngineSong | null;
   /** The last failure, for the status line and the live region. */
   message: string;
-  /** Plays, after `countIn` beats of clicks (the setlist's 「N 拍」, #240). */
-  play(countIn?: number): void;
+  /**
+   * Plays, after `countIn` beats of clicks (the setlist's 「N 拍」, #240);
+   * not when `wanted` says no once the song is loaded. Answers whether ▶
+   * reached the engine.
+   */
+  play(countIn?: number, wanted?: () => boolean): Promise<boolean>;
   /** Beats left of the count before playing; null = none. */
   counting: number | null;
   stop(): void;
@@ -705,15 +709,22 @@ export function useWorkspaceEngine(
   }, [engine, status, bpm, beats, load, songNow]);
 
   const send = useCallback(
-    async (method: EngineMethod, params?: Record<string, unknown>) => {
-      if (!engine) return;
+    async (
+      method: EngineMethod,
+      params?: Record<string, unknown>,
+      wanted?: () => boolean,
+    ): Promise<boolean> => {
+      if (!engine) return false;
       try {
         await prepare();
+        if (wanted && !wanted()) return false;
         await engine.call(method, params);
         setStatus(await engine.status());
         setMessage(channelFailure.current || clipFailure.current);
+        return true;
       } catch (e) {
         setMessage(t('audio.callFailed', { error: String(e) }));
+        return false;
       }
     },
     [engine, t, prepare],
@@ -1233,10 +1244,10 @@ export function useWorkspaceEngine(
     beats,
     song: engineSong,
     message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
-    play: (countIn = 0) => {
-      if (!taking && !leaving.current)
-        void send('transport.play', countIn > 0 ? { countIn } : undefined);
-    },
+    play: async (countIn = 0, wanted) =>
+      !taking &&
+      !leaving.current &&
+      send('transport.play', countIn > 0 ? { countIn } : undefined, wanted),
     counting,
     // ■ also ends a take, like ● again.
     stop: () => {

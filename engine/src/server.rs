@@ -755,6 +755,7 @@ impl Server {
         self.info = info;
         self.shared.lost.store(false, Ordering::Relaxed);
         self.shared.playing.store(false, Ordering::Relaxed);
+        self.shared.count_left.store(0, Ordering::Relaxed);
         let frame = (seconds * f64::from(self.info.sample_rate)).round() as u64;
         self.shared.frame.store(frame, Ordering::Relaxed);
         self.shared.reset_loudness();
@@ -1190,7 +1191,7 @@ impl Server {
                 } else if self.commands.is_none() {
                     let why = self.info.error.clone().unwrap_or_default();
                     Reply::Answer(error(&id, -32001, format!("no audio output: {why}")))
-                } else if self.shared.playing.load(Ordering::Relaxed) {
+                } else if self.moving() {
                     Reply::Answer(error(&id, -32005, "playing: stop first"))
                 } else {
                     Reply::Measure(id)
@@ -1599,6 +1600,12 @@ impl Server {
         }
     }
 
+    /// Playing, or counting before it plays.
+    fn moving(&self) -> bool {
+        self.shared.playing.load(Ordering::Relaxed)
+            || self.shared.count_left.load(Ordering::Relaxed) > 0
+    }
+
     /// Glitches within [`UNDERRUN_WINDOW`] before `now`, counting the ones
     /// the audio side has seen since the last call.
     fn underruns_in_window(&mut self, now: Instant) -> u64 {
@@ -1997,7 +2004,7 @@ impl Server {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
         }
-        if self.shared.playing.load(Ordering::Relaxed) {
+        if self.moving() {
             return Err((-32005, "playing: stop first".to_string()));
         }
         let rate = f64::from(self.info.sample_rate);
@@ -4138,8 +4145,24 @@ mod tests {
         let meters = s.meters(Instant::now());
         assert_eq!(meters["params"]["countIn"], 4);
         assert_eq!(meters["params"]["playing"], false);
+        for (method, params) in [
+            ("record.start", json!({ "path": "C:/takes/a.wav" })),
+            ("latency.measure", json!({})),
+        ] {
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
+            assert_eq!(
+                answer(&mut s, &line.to_string())["error"]["code"],
+                -32005,
+                "{method}"
+            );
+        }
         call(&mut s, "transport.stop", json!({}));
         r.render(&mut out);
+        assert!(s.meters(Instant::now())["params"]["countIn"].is_null());
+        // An output lost during a count: nothing renders the rest of it.
+        call(&mut s, "transport.play", json!({ "countIn": 4 }));
+        r.render(&mut out);
+        s.attach(None, DeviceInfo::default());
         assert!(s.meters(Instant::now())["params"]["countIn"].is_null());
     }
 

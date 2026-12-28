@@ -28,11 +28,18 @@ interface Wait {
   countIn: number;
   /** The next song is the open one now. */
   arrived: boolean;
+  /**
+   * The last song was seen stopped: playing from now on is a ▶ (the meters
+   * may still say `playing` for a moment after the stop).
+   */
+  quiet: boolean;
+  /** Its ▶ was sent: the engine loads it, then plays or counts. */
+  started: boolean;
 }
 
 export interface SetAdvance {
   /** The song about to start, and the seconds left (0 = being opened). */
-  waiting: { title: string; seconds: number } | null;
+  waiting: { title: string; seconds: number; started: boolean } | null;
   startNow(): void;
   cancel(): void;
 }
@@ -69,9 +76,10 @@ export function useSetAdvance({
   const at = set?.at ?? null;
   if (wait) {
     if (at === wait.next.at) {
-      if (!wait.arrived) setWait({ ...wait, arrived: true });
-      else if (audio.playing || audio.counting || audio.recording)
-        setWait(null);
+      const sounding = audio.playing || audio.counting !== null;
+      if (audio.recording || (wait.quiet && sounding)) setWait(null);
+      else if (!wait.arrived || (!wait.quiet && !sounding))
+        setWait({ ...wait, arrived: true, quiet: !sounding });
     } else if (wait.arrived || at !== wait.from) setWait(null);
   }
 
@@ -91,6 +99,8 @@ export function useSetAdvance({
       until: gap > 0 ? Date.now() + gap * 1000 : 0,
       countIn: after.kind === 'go' ? Math.min(MAX_COUNT_IN, after.countIn) : 0,
       arrived: false,
+      quiet: false,
+      started: false,
     });
     const fade = Math.min(END_FADE_MS, Math.max(LEAVE_FADE_MS, gap * 500));
     void onGo(next.at, fade).then((moved) => {
@@ -121,8 +131,11 @@ export function useSetAdvance({
   useEffect(() => {
     live.current = { audio, hasText };
   });
+  // The song whose ▶ is still wanted while the engine loads it.
+  const starting = useRef<number | null>(null);
   useEffect(() => {
-    if (!wait) return;
+    if (!wait) starting.current = null;
+    if (!wait || wait.started) return;
     let read = 0;
     const timer = window.setInterval(() => {
       const left = wait.until - Date.now();
@@ -130,21 +143,35 @@ export function useSetAdvance({
       const now = live.current;
       // Read twice in a row: the last song's may still be shown once.
       read =
-        wait.arrived && now.hasText() && now.audio.song !== null ? read + 1 : 0;
+        wait.quiet && now.hasText() && now.audio.song !== null ? read + 1 : 0;
       if (left > 0 || read < 2) return;
       window.clearInterval(timer);
-      setWait(null);
-      now.audio.play(wait.countIn);
+      const { at } = wait.next;
+      starting.current = at;
+      setWait({ ...wait, started: true });
+      // Shown until it plays (or counts); a ▶ that failed is over.
+      void now.audio
+        .play(wait.countIn, () => starting.current === at)
+        .then((ok) => {
+          if (!ok) setWait((w) => (w?.started ? null : w));
+        });
     }, STEP_MS);
     return () => window.clearInterval(timer);
   }, [wait]);
 
   return {
-    waiting: wait && { title: wait.next.title, seconds },
+    waiting: wait && {
+      title: wait.next.title,
+      seconds,
+      started: wait.started,
+    },
     startNow: () => {
       setSeconds(0);
-      setWait((w) => w && { ...w, until: 0 });
+      setWait((w) => (w && !w.started ? { ...w, until: 0 } : w));
     },
-    cancel: () => setWait(null),
+    cancel: () => {
+      starting.current = null;
+      setWait(null);
+    },
   };
 }

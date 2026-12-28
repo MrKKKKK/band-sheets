@@ -303,11 +303,12 @@ export function WorkspaceFrame({
   // ■ while the next song is about to start: it stays stopped.
   const active = audio.playing || audio.counting !== null || waiting !== null;
   const stopAll = () => {
-    if (waiting) {
-      advance.cancel();
+    advance.cancel();
+    // The next song's gap, its loading or its count.
+    if (set && (waiting || audio.counting !== null))
       say(t('session.live.stoppedHere'));
-    }
-    if (!waiting || audio.playing || audio.counting !== null) audio.stop();
+    if (!waiting || waiting.started || audio.playing || audio.counting !== null)
+      audio.stop();
   };
   const setAt = set?.at ?? null;
   const [songSaid, setSongSaid] = useState(setAt);
@@ -583,7 +584,7 @@ export function WorkspaceFrame({
             onClick={() => {
               if (recording) audio.stop();
               else if (active) stopAll();
-              else audio.play();
+              else void audio.play();
             }}
             data-testid="transport-play"
           >
@@ -750,7 +751,9 @@ export function WorkspaceFrame({
               next={nextLine}
               pedal={pedalLine}
               waiting={waitingLine}
-              onStart={waiting ? advance.startNow : undefined}
+              onStart={
+                waiting && waiting.seconds > 0 ? advance.startNow : undefined
+              }
               onStop={stopAll}
             />
           </div>
