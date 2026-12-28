@@ -1289,6 +1289,9 @@ export function useWorkspaceEngine(
       setMasterMuteState(on);
       const at = projectRef.current;
       enqueue(async () => {
+        // The next song went on meanwhile (#240): `at` is no longer the open
+        // song's, and `project.set` would make it again once it is removed.
+        if (projectRef.current !== at) return;
         await engine?.call('project.set', { id: at, mute: on });
       });
     },
@@ -1324,11 +1327,13 @@ export function useWorkspaceEngine(
           while (previews.current.size > 0) {
             const batch = [...previews.current];
             previews.current.clear();
-            for (const [key, params] of batch)
-              await engine.call(
-                key === 'master' ? 'project.set' : 'channel.set',
-                params,
-              );
+            for (const [key, params] of batch) {
+              const master = key === 'master';
+              // Not into the project of a song that ended (#240).
+              const at = master ? params.id : params.project;
+              if (at !== projectRef.current) continue;
+              await engine.call(master ? 'project.set' : 'channel.set', params);
+            }
           }
         } finally {
           previewing.current = false;
