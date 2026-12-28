@@ -338,6 +338,143 @@ export const BarAndChoices: Story = {
   },
 };
 
+/** 「パッドを割り当てる」: an unknown note, where on the pad, ignored, undone. */
+export const AssignPads: Story = {
+  args: setup(['TD-17'], { drums: 'TD-17' }),
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('TD-17'));
+    const strange: Played = { type: 'hit', note: 58, velocity: 88 };
+    fake.play(strange);
+    const open = c.getByRole('button', { name: 'パッドを割り当てる' });
+    await waitFor(() => expect(open).toBeEnabled());
+    await fireEvent.click(open);
+    // The one that came before is shown at once.
+    await c.findByText('ノート 58');
+    const pad = (name: string) => c.getByRole('button', { name });
+    await userEvent.click(pad('タム 3'));
+    await userEvent.click(
+      await c.findByRole('button', { name: 'リムショット' }),
+    );
+    await waitFor(() =>
+      expect(fake.changes['TD-17']).toEqual([
+        { note: 58, pad: 'tom3', zone: 'rim' },
+      ]),
+    );
+    // The panel covers none of the picture.
+    const picture = canvasElement.querySelector('canvas')!;
+    await expect(picture.getBoundingClientRect().bottom).toBeLessThanOrEqual(
+      c.getByTestId('kit-panel').getBoundingClientRect().top + 1,
+    );
+    // Hit again, it lights its pad.
+    const dark = [14, 16, 20];
+    await waitFor(() => expect(colorAt(canvasElement, 640, 392)).toEqual(dark));
+    fake.play({ ...strange, velocity: 127 });
+    await waitFor(() =>
+      expect(colorAt(canvasElement, 640, 392)).not.toEqual(dark),
+    );
+
+    // A note the kit knows is changed the same way.
+    fake.play({
+      type: 'hit',
+      pad: 'snare',
+      zone: 'head',
+      note: 38,
+      velocity: 9,
+    });
+    await c.findByText('ノート 38');
+    await expect(pad('スネア')).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(pad('無視する'));
+    await waitFor(() => expect(fake.changes['TD-17']).toHaveLength(2));
+    // Nothing comes from it any more; its number brings it back.
+    fake.play(strange);
+    await c.findByText('ノート 58', { selector: 'strong' });
+    await userEvent.click(pad('ノート 38'));
+    await expect(pad('無視する')).toHaveAttribute('aria-pressed', 'true');
+    await userEvent.click(pad('スネア'));
+    await waitFor(() =>
+      expect(fake.changes['TD-17']).toContainEqual({
+        note: 38,
+        pad: 'snare',
+        zone: 'head',
+      }),
+    );
+    await userEvent.click(pad('初めの割り当てに戻す'));
+    await waitFor(() => expect(fake.changes['TD-17']).toEqual([]));
+
+    // A neighbour that only shook, and a hit while a button is pressed down,
+    // change nothing.
+    await new Promise((r) => setTimeout(r, 80));
+    fake.play(strange, { type: 'hit', note: 60, velocity: 5 });
+    await c.findByText('ノート 58');
+    await fireEvent.pointerDown(pad('ライド'));
+    fake.play({ type: 'hit', note: 61, velocity: 127 });
+    await new Promise((r) => setTimeout(r, 80));
+    await fireEvent.pointerUp(pad('ライド'));
+    await fireEvent.click(pad('ライド'));
+    await waitFor(() =>
+      expect(fake.changes['TD-17']).toEqual([
+        { note: 58, pad: 'ride', zone: 'bow' },
+      ]),
+    );
+
+    // The pedal's own note counts, though weaker than the shock before it;
+    // a right click holds nothing.
+    await fireEvent.pointerDown(pad('ライド'), { button: 2 });
+    fake.play(
+      { type: 'hit', note: 46, velocity: 90 },
+      { type: 'hit', note: 44, velocity: 20, replaces: true },
+    );
+    await c.findByText('ノート 44');
+    await new Promise((r) => setTimeout(r, 80));
+
+    // Not saved: said, and the same note stays.
+    fake.play(strange);
+    await c.findByText('強さ 88');
+    const { setKit } = fake;
+    fake.setKit = async () => {
+      throw new Error('disk full');
+    };
+    await userEvent.click(pad('タム 1'));
+    await expect(await c.findByRole('alert')).toHaveTextContent('disk full');
+    await expect(pad('ライド')).toHaveAttribute('aria-pressed', 'true');
+    await expect(c.getByText('強さ 88')).toBeVisible();
+    fake.setKit = setKit;
+
+    await userEvent.keyboard('{Escape}');
+    await expect(c.queryByTestId('kit-panel')).toBeNull();
+    // Unplugged: the panel gives way to the notice.
+    await fireEvent.click(open);
+    await c.findByTestId('kit-panel');
+    fake.ports.length = 0;
+    fake.end();
+    // The ports are looked at every 2 s.
+    await c.findByRole(
+      'heading',
+      { name: 'MIDI の楽器がつながっていません' },
+      { timeout: 5000 },
+    );
+    await expect(c.queryByTestId('kit-panel')).toBeNull();
+  },
+};
+
+/** The panel, to look at. */
+export const AssignPanel: Story = {
+  args: setup(['TD-17'], { drums: 'TD-17' }),
+  play: async ({ args, canvasElement }) => {
+    const c = within(canvasElement);
+    const fake = args.commands as FakeVisualizer;
+    await fake.setKit('TD-17', [{ note: 22 }, { note: 58, pad: 'snare' }]);
+    const open = c.getByRole('button', { name: 'パッドを割り当てる' });
+    await waitFor(() => expect(open).toBeEnabled());
+    await fireEvent.click(open);
+    await waitFor(() => expect(fake.listening).toBe('TD-17'));
+    fake.play({ type: 'hit', note: 58, velocity: 88 });
+    await c.findByRole('button', { name: 'サイドスティック' });
+  },
+};
+
 /** 「配置を直す」: a drag, a corner, the keyboard, a hit; kept per instrument. */
 export const ChangeLayout: Story = {
   args: setup(['aD5']),
@@ -396,6 +533,7 @@ export const ChangeLayout: Story = {
     await userEvent.keyboard('{ArrowLeft}{ArrowLeft}');
     for (let i = 0; i < 8; i++) await userEvent.keyboard('+');
     await expect(c.getByTestId('layout-size')).toHaveTextContent('148%');
+    await expect(c.getByText('ノート 43')).toBeVisible();
     fake.play(hit('china', 'bow', 90));
     await c.findByRole('button', { name: 'チャイナ' });
     await userEvent.click(c.getByRole('button', { name: '完了' }));

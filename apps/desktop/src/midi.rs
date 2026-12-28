@@ -3,9 +3,10 @@
 //! [`band_sheets_core::midi`] (press or release, which action). Mapped presses
 //! (and the releases of held actions) wait in a queue for the page, which long-polls `midi_next_action` (no
 //! `@tauri-apps/api` events, like the sync commands). The mappings are this
-//! installation's, in `midi.json` next to `sync.json`.
+//! installation's, in `midi.json` next to `sync.json`; what the drums' notes
+//! are, where the person changed it (#315), in `drumkit.json`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, Mutex};
@@ -14,7 +15,7 @@ use std::time::{Duration, Instant};
 use band_sheets_core::midi::{
     Mapping, Mappings, Phase, Presses, Trigger, is_action, is_held_action,
 };
-use band_sheets_core::play::PlayedAs;
+use band_sheets_core::play::{KitChange, KitView, Kits, PlayedAs, Reader};
 use midir::{MidiInput, MidiInputConnection};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
@@ -101,6 +102,9 @@ impl Shared {
 
 pub struct Midi {
     file: PathBuf,
+    kits_file: PathBuf,
+    /// Locked before the listening, so a change reaches one that begins.
+    kits: Mutex<Kits>,
     shared: Arc<Shared>,
     inputs: Mutex<Option<Inputs>>,
     queue: Mutex<Receiver<(Instant, MidiPress)>>,
@@ -143,9 +147,15 @@ impl Midi {
         let mappings = std::fs::read_to_string(&file)
             .map(|t| Mappings::from_json(&t))
             .unwrap_or_default();
+        let kits_file = file.with_file_name("drumkit.json");
+        let kits = std::fs::read_to_string(&kits_file)
+            .map(|t| Kits::from_json(&t))
+            .unwrap_or_default();
         let (tx, rx) = mpsc::channel();
         Self {
             file,
+            kits_file,
+            kits: Mutex::new(kits),
             shared: Arc::new(Shared {
                 mappings: Mutex::new(mappings),
                 learn: Mutex::new(None),
@@ -201,7 +211,26 @@ impl Midi {
         if !there {
             return Err(format!("no MIDI input: {device}"));
         }
-        Ok(self.shared.play.open(device, played_as))
+        let kits = self.kits.lock().unwrap();
+        let reader = Reader::new(played_as, device, &kits);
+        Ok(self.shared.play.open(device, reader))
+    }
+
+    /// What the notes of a device are.
+    pub fn kit(&self, device: &str) -> KitView {
+        self.kits.lock().unwrap().view(device)
+    }
+
+    /// `changes` are all of the device's from now on, also for what is
+    /// listened to.
+    pub fn set_kit(&self, device: &str, changes: Vec<KitChange>) -> Result<KitView, String> {
+        let mut kits = self.kits.lock().unwrap();
+        let mut next = kits.clone();
+        next.set(device, changes);
+        write(&self.kits_file, &next.to_json())?;
+        *kits = next;
+        self.shared.play.set_kit(device, kits.kit(device));
+        Ok(kits.view(device))
     }
 
     /// Closes and opens every port again (「機器を探す」). A visualizer
@@ -221,12 +250,7 @@ impl Midi {
     }
 
     fn save(&self, mappings: &Mappings) -> Result<(), String> {
-        if let Some(dir) = self.file.parent() {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        }
-        let tmp = self.file.with_extension("json.tmp");
-        std::fs::write(&tmp, mappings.to_json()).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &self.file).map_err(|e| e.to_string())
+        write(&self.file, &mappings.to_json())
     }
 
     /// Waits for the next press and maps `action` to it. `None` = nothing
@@ -289,6 +313,16 @@ impl Midi {
             }
         }
     }
+}
+
+/// Writes a settings file through a temp name.
+fn write(file: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let tmp = file.with_extension("json.tmp");
+    std::fs::write(&tmp, text).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, file).map_err(|e| e.to_string())
 }
 
 impl Inputs {
@@ -418,6 +452,20 @@ pub fn midi_play_close(midi: State<'_, Midi>, listen: u64) {
     midi.shared.play.close_listen(listen);
 }
 
+#[tauri::command(async)]
+pub fn midi_kit(midi: State<'_, Midi>, device: String) -> KitView {
+    midi.kit(&device)
+}
+
+#[tauri::command(async)]
+pub fn midi_set_kit(
+    midi: State<'_, Midi>,
+    device: String,
+    changes: Vec<KitChange>,
+) -> Result<KitView, String> {
+    midi.set_kit(&device, changes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,7 +571,8 @@ mod tests {
     fn a_mapped_pad_is_played_too_but_a_learned_one_is_not() {
         let midi = Midi::new(temp_file("play"));
         assert!(midi.play_open("aD5", PlayedAs::Drums).is_err()); // not there
-        let listen = midi.shared.play.open("aD5", PlayedAs::Drums);
+        let reader = Reader::new(PlayedAs::Drums, "aD5", &Kits::default());
+        let listen = midi.shared.play.open("aD5", reader);
         let mut presses = Presses::new();
         let (tx, rx) = mpsc::sync_channel(1);
         *midi.shared.learn.lock().unwrap() = Some((9, tx));
@@ -540,6 +589,30 @@ mod tests {
         assert_eq!(heard.events.len(), 1, "{heard:?}");
         let json = serde_json::to_string(&heard.events[0]).unwrap();
         assert!(json.contains(r#""velocity":60"#), "{json}");
+    }
+
+    #[test]
+    fn a_changed_kit_is_saved_and_heard_at_once() {
+        let file = temp_file("kit");
+        let midi = Midi::new(file.clone());
+        let reader = Reader::new(PlayedAs::Drums, "aD5", &Kits::default());
+        let listen = midi.shared.play.open("aD5", reader);
+        let change: KitChange = serde_json::from_str(r#"{"note":47,"pad":"tom2"}"#).unwrap();
+        // Another device's change is not this one's.
+        midi.set_kit("TD-17", vec![KitChange { note: 38, ..change }])
+            .unwrap();
+        let view = midi.set_kit("aD5", vec![change]).unwrap();
+        assert_eq!(view.changes.len(), 1);
+        for note in [47, 38] {
+            midi.shared.play.received("aD5", &[0x99, note, 60]);
+        }
+        let heard = serde_json::to_value(midi.shared.play.next(listen, 0)).unwrap();
+        assert_eq!(heard["events"][0]["pad"], "tom2");
+        assert_eq!(heard["events"][1]["pad"], "snare");
+        // A new start reads it back; the controls are a file of their own.
+        assert_eq!(Midi::new(file.clone()).kit("aD5"), view);
+        assert!(!file.exists());
+        assert!(midi.set_kit("aD5", vec![]).unwrap().changes.is_empty());
     }
 
     #[test]
