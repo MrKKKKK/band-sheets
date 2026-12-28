@@ -372,6 +372,11 @@ pub enum Command {
         clip: usize,
         place: ClipPlace,
     },
+    /// Plays after this many beats of clicks (the click on or off) with the
+    /// transport still (#240); `Stop` ends the count too.
+    CountIn {
+        beats: u32,
+    },
     /// Record from here: once the input flows, count in this many beats of
     /// clicks (the click on or off), then play. The loop is off until
     /// `Disarm`.
@@ -561,6 +566,9 @@ pub struct Shared {
     take_cuts: std::sync::Mutex<Vec<(u64, bool)>>,
     pub live_held: AtomicU32,
     pub live_gaps: AtomicU64,
+    /// Beats left of a [`Command::CountIn`], the one sounding included
+    /// (0 = not counting).
+    pub count_left: AtomicU32,
     /// Armed and counting in (no transport yet).
     pub counting_in: AtomicBool,
     /// The recording's first transport frame was rendered: at
@@ -604,6 +612,7 @@ impl Default for Shared {
             take_cuts: Default::default(),
             live_held: AtomicU32::new(0),
             live_gaps: AtomicU64::new(0),
+            count_left: AtomicU32::new(0),
             counting_in: AtomicBool::new(false),
             record_started: AtomicBool::new(false),
             record_start_frame: AtomicU64::new(0),
@@ -879,6 +888,14 @@ struct Arm {
     counted: Option<u64>,
 }
 
+/// A count before playing ([`Command::CountIn`]).
+#[derive(Debug, Clone, Copy)]
+struct Count {
+    beats: u32,
+    /// Frames of it rendered so far.
+    counted: u64,
+}
+
 /// The loopback measurement's clicks: `None` while the input has not
 /// flowed yet.
 #[derive(Debug, Clone, Copy)]
@@ -950,6 +967,8 @@ pub struct Renderer {
     true_peak: TruePeak,
     blocks: Blocks,
     send: SendBus,
+    /// Counting before playing.
+    count: Option<Count>,
     /// Armed to record (`Some` until `Disarm`, also after the count-in).
     arm: Option<Arm>,
     probe: Option<Probe>,
@@ -993,6 +1012,7 @@ impl Renderer {
             true_peak: TruePeak::new(),
             blocks: Blocks::new(),
             send: SendBus::new(f64::from(sample_rate), shared.clone()),
+            count: None,
             arm: None,
             probe: None,
             synth: Synth::new(f64::from(sample_rate)),
@@ -1159,11 +1179,22 @@ impl Renderer {
     fn apply(&mut self, command: Command) {
         match command {
             Command::Play => {
+                self.count = None;
                 self.playing = true;
                 self.fade = None;
                 self.resync();
             }
+            Command::CountIn { beats } => {
+                self.playing = false;
+                self.synth.release_all();
+                self.fade = None;
+                self.count = Some(Count {
+                    beats: beats.max(1),
+                    counted: 0,
+                });
+            }
             Command::Stop => {
+                self.count = None;
                 self.playing = false;
                 self.synth.release_all();
                 // Cut short: what still rings stays silent.
@@ -1172,12 +1203,14 @@ impl Renderer {
                 }
             }
             Command::FadeStop(frames) => {
+                self.count = None;
                 if self.playing && self.fade.is_none() {
                     let total = frames.max(1);
                     self.fade = Some(Fade { left: total, total });
                 }
             }
             Command::Arm { count_in_beats } => {
+                self.count = None;
                 self.playing = false;
                 self.fade = None;
                 self.arm = Some(Arm {
@@ -1186,6 +1219,7 @@ impl Renderer {
                 });
             }
             Command::Probe { every_frames } => {
+                self.count = None;
                 self.playing = false;
                 self.synth.release_all();
                 self.probe = Some(Probe {
@@ -1497,6 +1531,32 @@ impl Renderer {
         v
     }
 
+    /// One frame of a count before playing ([`Command::CountIn`]): its
+    /// clicks, then the transport starts in this very frame.
+    fn count(&mut self, beat_frames: f64) -> f32 {
+        let Some(count) = &mut self.count else {
+            return 0.0;
+        };
+        let total = (f64::from(count.beats) * beat_frames).round() as u64;
+        let at = count.counted;
+        if at < total {
+            count.counted += 1;
+            return self.click(at) * self.click.unwrap_or(1.0);
+        }
+        self.count = None;
+        self.playing = true;
+        self.resync();
+        0.0
+    }
+
+    /// The beats left of the count, the one sounding included.
+    fn count_left(&self) -> u32 {
+        self.count.map_or(0, |c| {
+            let beat = c.counted as f64 * self.bpm / (60.0 * self.sample_rate);
+            c.beats.saturating_sub(beat as u32).max(1)
+        })
+    }
+
     fn tone(&self, slot: usize, frame: u64) -> f32 {
         let t = frame as f64 / self.sample_rate;
         TONE_LEVEL * (TAU * TONES[slot] * t).sin() as f32
@@ -1584,6 +1644,7 @@ impl Renderer {
         }
         s.frame.store(self.frame, Ordering::Relaxed);
         s.playing.store(self.playing, Ordering::Relaxed);
+        s.count_left.store(self.count_left(), Ordering::Relaxed);
         s.callbacks.fetch_add(1, Ordering::Relaxed);
         s.last_frames.store(frames as u32, Ordering::Relaxed);
         if frames > 0 {
@@ -1650,6 +1711,9 @@ impl Renderer {
             let mut clicked = 0.0;
             if self.arm.is_some() && !self.playing {
                 clicked += self.count_in(index, beat_frames);
+            }
+            if self.count.is_some() {
+                clicked += self.count(beat_frames);
             }
             if self.probe.is_some() && !self.playing {
                 direct += self.probe(index);
@@ -2573,6 +2637,47 @@ mod tests {
         tx.push(Command::Disarm).unwrap();
         r.render(&mut out[..10]);
         assert!(!shared.playing.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn a_count_clicks_with_the_transport_still_then_plays() {
+        let (mut r, mut tx, shared) = renderer(1);
+        // 120 bpm at 48 kHz: a beat is 24 000 frames. After a fade the
+        // clicks sound again.
+        tx.push(Command::Play).unwrap();
+        tx.push(Command::FadeStop(10)).unwrap();
+        r.render(&mut [0.0; 1_000]);
+        tx.push(Command::Seek(0)).unwrap();
+        tx.push(Command::CountIn { beats: 3 }).unwrap();
+        for left in [3, 2, 1] {
+            let mut beat = vec![0.0; 24_000];
+            r.render(&mut beat[..12_000]);
+            assert_eq!(shared.count_left.load(Ordering::Relaxed), left);
+            r.render(&mut beat[12_000..]);
+            assert!(beat[..1_000].iter().any(|v| v.abs() > 0.1), "{left}");
+            assert!(beat[2_000..].iter().all(|v| v.abs() < 0.01), "{left}");
+            assert_eq!(shared.frame.load(Ordering::Relaxed), 0);
+            assert!(!shared.playing.load(Ordering::Relaxed));
+        }
+        r.render(&mut [0.0; 100]);
+        assert_eq!(shared.count_left.load(Ordering::Relaxed), 0);
+        assert!(shared.playing.load(Ordering::Relaxed));
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 100, "no gap");
+    }
+
+    #[test]
+    fn a_stopped_count_never_plays() {
+        for stop in [|| Command::Stop, || Command::FadeStop(4_800)] {
+            let (mut r, mut tx, shared) = renderer(1);
+            tx.push(Command::CountIn { beats: 2 }).unwrap();
+            r.render(&mut vec![0.0; 24_000]);
+            tx.push(stop()).unwrap();
+            let mut rest = vec![0.0; 96_000];
+            r.render(&mut rest);
+            assert!(rest.iter().all(|&v| v == 0.0));
+            assert_eq!(shared.count_left.load(Ordering::Relaxed), 0);
+            assert!(!shared.playing.load(Ordering::Relaxed));
+        }
     }
 
     #[test]

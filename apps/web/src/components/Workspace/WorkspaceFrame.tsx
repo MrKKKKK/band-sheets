@@ -91,6 +91,7 @@ import {
 } from '../../lib/midi/midi';
 import type { SetPlayContext } from '../../lib/setPlay';
 import { displayKey, transposeKey } from '../../lib/transpose';
+import { useSetAdvance } from '../../hooks/useSetAdvance';
 import { usePopoutHost } from '../../hooks/usePopoutHost';
 import { isSetId } from '../../lib/setlist';
 import type { ChannelFactory, PopoutCommands } from '../../lib/popout/popout';
@@ -140,13 +141,16 @@ export type WorkspaceFrameProps = {
   onMode?(mode: WorkspaceMode): void;
   /** The setlist the song plays in (D8-5, session mode); stable. */
   set?: SetPlayContext | null;
-  /** To the setlist's `at`-th song (the caller waits for `leaveSong`). */
-  onGoSong?(at: number): void;
+  /**
+   * To the setlist's `at`-th song (the caller waits for `leaveSong`, with
+   * `fadeMs`); answers whether it moved.
+   */
+  onGoSong?(at: number, fadeMs?: number): void | Promise<boolean>;
   /**
    * Filled by the frame: fades the song out and stops it before the
    * setlist's next song; false = not now (a take is being recorded).
    */
-  leaveSongRef?: RefObject<(() => Promise<boolean>) | null>;
+  leaveSongRef?: RefObject<((fadeMs?: number) => Promise<boolean>) | null>;
   /** Where 自分のパート is kept (per song). */
   storage?: KeyValueStorage | null;
   /** The pop-out window's commands (desktop app); none = no 「⧉ ポップアウト」. */
@@ -225,7 +229,8 @@ export function WorkspaceFrame({
   );
   const sending = syncroom.state !== 'off';
   const stopSending = () => {
-    if (audio.playing) audio.stop();
+    advance.cancel();
+    if (audio.playing || audio.counting !== null) audio.stop();
     void syncroom.stop();
   };
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
@@ -253,26 +258,68 @@ export function WorkspaceFrame({
   const [live, setLive] = useState('');
   const say = (message: string) =>
     setLive((cur) => (cur === message ? `${message}\u00a0` : message));
-  // Moving through a setlist (D8-5).
+  const engineSong = audio.song;
+  const tick = tickAt(meters?.seconds ?? 0, audio.bpm);
+  // Always there while the frame is: a move may start in an effect.
+  const leave = useRef(audio.leaveSong);
+  useEffect(() => {
+    leave.current = audio.leaveSong;
+  });
+  useEffect(() => {
+    if (!leaveSongRef) return;
+    leaveSongRef.current = (fadeMs) => leave.current(fadeMs);
+    return () => {
+      leaveSongRef.current = null;
+    };
+  }, [leaveSongRef]);
+  // Moving through a setlist (D8-5), also by itself at a song's end (#240).
+  const advance = useSetAdvance({
+    set: session && !off ? set : null,
+    audio,
+    tick,
+    endTick: engineSong?.endTick ?? 0,
+    looping: loopOn,
+    hasText: () => typeof songText?.get() === 'string',
+    onGo: async (at, fadeMs) => (await onGoSong?.(at, fadeMs)) ?? false,
+    onStopped: (next) =>
+      say(
+        next
+          ? t('session.live.ended', { title, next: next.title })
+          : t('session.live.setEnded', { title }),
+      ),
+  });
+  const { waiting } = advance;
+  const waitingLine =
+    audio.counting !== null && set
+      ? t('session.set.counting', { beats: String(audio.counting) })
+      : !waiting
+        ? ''
+        : waiting.seconds > 0
+          ? t('session.set.waiting', {
+              title: waiting.title,
+              seconds: String(waiting.seconds),
+            })
+          : t('session.set.starting', { title: waiting.title });
+  // ■ while the next song is about to start: it stays stopped.
+  const active = audio.playing || audio.counting !== null || waiting !== null;
+  const stopAll = () => {
+    if (waiting) {
+      advance.cancel();
+      say(t('session.live.stoppedHere'));
+    }
+    if (!waiting || audio.playing || audio.counting !== null) audio.stop();
+  };
   const setAt = set?.at ?? null;
   const [songSaid, setSongSaid] = useState(setAt);
   if (songSaid !== setAt) {
     setSongSaid(setAt);
     if (songSaid !== null && setAt !== null)
-      setLive(t('session.live.song', { title }));
+      setLive(waitingLine || t('session.live.song', { title }));
   }
   const goSong = (at: number) => {
     if (audio.recording !== null) say(t('session.live.songRecording'));
-    else onGoSong?.(at);
+    else void onGoSong?.(at);
   };
-  const leave = audio.leaveSong;
-  useEffect(() => {
-    if (!leaveSongRef) return;
-    leaveSongRef.current = leave;
-    return () => {
-      leaveSongRef.current = null;
-    };
-  });
   const mappings = useMidiMappings(session && set !== null && !settingsOpen);
   const nextLine = !set
     ? ''
@@ -306,8 +353,6 @@ export function WorkspaceFrame({
     () => (set ? { context: set, next: nextLine, pedal: pedalLine } : null),
     [set, nextLine, pedalLine],
   );
-  const engineSong = audio.song;
-  const tick = tickAt(meters?.seconds ?? 0, audio.bpm);
   const sections = engineSong?.sections ?? [];
   const currentSection = sectionIndexAt(sections, tick);
   // The number keys, while the session mode is on (read through a ref so the
@@ -388,6 +433,7 @@ export function WorkspaceFrame({
       bpm: audio.bpm,
       beats: audio.beats,
       playing: audio.playing,
+      waiting: waitingLine,
       sections: [...sections],
       current: currentSection,
       progress: songProgress(tick, engineSong?.endTick ?? 0),
@@ -448,7 +494,7 @@ export function WorkspaceFrame({
   const recordOff =
     off ||
     recording === 'busy' ||
-    (!recording && (audio.playing || audio.speed !== 100 || audio.altered));
+    (!recording && (active || audio.speed !== 100 || audio.altered));
   // A take's own line, with what its start had to say (another channel).
   const statusLine =
     [recordLine, audio.message].filter(Boolean).join(' · ') ||
@@ -529,15 +575,19 @@ export function WorkspaceFrame({
             type="button"
             disabled={off || recording === 'busy'}
             aria-label={t(
-              audio.playing || recording
+              active || recording
                 ? 'workspace.transport.stop'
                 : 'workspace.transport.play',
             )}
-            className={audio.playing ? styles.on : undefined}
-            onClick={audio.playing || recording ? audio.stop : audio.play}
+            className={active ? styles.on : undefined}
+            onClick={() => {
+              if (recording) audio.stop();
+              else if (active) stopAll();
+              else audio.play();
+            }}
             data-testid="transport-play"
           >
-            {audio.playing || recording ? '■' : '▶'}
+            {active || recording ? '■' : '▶'}
           </button>
           {set ? (
             <button
@@ -696,7 +746,13 @@ export function WorkspaceFrame({
             />
           </div>
           <div className={styles.nextSong}>
-            <NextSongLine next={nextLine} pedal={pedalLine} />
+            <NextSongLine
+              next={nextLine}
+              pedal={pedalLine}
+              waiting={waitingLine}
+              onStart={waiting ? advance.startNow : undefined}
+              onStop={stopAll}
+            />
           </div>
         </>
       ) : null}

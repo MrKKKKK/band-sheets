@@ -264,7 +264,11 @@ export function PopoutScreen({
         )}
       </main>
       {song?.set ? (
-        <NextSongLine next={song.set.next} pedal={song.set.pedal} />
+        <NextSongLine
+          next={song.set.next}
+          pedal={song.set.pedal}
+          waiting={transport?.waiting}
+        />
       ) : null}
     </div>
   );

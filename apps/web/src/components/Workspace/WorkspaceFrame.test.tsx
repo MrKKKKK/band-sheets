@@ -1617,14 +1617,14 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
     ],
     1,
   )!;
-  function setup(set: SetPlayContext | null) {
+  function setup(set: SetPlayContext | null, moves = false) {
     const engine = createFakeAudioEngine();
     const text = createSongTextStore();
     text.set(SONG);
     const midi = createFakeMidi({
       mappings: [{ action: 'session.nextSong', trigger: NEXT }],
     });
-    const onGoSong = vi.fn();
+    const onGoSong = vi.fn(async () => moves);
     const leave = createRef<() => Promise<boolean>>();
     const popout = createFakePopout();
     const channels = createFakeChannels();
@@ -1756,6 +1756,37 @@ describe('WorkspaceFrame and a setlist (#240 D8-5)', () => {
     );
     expect(onGoSong).not.toHaveBeenCalled();
     await expect(leave.current!()).resolves.toBe(false);
+  });
+
+  it("tells when the next song starts at the song's end, and stops it", async () => {
+    const { engine, onGoSong, channels } = setup(
+      { ...CONTEXT, after: { kind: 'card', seconds: 8 } },
+      true,
+    );
+    const panel = panelChannel(channels);
+    const got: HostMessage[] = [];
+    panel.listen((m) => got.push(m));
+    fireEvent.click(screen.getByRole('button', { name: '再生' }));
+    await screen.findByRole('button', { name: '停止' });
+    // One bar of 4/4 at 120: it ends at 2 s.
+    await engine.call('transport.seek', { seconds: 1 });
+    await screen.findByText('001.3.000');
+    await engine.call('transport.seek', { seconds: 2.02 });
+    const line = await screen.findByTestId('next-song-waiting');
+    expect(line).toHaveTextContent('「夜明け」が 8 秒後に始まります');
+    expect(onGoSong).toHaveBeenCalledWith(2, 1000);
+    const waiting = () =>
+      got.findLast((m) => m.type === 'transport')?.transport.waiting;
+    await waitFor(() => expect(waiting()).toContain('「夜明け」'));
+    expect(
+      screen.getByRole('button', { name: '今すぐ始める' }),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'ここで止める' }));
+    expect(screen.queryByTestId('next-song-waiting')).toBeNull();
+    expect(screen.getByTestId('session-live')).toHaveTextContent(
+      'ここで止めました',
+    );
+    panel.close();
   });
 
   it('says that 次の曲 needs a setlist', async () => {

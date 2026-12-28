@@ -19,7 +19,10 @@
 //!   the output ([`Reply::Open`]), then [`Server::attach`] gives the new
 //!   output everything sent so far. The transport stops there, at the same
 //!   time.
-//! - `transport.play` / `transport.stop {fadeMs?}` (protocol 18, D8-5: the
+//! - `transport.play {countIn?}` (protocol 19, #240: that many beats of
+//!   clicks first, 1–16, the click on or off, the transport still; the
+//!   meters' `countIn` = the beats left, null when none; a stop ends the
+//!   count) / `transport.stop {fadeMs?}` (protocol 18, D8-5: the
 //!   song fades out over that time, then stops; the answer does not wait) /
 //!   `transport.seek {seconds}` /
 //!   `transport.tempo {bpm, beatsPerBar}` / `transport.loop {on, startBar?,
@@ -201,7 +204,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 18;
+pub const PROTOCOL: u32 = 19;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -1301,7 +1304,20 @@ impl Server {
                 "underruns": self.shared.underruns.load(Ordering::Relaxed),
                 "outputLost": self.shared.lost.load(Ordering::Relaxed),
             })),
-            "transport.play" => self.send(Command::Play).map(|()| json!({})),
+            "transport.play" => {
+                let beats = match p.get("countIn") {
+                    None | Some(Value::Null) => 0,
+                    Some(n) => n
+                        .as_u64()
+                        .filter(|n| (0..=16).contains(n))
+                        .ok_or_else(|| invalid("countIn must be 0-16"))?,
+                };
+                self.send(match beats as u32 {
+                    0 => Command::Play,
+                    beats => Command::CountIn { beats },
+                })
+                .map(|()| json!({}))
+            }
             "transport.stop" => {
                 let ms = match p.get("fadeMs") {
                     None | Some(Value::Null) => 0.0,
@@ -1711,11 +1727,16 @@ impl Server {
             send["liveGaps"] = self.shared.live_gaps.load(Ordering::Relaxed).into();
             send
         });
+        let count_in = match self.shared.count_left.load(Ordering::Relaxed) {
+            0 => Value::Null,
+            left => left.into(),
+        };
         json!({
             "jsonrpc": "2.0",
             "method": "engine.meters",
             "params": {
                 "playing": self.shared.playing.load(Ordering::Relaxed),
+                "countIn": count_in,
                 "seconds": self.seconds(),
                 "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
                 "bufferFrames": self.shared.last_frames.load(Ordering::Relaxed),
@@ -4101,6 +4122,25 @@ mod tests {
             take_answer(&cancelled, 0, None),
             json!({ "cancelled": true })
         );
+    }
+
+    #[test]
+    fn a_play_takes_a_count() {
+        let (mut s, mut r) = engine();
+        for bad in [json!(-1), json!(17), json!(1.5), json!("4")] {
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "transport.play",
+                               "params": { "countIn": bad } });
+            assert_eq!(answer(&mut s, &line.to_string())["error"]["code"], -32602);
+        }
+        call(&mut s, "transport.play", json!({ "countIn": 4 }));
+        let mut out = vec![0.0; 2 * 4_800];
+        r.render(&mut out);
+        let meters = s.meters(Instant::now());
+        assert_eq!(meters["params"]["countIn"], 4);
+        assert_eq!(meters["params"]["playing"], false);
+        call(&mut s, "transport.stop", json!({}));
+        r.render(&mut out);
+        assert!(s.meters(Instant::now())["params"]["countIn"].is_null());
     }
 
     #[test]

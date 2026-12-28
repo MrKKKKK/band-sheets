@@ -27,3 +27,25 @@
 .pedal {
   color: var(--frame-text-muted);
 }
+
+.waiting {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  gap: var(--space-2);
+}
+
+.actions button {
+  padding: 2px var(--space-3);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+  cursor: pointer;
+}

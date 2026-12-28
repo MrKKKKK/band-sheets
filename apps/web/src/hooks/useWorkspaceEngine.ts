@@ -142,7 +142,10 @@ export type WorkspaceEngine = {
   song: EngineSong | null;
   /** The last failure, for the status line and the live region. */
   message: string;
-  play(): void;
+  /** Plays, after `countIn` beats of clicks (the setlist's 「N 拍」, #240). */
+  play(countIn?: number): void;
+  /** Beats left of the count before playing; null = none. */
+  counting: number | null;
   stop(): void;
   toStart(): void;
   setClick(on: boolean): void;
@@ -175,7 +178,7 @@ export type WorkspaceEngine = {
    * puts the transport at the start without a loop. The live input and the
    * sending to SYNCROOM go on. False while a take is being recorded.
    */
-  leaveSong(): Promise<boolean>;
+  leaveSong(fadeMs?: number): Promise<boolean>;
   /** The audio track a take goes on (the arrange view's R); none = 「録音」. */
   armed: string | null;
   /** Arms a track, or none (not while a take is being recorded). */
@@ -244,10 +247,12 @@ export function useWorkspaceEngine(
   const beats = beatsPerBar(song.timeSig);
   const running = status?.state === 'running';
   const playing = Boolean(running && status?.meters?.playing);
+  const counting = (running && status?.meters?.countIn) || null;
+  // Something to stop on leaving: also a count before playing.
   const playingRef = useRef(false);
   useEffect(() => {
-    playingRef.current = playing;
-  }, [playing]);
+    playingRef.current = playing || counting !== null;
+  }, [playing, counting]);
 
   // The song as the engine plays it: read at once, then again after a pause
   // in typing (reading it imports every part, too slow for each key).
@@ -629,7 +634,8 @@ export function useWorkspaceEngine(
   }, [running, engineSong, load, t]);
 
   // The sending to SYNCROOM (D8-4) has a level to show too.
-  const lively = playing || Boolean(running && status?.meters?.send);
+  const lively =
+    playing || counting !== null || Boolean(running && status?.meters?.send);
   useEffect(() => {
     if (!engine) return;
     let cancelled = false;
@@ -1227,9 +1233,11 @@ export function useWorkspaceEngine(
     beats,
     song: engineSong,
     message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
-    play: () => {
-      if (!taking && !leaving.current) void send('transport.play');
+    play: (countIn = 0) => {
+      if (!taking && !leaving.current)
+        void send('transport.play', countIn > 0 ? { countIn } : undefined);
     },
+    counting,
     // ■ also ends a take, like ● again.
     stop: () => {
       if (recordBusy) return;
@@ -1271,10 +1279,11 @@ export function useWorkspaceEngine(
     record: () => {
       if (recordBusy || leaving.current) return;
       if (recordingMeters) void stopTake();
-      else if (speed === 100 && !altered && !playing) void startTake();
+      else if (speed === 100 && !altered && !playing && !counting)
+        void startTake();
     },
     altered,
-    leaveSong: async () => {
+    leaveSong: async (fadeMs = LEAVE_FADE_MS) => {
       if (taking || leaving.current) return false;
       if (!engine || !running) return true;
       leaving.current = true;
@@ -1282,12 +1291,12 @@ export function useWorkspaceEngine(
         let now = await engine.status();
         if (now.meters?.recording) return false;
         if (now.meters?.playing) {
-          await engine.call('transport.stop', { fadeMs: LEAVE_FADE_MS });
-          await new Promise((r) => setTimeout(r, LEAVE_FADE_MS + 50));
+          await engine.call('transport.stop', { fadeMs });
+          await new Promise((r) => setTimeout(r, fadeMs + 50));
           now = await engine.status();
           // Late callbacks: at once then.
           if (now.meters?.playing) await engine.call('transport.stop');
-        }
+        } else if (now.meters?.countIn) await engine.call('transport.stop');
         if (now.meters?.loop)
           await engine.call('transport.loop', { on: false });
         await engine.call('transport.seek', { seconds: 0 });

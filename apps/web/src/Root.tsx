@@ -536,19 +536,23 @@ export function Root({
   }, [wsSong, storage, now]);
   // To another song of the setlist (D8-5): the frame fades the song out
   // and stops it first; one move at a time.
-  const leaveSong = useRef<(() => Promise<boolean>) | null>(null);
+  const leaveSong = useRef<((fadeMs?: number) => Promise<boolean>) | null>(
+    null,
+  );
   const movingSong = useRef(false);
-  const goToSetSong = async (at: number) => {
-    if (!wsSet || movingSong.current) return;
+  const goToSetSong = async (at: number, fadeMs?: number) => {
+    if (!wsSet || movingSong.current) return false;
     const { setId, context } = wsSet;
-    if (!context.list.some((s) => s.at === at && !s.missing)) return;
+    if (!context.list.some((s) => s.at === at && !s.missing)) return false;
     movingSong.current = true;
     try {
-      if (leaveSong.current && !(await leaveSong.current())) return;
+      if (leaveSong.current && !(await leaveSong.current(fadeMs))) return false;
       // Left meanwhile (the browser's back, the list): stay there.
       const now = parseRoute(window.location.hash);
-      if (now.screen === 'set' && now.setId === setId && now.at === context.at)
-        navigate({ screen: 'set', setId, at }, { replace: true });
+      if (now.screen !== 'set' || now.setId !== setId || now.at !== context.at)
+        return false;
+      navigate({ screen: 'set', setId, at }, { replace: true });
+      return true;
     } finally {
       movingSong.current = false;
     }
@@ -1370,7 +1374,7 @@ export function Root({
         storage={storage}
         mode={wsMode}
         set={wsSet?.context}
-        onGoSong={(at) => void goToSetSong(at)}
+        onGoSong={goToSetSong}
         leaveSongRef={leaveSong}
         onMode={(next) => {
           if (wsSet) {
