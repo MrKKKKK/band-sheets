@@ -1007,7 +1007,16 @@ export function WorkspaceFrame({
         {children}
       </div>
       <footer className={styles.status} data-testid="workspace-status">
-        <span aria-live="polite">
+        <span
+          className={styles.statusText}
+          title={
+            popoutError ||
+            syncroom.error ||
+            [recordLine, audio.messageDetail].filter(Boolean).join(' · ') ||
+            statusLine
+          }
+          aria-live="polite"
+        >
           {popoutError || syncroom.error || statusLine}
         </span>
         {syncroom.state !== 'off' ? (

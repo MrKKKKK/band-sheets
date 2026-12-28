@@ -243,6 +243,42 @@ export const Transport: Story = {
   },
 };
 
+const fullDisk = createFakeAudioEngine();
+
+/** A long message (takes that could not be stored) stays on its one line. */
+export const LongMessage: Story = {
+  args: { engine: fullDisk },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByRole('button', { name: '録音' }));
+    const stop = await c.findByRole('button', { name: '録音を止める' });
+    fullDisk.countInDone();
+    fullDisk.nextStop({
+      rate: 48000,
+      in: 0,
+      len: 48000,
+      tick: 0,
+      dropped: 0,
+      limited: false,
+      measured: true,
+      takes: Array.from({ length: 14 }, (_, i) => ({
+        error: 'no room on the disk',
+        path: `C:/Users/someone/AppData/Local/io.github.mrkkkkk.band-sheets/takes/take-1798466894123456789-13812-${i}.wav`,
+        channels: [i + 1],
+      })),
+    });
+    await userEvent.click(stop);
+    const status = c.getByTestId('workspace-status');
+    await waitFor(() => expect(status).toHaveTextContent('ほか 13 件'));
+    const text = status.firstElementChild as HTMLElement;
+    await expect(text.title.match(/\.wav/g)).toHaveLength(14);
+    const [band, line] = [status, text].map((e) => e.getBoundingClientRect());
+    await expect(line!.top).toBeGreaterThanOrEqual(band!.top);
+    await expect(line!.bottom).toBeLessThanOrEqual(band!.bottom);
+    await expect(line!.right).toBeLessThanOrEqual(band!.right);
+  },
+};
+
 const setMidi = createFakeMidi({
   mappings: [
     {

@@ -161,6 +161,20 @@ function trackNames(names: readonly string[], t: Translate): string {
     .join(t('workspace.record.trackJoin'));
 }
 
+/**
+ * Many names in the one-line status: the first, and how many more. A take's
+ * file is named by a 64-digit hash, and up to 14 come at once (#303). What
+ * is left out is in `messageDetail`: it is needed to find the files.
+ */
+function firstOf(names: readonly string[], t: Translate): string {
+  const [first = '', ...more] = names;
+  return more.length === 0
+    ? first
+    : t('workspace.record.andMore', { first, count: String(more.length) });
+}
+/** Every one of them, for `messageDetail`. */
+const allOf: typeof firstOf = (names) => names.join(', ');
+
 export type WorkspaceEngine = {
   /** The engine project the open song is in. */
   project: string;
@@ -185,6 +199,8 @@ export type WorkspaceEngine = {
   song: EngineSong | null;
   /** The last failure, for the status line and the live region. */
   message: string;
+  /** The same with every name a short message leaves out (the title). */
+  messageDetail: string;
   /**
    * Plays, after `countIn` beats of clicks (the setlist's 「N 拍」, #240);
    * not when `wanted` says no once the song is loaded. Answers whether ▶
@@ -314,6 +330,8 @@ export function useWorkspaceEngine(
     [],
   );
   const [message, setMessage] = useState('');
+  // The message `short` with every name in it.
+  const [longMessage, setLongMessage] = useState({ short: '', full: '' });
   const [speed, setSpeedState] = useState(100);
   // The open song's engine project: the two take turns through a setlist.
   const [project, setProject] = useState<string>(SONG_PROJECT);
@@ -1131,8 +1149,13 @@ export function useWorkspaceEngine(
       const stopped = done.error
         ? [t('workspace.record.stopped', { error: done.error })]
         : [];
-      const say = (text: string) =>
-        setMessage([...stopped, text].filter(Boolean).join(' '));
+      const say = (text: string, all = text) => {
+        const [short, full] = [text, all].map((s) =>
+          [...stopped, s].filter(Boolean).join(' '),
+        ) as [string, string];
+        setLongMessage({ short, full });
+        setMessage(short);
+      };
       if (isCancelled(done)) {
         say(done.error ? '' : t('workspace.record.cancelled'));
         return;
@@ -1147,7 +1170,7 @@ export function useWorkspaceEngine(
       const placed = to.flatMap(({ take, track }) =>
         isStored(take) ? [{ blob: take.blob, track: track.id }] : [],
       );
-      const notStored =
+      const notStored = (list: typeof firstOf) =>
         lost.length === 0
           ? ''
           : t(
@@ -1155,18 +1178,21 @@ export function useWorkspaceEngine(
                 ? 'workspace.record.notStoredTracks'
                 : 'workspace.record.notStored',
               {
-                tracks: trackNames(
-                  lost.map(({ track }) => track.name),
+                tracks: list(
+                  lost.map(({ track }) => trackNames([track.name], t)),
                   t,
                 ),
                 error: [...new Set(lost.map(({ take }) => take.error))].join(
                   ', ',
                 ),
-                path: lost.map(({ take }) => take.path).join(', '),
+                path: list(
+                  lost.map(({ take }) => take.path),
+                  t,
+                ),
               },
             );
       if (placed.length === 0) {
-        say(notStored);
+        say(notStored(firstOf), notStored(allOf));
         return;
       }
       const sameSong = inSong === songKeyRef.current;
@@ -1186,16 +1212,22 @@ export function useWorkspaceEngine(
             t('workspace.record.trackName'),
           );
         });
-      const outcome = !written
-        ? t('workspace.record.notWritten', {
-            blob: placed.map((p) => p.blob).join(', '),
-          })
-        : done.dropped > 0
-          ? t('workspace.record.dropped', { frames: String(done.dropped) })
-          : done.measured === false
-            ? t('workspace.record.notMeasured')
-            : '';
-      say([notStored, outcome].filter(Boolean).join(' '));
+      const outcome = (list: typeof firstOf) =>
+        !written
+          ? t('workspace.record.notWritten', {
+              blob: list(
+                placed.map((p) => p.blob),
+                t,
+              ),
+            })
+          : done.dropped > 0
+            ? t('workspace.record.dropped', { frames: String(done.dropped) })
+            : done.measured === false
+              ? t('workspace.record.notMeasured')
+              : '';
+      const both = (list: typeof firstOf) =>
+        [notStored(list), outcome(list)].filter(Boolean).join(' ');
+      say(both(firstOf), both(allOf));
     } catch (e) {
       // Where the takes go is kept: if it still records, ■ can try again.
       const now = await showStatus(engine.status()).catch(() => null);
@@ -1532,6 +1564,13 @@ export function useWorkspaceEngine(
     beats,
     song: engineSong,
     message: [faultNotice, unsavedNotice, message].filter(Boolean).join(' · '),
+    messageDetail: [
+      faultNotice,
+      unsavedNotice,
+      message && longMessage.short === message ? longMessage.full : message,
+    ]
+      .filter(Boolean)
+      .join(' · '),
     play: async (countIn = 0, wanted) =>
       !taking &&
       !leaving.current &&

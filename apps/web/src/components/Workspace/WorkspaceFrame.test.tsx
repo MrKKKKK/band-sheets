@@ -1590,7 +1590,7 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       await waitFor(() => expect(text.get()).toContain('take-1 | g1 |'));
     });
 
-    it('says every stored file when the song was left', async () => {
+    it('says the first stored file and how many more when the song was left', async () => {
       const engine = four();
       await engine.setTrackInput('s1', 'b1', 2);
       const text = editable(THREE);
@@ -1599,11 +1599,11 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       await record(engine);
       text.set(SONG);
       rerender(arrange(engine, text, 's2'));
-      expect(
-        await screen.findByText(
-          /曲に書けませんでした（[0-9a-f]{64}\.wav, [0-9a-f]{64}\.wav は/,
-        ),
-      ).toBeInTheDocument();
+      const notice = await screen.findByText(
+        /曲に書けませんでした（[0-9a-f]{64}\.wav ほか 1 件 は/,
+      );
+      // Every name is needed to find them.
+      expect(notice.title).toMatch(/（[0-9a-f]{64}\.wav, [0-9a-f]{64}\.wav は/);
       expect(text.get()).toBe(SONG);
     });
   });

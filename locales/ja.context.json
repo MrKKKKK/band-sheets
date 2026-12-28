@@ -22,6 +22,7 @@
   "workspace.record.saving": "Workspace status line: recording has stopped and its takes are being copied into the sync folder; ● and edits wait until this is done.",
   "workspace.record.trackQuoted": "A track name in quotation marks, as {tracks} in workspace.record.sameInput / missingChannels / notStoredTracks. {name} = the track name.",
   "workspace.record.trackJoin": "Put between two or more quoted track names in {tracks} (「A」と「B」と「C」). Include the spaces around it if the language needs them.",
+  "workspace.record.andMore": "Workspace status line: several file names or quoted track names cut short, as {blob} in workspace.record.notWritten and {path} / {tracks} in notStored / notStoredTracks. {first} = the first of them, {count} = how many more there are (1 or more).",
   "workspace.record.sameInput": "Workspace status line: ● did not start because armed tracks would record the same input channel. {tracks} = two or more quoted track names joined by workspace.record.trackJoin.",
   "workspace.record.missingChannels": "Workspace status line: ● did not start because the input device lacks channels chosen for armed tracks. {tracks} = quoted track name(s), {channels} = the missing channel numbers (5, 6).",
   "workspace.record.notStoredTracks": "Workspace status line: like workspace.record.notStored, when tracks were armed: the takes of these tracks could not be copied into the sync folder. {tracks} = quoted track name(s), {error} = the reason from the app, {path} = the file(s).",

@@ -22,6 +22,7 @@
   "workspace.record.saving": "テイクを保存しています",
   "workspace.record.trackQuoted": "「{name}」",
   "workspace.record.trackJoin": "と",
+  "workspace.record.andMore": "{first} ほか {count} 件",
   "workspace.record.sameInput": "{tracks}の入力が同じです。トラックごとに別の入力を選んでください",
   "workspace.record.missingChannels": "{tracks}に選んだチャンネル（{channels}）が、今の入力の機器にありません",
   "workspace.record.notStoredTracks": "{tracks}のテイクを同期フォルダに保存できませんでした（{error}）。録った音は {path} に残っています。",
