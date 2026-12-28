@@ -37,13 +37,15 @@ export function listenToDevice(options: {
   chosen: string | null;
   onState(state: ListenState): void;
   onEvents(events: PlayedEvent[]): void;
-  /** What was shown is over (a new listening begins, or none can). */
+  /** What was shown is over: a listening begins or has ended. */
   onReset(): void;
   lookMs?: number;
 }): () => void {
   const { commands, playedAs, chosen, onState, onEvents, onReset } = options;
   const lookMs = options.lookMs ?? LOOK_MS;
   let stopped = false;
+  /** The listening that runs now. */
+  let current: number | null = null;
   let wake = () => {};
   const pause = () =>
     new Promise<void>((done) => {
@@ -53,30 +55,41 @@ export function listenToDevice(options: {
         done();
       };
     });
-  const look = async (): Promise<string | null> => {
+  const look = async (): Promise<ListenState> => {
     let found: MidiDevices;
     try {
       found = await commands.inputs();
     } catch (e) {
       found = { inputs: [], error: String(e) };
     }
-    const device = pickDevice(found.inputs, chosen, playedAs);
-    if (!stopped)
-      onState({
-        inputs: found.inputs,
-        device,
-        ...(found.error ? { error: found.error } : {}),
-      });
-    return device;
+    return {
+      inputs: found.inputs,
+      device: pickDevice(found.inputs, chosen, playedAs),
+      ...(found.error ? { error: found.error } : {}),
+    };
   };
-  const hear = async (device: string) => {
+  const tell = (state: ListenState) => {
+    if (!stopped) onState(state);
+  };
+  const close = (listen: number) => void commands.close(listen).catch(() => {});
+  const hear = async (state: ListenState, device: string) => {
     const listen = await commands.open(device, playedAs);
+    if (stopped) {
+      close(listen);
+      return;
+    }
+    current = listen;
+    tell(state);
+    onReset();
     let over = false;
     // Looking also tells the app when the port goes away, which ends `next`.
     const looking = (async () => {
       while (!stopped && !over) {
         await pause();
-        if (!stopped && !over) await look();
+        if (stopped || over) return;
+        const now = await look();
+        // Gone: `next` ends, and the loop below tells.
+        if (!over && now.device !== null) tell(now);
       }
     })();
     try {
@@ -90,21 +103,24 @@ export function listenToDevice(options: {
       }
     } finally {
       over = true;
+      current = null;
       wake();
+      if (!stopped) onReset();
       await looking;
     }
   };
   void (async () => {
     while (!stopped) {
-      const device = await look();
+      const state = await look();
       if (stopped) return;
-      onReset();
-      if (device !== null) {
+      if (state.device === null) {
+        tell(state);
+      } else {
         const began = Date.now();
         try {
-          await hear(device);
-        } catch {
-          // Gone between looking and opening: look again.
+          await hear(state, state.device);
+        } catch (e) {
+          tell({ ...state, device: null, error: String(e) });
         }
         // Ended at once: do not spin.
         if (Date.now() - began >= lookMs) continue;
@@ -115,6 +131,6 @@ export function listenToDevice(options: {
   return () => {
     stopped = true;
     wake();
-    void commands.close().catch(() => {});
+    if (current !== null) close(current);
   };
 }

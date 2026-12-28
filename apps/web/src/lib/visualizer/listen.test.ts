@@ -57,6 +57,60 @@ describe('listenToDevice', () => {
     await vi.waitFor(() => expect(events).toHaveLength(4));
   });
 
+  it('says why a port that is there cannot be opened, and tries again', async () => {
+    const fake = createFakeVisualizer(['aD5']);
+    const open = fake.open;
+    fake.open = () => Promise.reject(new Error('in use'));
+    const states: ListenState[] = [];
+    stop = listenToDevice({
+      commands: fake,
+      playedAs: 'drums',
+      chosen: null,
+      onState: (s) => states.push(s),
+      onEvents: () => {},
+      onReset: () => {},
+      lookMs: 20,
+    });
+    await vi.waitFor(() => expect(states.length).toBeGreaterThan(0));
+    expect(states[0]).toEqual({
+      inputs: ['aD5'],
+      device: null,
+      error: 'Error: in use',
+    });
+    fake.open = open;
+    await vi.waitFor(() => expect(states.at(-1)?.device).toBe('aD5'));
+  });
+
+  it('closes a listening that opened only after it was stopped', async () => {
+    const fake = createFakeVisualizer(['aD5']);
+    const open = fake.open;
+    let answer = () => {};
+    const held = new Promise<void>((done) => {
+      answer = done;
+    });
+    const asked = vi.fn();
+    fake.open = async (...args) => {
+      asked();
+      await held;
+      return open(...args);
+    };
+    const close = vi.spyOn(fake, 'close');
+    stop = listenToDevice({
+      commands: fake,
+      playedAs: 'drums',
+      chosen: null,
+      onState: () => {},
+      onEvents: () => {},
+      onReset: () => {},
+      lookMs: 20,
+    });
+    await vi.waitFor(() => expect(asked).toHaveBeenCalled());
+    stop();
+    answer();
+    await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+    expect(fake.listening).toBeNull();
+  });
+
   it('opens again when the listening ended, and not once stopped', async () => {
     const { fake, events } = start(['aD5']);
     await vi.waitFor(() => expect(fake.listening).toBe('aD5'));

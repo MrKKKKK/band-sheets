@@ -256,7 +256,7 @@ impl Panel {
         if p.maximized {
             let _ = window.maximize();
         }
-        window.set_focus().map_err(|e| e.to_string())?;
+        let _ = window.set_focus();
         Ok(Some(window))
     }
 

@@ -306,17 +306,22 @@ function drawLight(
     return;
   }
 
+  // What lies on the outline ends as wide as the outline, still lit.
   switch (light.zone) {
     case 'rim':
       pen.stroke(color, 3 + 5 * v * left, circle(x, y, r));
-      pen.stroke(color, 2, rays(x, y, 12, r + 6, r + 10 + 12 * v * left, 0), {
-        a,
-      });
+      pen.stroke(
+        color,
+        2,
+        rays(x, y, 12, r + 6, r + 10 + 12 * v * (still ? 1 : left), 0),
+        {
+          a,
+        },
+      );
       break;
     case 'sideStick':
       pen.stroke(color, 3 + 5 * v * left, arc(x, y, r, 110, 200), {
         cap: 'round',
-        a,
       });
       pen.stroke(
         color,
@@ -329,9 +334,8 @@ function drawLight(
       );
       break;
     case 'edge':
-      pen.stroke(color, 4 + 7 * v * left, arc(x, y, r, 200, 340), {
+      pen.stroke(color, 3 + 8 * v * left, arc(x, y, r, 200, 340), {
         cap: 'round',
-        a,
       });
       break;
     case 'cup':
@@ -362,7 +366,8 @@ function drawLight(
       else dot(0, 0);
   }
   if (still) {
-    pen.stroke(color, 3 + 3 * v * left, circle(x, y, r), { a });
+    if (light.zone !== 'rim')
+      pen.stroke(color, 3 + 3 * v * left, circle(x, y, r));
     return;
   }
 
@@ -473,10 +478,19 @@ export function drawKit(
   if (unknown && now - unknown.at < UNKNOWN_MS) {
     const a = 1 - (now - unknown.at) / UNKNOWN_MS;
     pen.stroke(UNKNOWN, 3, circle(820, 575, 40), { a, dash: [8, 6] });
-    ctx.font = "700 36px 'Noto Sans JP', system-ui, sans-serif";
+    // On green or blue it shrinks instead of fading.
+    const size = pen.opaque ? 36 * Math.sqrt(a) : 36;
+    ctx.font = `700 ${size}px 'Noto Sans JP', system-ui, sans-serif`;
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    ctx.fillStyle = mix(UNKNOWN, pen.opaque ? EDGE : BACKGROUNDS.dark, a);
+    if (pen.opaque) {
+      ctx.setLineDash([]);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = EDGE;
+      ctx.lineWidth = 5;
+      ctx.strokeText('?', 820, 577);
+    }
+    ctx.fillStyle = pen.opaque ? UNKNOWN : mix(UNKNOWN, BACKGROUNDS.dark, a);
     ctx.fillText('?', 820, 577);
   }
   ctx.restore();

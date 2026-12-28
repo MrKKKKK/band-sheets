@@ -36,6 +36,12 @@ const BACKGROUND_CHOICES = [
   { value: 'green', label: 'visualizer.background.green' },
   { value: 'blue', label: 'visualizer.background.blue' },
 ] as const;
+/** The bar is in use: under the pointer, reached by Tab, or a list is open. */
+const IN_USE =
+  ':hover, :has(:focus-visible)' +
+  (globalThis.CSS?.supports?.('selector(select:open)')
+    ? ', :has(select:open)'
+    : '');
 const REDUCED = '(prefers-reduced-motion: reduce)';
 
 function sameState(a: ListenState | null, b: ListenState): boolean {
@@ -164,8 +170,7 @@ export function VisualizerScreen({
     clearTimeout(hide.current);
     const later = () => {
       hide.current = setTimeout(() => {
-        // In use: the pointer rests on it or a control was reached by Tab.
-        if (bar.current?.matches(':hover, :has(:focus-visible)')) later();
+        if (bar.current?.matches(IN_USE)) later();
         else setBarShown(false);
       }, barMs);
     };

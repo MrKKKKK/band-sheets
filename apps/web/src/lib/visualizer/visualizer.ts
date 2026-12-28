@@ -66,7 +66,8 @@ export interface VisualizerCommands {
   open(device: string, playedAs: PlayedAs): Promise<number>;
   /** What came after the event `after` (long poll, ≤ 20 s). */
   next(listen: number, after: number): Promise<Heard>;
-  close(): Promise<void>;
+  /** Ends that listening (not one begun since). */
+  close(listen: number): Promise<void>;
 }
 
 export function desktopVisualizer(invoke: DesktopInvoke): VisualizerCommands {
@@ -79,7 +80,7 @@ export function desktopVisualizer(invoke: DesktopInvoke): VisualizerCommands {
     inputs: () => call('midi_inputs'),
     open: (device, playedAs) => call('midi_play_open', { device, playedAs }),
     next: (listen, after) => call('midi_play_next', { listen, after }),
-    close: () => call('midi_play_close'),
+    close: (listen) => call('midi_play_close', { listen }),
   };
 }
 

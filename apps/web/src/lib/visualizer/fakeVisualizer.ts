@@ -55,7 +55,9 @@ export function createFakeVisualizer(ports: string[]): FakeVisualizer {
         events = events.filter((e) => e.seq > after);
         if (events.length > 0) answer({ closed: false, events: [...events] });
       }),
-    close: async () => fake.end(),
+    close: async (listen) => {
+      if (listen === begun) fake.end();
+    },
     play: (...played) => {
       if (!fake.listening) return;
       for (const p of played) events.push({ ...p, seq: ++seq, at: seq * 1000 });

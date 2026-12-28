@@ -310,13 +310,16 @@ impl Inputs {
             }
         };
         let ids: Vec<String> = ports.iter().map(|p| p.id()).collect();
-        self.open.retain(|p| {
-            let there = ids.contains(&p.id);
-            if !there {
-                shared.play.close_device(&p.name);
+        let (open, gone): (Vec<_>, Vec<_>) = std::mem::take(&mut self.open)
+            .into_iter()
+            .partition(|p| ids.contains(&p.id));
+        self.open = open;
+        for port in gone {
+            // Another port of that name may still be listened to.
+            if !self.open.iter().any(|p| p.name == port.name) {
+                shared.play.close_device(&port.name);
             }
-            there
-        });
+        }
         let mut errors = Vec::new();
         for (i, (port, id)) in ports.iter().zip(ids).enumerate() {
             if self.open.iter().any(|p| p.id == id) {
@@ -411,8 +414,8 @@ pub fn midi_play_next(midi: State<'_, Midi>, listen: u64, after: u64) -> Heard {
 }
 
 #[tauri::command(async)]
-pub fn midi_play_close(midi: State<'_, Midi>) {
-    midi.play_close();
+pub fn midi_play_close(midi: State<'_, Midi>, listen: u64) {
+    midi.shared.play.close_listen(listen);
 }
 
 #[cfg(test)]
