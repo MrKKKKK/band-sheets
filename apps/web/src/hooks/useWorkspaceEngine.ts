@@ -1154,6 +1154,7 @@ export function useWorkspaceEngine(
       await engine.call('transport.seek', {
         seconds: secondsAt(tickOf(song, place), bpm),
       });
+      if (songGone()) return;
       // The armed track, if the song still has it, records its channel.
       const track =
         armedRef.current !== null &&
