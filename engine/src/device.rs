@@ -30,8 +30,29 @@ const MAX_FRAMES: usize = 8_192;
 fn name_of(device: &cpal::Device) -> String {
     device
         .description()
-        .map(|d| d.name().to_string())
+        .map(|d| full_name(d.name(), d.driver(), d.extended()))
         .unwrap_or_else(|_| "?".into())
+}
+
+/// The name Windows' own sound settings show: 「ライン (ZOOM L-12)」. On
+/// WASAPI cpal's `name` is only the endpoint's (「ライン」, #256); the whole
+/// one is an extended line, the interface's is `driver`.
+fn full_name(name: &str, driver: Option<&str>, extended: &[String]) -> String {
+    let name = name.trim();
+    let driver = driver.map(str::trim).unwrap_or_default();
+    if name.is_empty() {
+        return if driver.is_empty() { "?" } else { driver }.to_string();
+    }
+    // 「name (…)」 only: another text may begin with the same word.
+    let whole = extended.iter().map(|line| line.trim()).find(|line| {
+        line.strip_prefix(name)
+            .is_some_and(|rest| rest.trim_start().starts_with('('))
+    });
+    match whole {
+        Some(whole) => whole.to_string(),
+        None if driver.is_empty() || name.contains(driver) => name.to_string(),
+        None => format!("{name} ({driver})"),
+    }
 }
 
 fn id_of(device: &cpal::Device) -> Option<String> {
@@ -363,4 +384,42 @@ where
             None,
         )
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::full_name;
+
+    #[test]
+    fn a_device_is_named_with_its_interface() {
+        let whole = ["ライン (ZOOM L-12)".to_string()];
+        // The whole name as Windows gives it.
+        assert_eq!(
+            full_name("ライン", Some("L-12 driver"), &whole),
+            "ライン (ZOOM L-12)"
+        );
+        // Without it: put together from the interface's name.
+        assert_eq!(
+            full_name("ライン", Some("ZOOM L-12"), &[]),
+            "ライン (ZOOM L-12)"
+        );
+        // An extended line that is something else is not a name.
+        assert_eq!(full_name("ライン", None, &["USB".to_string()]), "ライン");
+        // The name says it already, or there is nothing to add.
+        assert_eq!(
+            full_name("ZOOM L-12 Out", Some("ZOOM L-12"), &[]),
+            "ZOOM L-12 Out"
+        );
+        assert_eq!(full_name("ライン", Some(" "), &[]), "ライン");
+        // Another text that begins with the name, or only a space more.
+        for line in ["Line-level input", "Line "] {
+            assert_eq!(
+                full_name("Line", Some("L-12"), &[line.to_string()]),
+                "Line (L-12)"
+            );
+        }
+        // No endpoint name.
+        assert_eq!(full_name(" ", Some("L-12"), &["USB".into()]), "L-12");
+        assert_eq!(full_name("", None, &["USB".into()]), "?");
+    }
 }
