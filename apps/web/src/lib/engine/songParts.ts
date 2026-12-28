@@ -489,6 +489,7 @@ export async function loadParts(
   const ids = new Set(parts.map((p) => p.id));
   for (const id of [...sent.keys()]) {
     if (ids.has(id)) continue;
+    sent.set(id, '');
     await engine.call('part.remove', { project, id });
     sent.delete(id);
   }

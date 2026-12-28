@@ -294,9 +294,11 @@ export function useWorkspaceEngine(
   });
   // A song that went on plays before its editor says its tempo.
   const known = ahead.known?.songId === songKey ? ahead.known : null;
-  const songTempo = song.tempo ?? known?.tempo ?? DEFAULT_TEMPO;
-  const bpm = speedBpm(as?.tempo ?? songTempo, speed);
-  const altered = playsAltered(songTempo, as);
+  const bpm = speedBpm(
+    as?.tempo ?? song.tempo ?? known?.tempo ?? DEFAULT_TEMPO,
+    speed,
+  );
+  const altered = playsAltered(song.tempo ?? DEFAULT_TEMPO, as);
   const speedRef = useRef(speed);
   useEffect(() => {
     speedRef.current = speed;
@@ -361,7 +363,7 @@ export function useWorkspaceEngine(
   const keyLoaded = useRef(songKey);
   // A song that went on, until its editor gives its text.
   const wentOnSong = useRef<EngineSong | null>(null);
-  const { take, forgetKnown } = ahead;
+  const { take, learn } = ahead;
   const takeOver = useCallback((next: LoadedSong) => {
     // The next song plays already (#240): its project is the open one now.
     loaded.current = { song: next.song, fresh: false };
@@ -374,6 +376,7 @@ export function useWorkspaceEngine(
     channelsSent.current = next.channels;
     insertsSent.current = next.inserts;
     setInsertStates(Object.fromEntries(next.states));
+    mutesRef.current = next.mutes;
     setMutesState(next.mutes);
     setEngineSong(next.song);
   }, []);
@@ -410,9 +413,9 @@ export function useWorkspaceEngine(
       // Went on: shown as it plays until its editor gives its text.
       if (text === null && wentOnSong.current) return wentOnSong.current;
       const next = text === null ? null : readEngineSong(text, as);
-      if (next && wentOnSong.current) {
+      if (next) {
         wentOnSong.current = null;
-        forgetKnown();
+        learn(openedKey.current, next);
       }
       if (next && opening.current) {
         opening.current = false;
@@ -441,7 +444,7 @@ export function useWorkspaceEngine(
       if (pending.current) window.clearTimeout(pending.current.timer);
       pending.current = null;
     };
-  }, [songText, as, forgetKnown]);
+  }, [songText, as, learn]);
   const [trackMutes, setTrackMutesState] = useState<PartMutes>({});
   const trackMutesRef = useRef<PartMutes>({});
   const [solo, setSoloState] = useState<readonly RowKey[]>([]);
@@ -635,6 +638,7 @@ export function useWorkspaceEngine(
           gain: masterGain(next.mix?.masterDb ?? 0),
           mute: masterMuteRef.current,
         });
+        if (gone()) return;
         // `loadSong` sends the song's tempo: at the practice speed.
         await loadSong(
           engine,
@@ -650,6 +654,7 @@ export function useWorkspaceEngine(
           project: projectRef.current,
           parts: partMix(next),
         });
+        if (gone()) return;
         // Gone clips first: they may free a track's slot for a new channel.
         const kept = await removeGoneClips(
           engine,
@@ -1208,11 +1213,13 @@ export function useWorkspaceEngine(
       const run = queue.current.then(async () => {
         const loadedSong = loaded.current.song;
         if (!loadedSong) return;
+        const at = projectRef.current;
         await engine.call('part.mix', {
-          project: projectRef.current,
+          project: at,
           parts: partMix(loadedSong),
         });
-        if (clips) await sendClips(loadedSong);
+        // The next song went on meanwhile (#240): these are not its clips.
+        if (clips && projectRef.current === at) await sendClips(loadedSong);
       });
       queue.current = run.catch(() => {});
       run.catch((e: unknown) =>
@@ -1280,8 +1287,9 @@ export function useWorkspaceEngine(
     (on: boolean) => {
       masterMuteRef.current = on;
       setMasterMuteState(on);
+      const at = projectRef.current;
       enqueue(async () => {
-        await engine?.call('project.set', { id: projectRef.current, mute: on });
+        await engine?.call('project.set', { id: at, mute: on });
       });
     },
     [enqueue, engine],

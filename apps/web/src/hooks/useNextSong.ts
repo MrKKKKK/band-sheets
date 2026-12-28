@@ -75,14 +75,22 @@ export interface NextSongState {
   wentOn: boolean;
   /** The next song's tempo and beats, known before its editor says them. */
   known: { songId: string; tempo: number; beats: number } | null;
-  /** The editor's text was read: `known` is no longer needed. */
-  forgetKnown(): void;
+  /** The open song's text was read: `known` follows it. */
+  learn(songId: string | null, song: EngineSong): void;
   /** The project of `songId` if it is the one that went on; the caller's now. */
   take(songId: string | null): LoadedSong | null;
   /** Takes the next song back (a move by hand); it may be made ready again. */
   drop(): Promise<void>;
   /** The scene changed: the next song's mutes again. */
   remix(): void;
+}
+
+function knownOf(songId: string, song: EngineSong) {
+  return {
+    songId,
+    tempo: song.tempo,
+    beats: tempoParams(song).beatsPerBar,
+  };
 }
 
 export function useNextSong({
@@ -137,14 +145,24 @@ export function useNextSong({
   const [ringing, setRinging] = useState<string | null>(null);
   const ringingRef = useRef<string | null>(null);
 
-  /** Takes the slot's project out of the engine, whatever it does. */
+  // The removal under way: nothing goes into that project before it is over.
+  const removing = useRef<Promise<unknown>>(Promise.resolve());
+  /**
+   * Takes the slot's project out of the engine, whatever it does (its
+   * reservation goes with it).
+   */
   const remove = useCallback(async () => {
     const s = slot.current;
     slot.current = null;
     went.current = false;
-    if (!engine || !s) return;
-    await engine.call('transport.next', { project: null }).catch(() => {});
-    await engine.call('project.remove', { id: s.project }).catch(() => {});
+    if (engine && s) {
+      const before = removing.current;
+      const now = engine
+        .call('project.remove', { id: s.project })
+        .catch(() => {});
+      removing.current = Promise.all([before, now]);
+    }
+    await removing.current;
   }, [engine]);
 
   useEffect(() => {
@@ -197,6 +215,7 @@ export function useNextSong({
         project: s.project,
         parts: mixParams(song.parts, s.mutes),
       });
+      if (stale()) return false;
       const channels = await loadChannels(
         engine,
         s.project,
@@ -225,11 +244,7 @@ export function useNextSong({
       s.song = song;
       s.from = to;
       if (stale()) return false;
-      setKnown({
-        songId: to.songId,
-        tempo: song.tempo,
-        beats: tempoParams(song).beatsPerBar,
-      });
+      setKnown(knownOf(to.songId, song));
       // A plugin this PC does not have is left out either way.
       return (
         !channels.failed &&
@@ -241,7 +256,9 @@ export function useNextSong({
       );
     };
     const run = async () => {
-      if (stale()) return;
+      await removing.current;
+      // Gone on: it plays, and is about to be taken over.
+      if (stale() || went.current) return;
       if (slot.current && slot.current.songId !== wanted?.songId) {
         await remove();
         if (stale()) return;
@@ -302,7 +319,10 @@ export function useNextSong({
   const take = useCallback(
     (id: string | null): LoadedSong | null => {
       const s = slot.current;
-      if (!went.current || !s?.song || s.songId !== id) return null;
+      if (!went.current || !s?.song || s.songId !== id) {
+        went.current = false;
+        return null;
+      }
       newest.current += 1;
       slot.current = null;
       went.current = false;
@@ -381,7 +401,11 @@ export function useNextSong({
     reserved: wentOn || (ready && at === 'next'),
     wentOn,
     known,
-    forgetKnown: useCallback(() => setKnown(null), []),
+    learn: useCallback(
+      (id, song) =>
+        setKnown((k) => (k?.songId === id ? knownOf(k.songId, song) : k)),
+      [],
+    ),
     take,
     drop,
     remix,

@@ -183,6 +183,59 @@ describe('useNextSong (#240)', () => {
     expect((await songs())?.['workspace-2']).toBe('next');
   });
 
+  it('leaves nothing behind when taken back while it loads', async () => {
+    const { h, engine, play, pass, songs, of } = setup(song('two'));
+    const call = engine.call;
+    let release = () => {};
+    let held = false;
+    engine.call = async (method, params) => {
+      if (method === 'part.set' && params?.project === 'workspace-2' && !held) {
+        held = true;
+        await new Promise<void>((r) => (release = r));
+      }
+      return call(method, params);
+    };
+    await play();
+    expect(held).toBe(true);
+    act(() => void h.result.current.leaveSong());
+    await pass(500);
+    release();
+    await pass(500);
+    expect(await songs()).toEqual({ workspace: 'current' });
+    expect(of('transport.next')).toEqual([]);
+    await play();
+    expect((await songs())?.['workspace-2']).toBe('next');
+  });
+
+  it('keeps an edit of the ended song away from the one that plays', async () => {
+    const { engine, songText, change, play, pass } = setup(song('two'));
+    await play();
+    // The open song is read again just before its end, and its load hangs.
+    const call = engine.call;
+    let release = () => {};
+    engine.call = async (method, params) => {
+      if (method === 'project.set' && !params?.standby)
+        await new Promise<void>((r) => (release = r));
+      return call(method, params);
+    };
+    songText.set(text(120, '[Am]---- ---- | [F]---- ---- |'));
+    await pass(1100);
+    engine.advance(4.1);
+    await pass(60);
+    songText.set(null);
+    await change({ key: 'two', info: {}, next: null });
+    const before = engine.calls.length;
+    engine.call = call;
+    release();
+    songText.set(text(90));
+    await change({ info: { tempo: 90, timeSig: '4/4' } });
+    await pass(500);
+    const sent = engine.calls.slice(before);
+    expect(sent.filter((c) => c.method === 'part.set')).toEqual([]);
+    for (const c of sent.filter((c) => c.method === 'transport.tempo'))
+      expect(c.params?.bpm).toBe(90);
+  });
+
   it('goes when the setlist no longer has it, and with the workspace', async () => {
     const { h, play, pass, change, songs } = setup(song('two'));
     await play();
