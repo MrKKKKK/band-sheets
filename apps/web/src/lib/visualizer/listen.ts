@@ -119,11 +119,11 @@ export function listenToDevice(options: {
         const began = Date.now();
         try {
           await hear(state, state.device);
+          // Ended at once: do not spin.
+          if (Date.now() - began >= lookMs) continue;
         } catch (e) {
           tell({ ...state, device: null, error: String(e) });
         }
-        // Ended at once: do not spin.
-        if (Date.now() - began >= lookMs) continue;
       }
       if (!stopped) await pause();
     }

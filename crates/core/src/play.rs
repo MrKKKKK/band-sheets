@@ -172,9 +172,14 @@ impl Kit {
                 (46, HiHat, Bow),
                 (26, HiHat, Edge),
                 (44, HiHat, Foot),
-                (55, Crash1, Bow),
-                (52, Crash2, Bow),
-                (39, Splash, Bow),
+                // A cymbal is choked on its bow's note (the ride's 51), so
+                // the crashes' 49 and 57 are their bows.
+                (49, Crash1, Bow),
+                (55, Crash1, Edge),
+                (57, Crash2, Bow),
+                (52, Crash2, Edge),
+                (41, Splash, Bow),
+                (39, Splash, Edge),
                 (51, Ride, Bow),
                 (53, Ride, Cup),
                 (59, Ride, Edge),
@@ -368,6 +373,15 @@ mod tests {
     // (2026-12-28), times in µs.
 
     #[test]
+    fn an_ad5_chokes_a_cymbal_on_its_bow() {
+        let kit = Kit::ad5();
+        for (note, pad) in &kit.chokes {
+            let bow = kit.notes.iter().find(|n| n.note == *note);
+            assert_eq!(bow.map(|n| (n.pad, n.zone)), Some((*pad, Zone::Bow)));
+        }
+    }
+
+    #[test]
     fn an_ad5_tells_its_pads_zones_and_chokes() {
         let mut r = Reader::new(PlayedAs::Drums, "aD5");
         let played = read_all(
@@ -389,7 +403,7 @@ mod tests {
             [
                 hit(Pad::Kick, Zone::Head, 36, 83, None),
                 hit(Pad::Snare, Zone::SideStick, 37, 107, None),
-                hit(Pad::Crash1, Zone::Bow, 55, 94, None),
+                hit(Pad::Crash1, Zone::Edge, 55, 94, None),
                 Played::Choke { pad: Pad::Crash1 },
                 hit(Pad::Ride, Zone::Bow, 51, 72, None),
                 Played::Choke { pad: Pad::Ride },
