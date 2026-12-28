@@ -43,6 +43,13 @@
 //! infinity is silenced for that block, then passed by until replaced
 //! ([`Trash::Stopped`]).
 //!
+//! Decks (#240, docs/attacca-design.md §2): the song clocks. Each project
+//! is on one of [`DECKS`] decks, each with its own place, tempo and time
+//! signature; every project of a deck plays by its clock, and `now` is the
+//! deck the transport commands, the loop, the click and the meters' place
+//! are about. Each deck's clicks have a delay line of their own. All
+//! projects are on deck 0 until one is moved ([`Command::Deck`]).
+//!
 //! Latency compensation (D7-3c, docs/mix-design.md §7): the server works
 //! out how late each path is ([`crate::compensate`]) and gives the audio
 //! thread a [`Delay`] for each place that must wait ([`DelayAt`]): a
@@ -83,6 +90,10 @@ pub const TICKS_PER_QUARTER: u32 = 960;
 /// Projects mixed at once (parent projects and SYNCROOM, D8, sum several
 /// into one bus). Slots are fixed so the audio thread never allocates.
 pub const MAX_PROJECTS: usize = 8;
+
+/// The song clocks: the song that plays, and the one before or after it
+/// (#240).
+pub const DECKS: usize = 2;
 
 /// A project's channels: one per part slot, then its audio tracks, then
 /// its returns.
@@ -150,15 +161,15 @@ impl std::fmt::Debug for Delay {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum DelayAt {
     /// After a chain's inserts (`chain` ≤ [`BUS_CHAIN`]; the bus's also
-    /// lines its project up with the others).
+    /// lines its project up with the others of its deck).
     Chain { project: usize, chain: usize },
     /// What goes straight into a project's bus (a clip without a track,
     /// the project's test tone), before the channels come in.
     Direct(usize),
     /// A project's channels summed, before its returns come in.
     Dry(usize),
-    /// The click (the count-in too).
-    Click,
+    /// A deck's click (the count-in too).
+    Click(usize),
 }
 
 /// An effect on the audio thread (a plugin's processing side, D7-3): one
@@ -335,6 +346,13 @@ pub enum Command {
     Project {
         slot: usize,
         bus: BusSettings,
+    },
+    /// Put a slot's project on a deck (< [`DECKS`]): it plays by that
+    /// deck's clock from now on. A project that goes returns its slot to
+    /// deck 0.
+    Deck {
+        slot: usize,
+        deck: usize,
     },
     /// Turn a slot off.
     Remove(usize),
@@ -840,8 +858,8 @@ struct Blocks {
     /// An insert's output.
     fx: [[f32; BLOCK]; 2],
     /// The click and the count-in (delayed with the song), the same on
-    /// both sides.
-    click: [[f32; BLOCK]; 2],
+    /// both sides, per deck.
+    click: [[[f32; BLOCK]; 2]; DECKS],
 }
 
 impl Blocks {
@@ -853,7 +871,7 @@ impl Blocks {
             direct: [[0.0; BLOCK]; 2],
             faded: [[0.0; BLOCK]; 2],
             fx: [[0.0; BLOCK]; 2],
-            click: [[0.0; BLOCK]; 2],
+            click: [[[0.0; BLOCK]; 2]; DECKS],
         }
     }
 
@@ -928,16 +946,47 @@ impl Fade {
     }
 }
 
+/// A song clock (#240): where its projects are, and at which tempo.
+#[derive(Debug, Clone, Copy)]
+struct Deck {
+    playing: bool,
+    frame: u64,
+    bpm: f64,
+    beats_per_bar: u32,
+}
+
+impl Deck {
+    /// Frames per beat (`bpm` counts quarter notes).
+    fn beat_frames(&self, sample_rate: f64) -> f64 {
+        sample_rate * 60.0 / self.bpm
+    }
+
+    /// Frames per tick.
+    fn tick_frames(&self, sample_rate: f64) -> f64 {
+        sample_rate * 60.0 / (self.bpm * f64::from(TICKS_PER_QUARTER))
+    }
+
+    /// The click at `frame`: a short decaying sine on every beat.
+    fn click(&self, sample_rate: f64, frame: u64) -> f32 {
+        let beat_frames = self.beat_frames(sample_rate);
+        let beat = (frame as f64 / beat_frames).floor();
+        let t = (frame as f64 - beat * beat_frames) / sample_rate;
+        let first = (beat as u64).is_multiple_of(u64::from(self.beats_per_bar));
+        CLICK_LEVEL * click_wave(t, first)
+    }
+}
+
 /// The audio thread's state. [`Renderer::render`] fills one buffer.
 pub struct Renderer {
     sample_rate: f64,
     channels: usize,
-    playing: bool,
+    decks: [Deck; DECKS],
+    /// The deck of the song that plays (the transport's).
+    now: usize,
+    /// The deck each project is on.
+    deck_of: [usize; MAX_PROJECTS],
     /// The song going out before a stop, or silent since one.
     fade: Option<Fade>,
-    frame: u64,
-    bpm: f64,
-    beats_per_bar: u32,
     master_gain: f32,
     buses: [Bus; MAX_PROJECTS],
     loop_bars: Option<(u32, u32)>,
@@ -961,7 +1010,7 @@ pub struct Renderer {
     delayed: [u64; MAX_PROJECTS],
     direct_delays: [Option<Box<Delay>>; MAX_PROJECTS],
     dry_delays: [Option<Box<Delay>>; MAX_PROJECTS],
-    click_delay: Option<Box<Delay>>,
+    click_delays: [Option<Box<Delay>>; DECKS],
     /// The song's meters on the master (D7-4).
     short_term: ShortTerm,
     true_peak: TruePeak,
@@ -982,11 +1031,15 @@ impl Renderer {
         Self {
             sample_rate: f64::from(sample_rate),
             channels: usize::from(channels.max(1)),
-            playing: false,
+            decks: [Deck {
+                playing: false,
+                frame: 0,
+                bpm: 120.0,
+                beats_per_bar: 4,
+            }; DECKS],
+            now: 0,
+            deck_of: [0; MAX_PROJECTS],
             fade: None,
-            frame: 0,
-            bpm: 120.0,
-            beats_per_bar: 4,
             master_gain: 1.0,
             buses: [Bus::default(); MAX_PROJECTS],
             loop_bars: None,
@@ -1007,7 +1060,7 @@ impl Renderer {
             delayed: [0; MAX_PROJECTS],
             direct_delays: std::array::from_fn(|_| None),
             dry_delays: std::array::from_fn(|_| None),
-            click_delay: None,
+            click_delays: std::array::from_fn(|_| None),
             short_term: ShortTerm::new(f64::from(sample_rate)),
             true_peak: TruePeak::new(),
             blocks: Blocks::new(),
@@ -1021,23 +1074,47 @@ impl Renderer {
         }
     }
 
-    /// Frames per tick at the tempo (`bpm` counts quarter notes).
-    fn tick_frames(&self) -> f64 {
-        self.sample_rate * 60.0 / (self.bpm * f64::from(TICKS_PER_QUARTER))
+    /// The clock of a project's deck.
+    fn deck(&self, project: usize) -> &Deck {
+        &self.decks[self.deck_of[project]]
     }
 
-    /// Every part's next note from the transport's position, and the
-    /// pitched notes let go (after a jump or a tempo change).
-    fn resync(&mut self) {
-        let tick_frames = self.tick_frames();
-        let tick = self.frame as f64 / tick_frames;
-        for part in self.parts.iter_mut().flatten() {
+    /// No deck plays any more.
+    fn halt(&mut self) {
+        for deck in &mut self.decks {
+            deck.playing = false;
+        }
+    }
+
+    /// The transport's deck plays from where it is.
+    fn start(&mut self) {
+        self.decks[self.now].playing = true;
+        self.resync(self.now);
+    }
+
+    /// Every project of a deck found again at its place (after a jump or a
+    /// tempo change), their pitched notes let go.
+    fn resync(&mut self, deck: usize) {
+        for project in 0..MAX_PROJECTS {
+            if self.deck_of[project] == deck {
+                self.resync_project(project);
+            }
+        }
+    }
+
+    /// A project's next notes and its clips' first frames, by its deck's
+    /// clock.
+    fn resync_project(&mut self, project: usize) {
+        let deck = self.deck(project);
+        let tick_frames = deck.tick_frames(self.sample_rate);
+        let tick = deck.frame as f64 / tick_frames;
+        for part in &mut self.parts[project] {
             part.find(tick);
         }
-        for clip in self.clips.iter_mut().flatten() {
+        for clip in &mut self.clips[project] {
             clip.start = (clip.place.tick as f64 * tick_frames).round() as u64;
         }
-        self.synth.release_all();
+        self.synth.release_project(project);
     }
 
     /// Gives a box back to the main thread to free (leaked if the trash is
@@ -1114,7 +1191,7 @@ impl Renderer {
             }
             DelayAt::Direct(p) if p < MAX_PROJECTS => &mut self.direct_delays[p],
             DelayAt::Dry(p) if p < MAX_PROJECTS => &mut self.dry_delays[p],
-            DelayAt::Click => &mut self.click_delay,
+            DelayAt::Click(d) if d < DECKS => &mut self.click_delays[d],
             _ => {
                 if let Some(delay) = delay {
                     self.discard(Trash::Delay(delay));
@@ -1180,12 +1257,11 @@ impl Renderer {
         match command {
             Command::Play => {
                 self.count = None;
-                self.playing = true;
                 self.fade = None;
-                self.resync();
+                self.start();
             }
             Command::CountIn { beats } => {
-                self.playing = false;
+                self.halt();
                 self.synth.release_all();
                 self.fade = None;
                 self.count = Some(Count {
@@ -1195,7 +1271,7 @@ impl Renderer {
             }
             Command::Stop => {
                 self.count = None;
-                self.playing = false;
+                self.halt();
                 self.synth.release_all();
                 // Cut short: what still rings stays silent.
                 if let Some(fade) = &mut self.fade {
@@ -1204,14 +1280,14 @@ impl Renderer {
             }
             Command::FadeStop(frames) => {
                 self.count = None;
-                if self.playing && self.fade.is_none() {
+                if self.decks[self.now].playing && self.fade.is_none() {
                     let total = frames.max(1);
                     self.fade = Some(Fade { left: total, total });
                 }
             }
             Command::Arm { count_in_beats } => {
                 self.count = None;
-                self.playing = false;
+                self.halt();
                 self.fade = None;
                 self.arm = Some(Arm {
                     beats: count_in_beats.max(1),
@@ -1220,7 +1296,7 @@ impl Renderer {
             }
             Command::Probe { every_frames } => {
                 self.count = None;
-                self.playing = false;
+                self.halt();
                 self.synth.release_all();
                 self.probe = Some(Probe {
                     every: every_frames.max(1),
@@ -1236,18 +1312,19 @@ impl Renderer {
             Command::Delay { at, delay } => self.set_delay(at, delay),
             Command::Disarm => {
                 self.arm = None;
-                self.playing = false;
+                self.halt();
                 self.synth.release_all();
                 self.shared.counting_in.store(false, Ordering::Relaxed);
             }
             Command::Seek(frame) => {
-                self.frame = frame;
-                self.resync();
+                self.decks[self.now].frame = frame;
+                self.resync(self.now);
             }
             Command::Tempo { bpm, beats_per_bar } => {
-                self.bpm = bpm;
-                self.beats_per_bar = beats_per_bar.max(1);
-                self.resync();
+                let deck = &mut self.decks[self.now];
+                deck.bpm = bpm;
+                deck.beats_per_bar = beats_per_bar.max(1);
+                self.resync(self.now);
             }
             Command::Part {
                 project,
@@ -1256,7 +1333,8 @@ impl Renderer {
             } => {
                 if project < MAX_PROJECTS && part < MAX_PARTS {
                     self.synth.cut(project, part);
-                    let tick = self.frame as f64 / self.tick_frames();
+                    let deck = self.deck(project);
+                    let tick = deck.frame as f64 / deck.tick_frames(self.sample_rate);
                     let slot = &mut self.parts[project][part];
                     let emptied = data.is_none();
                     let old = std::mem::replace(&mut slot.data, data);
@@ -1283,7 +1361,7 @@ impl Renderer {
                     if audio.is_some() {
                         self.clips_in[project] |= 1 << clip;
                     }
-                    let tick_frames = self.tick_frames();
+                    let tick_frames = self.deck(project).tick_frames(self.sample_rate);
                     let slot = &mut self.clips[project][clip];
                     slot.audio = audio;
                     slot.place = place;
@@ -1298,7 +1376,9 @@ impl Renderer {
                 place,
             } => {
                 if project < MAX_PROJECTS && clip < MAX_CLIPS {
-                    let start = (place.tick as f64 * self.tick_frames()).round() as u64;
+                    let start = (place.tick as f64
+                        * self.deck(project).tick_frames(self.sample_rate))
+                    .round() as u64;
                     let slot = &mut self.clips[project][clip];
                     slot.place = place;
                     slot.start = start;
@@ -1330,9 +1410,16 @@ impl Renderer {
                     };
                 }
             }
+            Command::Deck { slot, deck } => {
+                if slot < MAX_PROJECTS && deck < DECKS && self.deck_of[slot] != deck {
+                    self.deck_of[slot] = deck;
+                    self.resync_project(slot);
+                }
+            }
             Command::Remove(slot) => {
                 if let Some(b) = self.buses.get_mut(slot) {
                     b.on = false;
+                    self.deck_of[slot] = 0;
                     self.synth.cut_project(slot);
                     for i in 0..MAX_PARTS {
                         let part = &mut self.parts[slot][i];
@@ -1377,26 +1464,14 @@ impl Renderer {
         }
     }
 
-    fn bar_frames(&self) -> f64 {
-        self.sample_rate * 60.0 / self.bpm * f64::from(self.beats_per_bar)
-    }
-
     /// The loop's frames, `start..end`, when one is set.
     fn loop_frames(&self) -> Option<(u64, u64)> {
         let (a, b) = self.loop_bars?;
-        let bar = self.bar_frames();
+        let deck = &self.decks[self.now];
+        let bar = deck.beat_frames(self.sample_rate) * f64::from(deck.beats_per_bar);
         let start = (f64::from(a - 1) * bar).round() as u64;
         let end = (f64::from(b - 1) * bar).round() as u64;
         (end > start).then_some((start, end))
-    }
-
-    /// The click at `frame`: a short decaying sine on every beat.
-    fn click(&self, frame: u64) -> f32 {
-        let beat_frames = self.sample_rate * 60.0 / self.bpm;
-        let beat = (frame as f64 / beat_frames).floor();
-        let t = (frame as f64 - beat * beat_frames) / self.sample_rate;
-        let first = (beat as u64).is_multiple_of(u64::from(self.beats_per_bar));
-        CLICK_LEVEL * click_wave(t, first)
     }
 
     /// One frame of the loopback measurement (see [`Command::Probe`]).
@@ -1433,11 +1508,12 @@ impl Renderer {
         CLICK_LEVEL * click_wave(offset as f64 / self.sample_rate, false)
     }
 
-    /// Starts every note whose tick the transport has reached.
-    fn start_notes(&mut self, tick_frames: f64) {
-        let now = self.frame as f64 / tick_frames;
+    /// Starts every note of a deck's projects whose tick its clock has
+    /// reached.
+    fn start_notes(&mut self, deck: usize, tick_frames: f64) {
+        let now = self.decks[deck].frame as f64 / tick_frames;
         for (project, bus) in self.buses.iter().enumerate() {
-            if !bus.on {
+            if !bus.on || self.deck_of[project] != deck {
                 continue;
             }
             for (i, part) in self.parts[project].iter_mut().enumerate() {
@@ -1457,9 +1533,10 @@ impl Renderer {
         }
     }
 
-    /// Frame `i` of the project's clips at the transport's frame: into
+    /// Frame `i` of the project's clips at its deck's frame: into
     /// their track's channel, or the bus.
     fn clips(&mut self, project: usize, i: usize) {
+        let frame = self.deck(project).frame;
         let mut left = self.clips_in[project];
         while left != 0 {
             let c = left.trailing_zeros() as usize;
@@ -1468,10 +1545,10 @@ impl Renderer {
             let Some(audio) = clip.audio.as_ref() else {
                 continue;
             };
-            if clip.place.mute || self.frame < clip.start {
+            if clip.place.mute || frame < clip.start {
                 continue;
             }
-            let at = (self.frame - clip.start) as usize;
+            let at = (frame - clip.start) as usize;
             if at >= audio.frames() {
                 continue;
             }
@@ -1508,16 +1585,19 @@ impl Renderer {
             Some(counted) => {
                 let total = (f64::from(arm.beats) * beat_frames).round() as u64;
                 if counted < total {
-                    v = self.click(counted) * self.click.unwrap_or(1.0);
+                    v = self.decks[self.now].click(self.sample_rate, counted)
+                        * self.click.unwrap_or(1.0);
                     arm.counted = Some(counted + 1);
                 } else {
-                    self.playing = true;
-                    self.resync();
+                    self.start();
                     let s = &self.shared;
                     // Heard the click's delay later (the song's latency).
-                    let late = self.click_delay.as_ref().map_or(0, |d| d.frames());
+                    let late = self.click_delays[self.now]
+                        .as_ref()
+                        .map_or(0, |d| d.frames());
                     let at = s.now_ns() + ((index + late) as f64 * 1e9 / self.sample_rate) as u64;
-                    s.record_start_frame.store(self.frame, Ordering::Relaxed);
+                    s.record_start_frame
+                        .store(self.decks[self.now].frame, Ordering::Relaxed);
                     s.record_start_ns.store(at, Ordering::Relaxed);
                     // Playing before started: a reader that sees started
                     // (Acquire) sees the transport moving and the place.
@@ -1541,18 +1621,17 @@ impl Renderer {
         let at = count.counted;
         if at < total {
             count.counted += 1;
-            return self.click(at) * self.click.unwrap_or(1.0);
+            return self.decks[self.now].click(self.sample_rate, at) * self.click.unwrap_or(1.0);
         }
         self.count = None;
-        self.playing = true;
-        self.resync();
+        self.start();
         0.0
     }
 
     /// The beats left of the count, the one sounding included.
     fn count_left(&self) -> u32 {
         self.count.map_or(0, |c| {
-            let beat = c.counted as f64 * self.bpm / (60.0 * self.sample_rate);
+            let beat = c.counted as f64 * self.decks[self.now].bpm / (60.0 * self.sample_rate);
             c.beats.saturating_sub(beat as u32).max(1)
         })
     }
@@ -1593,7 +1672,8 @@ impl Renderer {
                         }
                     }
                 }
-                self.send.run(n, self.playing, &mut self.feed.trash);
+                let playing = self.decks.iter().any(|d| d.playing);
+                self.send.run(n, playing, &mut self.feed.trash);
             }
             let b = &self.blocks;
             for (i, chunk) in block.chunks_exact_mut(self.channels).enumerate() {
@@ -1642,8 +1722,9 @@ impl Renderer {
         if let Some(v) = short_term {
             s.short_term.store((v as f32).to_bits(), Ordering::Relaxed);
         }
-        s.frame.store(self.frame, Ordering::Relaxed);
-        s.playing.store(self.playing, Ordering::Relaxed);
+        let deck = &self.decks[self.now];
+        s.frame.store(deck.frame, Ordering::Relaxed);
+        s.playing.store(deck.playing, Ordering::Relaxed);
         s.count_left.store(self.count_left(), Ordering::Relaxed);
         s.callbacks.fetch_add(1, Ordering::Relaxed);
         s.last_frames.store(frames as u32, Ordering::Relaxed);
@@ -1672,8 +1753,8 @@ impl Renderer {
             }
         }
         fade.left = now.left.saturating_sub(n as u32);
-        if fade.left == 0 && self.playing {
-            self.playing = false;
+        if fade.left == 0 && self.decks.iter().any(|d| d.playing) {
+            self.halt();
             self.synth.release_all();
         }
     }
@@ -1689,14 +1770,15 @@ impl Renderer {
         } else {
             self.loop_frames()
         };
-        let beat_frames = self.sample_rate * 60.0 / self.bpm;
+        let now = self.now;
+        let beat_frames = self.decks[now].beat_frames(self.sample_rate);
         let tone_step = TAU * TONES[0] / self.sample_rate;
-        let tick_frames = self.tick_frames();
+        let tick_frames = self.decks.map(|d| d.tick_frames(self.sample_rate));
         self.blocks.used = [0; MAX_PROJECTS];
         for d in &mut self.blocks.direct {
             d[..n].fill(0.0);
         }
-        for c in &mut self.blocks.click {
+        for c in self.blocks.click.iter_mut().flatten() {
             c[..n].fill(0.0);
         }
         for slot in 0..MAX_PROJECTS {
@@ -1708,14 +1790,14 @@ impl Renderer {
         for i in 0..n {
             let index = first + i;
             let mut direct = 0.0;
-            let mut clicked = 0.0;
-            if self.arm.is_some() && !self.playing {
-                clicked += self.count_in(index, beat_frames);
+            let mut clicked = [0.0; DECKS];
+            if self.arm.is_some() && !self.decks[now].playing {
+                clicked[now] += self.count_in(index, beat_frames);
             }
             if self.count.is_some() {
-                clicked += self.count(beat_frames);
+                clicked[now] += self.count(beat_frames);
             }
-            if self.probe.is_some() && !self.playing {
+            if self.probe.is_some() && !self.decks[now].playing {
                 direct += self.probe(index);
             }
             // The test tone would bury the loopback's clicks.
@@ -1723,33 +1805,40 @@ impl Renderer {
                 direct += TONE_LEVEL * (tone_step * self.tone_frame as f64).sin() as f32;
                 self.tone_frame += 1;
             }
-            if self.playing {
-                self.start_notes(tick_frames);
+            for (deck, tick_frames) in tick_frames.into_iter().enumerate() {
+                if self.decks[deck].playing {
+                    self.start_notes(deck, tick_frames);
+                }
             }
             // Parts ring on after a stop (their release), so the synth runs
             // whether the transport plays or not.
             let mut voices = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
             self.synth.render(&mut voices);
-            if self.playing
-                && let Some(gain) = self.click
-            {
-                clicked += self.click(self.frame) * gain;
+            if let Some(gain) = self.click {
+                for (deck, clicked) in self.decks.iter().zip(&mut clicked) {
+                    if deck.playing {
+                        *clicked += deck.click(self.sample_rate, deck.frame) * gain;
+                    }
+                }
             }
             self.blocks.direct[0][i] = direct;
             self.blocks.direct[1][i] = direct;
-            self.blocks.click[0][i] = clicked;
-            self.blocks.click[1][i] = clicked;
+            for (block, v) in self.blocks.click.iter_mut().zip(clicked) {
+                block[0][i] = v;
+                block[1][i] = v;
+            }
             for slot in 0..MAX_PROJECTS {
                 let bus = self.buses[slot];
                 if !bus.on {
                     continue;
                 }
-                if bus.settings.tone && self.playing {
-                    let v = self.tone(slot, self.frame);
+                let deck = *self.deck(slot);
+                if bus.settings.tone && deck.playing {
+                    let v = self.tone(slot, deck.frame);
                     self.blocks.bus(slot, 0)[i] += v;
                     self.blocks.bus(slot, 1)[i] += v;
                 }
-                if self.playing {
+                if deck.playing {
                     self.clips(slot, i);
                 }
                 for (part, v) in voices[slot].iter().enumerate() {
@@ -1759,31 +1848,35 @@ impl Renderer {
                     }
                 }
             }
-            if self.playing {
-                self.frame += 1;
-                if let Some((start, end)) = looping
-                    && self.frame >= end
+            for deck in 0..DECKS {
+                if !self.decks[deck].playing {
+                    continue;
+                }
+                self.decks[deck].frame += 1;
+                if deck == now
+                    && let Some((start, end)) = looping
+                    && self.decks[deck].frame >= end
                 {
-                    self.frame = start;
-                    self.resync();
+                    self.decks[deck].frame = start;
+                    self.resync(deck);
                 }
             }
         }
-        // The click with the song: as late as it is (D7-3c).
+        // Each deck's click with its song: as late as it is (D7-3c).
         let b = &mut self.blocks;
-        if let Some(delay) = self.click_delay.as_mut() {
-            let [l, r] = &mut b.click;
-            delay.run(&mut l[..n], &mut r[..n]);
-        }
-        for side in 0..2 {
-            // The click goes out with the song (`fade_out`).
-            if let Some(fade) = self.fade {
-                for (i, c) in b.click[side][..n].iter_mut().enumerate() {
-                    *c *= fade.gain(i);
-                }
+        for (click, delay) in b.click.iter_mut().zip(&mut self.click_delays) {
+            if let Some(delay) = delay {
+                let [l, r] = click;
+                delay.run(&mut l[..n], &mut r[..n]);
             }
-            for (d, c) in b.direct[side][..n].iter_mut().zip(&b.click[side][..n]) {
-                *d += c;
+        }
+        // The clicks go out with the song (`fade_out`).
+        for click in &mut b.click {
+            for (side, click) in click.iter_mut().enumerate() {
+                let direct = &mut b.direct[side][..n];
+                for (i, (d, c)) in direct.iter_mut().zip(&click[..n]).enumerate() {
+                    *d += c * self.fade.map_or(1.0, |f| f.gain(i));
+                }
             }
         }
     }
@@ -1799,6 +1892,7 @@ impl Renderer {
             if !bus.on {
                 continue;
             }
+            let playing = self.decks[self.deck_of[slot]].playing;
             let strips = &mut self.strips[slot];
             let chained = self.chained[slot];
             let delayed = self.delayed[slot];
@@ -1851,7 +1945,7 @@ impl Renderer {
                             l,
                             r,
                             &mut b.fx,
-                            self.playing,
+                            playing,
                             &mut self.feed.trash,
                         );
                     }
@@ -1918,7 +2012,7 @@ impl Renderer {
                     &mut l[..n],
                     &mut r[..n],
                     &mut b.fx,
-                    self.playing,
+                    playing,
                     &mut self.feed.trash,
                 );
             }
@@ -2009,7 +2103,7 @@ mod tests {
         })
         .unwrap();
         tx.push(Command::Delay {
-            at: DelayAt::Click,
+            at: DelayAt::Click(0),
             delay: Some(Delay::new(1_000)),
         })
         .unwrap();
@@ -2025,7 +2119,7 @@ mod tests {
         let (mut r, mut tx, _) = renderer(1);
         tx.push(Command::TestTone(true)).unwrap();
         tx.push(Command::Delay {
-            at: DelayAt::Click,
+            at: DelayAt::Click(0),
             delay: Some(Delay::new(1_000)),
         })
         .unwrap();
@@ -2167,7 +2261,7 @@ mod tests {
         let (mut r, mut tx, shared) = renderer(1);
         // Half a second of latency in the song (and so in the click).
         tx.push(Command::Delay {
-            at: DelayAt::Click,
+            at: DelayAt::Click(0),
             delay: Some(Delay::new(24_000)),
         })
         .unwrap();
@@ -2590,6 +2684,136 @@ mod tests {
         }
         assert_eq!(freed, 2);
         assert_eq!(r.clips_in[0], 0);
+    }
+
+    /// A song in `slot` on `deck` at `bpm`: notes, a clip, its test tone.
+    fn put_song(r: &mut Renderer, tx: &mut Controls, slot: usize, deck: usize, bpm: f64) {
+        for command in [
+            Command::Project {
+                slot,
+                bus: BusSettings {
+                    gain: 0.3,
+                    tone: true,
+                    ..BusSettings::default()
+                },
+            },
+            Command::Deck { slot, deck },
+            Command::Part {
+                project: slot,
+                part: 0,
+                data: part_of(&[(0, 480, 60), (960, 960, 64), (1920, 960, 67)]),
+            },
+            Command::Clip {
+                project: slot,
+                clip: 0,
+                audio: clip_of(4_000),
+                place: ClipPlace {
+                    tick: 960,
+                    gain: 0.2,
+                    ..ClipPlace::default()
+                },
+            },
+        ] {
+            tx.push(command).unwrap();
+        }
+        r.render(&mut []);
+        r.decks[deck].bpm = bpm;
+        r.resync(deck);
+    }
+
+    /// The master's left side, in buffers of an odd size.
+    fn render_left(r: &mut Renderer, frames: usize) -> Vec<f32> {
+        let mut out = vec![0.0; frames * 2];
+        for chunk in out.chunks_mut(2 * 777) {
+            r.render(chunk);
+        }
+        out.into_iter().step_by(2).collect()
+    }
+
+    #[test]
+    fn songs_on_two_decks_keep_their_own_time() {
+        const FRAMES: usize = 60_000;
+        let song = |put: &[(usize, usize, f64)]| {
+            let (mut r, mut tx, _) = renderer(2);
+            for &(slot, deck, bpm) in put {
+                put_song(&mut r, &mut tx, slot, deck, bpm);
+                r.decks[deck].playing = true;
+            }
+            render_left(&mut r, FRAMES)
+        };
+        let a = song(&[(0, 0, 120.0)]);
+        let b = song(&[(1, 0, 93.0)]);
+        let both = song(&[(0, 0, 120.0), (1, 1, 93.0)]);
+        assert!(a.iter().zip(&b).any(|(a, b)| (a - b).abs() > 0.05));
+        for (i, v) in both.iter().enumerate() {
+            assert!((v - a[i] - b[i]).abs() < 1e-5, "frame {i}");
+        }
+    }
+
+    #[test]
+    fn the_transport_moves_only_the_deck_that_plays() {
+        let (mut r, mut tx, shared) = renderer(2);
+        put_song(&mut r, &mut tx, 0, 0, 120.0);
+        put_song(&mut r, &mut tx, 1, 1, 93.0);
+        tx.push(Command::Loop(Some((1, 2)))).unwrap();
+        tx.push(Command::Play).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!((r.decks[0].frame, r.decks[1].frame), (1_000, 0));
+        assert_eq!(r.parts[1][0].next, 0, "waiting: none of its notes began");
+
+        // While both play: a tempo, a seek and the loop are deck 0's.
+        r.decks[1].playing = true;
+        tx.push(Command::Tempo {
+            bpm: 60.0,
+            beats_per_bar: 3,
+        })
+        .unwrap();
+        tx.push(Command::Seek(48_000 * 3 - 500)).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!((r.decks[0].frame, r.decks[1].frame), (500, 1_000));
+        assert_eq!((r.decks[1].bpm, r.decks[1].beats_per_bar), (93.0, 4));
+        assert_eq!(shared.frame.load(Ordering::Relaxed), 500);
+
+        // A stop ends both; a removed project's slot is on deck 0 again.
+        tx.push(Command::Stop).unwrap();
+        tx.push(Command::Remove(1)).unwrap();
+        render_left(&mut r, 1_000);
+        assert_eq!((r.decks[0].frame, r.decks[1].frame), (500, 1_000));
+        assert_eq!(r.deck_of[1], 0);
+    }
+
+    #[test]
+    fn each_deck_delays_its_own_click() {
+        let (mut r, mut tx, _) = renderer(2);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Click(1),
+            delay: Some(Delay::new(300)),
+        })
+        .unwrap();
+        r.render(&mut []);
+        r.decks[1].playing = true;
+        let out = render_left(&mut r, 1_000);
+        assert_eq!(out[..300].iter().find(|v| **v != 0.0), None);
+        assert!(first_loud(&out, 0.05).is_some_and(|i| i < 310));
+        // The transport's deck has none of its own.
+        let (mut r, mut tx, _) = renderer(2);
+        tx.push(Command::Click {
+            on: true,
+            gain: 1.0,
+        })
+        .unwrap();
+        tx.push(Command::Delay {
+            at: DelayAt::Click(1),
+            delay: Some(Delay::new(300)),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        assert!(first_loud(&render_left(&mut r, 1_000), 0.05).is_some_and(|i| i < 10));
     }
 
     #[test]
