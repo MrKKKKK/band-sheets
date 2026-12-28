@@ -120,6 +120,7 @@
   "audio.output": "出力",
   "audio.input": "入力",
   "audio.deviceDefault": "既定の機器（{name}）",
+  "audio.deviceGone": "選んだ機器（つながっていません）",
   "audio.deviceDetail": "{name}（{channels} ch・{rate}）",
   "audio.inUse": "いま鳴らしている機器：{device}（{rate}・{format}）",
   "audio.channels": "入力 {inputs} · 出力 {outputs}",

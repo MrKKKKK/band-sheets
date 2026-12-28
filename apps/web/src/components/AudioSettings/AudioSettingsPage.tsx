@@ -18,6 +18,7 @@ import {
   dbLabel,
   latencyOffsetFor,
   meterPercent,
+  type AudioDevice,
   type AudioSettings,
   type EngineCommands,
   type EngineDevices,
@@ -38,6 +39,8 @@ const FAULTS: Record<LatencyFault, MessageKey> = {
 
 /** How often the page reads the engine's state while shown. */
 export const STATUS_EVERY_MS = 500;
+/** … and the devices, while a chosen one is not there. */
+export const DEVICES_EVERY_MS = 3000;
 /** … and while the input's level shows (it moves quickly). */
 export const LEVEL_EVERY_MS = 50;
 
@@ -120,6 +123,29 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
       cancelled = true;
     };
   }, [engine, needDevices, t]);
+
+  // A chosen device that is not there may be plugged in again.
+  const isGone = (id: string | null | undefined, list?: AudioDevice[]) =>
+    Boolean(id && list && !list.some((d) => d.id === id));
+  const outputGone = isGone(settings?.output, devices?.outputs);
+  const inputGone = isGone(settings?.input, devices?.inputs);
+  const watchDevices = running && (outputGone || inputGone);
+  useEffect(() => {
+    if (!watchDevices) return;
+    let cancelled = false;
+    const timer = window.setInterval(() => {
+      void engine
+        .devices()
+        .then((d) => {
+          if (!cancelled) setDevices(d);
+        })
+        .catch(() => {});
+    }, DEVICES_EVERY_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [engine, watchDevices]);
 
   // Also while it is open for a take or for SYNCROOM.
   const inputOpen = Boolean(status?.meters?.input);
@@ -285,13 +311,15 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
   const output = devices
     ? chosenDevice(devices.outputs, settings?.output ?? null)
     : undefined;
-  const inputDevice = devices
-    ? chosenDevice(devices.inputs, settings?.input ?? null)
-    : undefined;
   // With the channels it has in the mode chosen.
   const input =
     devices && settings ? chosenInput(devices.inputs, settings) : undefined;
   const exclusive = settings?.inputMode === 'exclusive';
+  const canBeAlone = (id: string | null) =>
+    chosenInput(devices?.inputs ?? [], {
+      input: id,
+      inputMode: 'exclusive',
+    }) !== undefined;
   const defaultOutput = devices?.outputs.find((d) => d.isDefault);
   const defaultInput = devices?.inputs.find((d) => d.isDefault);
   const latency = outputLatencyMs(meters?.bufferFrames, hello?.sampleRate);
@@ -352,7 +380,7 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                     !ready ||
                     busy ||
                     measuring ||
-                    (!exclusive && !inputDevice?.exclusive)
+                    (!exclusive && !canBeAlone(settings.input))
                   }
                   onChange={() => void change({ inputMode: 'exclusive' })}
                 />
@@ -388,6 +416,11 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                   name: defaultOutput?.name ?? '—',
                 })}
               </option>
+              {outputGone ? (
+                <option value={settings?.output ?? ''}>
+                  {t('audio.deviceGone')}
+                </option>
+              ) : null}
               {devices?.outputs.map((d) => (
                 <option key={d.id} value={d.id}>
                   {deviceLabel(d, devices.outputs, t)}
@@ -421,11 +454,10 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                 disabled={!ready || busy || measuring}
                 onChange={(e) => {
                   const next = e.target.value || null;
-                  const device = chosenDevice(devices?.inputs ?? [], next);
                   void change({
                     input: next,
                     // One that cannot be opened alone: shared again.
-                    ...(exclusive && !device?.exclusive
+                    ...(exclusive && !canBeAlone(next)
                       ? { inputMode: 'shared' as const }
                       : {}),
                   });
@@ -436,6 +468,11 @@ export function AudioSettingsPage({ engine }: AudioSettingsPageProps) {
                     name: defaultInput?.name ?? '—',
                   })}
                 </option>
+                {inputGone ? (
+                  <option value={settings?.input ?? ''}>
+                    {t('audio.deviceGone')}
+                  </option>
+                ) : null}
                 {devices?.inputs.map((d) => (
                   <option key={d.id} value={d.id}>
                     {deviceLabel(d, devices.inputs, t)}

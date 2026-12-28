@@ -77,19 +77,21 @@ const INPUT_FAULTS: Record<string, MessageKey> = {
   noChannel: 'audio.inputFault.noChannel',
 };
 
+const INPUT_FAULT = /^(?:Error: )?input (\w+): /;
+
 /** The reason in an error like 「input inUse: …」 (the desktop's), or null. */
 export function inputFault(error: unknown): string | null {
-  return /^(?:Error: )?input (\w+): /.exec(String(error))?.[1] ?? null;
+  return INPUT_FAULT.exec(String(error))?.[1] ?? null;
 }
 
-/** An engine error for people: an input's fault in words, else as it is. */
+/** An engine error for people: an input's fault in words, else its message. */
 export function engineErrorText(error: unknown, t: Translate): string {
   const reason = inputFault(error);
   const key =
     reason !== null && Object.hasOwn(INPUT_FAULTS, reason)
       ? INPUT_FAULTS[reason]
       : undefined;
-  return key ? t(key) : String(error);
+  return key ? t(key) : String(error).replace(INPUT_FAULT, '');
 }
 
 /**

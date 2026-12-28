@@ -110,9 +110,7 @@ describe('an exclusive input (#257)', () => {
     expect(engineErrorText('input noChannel: 15', t)).toBe(
       '選んだチャンネルが、この入力にはありません',
     );
-    expect(engineErrorText('input other: 0x88890001', t)).toBe(
-      'input other: 0x88890001',
-    );
+    expect(engineErrorText('input other: 0x88890001', t)).toBe('0x88890001');
     expect(engineErrorText('no output', t)).toBe('no output');
   });
 });

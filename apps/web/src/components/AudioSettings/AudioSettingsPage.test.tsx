@@ -8,7 +8,7 @@ import {
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
-import { AudioSettingsPage } from './AudioSettingsPage';
+import { AudioSettingsPage, DEVICES_EVERY_MS } from './AudioSettingsPage';
 import {
   FAKE_DEVICES,
   createFakeAudioEngine,
@@ -262,6 +262,42 @@ describe('AudioSettingsPage input and latency (#242 D6-2)', () => {
       inputMode: 'shared',
     });
   });
+
+  it('does not offer 排他 for an input that is gone, until it is back (#257)', async () => {
+    const user = userEvent.setup();
+    const all = structuredClone(FAKE_DEVICES);
+    // The default could be opened alone; the chosen one is not there.
+    all.inputs[1].exclusive = { channels: 4, sampleRate: 48000 };
+    const [chosen] = all.inputs.splice(0, 1);
+    const engine = createFakeAudioEngine({
+      devices: all,
+      settings: {
+        output: null,
+        input: 'in-ur22c',
+        sampleRate: null,
+        bufferFrames: null,
+      },
+    });
+    render(<AudioSettingsPage engine={engine} />);
+    await ready();
+    const exclusive = screen.getByRole('radio', { name: 'WASAPI 排他' });
+    const input = screen.getByLabelText('入力') as HTMLSelectElement;
+    expect(exclusive).toBeDisabled();
+    expect(input.selectedOptions[0].text).toBe(
+      '選んだ機器（つながっていません）',
+    );
+    // Plugged in again: seen by itself.
+    engine.devices = async () => ({ ...all, inputs: [chosen, ...all.inputs] });
+    await waitFor(() => expect(exclusive).toBeEnabled(), {
+      timeout: DEVICES_EVERY_MS + 1500,
+    });
+    expect(input.selectedOptions[0].text).toBe('Steinberg UR22C');
+    // Back to the default one.
+    await user.selectOptions(input, '');
+    await waitFor(() =>
+      expect(engine.saved.at(-1)).toMatchObject({ input: null }),
+    );
+  }, 10_000);
 
   it('says why an exclusive input is not open (#257)', async () => {
     const user = userEvent.setup();
