@@ -1,4 +1,4 @@
-import type { Meta, StoryObj } from '@storybook/react-vite';
+import type { Decorator, Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import { parseBandset } from '../../lib/bandset';
 import { setPlayContext } from '../../lib/setPlay';
@@ -86,45 +86,62 @@ export const First: Story = {
   },
 };
 
-const BOTH_CHIPS = ['移調 −2 ・ キー F（アルバム）', '♩=140（アルバム）'];
-
-/** The words 「前の曲」 / 「次の曲」 stay whole and inside the bar. */
-function expectStepsWhole(canvasElement: HTMLElement) {
-  const c = within(canvasElement);
-  const bar = c.getByRole('navigation').getBoundingClientRect();
-  for (const name of [/^前の曲/, /^次の曲/]) {
-    const button = c.getByRole('button', { name });
-    const box = button.getBoundingClientRect();
-    expect(box.left).toBeGreaterThanOrEqual(bar.left);
-    expect(box.right).toBeLessThanOrEqual(bar.right);
-    const word = button.querySelector('span')!.getBoundingClientRect();
-    expect(word.left).toBeGreaterThanOrEqual(box.left);
-    expect(word.right).toBeLessThanOrEqual(box.right);
-  }
-}
-
-/** A pop-out of 900 px with both chips: the songs' names are cut with 「…」. */
-export const Narrow: Story = {
-  args: { chips: BOTH_CHIPS },
-  decorators: [
-    (Story) => (
-      <div style={{ width: 900 }}>
-        <Story />
-      </div>
-    ),
-  ],
-  play: ({ canvasElement }) => expectStepsWhole(canvasElement),
+/** What the viewer passes for a setlist, and a longer name. */
+const LONG = {
+  set: { ...set, name: '春のホールコンサート 2026' },
+  chips: ['移調 −2 ・ キー F（セットリスト）', 'テンポ 140（セットリスト）'],
 };
 
-/** Narrower still: the steps without the names, the chips on a second row. */
-export const VeryNarrow: Story = {
-  args: { chips: BOTH_CHIPS },
-  decorators: [
-    (Story) => (
-      <div style={{ width: 640 }}>
+const at = (width: number): Decorator =>
+  function Width(Story) {
+    return (
+      <div style={{ width }}>
         <Story />
       </div>
-    ),
-  ],
-  play: ({ canvasElement }) => expectStepsWhole(canvasElement),
+    );
+  };
+
+/** 「‹ 前の曲」 / 「次の曲 ›」 stay whole, and nothing covers anything. */
+function expectNothingCut(canvasElement: HTMLElement) {
+  const c = within(canvasElement);
+  const nav = c.getByRole('navigation');
+  const box = (el: Element) => el.getBoundingClientRect();
+  const prev = c.getByRole('button', { name: /^前の曲/ });
+  const next = c.getByRole('button', { name: /^次の曲/ });
+  for (const button of [prev, next]) {
+    for (const span of button.querySelectorAll('span')) {
+      if (box(span).width === 0) continue;
+      expect(box(span).left).toBeGreaterThanOrEqual(box(button).left);
+      expect(box(span).right).toBeLessThanOrEqual(box(button).right);
+    }
+  }
+  const where = c.getByRole('button', { name: /3 \/ 6 曲目/ });
+  const chips = LONG.chips.map((text) => c.getByText(text));
+  for (const el of [where, ...where.children, ...chips]) {
+    expect(box(el).left).toBeGreaterThanOrEqual(box(prev).right);
+    expect(box(el).right).toBeLessThanOrEqual(box(next).left);
+  }
+  expect(box(prev).left).toBeGreaterThanOrEqual(box(nav).left);
+  expect(box(next).right).toBeLessThanOrEqual(box(nav).right);
+}
+
+/** The pop-out's first size: the chips on a second row. */
+export const Narrow: Story = {
+  args: LONG,
+  decorators: [at(900)],
+  play: ({ canvasElement }) => expectNothingCut(canvasElement),
+};
+
+/** Just wide enough for the songs' names. */
+export const NarrowWithNames: Story = {
+  args: LONG,
+  decorators: [at(840)],
+  play: ({ canvasElement }) => expectNothingCut(canvasElement),
+};
+
+/** The smallest pop-out: the steps without the names. */
+export const VeryNarrow: Story = {
+  args: LONG,
+  decorators: [at(480)],
+  play: ({ canvasElement }) => expectNothingCut(canvasElement),
 };
