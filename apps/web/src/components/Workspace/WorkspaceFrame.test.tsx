@@ -1498,6 +1498,45 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       expect(text.get()).not.toContain('take-2');
     });
 
+    it('writes the takes also when the status cannot be read', async () => {
+      const engine = four();
+      const text = editable(THREE);
+      render(arrange(engine, text));
+      arm('ギター');
+      await record(engine);
+      const stop = engine.recordStop;
+      const status = engine.status;
+      engine.recordStop = async () => {
+        const done = await stop();
+        engine.status = async () => {
+          engine.status = status;
+          throw new Error('busy');
+        };
+        return done;
+      };
+      fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+      await waitFor(() => expect(text.get()).toContain('take-1 | g1 |'));
+    });
+
+    it('knows the tracks after a stop that failed', async () => {
+      const engine = four();
+      const text = editable(THREE);
+      render(arrange(engine, text));
+      arm('ギター');
+      await record(engine);
+      const stop = engine.recordStop;
+      engine.recordStop = async () => {
+        engine.recordStop = stop;
+        throw new Error('no answer');
+      };
+      fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+      await screen.findByText(/止めるときに失敗しました（Error: no answer）/);
+      fireEvent.click(
+        await screen.findByRole('button', { name: '録音を止める' }),
+      );
+      await waitFor(() => expect(text.get()).toContain('take-1 | g1 |'));
+    });
+
     it('says every stored file when the song was left', async () => {
       const engine = four();
       await engine.setTrackInput('s1', 'b1', 2);

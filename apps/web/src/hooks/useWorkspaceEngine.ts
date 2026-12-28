@@ -493,10 +493,10 @@ export function useWorkspaceEngine(
   const [idsFor, setIdsFor] = useState(engineSong?.trackIds);
   if (idsFor !== engineSong?.trackIds) {
     setIdsFor(engineSong?.trackIds);
-    const kept = armed.filter(
-      (id) => !idsFor?.includes(id) || engineSong?.trackIds?.includes(id),
-    );
-    if (kept.length < armed.length) setArmedState(kept);
+    const left = (id: string) =>
+      !idsFor?.includes(id) || Boolean(engineSong?.trackIds?.includes(id));
+    // On what a song switch in this render left (none).
+    if (!armed.every(left)) setArmedState((now) => now.filter(left));
   }
   useEffect(() => {
     trackMutesRef.current = trackMutes;
@@ -1098,7 +1098,9 @@ export function useWorkspaceEngine(
     if (startedRef.current) setMessage(t('workspace.record.saving'));
     try {
       const done = await engine.recordStop();
-      setStatus(await engine.status());
+      recordingRef.current = false;
+      // The files are stored: a status that cannot be read loses no take.
+      await engine.status().then(setStatus, () => {});
       // Why it stopped by itself: said next to what became of the take.
       const stopped = done.error
         ? [t('workspace.record.stopped', { error: done.error })]
@@ -1170,12 +1172,12 @@ export function useWorkspaceEngine(
             : '';
       say([notStored, outcome].filter(Boolean).join(' '));
     } catch (e) {
+      // Where the takes go is kept: if it still records, ■ can try again.
+      const now = await engine.status().catch(() => null);
+      if (now) setStatus(now);
+      recordingRef.current = Boolean(now?.meters?.recording);
       setMessage(t('workspace.record.stopFailed', { error: String(e) }));
     } finally {
-      takePlace.current = null;
-      takeSong.current = null;
-      takeTracks.current = [];
-      recordingRef.current = false;
       taskRunning.current = false;
       setRecordBusy(false);
     }
@@ -1246,7 +1248,7 @@ export function useWorkspaceEngine(
       takePlace.current = place;
       takeSong.current = inSong;
       takeTracks.current = wanted;
-      setStatus(await engine.status());
+      await engine.status().then(setStatus, () => {});
       setMessage(
         started.channelFallback
           ? t('workspace.record.channelFallback', {

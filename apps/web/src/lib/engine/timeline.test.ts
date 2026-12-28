@@ -312,6 +312,9 @@ describe('the clips the engine plays (D6-2)', () => {
     ]);
     const second = await loadClips(engine, 'p', [a, b], first.sent, false);
     expect(second.failed).toEqual([]);
+    // A clip that goes (deleted, or muted) makes room: tried again.
+    const third = await loadClips(engine, 'p', [b], second.sent, false);
+    expect(third.failed.map((f) => f.id)).toEqual(['b']);
   });
 });
 

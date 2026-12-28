@@ -226,8 +226,13 @@ export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
   return out;
 }
 
-/** What the engine was sent of each clip, by id (`clipParams` as JSON). */
+/**
+ * What the engine was sent of each clip, by id (`clipParams` as JSON; after
+ * `FAILED` when it could not take it).
+ */
 export type SentClips = ReadonlyMap<string, string>;
+
+const FAILED = '!';
 
 export interface ClipsLoaded {
   sent: Map<string, string>;
@@ -264,7 +269,9 @@ export function clipParams(
 /**
  * Removes the clips the song no longer has (`clip.remove`) and answers
  * `sent` without them. Done before the channels are sent (D7-1): a clip
- * gone from a track frees the track's slot for a new one.
+ * gone from a track frees the track's slot for a new one. It also frees room
+ * for clips, so the ones that failed count as not sent then (#303: muting
+ * a clip makes room for another).
  */
 export async function removeGoneClips(
   engine: Pick<EngineCommands, 'call'>,
@@ -278,6 +285,8 @@ export async function removeGoneClips(
     if (ids.has(id)) kept.set(id, key);
     else await engine.call('clip.remove', { project, id });
   }
+  if (kept.size < sent.size)
+    for (const [id, key] of kept) if (key.startsWith(FAILED)) kept.delete(id);
   return kept;
 }
 
@@ -285,7 +294,8 @@ export async function removeGoneClips(
  * Sends the clips that changed since `sent` (`clip.set`) and removes the
  * ones gone (`clip.remove`). A clip the desktop answers `{waiting: true}`
  * for is not counted as sent, so the next call sends it again; a clip the
- * engine could not read is (it is sent again once its line changes).
+ * engine could not take is (it is sent again once its line changes or
+ * another clip goes).
  */
 export async function loadClips(
   engine: Pick<EngineCommands, 'call'>,
@@ -306,8 +316,9 @@ export async function loadClips(
       silent || silentTracks.has(clip.track),
     );
     const key = JSON.stringify(params);
-    if (sent.get(clip.id) === key) {
-      next.set(clip.id, key);
+    const was = sent.get(clip.id);
+    if (was === key || was === FAILED + key) {
+      next.set(clip.id, was);
       continue;
     }
     try {
@@ -315,12 +326,13 @@ export async function loadClips(
       if ((answer as { waiting?: boolean } | null)?.waiting) {
         waiting.push(clip.id);
         // Still in the engine as it was before, if it was.
-        const was = sent.get(clip.id);
         if (was !== undefined) next.set(clip.id, was);
         continue;
       }
     } catch (e) {
       failed.push({ id: clip.id, error: String(e) });
+      next.set(clip.id, FAILED + key);
+      continue;
     }
     next.set(clip.id, key);
   }

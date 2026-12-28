@@ -799,8 +799,10 @@ describe('ArrangeView', () => {
         expect(
           within(inspector()).queryByTestId('arrange-track-input'),
         ).toBeNull();
-        expect(inspector()).toHaveTextContent(
-          '1 チャンネル目エンジンが動いていると',
+        await waitFor(() =>
+          expect(inspector()).toHaveTextContent(
+            '1 チャンネル目エンジンが動いていると',
+          ),
         );
       });
 

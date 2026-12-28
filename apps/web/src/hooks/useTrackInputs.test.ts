@@ -140,4 +140,21 @@ describe('useTrackInputs', () => {
     await act(() => result.current.set('a1', mono(1)));
     expect((await engine.audioSettings()).trackInputs).toEqual([]);
   });
+
+  it('keeps a choice over settings read before it was saved', async () => {
+    const { engine } = commands([device('mic', 2)]);
+    const { result } = renderHook(() =>
+      useTrackInputs(engine, true, 's1', ['a1']),
+    );
+    await waitFor(() => expect(result.current.known).toBe(true));
+    const old = await engine.audioSettings();
+    let answer = () => {};
+    engine.audioSettings = () =>
+      new Promise((done) => (answer = () => done(old)));
+    act(() => result.current.refresh());
+    const two = { channel: 2, stereo: false };
+    await act(() => result.current.set('a1', two));
+    await act(async () => answer());
+    expect(result.current.choiceOf('a1')).toEqual(two);
+  });
 });

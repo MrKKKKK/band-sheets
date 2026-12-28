@@ -327,10 +327,10 @@ function Arrange({
   // R goes with its track (deleted here or in the editor).
   const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
   const armedGone = armedLeft.length < armed.length;
+  const armedKey = armedLeft.join(' ');
   useEffect(() => {
-    if (armedGone && !recording) onArm(armedLeft);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `armedLeft` is new on every render; it goes with `armedGone`
-  }, [armedGone, recording, onArm]);
+    if (armedGone && !recording) onArm(armedKey ? armedKey.split(' ') : []);
+  }, [armedGone, armedKey, recording, onArm]);
   const width = Math.ceil(xOfTick(model.endTick, zoom)) + TAIL_PX;
   const playheadX = xOfTick(tick, zoom);
 
@@ -389,8 +389,8 @@ function Arrange({
   /** R: ● records onto `id` too (again: no more). */
   const arm = (id: string, name: string) => {
     if (recording) return;
-    if (armed.includes(id)) {
-      const left = armed.filter((x) => x !== id);
+    if (armedLeft.includes(id)) {
+      const left = armedLeft.filter((x) => x !== id);
       onArm(left);
       say(
         left.length > 0
@@ -398,7 +398,7 @@ function Arrange({
           : t('arrange.edit.disarmed', { track: name }),
       );
     } else {
-      onArm([...armed, id]);
+      onArm([...armedLeft, id]);
       say(t('arrange.edit.armed', { track: name }));
     }
   };
@@ -1116,6 +1116,7 @@ function Arrange({
       onOpenMix={onOpenMix}
       input={{
         input: inputs.input,
+        known: inputs.known,
         choiceOf: inputs.choiceOf,
         set: setInput,
         refresh: inputs.refresh,
@@ -1478,6 +1479,7 @@ function Inspector({
   recording: boolean;
   input: {
     input: TrackInputDevice;
+    known: boolean;
     choiceOf(track: string): InputChoice;
     set(track: string, choice: InputChoice): void;
     refresh(): void;
@@ -1565,6 +1567,7 @@ function Inspector({
           />
           <InputField
             choice={input.choiceOf(track.id)}
+            known={input.known}
             input={input.input}
             onChange={(choice) => input.set(track.id, choice)}
             onFocus={input.refresh}
@@ -1816,11 +1819,14 @@ function choiceText(choice: InputChoice, t: Translate): string {
  */
 function InputField({
   choice,
+  known,
   input,
   onChange,
   onFocus,
 }: {
   choice: InputChoice;
+  /** The kept choice was read. */
+  known: boolean;
   input: TrackInputDevice;
   onChange(choice: InputChoice): void;
   /** The select is focused: the input is read again. */
@@ -1828,7 +1834,7 @@ function InputField({
 }) {
   const t = useT();
   const baseId = useId();
-  if (input.state !== 'ready') {
+  if (input.state !== 'ready' || !known) {
     const note =
       input.state === 'stopped'
         ? t('arrange.inspector.inputNoEngine')
@@ -1840,7 +1846,7 @@ function InputField({
         <div>
           <dt>{t('arrange.inspector.input')}</dt>
           <dd>
-            {choiceText(choice, t)}
+            {known ? choiceText(choice, t) : '—'}
             {note ? <span className={styles.inputNote}>{note}</span> : null}
           </dd>
         </div>

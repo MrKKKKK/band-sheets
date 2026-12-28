@@ -10,7 +10,7 @@
  * view, so a new input chosen there comes in by itself) and on `refresh`
  * (the select is focused).
  */
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { chosenInput } from '../lib/engine/audioSettings';
 import type {
   AudioDevice,
@@ -65,6 +65,8 @@ export function useTrackInputs(
     running: boolean;
     device: AudioDevice | null;
   } | null>(null);
+  // Counts the choices saved: an answer from before the latest is old.
+  const saves = useRef(0);
   const [ask, setAsk] = useState(0);
   const shown = tracks.join(' ');
   useEffect(() => {
@@ -72,9 +74,10 @@ export function useTrackInputs(
     let live = true;
     const readAll = async () => {
       try {
+        const saved = saves.current;
         const next = await engine.audioSettings();
         if (!live) return;
-        setSettings(next);
+        if (saves.current === saved) setSettings(next);
         if (!running) {
           setRead({ running: false, device: null });
           return;
@@ -116,14 +119,17 @@ export function useTrackInputs(
   const set = useCallback(
     async (id: string, { channel, stereo }: InputChoice) => {
       if (!engine || songId === null) throw new Error('no engine');
-      setSettings(
-        await engine.setTrackInput(
-          songId,
-          id,
-          channel === 1 && !stereo ? null : channel,
-          stereo,
-        ),
+      const save = ++saves.current;
+      const next = await engine.setTrackInput(
+        songId,
+        id,
+        channel === 1 && !stereo ? null : channel,
+        stereo,
       );
+      if (saves.current !== save) return;
+      // Also over a read that began while it was being saved.
+      saves.current++;
+      setSettings(next);
     },
     [engine, songId],
   );
