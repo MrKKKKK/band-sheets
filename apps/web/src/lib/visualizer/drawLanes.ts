@@ -184,6 +184,7 @@ export function drawLanes(
   now: number,
   o: LanesOptions,
 ): void {
+  if (o.width <= 0 || o.height <= 0) return;
   ctx.save();
   ctx.globalAlpha = 1;
   ctx.fillStyle = BACKGROUNDS[o.background];

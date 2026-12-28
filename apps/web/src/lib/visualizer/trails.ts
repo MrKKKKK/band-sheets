@@ -8,6 +8,8 @@ import type { Pad, PlayedEvent, Zone } from './visualizer';
 /** Older ones are above any window. */
 const KEEP_MS = 60_000;
 const MAX_TRAILS = 2000;
+/** A hit that says what the last one really was comes within some 10 ms. */
+const SAME_HIT_MS = 100;
 /** The page's clock against the app's is the least of the last 10–20 s. */
 const CLOCK_MS = 10_000;
 
@@ -55,7 +57,9 @@ export function trace(trails: Trails, event: PlayedEvent, now: number): void {
     ...(open === undefined ? {} : { open }),
   };
   const last = event.replaces
-    ? list.findLastIndex((trail) => trail.pad === pad)
+    ? list.findLastIndex(
+        (trail) => trail.pad === pad && at - trail.at < SAME_HIT_MS,
+      )
     : -1;
   if (last >= 0) {
     list[last] = { ...mark, at: list[last].at };

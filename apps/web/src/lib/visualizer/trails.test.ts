@@ -58,6 +58,9 @@ describe('trails', () => {
       { pad: 'hiHat', zone: 'foot', at: 100 },
       { pad: 'snare', at: 103 },
     ]);
+    // Its first half never came: a mark of its own.
+    trace(t, hit(900, { pad: 'hiHat', zone: 'foot', replaces: true }), 900);
+    expect(t.list).toHaveLength(3);
   });
 
   it('keep no pedal, choke or unknown note, and nothing old', () => {
