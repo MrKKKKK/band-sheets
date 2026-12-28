@@ -136,18 +136,6 @@ export interface TrackInput {
   stereo?: boolean;
 }
 
-/** The channel `song`'s `track` records: the one kept, else 1. */
-export function trackInputFor(
-  settings: AudioSettings,
-  song: string,
-  track: string,
-): number {
-  return (
-    settings.trackInputs?.find((t) => t.song === song && t.track === track)
-      ?.channel ?? 1
-  );
-}
-
 /** How much later a sound comes in than the engine's clocks say (ms). */
 export interface LatencyOffset {
   output: string | null;
@@ -392,13 +380,15 @@ export interface EngineCommands {
   recordStart(takes: WantedTake[]): Promise<RecordStarted>;
   /**
    * Keeps the input channel `song`'s `track` records (null / 1 = the
-   * first) in this installation's audio settings; answers them as saved.
+   * first; `stereo`: with the next one) in this installation's audio
+   * settings; answers them as saved.
    * Works while the engine is not running.
    */
   setTrackInput(
     song: string,
     track: string,
     channel: number | null,
+    stereo?: boolean,
   ): Promise<AudioSettings>;
   /**
    * Keeps what this PC sends to SYNCROOM, and turns it on or off (`on` left
@@ -469,11 +459,12 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     call: (method, params) => invoke('engine_call', { method, params }),
     recordStart: (takes) =>
       invoke('engine_record_start', { takes }) as Promise<RecordStarted>,
-    setTrackInput: (song, track, channel) =>
+    setTrackInput: (song, track, channel, stereo = false) =>
       invoke('engine_set_track_input', {
         song,
         track,
         channel,
+        stereo,
       }) as Promise<AudioSettings>,
     setSend: (settings, on) =>
       invoke('engine_set_send', { settings, on: on ?? null }),

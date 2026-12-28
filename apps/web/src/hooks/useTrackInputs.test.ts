@@ -37,10 +37,10 @@ function commands(inputs: AudioDevice[]) {
       calls.devices++;
       return { outputs: [], inputs: engine.inputs };
     },
-    setTrackInput: async (song, track, channel) => {
+    setTrackInput: async (song, track, channel, stereo) => {
       settings = {
         ...settings,
-        trackInputs: channel ? [{ song, track, channel }] : [],
+        trackInputs: channel ? [{ song, track, channel, stereo }] : [],
       };
       return settings;
     },
@@ -56,7 +56,7 @@ describe('useTrackInputs', () => {
   it('says the engine is stopped, and lists nothing then', async () => {
     const { engine, calls } = commands([device('mic', 2)]);
     const { result } = renderHook(() =>
-      useTrackInputs(engine, false, 's1', 'a1'),
+      useTrackInputs(engine, false, 's1', ['a1']),
     );
     expect(result.current.input).toEqual({ state: 'stopped' });
     await act(async () => {});
@@ -66,7 +66,7 @@ describe('useTrackInputs', () => {
   it('reads the input the settings choose, else the default', async () => {
     const { engine } = commands([device('mic', 2), device('iface', 4)]);
     const { result } = renderHook(() =>
-      useTrackInputs(engine, true, 's1', 'a1'),
+      useTrackInputs(engine, true, 's1', ['a1']),
     );
     expect(result.current.input).toEqual({ state: 'reading' });
     await waitFor(() =>
@@ -87,7 +87,7 @@ describe('useTrackInputs', () => {
   it('says when no input is found', async () => {
     const { engine } = commands([]);
     const { result } = renderHook(() =>
-      useTrackInputs(engine, true, 's1', 'a1'),
+      useTrackInputs(engine, true, 's1', ['a1']),
     );
     await waitFor(() =>
       expect(result.current.input).toEqual({ state: 'none' }),
@@ -98,9 +98,9 @@ describe('useTrackInputs', () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     const { engine, calls } = commands([device('mic', 2)]);
     const { result, rerender } = renderHook(
-      ({ track }: { track: string | null }) =>
-        useTrackInputs(engine, true, 's1', track),
-      { initialProps: { track: 'a1' as string | null } },
+      ({ tracks }: { tracks: string[] }) =>
+        useTrackInputs(engine, true, 's1', tracks),
+      { initialProps: { tracks: ['a1'] } },
     );
     await waitFor(() => expect(result.current.input.state).toBe('ready'));
     // An input chosen in the settings meanwhile comes in by itself.
@@ -114,7 +114,7 @@ describe('useTrackInputs', () => {
         device: { id: 'iface' },
       }),
     );
-    rerender({ track: null });
+    rerender({ tracks: [] });
     const read = calls.devices;
     await act(async () => {
       await vi.advanceTimersByTimeAsync(3 * TRACK_INPUTS_EVERY_MS);
@@ -127,11 +127,34 @@ describe('useTrackInputs', () => {
   it('keeps a channel per song and track', async () => {
     const { engine } = commands([device('mic', 2)]);
     const { result } = renderHook(() =>
-      useTrackInputs(engine, true, 's1', 'a1'),
+      useTrackInputs(engine, true, 's1', ['a1']),
     );
-    expect(result.current.channelOf('a1')).toBe(1);
-    await act(() => result.current.set('a1', 2));
-    expect(result.current.channelOf('a1')).toBe(2);
-    expect(result.current.channelOf('a2')).toBe(1);
+    const mono = (channel: number) => ({ channel, stereo: false });
+    expect(result.current.choiceOf('a1')).toEqual(mono(1));
+    await act(() => result.current.set('a1', mono(2)));
+    expect(result.current.choiceOf('a1')).toEqual(mono(2));
+    expect(result.current.choiceOf('a2')).toEqual(mono(1));
+    // Channels 1–2 as a pair are kept; channel 1 alone is the default.
+    await act(() => result.current.set('a1', { channel: 1, stereo: true }));
+    expect(result.current.choiceOf('a1')).toEqual({ channel: 1, stereo: true });
+    await act(() => result.current.set('a1', mono(1)));
+    expect((await engine.audioSettings()).trackInputs).toEqual([]);
+  });
+
+  it('keeps a choice over settings read before it was saved', async () => {
+    const { engine } = commands([device('mic', 2)]);
+    const { result } = renderHook(() =>
+      useTrackInputs(engine, true, 's1', ['a1']),
+    );
+    await waitFor(() => expect(result.current.known).toBe(true));
+    const old = await engine.audioSettings();
+    let answer = () => {};
+    engine.audioSettings = () =>
+      new Promise((done) => (answer = () => done(old)));
+    act(() => result.current.refresh());
+    const two = { channel: 2, stereo: false };
+    await act(() => result.current.set('a1', two));
+    await act(async () => answer());
+    expect(result.current.choiceOf('a1')).toEqual(two);
   });
 });
