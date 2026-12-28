@@ -43,6 +43,7 @@ import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -428,7 +429,8 @@ export function WorkspaceFrame({
   // The number keys, while the session mode is on (read through a ref so the
   // listener stays put).
   const keys = useRef<(e: KeyboardEvent) => void>(() => {});
-  useEffect(() => {
+  // In the commit that draws them: a key pressed right after counts too.
+  useLayoutEffect(() => {
     keys.current = (e: KeyboardEvent) => {
       const i = numberKeyIndex(e);
       if (i === null || off) return;
