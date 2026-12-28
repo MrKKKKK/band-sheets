@@ -271,7 +271,7 @@ export const LongMessage: Story = {
     const status = c.getByTestId('workspace-status');
     await waitFor(() => expect(status).toHaveTextContent('ほか 13 件'));
     const text = status.firstElementChild as HTMLElement;
-    await expect(text.title).toBe(text.textContent);
+    await expect(text.title.match(/\.wav/g)).toHaveLength(14);
     const [band, line] = [status, text].map((e) => e.getBoundingClientRect());
     await expect(line!.top).toBeGreaterThanOrEqual(band!.top);
     await expect(line!.bottom).toBeLessThanOrEqual(band!.bottom);

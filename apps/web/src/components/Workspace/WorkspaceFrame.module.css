@@ -221,6 +221,7 @@
   grid-area: status;
   display: flex;
   align-items: center;
+  gap: var(--space-4);
   padding: 0 var(--space-3);
   border-top: 1px solid var(--frame-border);
   background: var(--frame-surface);
@@ -401,7 +402,6 @@
 
 .sending {
   flex-shrink: 0;
-  margin-left: var(--space-4);
 }
 
 /* The narrowest windows: the viewer shows the time and the key itself. */
