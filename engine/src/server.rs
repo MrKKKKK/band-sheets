@@ -1128,11 +1128,14 @@ impl Server {
     }
 
     fn seconds(&self) -> f64 {
+        self.seconds_at(self.shared.place().1)
+    }
+
+    fn seconds_at(&self, frame: u64) -> f64 {
         if self.info.sample_rate == 0 {
             return self.held_seconds;
         }
-        let rate = f64::from(self.info.sample_rate);
-        self.shared.place().1 as f64 / rate
+        frame as f64 / f64::from(self.info.sample_rate)
     }
 
     /// `engine.hello`'s result (also `audio.open`'s and `engine.device`'s).
@@ -1163,14 +1166,16 @@ impl Server {
         })
     }
 
-    /// Notes that the next song took over (the audio thread did it).
-    fn follow(&mut self) {
-        let (deck, _) = self.shared.place();
+    /// Notes that the next song took over (the audio thread did it), and
+    /// answers the frame the song that plays is on.
+    fn follow(&mut self) -> u64 {
+        let (deck, frame) = self.shared.place();
         if self.commands.is_some() && deck != self.now {
             self.now = deck;
             self.waiting = None;
             self.next = None;
         }
+        frame
     }
 
     fn tempo_command(&self, deck: usize) -> Command {
@@ -1227,12 +1232,15 @@ impl Server {
             .filter(|t| (1..=1 << 32).contains(t))
             .ok_or_else(|| (-32602, "endTick must be 1 or more".to_string()))?;
         let next = Next {
+            deck: self.now,
             end_tick,
             lead: self.lead(),
         };
         let playing = self.shared.playing.load(Ordering::Relaxed);
-        if playing && self.next.is_none() {
-            // Where it starts, with room for the buffers on their way.
+        // The same again changes nothing, however near the end is.
+        if playing && self.next.map(|n| n.end_tick) != Some(end_tick) {
+            // Where it starts, with room for the buffers on their way. When
+            // refused, an earlier reservation stands.
             let rate = f64::from(self.info.sample_rate);
             let bpm = self.tempos[self.now].0;
             let end = end_tick as f64 * rate * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
@@ -1589,17 +1597,20 @@ impl Server {
                             .ok_or_else(|| invalid("mute and tone are true or false"))?;
                     }
                 }
-                self.send(Command::Project { slot, bus })?;
-                self.slots[slot] = Some(id.to_string());
-                self.buses[slot] = bus;
+                // Its clock before itself: it never sounds on another one.
                 if !was {
-                    self.decks[slot] = deck;
                     self.send(Command::Deck { slot, deck })?;
                 }
                 if let Some(tempo) = standby {
-                    self.waiting = Some(slot);
                     self.tempos[deck] = tempo;
                     self.send(self.tempo_command(deck))?;
+                }
+                self.send(Command::Project { slot, bus })?;
+                self.slots[slot] = Some(id.to_string());
+                self.buses[slot] = bus;
+                self.decks[slot] = deck;
+                if standby.is_some() {
+                    self.waiting = Some(slot);
                 }
                 Ok(json!({ "slot": slot }))
             }
@@ -1799,9 +1810,10 @@ impl Server {
     /// of the master and each project, the transport, and glitches.
     pub fn meters(&mut self, now: Instant) -> Value {
         self.empty_trash();
-        self.follow();
         // An insert stopped since (or a busy ring before) moves the delays.
         self.sync_latency();
+        // Read once: the place is the one of the song said to be current.
+        let frame = self.follow();
         let peaks = self.shared.take_peaks();
         let channel_peaks = self.shared.take_channel_peaks();
         let cpu = self.shared.take_cpu();
@@ -1917,7 +1929,7 @@ impl Server {
             "params": {
                 "playing": self.shared.playing.load(Ordering::Relaxed),
                 "countIn": count_in,
-                "seconds": self.seconds(),
+                "seconds": self.seconds_at(frame),
                 "callbacks": self.shared.callbacks.load(Ordering::Relaxed),
                 "bufferFrames": self.shared.last_frames.load(Ordering::Relaxed),
                 "underruns": self.shared.underruns.load(Ordering::Relaxed),
@@ -4994,7 +5006,12 @@ mod tests {
         left(&mut r, 23_500);
         assert_eq!(code(next(&mut s, "b", 960)), -32005, "too near the end");
         assert_eq!(code(next(&mut s, "b", 1920)), Value::Null);
-        left(&mut r, 48_000);
+        // An end already passed is refused; the reservation stands.
+        assert_eq!(code(next(&mut s, "b", 480)), -32005);
+        assert_eq!(s.next.map(|n| n.end_tick), Some(1920));
+        left(&mut r, 24_000);
+        assert_eq!(code(next(&mut s, "b", 1920)), Value::Null, "the same");
+        left(&mut r, 24_000);
         assert_eq!(songs(&mut s), json!({ "a": "ringing", "b": "current" }));
         assert_eq!(s.tempos[s.now], (90.0, 3));
         // The tempo is the new song's; one that waits needs the room.

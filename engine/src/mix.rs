@@ -165,6 +165,13 @@ impl Delay {
         }
         self.pos = (self.pos + n) % len;
     }
+
+    /// Nothing waits in it any more.
+    fn clear(&mut self) {
+        for side in &mut self.sides {
+            side.fill(0.0);
+        }
+    }
 }
 
 impl std::fmt::Debug for Delay {
@@ -338,6 +345,9 @@ impl ChannelSettings {
 /// The song on the other deck starts where the one that plays ends (#240).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Next {
+    /// The deck of the song that ends: once another one plays, this is late
+    /// and means nothing.
+    pub deck: usize,
     /// The end of the song that plays, in its ticks.
     pub end_tick: u64,
     /// Frames the next song starts before that (after it when negative):
@@ -760,8 +770,10 @@ impl Shared {
     }
 
     pub fn set_place(&self, deck: usize, frame: u64) {
-        self.frame
-            .store((deck as u64) << 63 | frame, Ordering::Release);
+        self.frame.store(
+            (deck as u64) << 63 | frame & (u64::MAX >> 1),
+            Ordering::Release,
+        );
     }
 
     /// From now on the take is silent, or sounds again (push to talk on the
@@ -1210,6 +1222,23 @@ impl Renderer {
             deck.frame = 0;
             deck.wait = 0;
             self.cut_deck(other);
+            // What it made is still on its way out: never heard.
+            for project in 0..MAX_PROJECTS {
+                if self.deck_of[project] != other {
+                    continue;
+                }
+                let at = project * (MAX_CHANNELS + 1);
+                let lines = self.delays[at..=at + MAX_CHANNELS]
+                    .iter_mut()
+                    .chain([&mut self.direct_delays[project]])
+                    .chain([&mut self.dry_delays[project]]);
+                for delay in lines.flatten() {
+                    delay.clear();
+                }
+            }
+            if let Some(delay) = &mut self.click_delays[other] {
+                delay.clear();
+            }
         }
     }
 
@@ -1252,10 +1281,10 @@ impl Renderer {
     }
 
     /// What follows, and the frame the song that plays ends at, while that
-    /// is ahead of it (not in a loop, nor while recording).
+    /// is ahead of it (not in a loop, while recording or fading to a stop).
     fn ahead(&self) -> Option<(Next, u64)> {
         let next = self.next?;
-        if self.arm.is_some() || self.loop_bars.is_some() {
+        if self.arm.is_some() || self.loop_bars.is_some() || self.fade.is_some() {
             return None;
         }
         let deck = &self.decks[self.now];
@@ -1486,6 +1515,7 @@ impl Renderer {
                 self.count = None;
                 let sounds = |d: &Deck| d.playing || d.ring.is_some();
                 if self.decks.iter().any(sounds) && self.fade.is_none() {
+                    self.rewind_next();
                     let total = frames.max(1);
                     self.fade = Some(Fade { left: total, total });
                 }
@@ -1547,7 +1577,13 @@ impl Renderer {
                 }
             }
             Command::Next(next) => {
-                if next.is_none() {
+                // Sent before the switch, read after it: too late.
+                if next.is_some_and(|n| n.deck != self.now) {
+                    return;
+                }
+                // Another end: one that has begun begins again there (only
+                // another lead does not move it any more).
+                if next.map(|n| n.end_tick) != self.next.map(|n| n.end_tick) {
                     self.rewind_next();
                 }
                 self.next = next;
@@ -1976,10 +2012,11 @@ impl Renderer {
             s.short_term.store((v as f32).to_bits(), Ordering::Relaxed);
         }
         let deck = &self.decks[self.now];
-        s.set_place(self.now, deck.frame);
         let ringing = self.decks.iter().any(|d| d.ring.is_some());
         s.ringing.store(ringing, Ordering::Relaxed);
         s.playing.store(deck.playing, Ordering::Relaxed);
+        // Last: who sees the next song here sees the last one ring.
+        s.set_place(self.now, deck.frame);
         s.count_left.store(self.count_left(), Ordering::Relaxed);
         s.callbacks.fetch_add(1, Ordering::Relaxed);
         s.last_frames.store(frames as u32, Ordering::Relaxed);
@@ -3041,8 +3078,12 @@ mod tests {
         quiet_song(&mut r, &mut tx, 0, 0, 120.0);
         quiet_song(&mut r, &mut tx, 1, 1, 93.0);
         let end_tick = END_TICK;
-        tx.push(Command::Next(Some(Next { end_tick, lead })))
-            .unwrap();
+        tx.push(Command::Next(Some(Next {
+            deck: 0,
+            end_tick,
+            lead,
+        })))
+        .unwrap();
         tx.push(Command::Play).unwrap();
         (r, tx, shared)
     }
@@ -3117,6 +3158,7 @@ mod tests {
                 slots: chain(vec![(1, false, effect(1.0, 0.01, false))]),
             },
             Command::Next(Some(Next {
+                deck: 0,
                 end_tick: END_TICK,
                 lead: 0,
             })),
@@ -3140,6 +3182,7 @@ mod tests {
             Command::Remove(0),
             on(0),
             Command::Next(Some(Next {
+                deck: 1,
                 end_tick: 40_000,
                 lead: 0,
             })),
@@ -3151,6 +3194,59 @@ mod tests {
         render_left(&mut r, 1_000_000);
         assert_eq!((r.now, r.next), (0, None));
         assert_eq!(shared.place().0, 0);
+    }
+
+    #[test]
+    fn a_next_song_that_began_early_leaves_nothing_behind() {
+        let next = |deck, end_tick| {
+            Command::Next(Some(Next {
+                deck,
+                end_tick,
+                lead: 300,
+            }))
+        };
+        // It has begun, its first sound still on its way.
+        let begun = || {
+            let (mut r, mut tx, shared) = two_songs(300);
+            for at in [DelayAt::Click(1), DelayAt::Direct(1), DelayAt::Dry(1)] {
+                let delay = Some(Delay::new(300));
+                tx.push(Command::Delay { at, delay }).unwrap();
+            }
+            tx.push(Command::Click {
+                on: true,
+                gain: 1.0,
+            })
+            .unwrap();
+            render_left(&mut r, END - 100);
+            assert!(r.decks[1].playing);
+            (r, tx, shared)
+        };
+        let held = |r: &Renderer| {
+            [&r.click_delays[1], &r.direct_delays[1], &r.dry_delays[1]]
+                .into_iter()
+                .flatten()
+                .any(|d| d.sides.iter().flatten().any(|v| *v != 0.0))
+        };
+        // Faded to a stop: the end passes, nothing goes on.
+        let (mut r, mut tx, shared) = begun();
+        assert!(held(&r));
+        tx.push(Command::FadeStop(4_800)).unwrap();
+        render_left(&mut r, 6_000);
+        assert_eq!(shared.place().0, 0);
+        assert!(!shared.playing.load(Ordering::Relaxed));
+        assert!(!r.decks[1].playing && !held(&r));
+        // A later end: it begins again there.
+        let (mut r, mut tx, shared) = begun();
+        tx.push(next(0, END_TICK + 960)).unwrap();
+        render_left(&mut r, 200);
+        assert_eq!(shared.place(), (0, END as u64 + 100));
+        assert!(!r.decks[1].playing && !held(&r));
+        render_left(&mut r, 24_000);
+        assert_eq!(shared.place(), (1, 400));
+        // One for the last song, read after the switch.
+        tx.push(next(0, 1 << 20)).unwrap();
+        r.render(&mut []);
+        assert_eq!(r.next, None);
     }
 
     #[test]

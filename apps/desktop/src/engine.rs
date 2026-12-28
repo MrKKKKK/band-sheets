@@ -346,15 +346,29 @@ impl Wanted {
         self.ended.remove(id);
     }
 
+    /// Folds a `project.set` in. Only a project that waits has a tempo, and
+    /// `standby` is there only for one.
+    fn set_project(&mut self, id: String, mut params: Map<String, Value>) {
+        let entry = self.projects.entry(id).or_default();
+        if params.get("standby") == Some(&Value::Bool(true)) {
+            // Beats not given are the engine's default, not the last ones.
+            entry.remove("beatsPerBar");
+        } else {
+            for key in ["standby", "bpm", "beatsPerBar"] {
+                params.remove(key);
+            }
+        }
+        entry.extend(params);
+    }
+
     /// Reads the meters' `songs`: once a waiting project plays, its tempo is
     /// the transport's and the others have ended.
     fn went_on(&mut self, meters: &Value) {
-        let waits = |p: &Map<String, Value>| p.contains_key("standby");
         let plays = |id: &str| meters["songs"][id] == "current";
         let Some((id, project)) = self
             .projects
             .iter_mut()
-            .find(|(id, p)| waits(p) && plays(id))
+            .find(|(id, p)| p.contains_key("standby") && plays(id))
         else {
             return;
         };
@@ -1105,10 +1119,7 @@ impl Engine {
             ("transport.click", _) => i.wanted.click = Some(params),
             ("transport.loop", _) => i.wanted.loop_bars = Some(params),
             ("master.gain", _) => i.wanted.master = Some(params),
-            ("project.set", Some(id)) => {
-                let entry = i.wanted.projects.entry(id).or_default();
-                entry.extend(params);
-            }
+            ("project.set", Some(id)) => i.wanted.set_project(id, params),
             ("project.remove", Some(id)) => {
                 i.wanted.forget(&id);
                 i.editors
@@ -2369,6 +2380,27 @@ mod tests {
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
         let _ = std::fs::remove_dir_all(clap.parent().unwrap());
+    }
+
+    #[test]
+    fn only_a_waiting_project_keeps_a_tempo_of_its_own() {
+        let mut wanted = Wanted::default();
+        let mut set = |v: Value| {
+            let params = v.as_object().unwrap().clone();
+            wanted.set_project(v["id"].as_str().unwrap().to_string(), params);
+        };
+        set(json!({ "id": "a", "standby": false, "bpm": 100, "gain": 1 }));
+        set(json!({ "id": "b", "standby": true, "bpm": 90, "beatsPerBar": 3 }));
+        set(json!({ "id": "b", "standby": true, "bpm": 80 }));
+        set(json!({ "id": "b", "gain": 0.5 }));
+        let of = |id: &str| Value::Object(wanted.projects[id].clone());
+        assert_eq!(of("a"), json!({ "id": "a", "gain": 1 }));
+        assert_eq!(
+            of("b"),
+            json!({ "id": "b", "standby": true, "bpm": 80, "gain": 0.5 })
+        );
+        wanted.only_current();
+        assert_eq!(wanted.projects.keys().collect::<Vec<_>>(), ["a"]);
     }
 
     #[test]
