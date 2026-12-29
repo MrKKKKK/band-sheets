@@ -126,8 +126,8 @@ export function chordTones(symbol: string): ChordTones | null {
   } else if (read(/^(m|min|-)(?!aj)/)) {
     third = 3;
   }
-  if (read(/^(maj7|M7|△7|△|Maj7)/)) seventh = 11;
-  else if (read(/^(maj9|M9)/)) {
+  if (read(/^(maj7|M7|△7|△(?!9)|Maj7)/)) seventh = 11;
+  else if (read(/^(maj9|M9|△9)/)) {
     seventh = 11;
     extra.push(14);
   } else if (read(/^13/)) {

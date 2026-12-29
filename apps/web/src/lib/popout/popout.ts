@@ -105,13 +105,15 @@ export type ChannelFactory = (name: string) => {
   close(): void;
 };
 
-const browserChannel: ChannelFactory = (name) => new BroadcastChannel(name);
+export const browserChannel: ChannelFactory = (name) =>
+  new BroadcastChannel(name);
 
-function openChannel<Send, Receive>(
+export function openChannel<Send, Receive>(
+  name: string,
   isReceive: (m: unknown) => m is Receive,
   factory: ChannelFactory,
 ): PopoutChannel<Send, Receive> {
-  const channel = factory(POPOUT_CHANNEL);
+  const channel = factory(name);
   return {
     post: (message) => channel.postMessage(message),
     listen(listener) {
@@ -125,7 +127,7 @@ function openChannel<Send, Receive>(
   };
 }
 
-const typeOf = (m: unknown): unknown =>
+export const typeOf = (m: unknown): unknown =>
   typeof m === 'object' && m !== null ? (m as { type?: unknown }).type : null;
 
 export function isHostMessage(m: unknown): m is HostMessage {
@@ -148,10 +150,18 @@ export function isPanelMessage(m: unknown): m is PanelMessage {
 
 /** The main window's end. */
 export function hostChannel(factory: ChannelFactory = browserChannel) {
-  return openChannel<HostMessage, PanelMessage>(isPanelMessage, factory);
+  return openChannel<HostMessage, PanelMessage>(
+    POPOUT_CHANNEL,
+    isPanelMessage,
+    factory,
+  );
 }
 
 /** The panel's end. */
 export function panelChannel(factory: ChannelFactory = browserChannel) {
-  return openChannel<PanelMessage, HostMessage>(isHostMessage, factory);
+  return openChannel<PanelMessage, HostMessage>(
+    POPOUT_CHANNEL,
+    isHostMessage,
+    factory,
+  );
 }

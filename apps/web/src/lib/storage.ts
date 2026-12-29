@@ -697,6 +697,10 @@ export interface VisualizerSettings {
   keys: string | null;
   /** The piano roll's keyboard: all of it, or the octaves played. */
   range: 'all' | 'played';
+  /** The piano roll names the chord (#342). */
+  chords: boolean;
+  /** … and its degree while the open song's key is known. */
+  degrees: boolean;
   /** Where the pads are, per port. */
   layouts: Record<string, SavedLayout>;
 }
@@ -716,6 +720,8 @@ export function loadVisualizerSettings(
     drums: typeof r.drums === 'string' && r.drums ? r.drums : null,
     keys: typeof r.keys === 'string' && r.keys ? r.keys : null,
     range: r.range === 'played' ? 'played' : 'all',
+    chords: r.chords !== false,
+    degrees: r.degrees !== false,
     // fromEntries defines own properties, so a name like "__proto__" is just a key
     layouts: Object.fromEntries(
       Object.entries(isRecord(r.layouts) ? r.layouts : {}).map(([name, l]) => [
