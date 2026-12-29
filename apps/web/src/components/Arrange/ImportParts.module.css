@@ -357,7 +357,8 @@ li .muted span {
   z-index: 4;
   left: 200px;
   box-sizing: border-box;
-  width: min(760px, 70cqw);
+  /* What shows between the heads and the inspector. */
+  width: min(760px, 100cqw - 510px);
   margin: 12px 0 12px 200px;
   padding: 28px 16px;
   display: flex;
@@ -369,6 +370,12 @@ li .muted span {
   background: var(--frame-bg);
   color: var(--frame-text-muted);
   text-align: center;
+}
+
+@container (max-width: 800px) {
+  .empty {
+    width: min(760px, 100cqw - 224px);
+  }
 }
 
 .empty strong {
