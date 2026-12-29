@@ -228,6 +228,7 @@ fn play_into(
     let mut block = [0.0f32; BLOCK * 2];
     renderer.settle();
     for _ in 0..seconds(rate, SETTLE_SECONDS).div_ceil(BLOCK as u64) {
+        watch.check()?;
         renderer.render(&mut block);
     }
     let end = renderer.song_end(spec.end_tick);
@@ -261,7 +262,7 @@ fn play_into(
             }
         }
         out.write_all(&bytes).map_err(&failed)?;
-        watch.set(FIRST_PASS * written as f64 / end as f64);
+        watch.set(FIRST_PASS * (written as f64 / end as f64).min(1.0));
         let over = heard.max(end);
         if written >= over + quiet || written >= longest {
             out.flush().map_err(&failed)?;

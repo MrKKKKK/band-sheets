@@ -468,8 +468,10 @@ struct StoredClip {
     place: ClipPlace,
     /// Counts reads, so an older read that ends later is dropped.
     serial: u64,
-    /// The bytes its samples take once read (None while reading).
+    /// The bytes the samples it plays take (None before the first read).
     bytes: Option<u64>,
+    /// New samples are being read.
+    reading: bool,
 }
 
 /// What `channel.set` names (D7-1); `insert.set` also names the
@@ -984,6 +986,7 @@ impl Server {
                     self.serial += 1;
                     c.serial = self.serial;
                     c.bytes = None;
+                    c.reading = true;
                     if has_output {
                         loads.push(Load {
                             id: None,
@@ -1108,6 +1111,7 @@ impl Server {
         })?;
         if let Some(c) = self.clips[load.project][load.clip].as_mut() {
             c.bytes = Some(bytes);
+            c.reading = false;
         }
         Ok(json!({ "slot": load.clip, "frames": frames }))
     }
@@ -1176,10 +1180,15 @@ impl Server {
             return Err((-32005, "one file per engine: start another".into()));
         }
         let reading = self.clips.iter().flatten().flatten();
-        if reading.into_iter().any(|c| c.bytes.is_none()) {
+        if reading.into_iter().any(|c| c.reading) {
             return Err((-32005, "a clip is still being read".into()));
         }
         self.sync_latency();
+        let projects = self.latencies_of_projects();
+        if compensate::plan(&projects, &self.decks, self.delay_cap()).0 != self.delays_sent {
+            // Some delays did not fit in the ring.
+            return Err((-32002, "the engine is busy: try again".into()));
+        }
         self.render = Render::Running;
         Ok(Spec {
             path,
@@ -1235,8 +1244,12 @@ impl Server {
     /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]).
     fn latency_capped(&self) -> bool {
         let projects = self.latencies_of_projects();
-        let plan = |cap| compensate::plan(&projects, &self.decks, cap);
-        plan(self.delay_cap()) != plan(u64::MAX)
+        let cap = self.delay_cap();
+        compensate::plan(&projects, &self.decks, u64::MAX)
+            .0
+            .iter()
+            // The click is not in the file.
+            .any(|(at, frames)| *frames > cap && !matches!(at, DelayAt::Click(_)))
     }
 
     fn latencies_of_projects(&self) -> [Option<ProjectLatency>; MAX_PROJECTS] {
@@ -2609,6 +2622,7 @@ impl Server {
             place,
             serial: self.serial,
             bytes,
+            reading: true,
         });
         self.free_tracks(project);
         Ok(Err(Load {
@@ -4345,6 +4359,49 @@ mod tests {
         let mut out = vec![0.0; frames * 2];
         r.render(&mut out);
         s.shared.take_peaks()[1]
+    }
+
+    #[test]
+    fn a_file_waits_for_every_clip_and_leaves_out_the_whole_latency() {
+        let (s, mut r) = engine();
+        let mut s = s.offline(Arc::new(Watch::default()));
+        let path = wav_file("file", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0, "track": "a1",
+        });
+        set_and_run(&mut s, clip.clone()).unwrap();
+        // 1.25 + 1.25 s: later than the longest delay, none so long itself.
+        let mut late = |_: &PluginLoad| {
+            let mut loaded = times(1.0).0;
+            loaded.as_mut().unwrap().latency = 60_000;
+            loaded
+        };
+        for (kind, id) in [("track", Some("a1")), ("master", None)] {
+            let mut p = json!({ "project": "song", "kind": kind,
+                                "inserts": [insert("fx", "C:/late.clap")] });
+            if let Some(id) = id {
+                p["id"] = json!(id);
+            }
+            set_inserts(&mut s, p, &mut late);
+        }
+        let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "render.start", "params": {
+            "path": "C:/x.wav", "temp": "C:/x.tmp", "endTick": 960, "bits": 24 } })
+        .to_string();
+
+        // Another range of a clip that plays already is being read.
+        clip["len"] = json!(100);
+        let read = set_clip(&mut s, clip);
+        assert_eq!(answer(&mut s, &start)["error"]["code"], -32005);
+        run(&mut s, read);
+        r.take_commands();
+        match s.handle(&start) {
+            Reply::Render(_, spec) => assert_eq!(spec.latency, 120_000),
+            other => panic!("{other:?}"),
+        }
+        assert!(!s.latency_capped());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

@@ -1213,6 +1213,9 @@ impl Renderer {
     pub fn settle(&mut self) {
         self.take_commands();
         self.halt();
+        self.fade = None;
+        self.count = None;
+        self.loop_bars = None;
         for strip in self.strips.iter_mut().flatten() {
             *strip = Strip::new(strip.settings);
         }

@@ -71,7 +71,8 @@ impl ProjectLatency {
 
 /// The delays (frames, none of 0) for the projects that are on, and how
 /// late each deck's song is (`T`, its click's delay). `deck_of` = the deck
-/// each project is on. A delay is at most `cap`.
+/// each project is on. Each delay is at most `cap`; `T` is not, as a song
+/// may be later than that with no single delay so long.
 pub fn plan(
     projects: &[Option<ProjectLatency>; MAX_PROJECTS],
     deck_of: &[usize; MAX_PROJECTS],
@@ -80,7 +81,7 @@ pub fn plan(
     let mut latest = [0; DECKS];
     for (p, &deck) in projects.iter().zip(deck_of) {
         if let Some(p) = p {
-            latest[deck] = p.total().min(cap).max(latest[deck]);
+            latest[deck] = p.total().max(latest[deck]);
         }
     }
     let mut out = BTreeMap::new();
@@ -224,6 +225,22 @@ mod tests {
     }
 
     #[test]
+    fn a_song_may_be_later_than_the_longest_delay() {
+        let mut projects: [Option<ProjectLatency>; MAX_PROJECTS] = Default::default();
+        let mut p = project();
+        p.present = 0b11 | (1 << FIRST_RETURN);
+        p.chains[0] = chain(900, 900);
+        p.chains[FIRST_RETURN] = chain(400, 400);
+        p.chains[BUS_CHAIN] = chain(800, 800);
+        projects[0] = Some(p);
+        let (delays, late) = plan(&projects, &[0; MAX_PROJECTS], 1_000);
+        assert_eq!(late, [2_100, 0]);
+        assert_eq!(delays.get(&DelayAt::Direct(0)), Some(&900));
+        assert_eq!(delays.get(&DelayAt::Dry(0)), Some(&400));
+        assert_eq!(delays.get(&DelayAt::Click(0)), Some(&1_000));
+    }
+
+    #[test]
     fn a_delay_is_capped() {
         let mut projects: [Option<ProjectLatency>; MAX_PROJECTS] = Default::default();
         let mut p = project();
@@ -231,7 +248,7 @@ mod tests {
         p.chains[0] = chain(5_000, 5_000);
         projects[0] = Some(p);
         let (delays, late) = plan(&projects, &[0; MAX_PROJECTS], 1_000);
-        assert_eq!(late, [1_000, 0]);
+        assert_eq!(late, [5_000, 0]);
         assert_eq!(
             delays.get(&DelayAt::Chain {
                 project: 0,

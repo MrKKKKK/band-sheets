@@ -33,7 +33,7 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -114,11 +114,21 @@ fn run_send(server: &Mutex<Server>, host: &mut Host) -> Vec<serde_json::Value> {
     closed
 }
 
+/// This engine writes a file (`--render`).
+static WRITES_FILE: AtomicBool = AtomicBool::new(false);
+/// Nobody reads what such an engine says any more: the main loop ends.
+static APP_GONE: AtomicBool = AtomicBool::new(false);
+
 fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
-        // The app is gone.
-        std::process::exit(0);
+        // The app is gone. An engine writing a file leaves through the main
+        // loop, which removes what is not finished.
+        if WRITES_FILE.load(Ordering::Relaxed) {
+            APP_GONE.store(true, Ordering::Relaxed);
+        } else {
+            std::process::exit(0);
+        }
     }
 }
 
@@ -782,6 +792,7 @@ fn main() {
         offline: None,
     };
     let mut server = if let Some(rate) = render_rate {
+        WRITES_FILE.store(true, Ordering::Relaxed);
         apartment();
         let watch = Arc::new(Watch::default());
         let (offline, tx, info) = Offline::start(rate, shared.clone(), watch.clone());
@@ -873,6 +884,9 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if APP_GONE.load(Ordering::Relaxed) {
+            break;
+        }
         // First what waited for the input, if it opened (or did not).
         input.poll();
         let mut todo = if input.opening.is_none() {
