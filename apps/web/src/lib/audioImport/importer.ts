@@ -85,7 +85,7 @@ export interface ImporterDeps {
   prepare(): Promise<void>;
   recording(): boolean;
   /** A track's name for a file without one. */
-  unnamed: string;
+  unnamed(): string;
   now?(): number;
   sleep?(ms: number): Promise<void>;
 }
@@ -107,7 +107,12 @@ export function createImporter(deps: ImporterDeps) {
     deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   let state = IDLE;
   let gone = false;
-  let undo: { before: string; after: string } | null = null;
+  let undo: {
+    before: string;
+    after: string;
+    /** The rows it wrote. */
+    keys: readonly string[];
+  } | null = null;
   const listeners = new Set<() => void>();
   // One batch is stored at a time (the clips' memory is checked before).
   let storing: Promise<unknown> = Promise.resolve();
@@ -142,7 +147,7 @@ export function createImporter(deps: ImporterDeps) {
 
   const stopText = songText.subscribe(() => {
     const text = songText.get();
-    if (undo && text !== undo.before && text !== undo.after) {
+    if (undo && text !== undo.after) {
       undo = null;
       set({ canUndo: false });
     }
@@ -152,6 +157,7 @@ export function createImporter(deps: ImporterDeps) {
   const write = (
     files: readonly PlacedImport[],
     place: BarBeat,
+    keys: readonly string[],
   ): true | false | ImportLimit => {
     let out: string | ImportLimit | null = null;
     let before = '';
@@ -160,7 +166,7 @@ export function createImporter(deps: ImporterDeps) {
     undo = null;
     const taken = songText.edit((text) => {
       before = text;
-      out = addImports(text, files, place, deps.unnamed);
+      out = addImports(text, files, place, deps.unnamed());
       return typeof out === 'string' ? out : text;
     });
     // TypeScript does not see the callback's assignment.
@@ -170,55 +176,72 @@ export function createImporter(deps: ImporterDeps) {
       return taken && typeof result === 'object' && result ? result : false;
     }
     // A damaged file put after the others: undone with them.
+    const more = last?.after === before ? last : null;
     undo = {
-      before: last?.after === before ? last.before : before,
+      before: more?.before ?? before,
       after: result,
+      keys: [...(more?.keys ?? []), ...keys],
     };
     set({ canUndo: true });
     return true;
   };
 
-  type Outcome = 'placed' | 'notWritten' | 'nothing' | ImportNotice;
+  type Outcome = { written: readonly number[] } | 'notWritten' | ImportNotice;
+  const nothing: Outcome = { written: [] };
   /** Stores files of a batch that were read and writes them into the song. */
   const place = (
     batch: number,
     ids: readonly number[],
     target: ImportTarget,
     phase: (p: ImportJob['phase']) => void,
+    /** Not given up meanwhile. */
+    wanted: (id: number) => boolean,
   ): Promise<Outcome> => {
     const run = async (): Promise<Outcome> => {
       if (deps.recording()) phase('recording');
       await recordingOver();
-      if (gone) return 'nothing';
+      if (gone) return nothing;
       phase('storing');
       // Given up while the recording went on.
       const seen = await commands.status(batch);
-      const left = ids.filter(
-        (id) => seen.files.find((f) => f.id === id)?.state === 'read',
-      );
-      if (left.length === 0 || gone) return 'nothing';
+      // `stored`: it did not fit in the song when it was tried before.
+      const left = ids.filter((id) => {
+        const s = seen.files.find((f) => f.id === id)?.state;
+        return wanted(id) && (s === 'read' || s === 'stored');
+      });
+      if (left.length === 0 || gone) return nothing;
       // The names' order is the tracks' order.
       const order = sortByName(seen.files.filter((f) => left.includes(f.id)));
       // Without an engine nothing plays: its memory is checked when it does.
       await deps.prepare().catch(() => {});
-      if (gone) return 'nothing';
-      const stored = await commands.store(
-        batch,
-        order.map((f) => f.id),
-      );
+      if (gone) return nothing;
+      const toStore = order.flatMap((f) => (f.state === 'read' ? [f.id] : []));
+      const stored =
+        toStore.length > 0
+          ? await commands.store(batch, toStore)
+          : { files: [] };
       if ('over' in stored)
         return { kind: 'memory', count: left.length, ...stored };
       if (deps.recording()) phase('recording');
       await recordingOver();
-      if (gone) return 'nothing';
-      const files = order.flatMap((f): PlacedImport[] => {
-        const s = stored.files.find((x) => x.id === f.id);
-        return s?.state === 'stored'
-          ? [{ name: s.name, info: s.info, blob: s.blob, track: target.track }]
-          : [];
+      if (gone) return nothing;
+      phase('storing');
+      const ready = order.flatMap((f) => {
+        const s = stored.files.find((x) => x.id === f.id) ?? f;
+        return s.state === 'stored' && wanted(s.id) ? [s] : [];
       });
-      const written = write(files, target.place);
-      if (written === true) return 'placed';
+      if (ready.length === 0) return nothing;
+      const written = write(
+        ready.map(({ name, info, blob }) => ({
+          name,
+          info,
+          blob,
+          track: target.track,
+        })),
+        target.place,
+        ready.map((f) => `${batch}-${f.id}`),
+      );
+      if (written === true) return { written: ready.map((f) => f.id) };
       return written === false
         ? 'notWritten'
         : { kind: 'limit', limit: written };
@@ -245,7 +268,7 @@ export function createImporter(deps: ImporterDeps) {
     const began = now();
     let shownAt: number | null = null;
     const show = () => {
-      if (shownAt !== null) return;
+      if (shownAt !== null || !current(batch.batch)) return;
       shownAt = now();
       setJob({ shown: true });
     };
@@ -297,18 +320,27 @@ export function createImporter(deps: ImporterDeps) {
     );
     const outcome: Outcome =
       good.length === 0
-        ? 'nothing'
-        : await place(batch.batch, good, target, (phase) => {
-            setJob({ phase });
-            if (phase === 'recording') show();
-          });
+        ? nothing
+        : await place(
+            batch.batch,
+            good,
+            target,
+            (phase) => {
+              if (!current(batch.batch)) return;
+              setJob({ phase });
+              if (phase === 'recording') show();
+            },
+            (id) =>
+              current(batch.batch) &&
+              get().job?.files.find((f) => f.id === id)?.state !== 'cancelled',
+          );
     if (!current(batch.batch)) return;
     if (shownAt !== null) {
       const rest = SHOW_LEAST_MS - (now() - shownAt);
       if (rest > 0) await sleep(rest);
       if (!current(batch.batch)) return;
     }
-    if (typeof outcome === 'object') {
+    if (typeof outcome === 'object' && 'kind' in outcome) {
       // All of them, or none.
       forget(batch.batch);
       set({ job: null, notice: outcome });
@@ -336,11 +368,9 @@ export function createImporter(deps: ImporterDeps) {
       if (f.state !== 'read') return [];
       const { info } = f;
       if (info.damage) return [{ ...row, state: 'asking', info }];
-      return outcome === 'placed'
+      return typeof outcome === 'object' && outcome.written.includes(f.id)
         ? [{ ...row, state: 'placed', info }]
-        : outcome === 'notWritten'
-          ? [{ ...row, state: 'failed', reason: 'notWritten' }]
-          : [];
+        : [{ ...row, state: 'failed', reason: 'notWritten' }];
     });
     const all = [...state.rows, ...rows];
     over({ rows: all, open: rows.some((r) => !plain(r)) });
@@ -374,11 +404,16 @@ export function createImporter(deps: ImporterDeps) {
       }
       try {
         const seen = await commands.cancel(job.batch, id);
-        if (state.job?.batch !== job.batch) return;
-        if (seen.files.every((f) => f.state === 'cancelled')) {
+        if (state.job?.batch !== job.batch || state.job.phase === 'storing')
+          return;
+        // One that was stored already is only not written.
+        const files = sortByName(seen.files).map((f): ImportFile =>
+          f.id === id ? { id, name: f.name, state: 'cancelled' } : f,
+        );
+        if (files.every((f) => f.state === 'cancelled')) {
           set({ job: null });
           forgetAnswered(job.batch);
-        } else setJob({ files: sortByName(seen.files) });
+        } else setJob({ files });
       } catch {
         // Over already.
       }
@@ -395,17 +430,23 @@ export function createImporter(deps: ImporterDeps) {
         return;
       }
       setRow(key, { state: 'placing' });
-      const outcome = await place(row.batch, [row.id], row.target, () => {});
+      const outcome = await place(
+        row.batch,
+        [row.id],
+        row.target,
+        () => {},
+        () => true,
+      );
       if (gone) return;
-      if (typeof outcome === 'object') {
-        // Still read: it can be tried again.
+      if (typeof outcome === 'object' && 'kind' in outcome) {
+        // Still there: it can be tried again.
         setRow(key, { state: 'asking' });
         set({ notice: outcome });
         return;
       }
       setRow(
         key,
-        outcome === 'placed'
+        outcome !== 'notWritten' && outcome.written.length > 0
           ? { state: 'placed' }
           : { state: 'failed', reason: 'notWritten' },
       );
@@ -421,11 +462,15 @@ export function createImporter(deps: ImporterDeps) {
         done = text === last.after;
         return done ? last.before : text;
       });
+      if (!taken) {
+        undo = last;
+        return false;
+      }
       const rows = done
-        ? state.rows.filter((r) => r.state !== 'placed')
+        ? state.rows.filter((r) => !last.keys.includes(r.key))
         : state.rows;
       set({ canUndo: false, rows, open: state.open && rows.length > 0 });
-      return taken && done;
+      return done;
     },
     setOpen(open: boolean) {
       set({ open });

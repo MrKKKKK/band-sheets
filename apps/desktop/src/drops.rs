@@ -94,6 +94,10 @@ impl Drops {
     }
 
     fn over(&self, place: Place) {
+        // Nothing of ours is dragged (text).
+        if self.lock().drag.is_none() {
+            return;
+        }
         self.change(|i| {
             if let Some(drag) = &mut i.drag {
                 drag.place = place;

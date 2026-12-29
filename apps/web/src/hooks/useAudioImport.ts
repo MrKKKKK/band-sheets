@@ -2,7 +2,7 @@
  * The open song's imports (D12): an `Importer` per song, so another song
  * gives up what is being read, and says so there.
  */
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { ImportCommands } from '../lib/audioImport/audioImport';
 import {
   createImporter,
@@ -37,21 +37,22 @@ export function useAudioImport({
   prepare(): Promise<void>;
   unnamed: string;
 }): AudioImports | null {
-  const latest = useRef({ recording, prepare });
-  useEffect(() => {
-    latest.current = { recording, prepare };
+  // Layout effects: nothing the importer waits for comes in between.
+  const latest = useRef({ recording, prepare, unnamed });
+  useLayoutEffect(() => {
+    latest.current = { recording, prepare, unnamed };
   });
   const [importer, setImporter] = useState<Importer | null>(null);
   const titleRef = useRef(title);
   const left = useRef<ImportNotice | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!commands || !songText || songId === null) return;
     const next = createImporter({
       commands,
       songText,
       prepare: () => latest.current.prepare(),
       recording: () => latest.current.recording,
-      unnamed,
+      unnamed: () => latest.current.unnamed,
     });
     if (left.current) next.notify(left.current);
     left.current = null;
@@ -63,9 +64,9 @@ export function useAudioImport({
         left.current = { kind: 'left', title: titleRef.current, count };
       setImporter(null);
     };
-  }, [commands, songText, songId, unnamed]);
+  }, [commands, songText, songId]);
   // After the effect above: a song switch reads the last title first.
-  useEffect(() => {
+  useLayoutEffect(() => {
     titleRef.current = title;
   });
   const source = importer ?? NOTHING;

@@ -24,7 +24,7 @@ function setup(files: FakeImports) {
     songText: store,
     prepare: vi.fn(async () => {}),
     recording: () => at.recording,
-    unnamed: '音声',
+    unnamed: () => '音声',
     now: () => at.now,
     sleep: async (ms) => {
       at.now += ms;
@@ -138,6 +138,68 @@ describe('createImporter', () => {
     expect(s.importer.get().job).toBeNull();
     expect(files.stored).toEqual(['b.wav']);
     expect(files.batches.size).toBe(0);
+  });
+
+  it('writes nothing given up while a recording holds stored files', async () => {
+    const files = createFakeImports();
+    const s = setup(files);
+    // The recording begins while the files are stored.
+    const store = files.store;
+    files.store = async (batch, ids) => {
+      s.at.recording = true;
+      return store(batch, ids);
+    };
+    s.meanwhile.push(
+      () => void s.importer.cancel(0),
+      () => {
+        s.at.recording = false;
+      },
+    );
+    await s.importer.begin(await s.drop('a.wav', 'b.wav'), TARGET);
+    expect(s.clips()).toBe(1);
+    expect(s.importer.get().rows.map((r) => r.name)).toEqual(['b.wav']);
+
+    s.meanwhile.push(
+      () => void s.importer.cancel(),
+      () => {
+        s.at.recording = false;
+      },
+    );
+    await s.importer.begin(await s.drop('c.wav'), TARGET);
+    expect(s.clips()).toBe(1);
+    expect(files.batches.size).toBe(0);
+  });
+
+  it('tries a damaged file again after the song was full', async () => {
+    const files = createFakeImports({ 'b.mp3': { damage: { cutAt: 3 } } });
+    const s = setup(files);
+    await s.importer.begin(await s.drop('b.mp3'), TARGET);
+    const [{ key }] = s.importer.get().rows;
+    const full = Array.from(
+      { length: 24 },
+      (_, i) => `{x_track: t${i} | t${i} | audio}\n`,
+    ).join('');
+    s.store.set(TEXT + full);
+    await s.importer.answer(key, true);
+    expect(s.importer.get()).toMatchObject({
+      notice: { kind: 'limit' },
+      rows: [{ state: 'asking' }],
+    });
+    s.store.set(TEXT);
+    await s.importer.answer(key, true);
+    expect(s.clips()).toBe(1);
+  });
+
+  it('writes nothing where a line would be read as chart text', async () => {
+    const files = createFakeImports();
+    const s = setup(files);
+    const open = '{start_of_part: 歌}\n:4 C4\n';
+    s.store.set(open);
+    await s.importer.begin(await s.drop('a.wav'), TARGET);
+    expect(s.store.get()).toBe(open);
+    expect(s.importer.get().rows).toMatchObject([
+      { state: 'failed', reason: 'notWritten' },
+    ]);
   });
 
   it('forgets its undo once the text is another', async () => {

@@ -103,14 +103,15 @@ export interface PlacedImport {
 
 /**
  * `text` with a clip per file at `place` and the new tracks they need: one
- * edit. A limit when they do not fit (the song changed meanwhile).
+ * edit. A limit when they do not fit (the song changed meanwhile), null when
+ * the lines would not be read (a section left open at the end).
  */
 export function addImports(
   text: string,
   files: readonly PlacedImport[],
   place: BarBeat,
   unnamed: string,
-): string | ImportLimit {
+): string | ImportLimit | null {
   const song = parseSong(text);
   const audio = audioTracks(song);
   const onto = files.map(({ track }) =>
@@ -150,7 +151,7 @@ export function addImports(
         ['in', '0'],
         ['len', String(info.frames)],
         ['rate', String(info.rate)],
-        ['gain', info.gain === 0 ? '' : formatDb(info.gain)],
+        ['gain', formatDb(info.gain) === '0' ? '' : formatDb(info.gain)],
       ],
     });
   });
@@ -159,5 +160,8 @@ export function addImports(
   const lines = next.split(/\r?\n/);
   if (lines.at(-1) === '') lines.pop();
   lines.push(...clips, '');
-  return lines.join(eol);
+  const out = lines.join(eol);
+  const read = parseSong(out).timeline?.clips.length ?? 0;
+  const had = song.timeline?.clips.length ?? 0;
+  return read === had + files.length ? out : null;
 }

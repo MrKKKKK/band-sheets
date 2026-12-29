@@ -360,6 +360,9 @@ export function ImportResults({
     <section
       className={styles.panel}
       aria-label={t('arrange.import.resultsTitle')}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
       data-testid="import-results"
     >
       <header>
@@ -444,6 +447,9 @@ export function ImportMemory({
     <section
       className={`${styles.panel} ${styles.memory}`}
       aria-label={t('arrange.import.memory.details')}
+      onKeyDown={(e) => {
+        if (e.key === 'Escape') onClose();
+      }}
       data-testid="import-memory"
     >
       <strong className={styles.memoryTitle}>

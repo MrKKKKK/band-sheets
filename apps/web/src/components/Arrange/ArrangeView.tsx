@@ -117,6 +117,7 @@ import type { MessageKey, Translate } from '../../lib/i18n/i18n';
 import type { AudioImports } from '../../hooks/useAudioImport';
 import type { DropPlace, ImportDrops } from '../../lib/audioImport/audioImport';
 import type { ImportTarget } from '../../lib/audioImport/importer';
+import { listenDrops } from '../../lib/audioImport/dropFeed';
 import {
   GHOST_BARS,
   importLimit,
@@ -966,7 +967,11 @@ function Arrange({
     const y = at.y / ratio;
     const r = el.getBoundingClientRect();
     if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return null;
-    const under = tickOfX(x - r.left + el.scrollLeft - HEAD_PX, zoom);
+    // Over the heads (they stay when scrolled): what shows beside them.
+    const under = tickOfX(
+      Math.max(0, x - r.left - HEAD_PX) + el.scrollLeft,
+      zoom,
+    );
     const tick = (at.alt ? snapTick : snapBar)(read.engine, under);
     const row =
       count === 1
@@ -1015,28 +1020,13 @@ function Arrange({
   useEffect(() => {
     onDropsRef.current = onDrops;
   });
-  useEffect(() => {
-    if (!importCommands) return;
-    let shown = true;
-    const listen = async () => {
-      let after: number | null = null;
-      while (shown) {
-        try {
-          const news: ImportDrops = await importCommands.drops(after);
-          after = news.seq;
-          if (shown) onDropsRef.current(news);
-          else if (news.dropped)
-            await importCommands.discard(news.dropped.batch.batch);
-        } catch {
-          await new Promise((r) => setTimeout(r, 1000));
-        }
-      }
-    };
-    void listen();
-    return () => {
-      shown = false;
-    };
-  }, [importCommands]);
+  useEffect(
+    () =>
+      importCommands
+        ? listenDrops(importCommands, (news) => onDropsRef.current(news))
+        : undefined,
+    [importCommands],
+  );
 
   const cannotPick = recording || picking || Boolean(importState?.job);
   /** 「音声ファイルを読み込む…」: at the beat the playhead is in. */
@@ -1553,7 +1543,15 @@ function Arrange({
               toImportButton();
               void importer.cancel();
             }}
-            onOpen={() => importer.setOpen(!importState.open)}
+            onOpen={() => {
+              if (importState.open) importer.setOpen(false);
+              else {
+                focusAfter.current = {
+                  find: '[data-testid="import-results-close"]',
+                };
+                importer.setOpen(true);
+              }
+            }}
             onUndo={undoImport}
             onDismiss={closeImport}
           />
