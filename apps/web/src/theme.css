@@ -136,6 +136,9 @@
   --arrange-solo-text: #1a1300;
   --arrange-arm-bg: #c9302c; /* R (D6-3c): white on it ~5.3:1 */
   --arrange-arm-text: #ffffff;
+  /* Imported files that are not in the song yet (D12): stripes. */
+  --import-stripe: #1f2633;
+  --import-shadow: rgb(0 0 0 / 50%);
   /* The MIX view's initial balance band (D7-4, the canvas' colours). */
   --mix-balance-bg: #1f2a40;
   --mix-balance-title: #c9d8fb; /* ~10:1 on --mix-balance-bg */

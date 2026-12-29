@@ -7,10 +7,15 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import { useAudioImport } from '../../hooks/useAudioImport';
+import {
+  createFakeImports,
+  type FakeImports,
+} from '../../lib/audioImport/fakeImports';
 
 const Q = 960;
 const BAR = 4 * Q;
@@ -841,5 +846,199 @@ describe('ArrangeView', () => {
         expect(onArm).not.toHaveBeenCalled();
       });
     });
+  });
+});
+
+describe('ArrangeView: audio files (D12)', () => {
+  const noWait = async () => {};
+  function Importing({
+    files,
+    ...props
+  }: ArrangeViewProps & { files: FakeImports }) {
+    const imports = useAudioImport({
+      commands: files,
+      songText: props.songText,
+      songId: 'song-1',
+      title: 'テスト',
+      recording: props.recording,
+      prepare: noWait,
+      unnamed: '音声',
+    });
+    return <ArrangeView {...props} imports={imports} />;
+  }
+
+  /** jsdom has no layout: the timeline fills 1000 × 500 px from 0, 0. */
+  async function importing(
+    files: FakeImports,
+    over: Partial<ArrangeViewProps> = {},
+    text = TEXT,
+  ) {
+    const store = createSongTextStore();
+    store.set(text);
+    store.setEditor((change) => {
+      store.set(change(store.get()!));
+      return true;
+    });
+    vi.spyOn(Element.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 1000, 500),
+    );
+    const engine = createFakeEngine({ state: 'running' });
+    const props: ArrangeViewProps = {
+      songText: store,
+      engine,
+      running: true,
+      tick: 5 * Q,
+      playing: false,
+      locked: false,
+      recording: false,
+      armed: [],
+      onArm: vi.fn(),
+      onSeek: vi.fn(),
+      mutes: {},
+      onMutes: vi.fn(),
+      trackMutes: {},
+      onTrackMutes: vi.fn(),
+      solo: [],
+      onSolo: vi.fn(),
+      ...over,
+    };
+    const user = userEvent.setup();
+    render(<Importing {...props} files={files} />);
+    await screen.findByTestId('arrange-import');
+    return { user, store };
+  }
+  /** The pointer over a track's row (null = over none). */
+  const under = (row: string | null) => {
+    document.elementsFromPoint = () =>
+      row === null
+        ? []
+        : [document.querySelector(`[data-track-row="${row}"]`)!];
+  };
+  /** Bar 3 at 12 px a quarter, past the 188 px of heads. */
+  const BAR_3 = { x: 188 + 96 + 5, y: 100 };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    Reflect.deleteProperty(document, 'elementsFromPoint');
+  });
+
+  it('shows where a file would go and puts it there: onto the track, at the bar', async () => {
+    const files = createFakeImports();
+    const { user, store } = await importing(files);
+    under('a2');
+    act(() => files.drag(['gt.wav'], BAR_3));
+    expect(await screen.findByTestId('import-mark')).toHaveTextContent(
+      'gt.wav · ギター の 3 小節目の頭',
+    );
+    act(() => files.drop(['gt.wav'], BAR_3));
+    await waitFor(() =>
+      expect(store.get()).toMatch(
+        /\{x_clip: clip-1 \| a2 \| .* \| at: サビ#1 1\.1 \| bar: 3\.1 \|/,
+      ),
+    );
+    expect(screen.queryByTestId('import-mark')).not.toBeInTheDocument();
+    expect(await screen.findByTestId('import-band')).toHaveTextContent(
+      '1 つ読み込みました',
+    );
+    expect(screen.getByTestId('arrange-live')).toHaveTextContent(
+      '1 つ読み込みました',
+    );
+    await user.click(
+      within(screen.getByTestId('import-band')).getByRole('button', {
+        name: '元に戻す',
+      }),
+    );
+    expect(store.get()).toBe(TEXT);
+    expect(screen.getByTestId('arrange-import')).toHaveFocus();
+  });
+
+  it('gives several files a new track each', async () => {
+    const files = createFakeImports();
+    const { store } = await importing(files);
+    under('a2');
+    act(() => files.drag(['b.wav', 'ギター.wav'], BAR_3));
+    expect(await screen.findAllByTestId('import-new-track')).toHaveLength(2);
+    expect(screen.getAllByTestId('import-mark')[0]).toHaveTextContent(
+      '2 つのファイル · 新しいトラック 2 本 · 頭をそろえて 3 小節目の頭',
+    );
+    act(() => files.drop(['b.wav', 'ギター.wav'], BAR_3));
+    await waitFor(() =>
+      expect(store.get()).toContain('{x_track: a4 | ギター (2) | audio}'),
+    );
+    expect(store.get()).toContain('{x_track: a3 | b | audio}');
+  });
+
+  it('takes nothing while recording, a folder, or outside the timeline', async () => {
+    const files = createFakeImports();
+    const { store } = await importing(files, { recording: true });
+    under('a2');
+    act(() => files.drag(['gt.wav'], BAR_3));
+    expect(await screen.findByTestId('import-tag')).toHaveTextContent(
+      '録音中は読み込めません',
+    );
+    expect(screen.queryByTestId('import-mark')).not.toBeInTheDocument();
+    act(() => files.drop(['gt.wav'], BAR_3));
+    await waitFor(() => expect(files.batches.size).toBe(0));
+    expect(store.get()).toBe(TEXT);
+  });
+
+  it('refuses a folder and a drop beside the timeline', async () => {
+    const files = createFakeImports();
+    const { store } = await importing(files);
+    under(null);
+    act(() => files.drag(['stems'], BAR_3, true));
+    expect(await screen.findByTestId('import-tag')).toHaveTextContent(
+      'フォルダは読み込めません',
+    );
+    act(() => files.drop(['gt.wav'], { x: 1200, y: 100 }));
+    await waitFor(() => expect(files.batches.size).toBe(0));
+    expect(store.get()).toBe(TEXT);
+  });
+
+  it('puts picked files at the beat the playhead is in (Ctrl+Shift+I)', async () => {
+    const files = createFakeImports();
+    const { store } = await importing(files);
+    files.nextPick = ['take.wav'];
+    fireEvent.keyDown(document.body, {
+      code: 'KeyI',
+      key: 'I',
+      ctrlKey: true,
+      shiftKey: true,
+    });
+    await waitFor(() => expect(store.get()).toContain('bar: 2.2'));
+    expect(store.get()).toContain('{x_track: a3 | take | audio}');
+  });
+
+  it('asks about a damaged file, lists the ones it could not read', async () => {
+    const files = createFakeImports({
+      'cut.mp3': { damage: { cutAt: 238 } },
+      'notes.txt': { failed: 'unsupported' },
+    });
+    const { user, store } = await importing(files);
+    under(null);
+    act(() => files.drop(['cut.mp3', 'notes.txt'], BAR_3));
+    const results = await screen.findByTestId('import-results');
+    expect(results).toHaveTextContent('3:58 で途切れています');
+    expect(
+      within(results).getByTestId('import-result-notes.txt'),
+    ).toHaveTextContent('対応していない形式です');
+    expect(screen.getByTestId('import-file-cut.mp3')).toHaveAccessibleName(
+      'cut.mp3：壊れた所があります · 返事を待っています（まだ曲に入っていません）',
+    );
+    expect(store.get()).toBe(TEXT);
+    await user.click(
+      screen.getByRole('button', { name: 'cut.mp3をそれでも置く' }),
+    );
+    await waitFor(() =>
+      expect(store.get()).toContain('{x_track: a3 | cut | audio}'),
+    );
+    expect(screen.queryByTestId('import-file-cut.mp3')).not.toBeInTheDocument();
+    await user.click(screen.getByTestId('import-results-close'));
+    expect(screen.queryByTestId('import-results')).not.toBeInTheDocument();
+  });
+
+  it('has no import without the commands (the web app)', () => {
+    setup();
+    expect(screen.queryByTestId('arrange-import')).not.toBeInTheDocument();
   });
 });

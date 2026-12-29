@@ -4,6 +4,11 @@ import { expect, userEvent, within } from 'storybook/test';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import { useAudioImport } from '../../hooks/useAudioImport';
+import {
+  createFakeImports,
+  type FakeImports,
+} from '../../lib/audioImport/fakeImports';
 import type { RowKey } from '../../lib/arrange';
 import type { PartMutes } from '../../lib/engine/session';
 
@@ -37,7 +42,12 @@ const SONG = `{title: スラーの確認}
 {x_clip: lost | zz | ${GUITAR} | bar: 2.1 | in: 0 | len: 100}
 `;
 
-function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
+const nothing = async () => {};
+
+function Arrange({
+  files = null,
+  ...props
+}: Partial<ArrangeViewProps> & { text?: string; files?: FakeImports | null }) {
   const [store] = useState(() => {
     const s = createSongTextStore();
     s.set(props.text ?? SONG);
@@ -52,6 +62,15 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
     const e = createFakeEngine({ state: 'running' });
     e.missingBlobs.add(LATE);
     return e;
+  });
+  const imports = useAudioImport({
+    commands: files,
+    songText: store,
+    songId: 'song-1',
+    title: 'スラーの確認',
+    recording: props.recording ?? false,
+    prepare: nothing,
+    unnamed: '音声',
   });
   const [mutes, setMutes] = useState<PartMutes>({});
   const [trackMutes, setTrackMutes] = useState<PartMutes>({});
@@ -77,6 +96,7 @@ function Arrange(props: Partial<ArrangeViewProps> & { text?: string }) {
         onTrackMutes={setTrackMutes}
         solo={solo}
         onSolo={setSolo}
+        imports={imports}
         {...props}
       />
     </div>
@@ -255,5 +275,143 @@ export const Recording: Story = {
     );
     await expect(c.getByText('録音中は直せません')).toBeInTheDocument();
     await expect(await c.findByTestId('arrange-track-input')).toBeDisabled();
+  },
+};
+
+// --- Audio files (D12, #334) -------------------------------------------------
+
+/** The middle of a row's lane, `bars` from the song's start (12 px a quarter). */
+function over(root: HTMLElement, row: string, bars: number) {
+  const lane = root.querySelector(`[data-track-id="${row}"]`)!;
+  const r = lane.getBoundingClientRect();
+  const ratio = window.devicePixelRatio;
+  return {
+    x: (r.left + bars * 48) * ratio,
+    y: (r.top + r.height / 2) * ratio,
+  };
+}
+const STEMS = ['vocal.wav', 'bass.wav', 'drums.mp3', 'guitar.flac'];
+const LONG = { frames: 480000 };
+
+const hoverFiles = createFakeImports();
+export const ImportOver: Story = {
+  args: { files: hoverFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    hoverFiles.drag(['vocal.wav'], over(canvasElement, 'vo', 5.8));
+    await expect(await c.findByTestId('import-mark')).toHaveTextContent(
+      'vocal.wav · Vo の 7 小節目の頭',
+    );
+  },
+};
+
+const altFiles = createFakeImports();
+export const ImportOverAlt: Story = {
+  args: { files: altFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    altFiles.drag(['vocal.wav'], {
+      ...over(canvasElement, 'vo', 5.5),
+      alt: true,
+    });
+    await expect(await c.findByTestId('import-mark')).toHaveTextContent(
+      'Vo の 6 小節 3 拍目（Alt：拍）',
+    );
+  },
+};
+
+const manyFiles = createFakeImports();
+export const ImportOverMany: Story = {
+  args: { files: manyFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    manyFiles.drag(STEMS, over(canvasElement, 'vo', 5));
+    await expect(await c.findAllByTestId('import-new-track')).toHaveLength(4);
+  },
+};
+
+const refusedFiles = createFakeImports();
+export const ImportRefused: Story = {
+  args: { files: refusedFiles, recording: true, locked: true },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    refusedFiles.drag(['vocal.wav'], over(canvasElement, 'vo', 5));
+    await expect(await c.findByTestId('import-tag')).toHaveTextContent(
+      '録音中は読み込めません',
+    );
+    await expect(c.queryByTestId('import-mark')).toBeNull();
+  },
+};
+
+const loadingFiles = createFakeImports({ 'bass.wav': LONG }, { auto: false });
+export const ImportLoading: Story = {
+  args: { files: loadingFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    loadingFiles.drop(STEMS, over(canvasElement, 'vo', 1));
+    await c.findByTestId('import-file-bass.wav');
+    loadingFiles.finish('bass.wav');
+    loadingFiles.progress('drums.mp3', 0.62);
+    await expect(
+      await c.findByText('読み終わり · ほかを待っています'),
+    ).toBeVisible();
+    await expect(await c.findByText('読み込み中 62%')).toBeVisible();
+  },
+};
+
+const partialFiles = createFakeImports({
+  'vocal.wav': { ...LONG, sourceChannels: 4 },
+  'bass.wav': LONG,
+  'drums.mp3': { ...LONG, damage: { shiftedAt: 133.2 } },
+  'guitar.flac': { failed: 'unsupported' },
+});
+export const ImportPartial: Story = {
+  args: { files: partialFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    partialFiles.drop(STEMS, over(canvasElement, 'vo', 1));
+    await expect(await c.findByTestId('import-results')).toHaveTextContent(
+      '2:13 の所が抜けています',
+    );
+    await expect(c.getByTestId('import-band')).toHaveTextContent(
+      '2 つ読み込みました · 返事待ち 1 · 置けなかった 1',
+    );
+  },
+};
+
+const heavyFiles = createFakeImports();
+export const ImportMemoryFull: Story = {
+  args: { files: heavyFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    const GB = 2 ** 30;
+    heavyFiles.nextOver = { over: 0.7 * GB, needs: 1.6 * GB, limit: 2 * GB };
+    heavyFiles.drop(STEMS, over(canvasElement, 'vo', 1));
+    await userEvent.click(await c.findByRole('button', { name: '詳しく' }));
+    await expect(c.getByTestId('import-memory')).toHaveTextContent(
+      '今の曲 1.1 GB ＋ 読み込むもの 1.6 GB ＝ 2.7 GB ／ 上限 2.0 GB',
+    );
+  },
+};
+
+const emptyFiles = createFakeImports();
+export const ImportEmpty: Story = {
+  args: {
+    files: emptyFiles,
+    text: SONG.split('\n')
+      .filter((l) => !l.startsWith('{x_'))
+      .join('\n'),
+  },
+  play: async ({ canvasElement }) => {
+    await expect(
+      await within(canvasElement).findByTestId('import-empty'),
+    ).toBeVisible();
   },
 };

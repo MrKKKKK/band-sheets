@@ -1,0 +1,395 @@
+/* Imported audio files in the arrange view (D12; canvas 「ICE デスクトップUI
+   案」 › Imp…): what is not in the song yet is dashed and striped. */
+
+.toBar {
+  --import-tone: var(--frame-accent);
+}
+.toBeat {
+  --import-tone: var(--frame-muted-text);
+}
+.bad {
+  --import-tone: var(--frame-error);
+}
+
+.tag {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 1px solid var(--import-tone);
+  border-radius: 8px;
+  background: var(--frame-bg);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.tag strong,
+.markLabel strong {
+  color: var(--import-tone);
+  font-weight: 500;
+}
+
+.tag span,
+.markLabel span {
+  color: var(--frame-text-muted);
+}
+
+.mark {
+  position: absolute;
+  top: -1px;
+  bottom: 0;
+  z-index: 3;
+  width: 3px;
+  margin-left: -1px;
+  background: var(--import-tone);
+  pointer-events: none;
+}
+
+.arrow {
+  position: absolute;
+  top: -4px;
+  left: -4px;
+  border-top: 8px solid var(--import-tone);
+  border-right: 6px solid transparent;
+  border-left: 6px solid transparent;
+}
+
+.markLabel {
+  position: absolute;
+  top: 6px;
+  left: 8px;
+  padding: 3px 8px;
+  border: 1px solid var(--import-tone);
+  border-radius: 6px;
+  background: var(--frame-bg);
+  white-space: nowrap;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  height: 56px;
+  border-bottom: 1px dashed var(--frame-border);
+}
+
+.rowHover {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--frame-bg) 0 6px,
+    var(--import-stripe) 6px 12px
+  );
+  outline: 1.5px dashed var(--frame-accent);
+  outline-offset: -1.5px;
+}
+
+.row .rowHead {
+  border-left-style: dashed;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--frame-bg) 0 6px,
+    var(--import-stripe) 6px 12px
+  );
+}
+
+.rowName {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 4px 6px;
+}
+
+.rowName strong {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.rowHover .rowName {
+  color: var(--frame-accent);
+}
+
+.rowName span {
+  color: var(--frame-text-muted);
+  font-size: 10px;
+}
+
+.lane {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.ghost {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  z-index: 1;
+  box-sizing: border-box;
+  /* Room for its × even when the file is short. */
+  min-width: 34px;
+  overflow: hidden;
+  border: 1.5px dashed var(--import-tone);
+  border-radius: 4px;
+  background: repeating-linear-gradient(
+    135deg,
+    var(--frame-bg) 0 6px,
+    var(--import-stripe) 6px 12px
+  );
+}
+
+.waiting {
+  --import-tone: var(--frame-text-muted);
+}
+.reading {
+  --import-tone: var(--frame-accent);
+}
+.read {
+  --import-tone: var(--frame-good-text);
+}
+.recording,
+.failed {
+  --import-tone: var(--frame-error);
+}
+.asking {
+  --import-tone: var(--frame-muted-text);
+}
+
+.ghostLine {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 30px 3px 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.ghostLine strong {
+  font-weight: 500;
+}
+
+.ghostState {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--import-tone);
+}
+
+.round {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--import-tone);
+  border-radius: 999px;
+  color: var(--import-tone);
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ghost button {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--frame-border);
+  border-radius: 4px;
+  background: var(--frame-raised);
+  color: var(--frame-text-muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.band {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  /* The toolbar keeps its height when it comes. */
+  margin: -3px 0 -3px auto;
+  padding: 1px 2px 1px 12px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+}
+
+.good {
+  background: var(--frame-good-bg);
+  color: var(--frame-good-text);
+}
+.warn {
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+}
+.error {
+  background: var(--frame-error-bg);
+  color: var(--frame-error);
+}
+
+.panel {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  z-index: 6;
+  box-sizing: border-box;
+  width: min(640px, calc(100% - 24px));
+  max-height: calc(100% - 16px);
+  overflow: auto;
+  border: 1px solid var(--frame-border);
+  border-radius: 10px;
+  background: var(--frame-surface);
+  box-shadow: 0 12px 32px var(--import-shadow);
+  font-size: 13px;
+}
+
+.panel header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+}
+
+.panel header button {
+  margin-left: auto;
+}
+
+.panel strong {
+  font-weight: 500;
+}
+
+.panel button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.panel button:disabled {
+  color: var(--frame-text-muted);
+  cursor: default;
+}
+
+.panel ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.panel li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 140px) minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-top: 1px solid var(--frame-border);
+}
+
+.panel li strong {
+  overflow-wrap: anywhere;
+}
+
+.muted {
+  color: var(--frame-text-muted);
+}
+
+li .muted span {
+  display: block;
+  line-height: 1.6;
+}
+
+.answers {
+  display: flex;
+  gap: 6px;
+}
+
+.memory {
+  width: min(560px, calc(100% - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+}
+
+.memory p {
+  margin: 0;
+}
+
+.memory .memoryTitle {
+  color: var(--frame-error);
+}
+
+.memory .sum {
+  color: var(--frame-text-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 12px;
+}
+
+.memory .ways {
+  padding-left: 18px;
+  color: var(--frame-text-muted);
+  line-height: 1.8;
+  list-style: disc;
+}
+
+.memory .ways li {
+  display: list-item;
+  padding: 0;
+  border: 0;
+}
+
+.memory button {
+  align-self: flex-end;
+}
+
+/* A song without audio tracks: where files can be dropped. */
+.empty {
+  position: sticky;
+  /* Over the playhead. */
+  z-index: 4;
+  left: 200px;
+  box-sizing: border-box;
+  width: min(760px, 70cqw);
+  margin: 12px 0 12px 200px;
+  padding: 28px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  border: 1.5px dashed var(--frame-border);
+  border-radius: 10px;
+  background: var(--frame-bg);
+  color: var(--frame-text-muted);
+  text-align: center;
+}
+
+.empty strong {
+  color: var(--frame-text);
+  font-weight: 400;
+}
+
+.empty button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+.beat {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-left: 1px dotted var(--frame-border);
+}

@@ -32,3 +32,7 @@ dirs = "7"
 # The crumbs' shared memory the engine marks its plugin calls in (D7-3b):
 # made here before the engine starts, read after it crashes or hangs.
 ice-engine = { path = "../../engine", default-features = false, features = ["crumbs"] }
+
+# Alt while files are dragged over the window (D12).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse"] }

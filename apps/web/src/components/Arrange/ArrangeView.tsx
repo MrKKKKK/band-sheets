@@ -18,6 +18,11 @@
  * drag its ends to trim it, M mutes it, Delete takes its line out (the band's
  * 「元に戻す」 puts it back), the inspector sets the gain and settles
  * 「要確認」. Recording on a track comes with D6-3c.
+ *
+ * Audio files (D12, #334, docs/import-design.md §3): dropped from the
+ * system (`import_drops`; onto an audio track's row, else a new track each)
+ * or picked (「音声ファイルを読み込む…」, Ctrl+Shift+I: at the playhead's beat).
+ * `ImportParts` draws them; `lib/audioImport/importer.ts` does the work.
  */
 import { insertsByChannel } from '../../lib/engine/inserts';
 import {
@@ -37,12 +42,14 @@ import {
   arrangeModel,
   beatStart,
   followScroll,
+  framesToTicks,
   gainValue,
   movedShape,
   noteMarks,
   partKey,
   shapeLine,
   shapeOf,
+  snapTick,
   stepTick,
   tickOfX,
   trimmedShape,
@@ -67,11 +74,16 @@ import {
 } from '../../lib/engine/trackInputs';
 import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
-import { partLabel, type PartMutes } from '../../lib/engine/session';
+import {
+  partLabel,
+  typedElsewhere,
+  type PartMutes,
+} from '../../lib/engine/session';
 import {
   followSection,
   keepPlace,
   placeOfTick,
+  tickOf,
   type ClipPlace,
   type ClipProblem,
 } from '../../lib/engine/timeline';
@@ -102,6 +114,32 @@ import {
 import { parseSong } from '../../lib/parseSong';
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
 import type { MessageKey, Translate } from '../../lib/i18n/i18n';
+import type { AudioImports } from '../../hooks/useAudioImport';
+import type { DropPlace, ImportDrops } from '../../lib/audioImport/audioImport';
+import type { ImportTarget } from '../../lib/audioImport/importer';
+import {
+  GHOST_BARS,
+  importLimit,
+  newTrackNames,
+  snapBar,
+  sortByName,
+} from '../../lib/audioImport/place';
+import {
+  importGhosts,
+  importWords,
+  type Ghost,
+  type ImportRefusal,
+} from '../../lib/audioImport/importWords';
+import {
+  DropMark,
+  DropTag,
+  GhostClip,
+  GhostRow,
+  ImportBand,
+  ImportMemory,
+  ImportResults,
+} from './ImportParts';
+import importStyles from './ImportParts.module.css';
 import styles from './ArrangeView.module.css';
 
 /** The track heads' column. */
@@ -151,6 +189,22 @@ export type ArrangeViewProps = {
   isSet?: boolean;
   /** Opens the MIX view on a row's channel (D7-1: the inspector's 「MIX で開く」). */
   onOpenMix?(key: RowKey): void;
+  /** Importing audio files (D12, the desktop app); null = not here. */
+  imports?: AudioImports | null;
+};
+
+/** How long 「N つ読み込みました」 stays. */
+export const IMPORTED_MS = 10_000;
+
+/** Files held over the view: where they would go. */
+type Hover = {
+  /** The pointer in the window. */
+  x: number;
+  y: number;
+  alt: boolean;
+  files: string[];
+  target: (ImportTarget & { tick: number }) | null;
+  refusal: ImportRefusal | null;
 };
 
 type Selection =
@@ -250,6 +304,7 @@ function Arrange({
   solo,
   onSolo,
   onOpenMix,
+  imports = null,
 }: ArrangeViewProps & {
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
 }) {
@@ -331,7 +386,7 @@ function Arrange({
   useEffect(() => {
     if (armedGone && !recording) onArm(armedKey ? armedKey.split(' ') : []);
   }, [armedGone, armedKey, recording, onArm]);
-  const width = Math.ceil(xOfTick(model.endTick, zoom)) + TAIL_PX;
+  const songWidthPx = Math.ceil(xOfTick(model.endTick, zoom)) + TAIL_PX;
   const playheadX = xOfTick(tick, zoom);
 
   // Following the playhead: on again at each ▶, off when scrolled by hand.
@@ -882,6 +937,298 @@ function Arrange({
     setDrag(null);
   };
 
+  // --- Audio files (D12) ---------------------------------------------------
+
+  const importer = imports?.importer ?? null;
+  const importCommands = imports?.commands ?? null;
+  const importState = imports?.state ?? null;
+  const unnamedTrack = t('arrange.kind.audio');
+  const [hover, setHover] = useState<Hover | null>(null);
+  const [picking, setPicking] = useState(false);
+  /** Why `count` files cannot go to `track` now. */
+  const refusalOf = (
+    count: number,
+    track: string | null,
+    folder: boolean,
+  ): ImportRefusal | null => {
+    if (recording) return { kind: 'recording' };
+    if (folder) return { kind: 'folder' };
+    if (importState?.job) return { kind: 'busy' };
+    const limit = importLimit(read.song, track === null ? count : 0, count);
+    return limit && { kind: 'limit', limit };
+  };
+  /** Where files let go at `at` would go; null = not over the timeline. */
+  const targetAt = (at: DropPlace, count: number) => {
+    const el = scroller.current;
+    if (!el) return null;
+    const ratio = window.devicePixelRatio || 1;
+    const x = at.x / ratio;
+    const y = at.y / ratio;
+    const r = el.getBoundingClientRect();
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return null;
+    const under = tickOfX(x - r.left + el.scrollLeft - HEAD_PX, zoom);
+    const tick = (at.alt ? snapTick : snapBar)(read.engine, under);
+    const row =
+      count === 1
+        ? document
+            .elementsFromPoint?.(x, y)
+            .map((e) => e.closest<HTMLElement>('[data-track-row]'))
+            .find(Boolean)
+        : undefined;
+    return {
+      track: row?.dataset.trackRow ?? null,
+      place: placeOfTick(read.engine, tick),
+      tick,
+    };
+  };
+  const onDrops = ({ drag: over, dropped }: ImportDrops) => {
+    if (dropped) {
+      const { batch, folder } = dropped;
+      const target = targetAt(dropped, batch.files.length);
+      if (
+        !target ||
+        refusalOf(batch.files.length, target.track, folder) !== null
+      )
+        importer?.refuse(batch, null);
+      else
+        void importer?.begin(batch, {
+          track: target.track,
+          place: target.place,
+        });
+    }
+    if (!over) {
+      setHover(null);
+      return;
+    }
+    const target = targetAt(over, over.files.length);
+    const ratio = window.devicePixelRatio || 1;
+    setHover({
+      x: over.x / ratio,
+      y: over.y / ratio,
+      alt: over.alt,
+      files: over.files,
+      target,
+      refusal: refusalOf(over.files.length, target?.track ?? null, over.folder),
+    });
+  };
+  const onDropsRef = useRef(onDrops);
+  useEffect(() => {
+    onDropsRef.current = onDrops;
+  });
+  useEffect(() => {
+    if (!importCommands) return;
+    let shown = true;
+    const listen = async () => {
+      let after: number | null = null;
+      while (shown) {
+        try {
+          const news: ImportDrops = await importCommands.drops(after);
+          after = news.seq;
+          if (shown) onDropsRef.current(news);
+          else if (news.dropped)
+            await importCommands.discard(news.dropped.batch.batch);
+        } catch {
+          await new Promise((r) => setTimeout(r, 1000));
+        }
+      }
+    };
+    void listen();
+    return () => {
+      shown = false;
+    };
+  }, [importCommands]);
+
+  const cannotPick = recording || picking || Boolean(importState?.job);
+  /** 「音声ファイルを読み込む…」: at the beat the playhead is in. */
+  const pickFiles = async () => {
+    if (!importer || !importCommands || cannotPick) return;
+    const place = placeOfTick(read.engine, tick);
+    const chosen = selected?.kind === 'track' ? selected.id : null;
+    setPicking(true);
+    try {
+      const batch = await importCommands.pick();
+      if (!batch || batch.files.length === 0) return;
+      const count = batch.files.length;
+      const track = count === 1 ? chosen : null;
+      const limit = importLimit(read.song, track === null ? count : 0, count);
+      if (
+        batch.files.some((f) => f.state === 'failed' && f.reason === 'folder')
+      )
+        importer.refuse(batch, { kind: 'folder' });
+      else if (limit) importer.refuse(batch, { kind: 'limit', limit });
+      else void importer.begin(batch, { track, place });
+    } catch (e) {
+      importer.notify({ kind: 'failed', error: String(e) });
+    } finally {
+      setPicking(false);
+    }
+  };
+  const pickRef = useRef(pickFiles);
+  useEffect(() => {
+    pickRef.current = pickFiles;
+  });
+  const canImport = importer !== null;
+  useEffect(() => {
+    if (!canImport) return;
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.code !== 'KeyI' || !e.ctrlKey || !e.shiftKey || e.altKey) return;
+      if (e.metaKey || e.repeat || typedElsewhere(e)) return;
+      e.preventDefault();
+      void pickRef.current();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [canImport]);
+
+  // The band's words are said when they change (the reading's count only at
+  // its beginning).
+  const importSaid =
+    importState?.job?.shown && importState.job.phase !== 'recording'
+      ? t('arrange.import.reading', {
+          count: String(importState.job.files.length),
+        })
+      : importState && importWords(importState, t);
+  const [importHeard, setImportHeard] = useState(importSaid);
+  if (importHeard !== importSaid) {
+    setImportHeard(importSaid);
+    if (importSaid) say(importSaid);
+  }
+  // 「N つ読み込みました」 goes by itself, not while its button has the focus.
+  const importDone =
+    importState !== null &&
+    !importState.job &&
+    !importState.notice &&
+    !importState.open &&
+    importState.rows.length > 0 &&
+    importState.rows.every((r) => r.state === 'placed' || r.state === 'failed');
+  useEffect(() => {
+    if (!importDone || !importer) return;
+    const timer = setInterval(() => {
+      const band = root.current?.querySelector('[data-testid="import-band"]');
+      if (!band?.contains(document.activeElement) && !band?.matches(':hover'))
+        importer.dismiss();
+    }, IMPORTED_MS);
+    return () => clearInterval(timer);
+  }, [importDone, importer]);
+
+  const toImportButton = () => {
+    focusAfter.current = {
+      find: '[data-testid="arrange-import"]',
+      or: '[data-testid="arrange-add-track"]',
+    };
+  };
+  const answerImport = (key: string, put: boolean) => {
+    // Its buttons go: the list's own, or the band's.
+    focusAfter.current = {
+      find: '[data-testid="import-results-close"]',
+      or: '[data-testid="arrange-import"]',
+    };
+    void importer?.answer(key, put);
+  };
+  const undoImport = () => {
+    toImportButton();
+    if (importer?.undo()) say(t('arrange.import.undone'));
+    else failed();
+  };
+  const closeImport = () => {
+    if (importState?.notice) {
+      toImportButton();
+      importer?.dismiss();
+      return;
+    }
+    focusAfter.current = {
+      find: '[data-testid="import-open"]',
+      or: '[data-testid="arrange-import"]',
+    };
+    importer?.setOpen(false);
+  };
+
+  const ghosts = importState ? importGhosts(importState, t) : [];
+  const ghostTick = (ghost: Ghost) => tickOf(read.engine, ghost.place);
+  const ghostTicks = (ghost: Ghost) => {
+    if (ghost.frames)
+      return framesToTicks(
+        ghost.frames.frames,
+        ghost.frames.rate,
+        read.engine.tempo,
+      );
+    const { bar, beat } = ghost.place;
+    return (
+      tickOf(read.engine, { bar: bar + GHOST_BARS, beat }) - ghostTick(ghost)
+    );
+  };
+  const giveUp = ({ giveUp: what }: Ghost) => {
+    if (!what) return;
+    if ('row' in what) {
+      answerImport(what.row, false);
+      return;
+    }
+    toImportButton();
+    void importer?.cancel(what.file);
+  };
+  const ghostClip = (ghost: Ghost) => (
+    <GhostClip
+      key={ghost.key}
+      ghost={ghost}
+      left={xOfTick(ghostTick(ghost), zoom)}
+      width={xOfTick(ghostTicks(ghost), zoom)}
+      onGiveUp={() => giveUp(ghost)}
+    />
+  );
+  const hasTrack = (id: string | null) => model.tracks.some((x) => x.id === id);
+  const newRows = ghosts.filter((g) => !hasTrack(g.track));
+  const hoverAt = hover && !hover.refusal ? hover.target : null;
+  const hoverNew = hoverAt?.track === null ? hover!.files : [];
+  // Named as they will be: the tracks there are, then the ones not written.
+  const newNames = newTrackNames(
+    [
+      ...newRows.map((g) => g.name),
+      ...sortByName(hoverNew.map((name) => ({ name }))).map((f) => f.name),
+    ],
+    (read.song.timeline?.tracks ?? []).map((x) => x.name),
+    unnamedTrack,
+  );
+  const hoverPlace = () => {
+    if (!hover || !hoverAt) return undefined;
+    const { bar, beat } = hoverAt.place;
+    const words = {
+      bar: String(bar),
+      beat: String(beat),
+      count: String(hover.files.length),
+      track: hoverAt.track === null ? '' : trackName(hoverAt.track),
+    };
+    const place = hover.alt
+      ? t('arrange.import.at.beat', words)
+      : t('arrange.import.at.bar', words);
+    return {
+      name: hoverName(hover.files),
+      place:
+        hoverAt.track !== null
+          ? t('arrange.import.at.track', { ...words, place })
+          : hover.files.length > 1
+            ? t('arrange.import.at.newTracks', { ...words, place })
+            : t('arrange.import.at.newTrack', { place }),
+    };
+  };
+  const hoverName = (files: readonly string[]) =>
+    files.length === 1
+      ? files[0]
+      : t('arrange.import.files', { count: String(files.length) });
+  const hoverNote = () => {
+    if (!hover) return '';
+    if (hover.files.length > 1) return t('arrange.import.tag.many');
+    if (hover.alt) return t('arrange.import.tag.beat');
+    return hoverAt?.track === null
+      ? t('arrange.import.tag.newTrack')
+      : t('arrange.import.tag.alt');
+  };
+  const width = Math.max(
+    songWidthPx,
+    ...ghosts.map(
+      (g) => Math.ceil(xOfTick(ghostTick(g) + ghostTicks(g), zoom)) + TAIL_PX,
+    ),
+  );
+
   const rowHead = (
     key: RowKey,
     name: string,
@@ -1170,6 +1517,17 @@ function Arrange({
         >
           {t('arrange.track.add')}
         </button>
+        {importer ? (
+          <button
+            type="button"
+            onClick={() => void pickFiles()}
+            disabled={cannotPick}
+            aria-keyshortcuts="Control+Shift+I"
+            data-testid="arrange-import"
+          >
+            {t('arrange.import.pick')}
+          </button>
+        ) : null}
         <button
           type="button"
           className={styles.toggle}
@@ -1187,6 +1545,19 @@ function Arrange({
         >
           {t('arrange.inspector.title')}
         </button>
+        {importState && importer ? (
+          <ImportBand
+            state={importState}
+            recording={recording}
+            onCancelAll={() => {
+              toImportButton();
+              void importer.cancel();
+            }}
+            onOpen={() => importer.setOpen(!importState.open)}
+            onUndo={undoImport}
+            onDismiss={closeImport}
+          />
+        ) : null}
         {undo ? (
           <div className={styles.undoBand} data-testid="arrange-undo">
             <span>
@@ -1289,9 +1660,39 @@ function Arrange({
                   }
                 />
               ))}
+              {hoverAt && hover?.alt
+                ? model.bars.flatMap((b) =>
+                    Array.from(
+                      { length: Math.round(b.ticks / b.beatTicks) - 1 },
+                      (_, i) => (
+                        <span
+                          key={`${b.bar}-${i}`}
+                          className={importStyles.beat}
+                          style={{
+                            left: xOfTick(b.tick + (i + 1) * b.beatTicks, zoom),
+                          }}
+                        />
+                      ),
+                    ),
+                  )
+                : null}
             </div>
-            {model.tracks.length === 0 ? (
-              <p className={styles.note}>{t('arrange.noTracks')}</p>
+            {model.tracks.length === 0 && newNames.length === 0 ? (
+              importer ? (
+                <div className={importStyles.empty} data-testid="import-empty">
+                  <strong>{t('arrange.import.empty')}</strong>
+                  <span>{t('arrange.import.emptyMore')}</span>
+                  <button
+                    type="button"
+                    onClick={() => void pickFiles()}
+                    disabled={cannotPick}
+                  >
+                    {t('arrange.import.pick')}
+                  </button>
+                </div>
+              ) : (
+                <p className={styles.note}>{t('arrange.noTracks')}</p>
+              )
             ) : null}
             {model.tracks.map((track) => {
               const name = track.name || track.id;
@@ -1299,6 +1700,8 @@ function Arrange({
                 <div
                   key={track.id}
                   className={`${styles.row} ${
+                    hoverAt?.track === track.id ? styles.rowTarget : ''
+                  } ${
                     dropping && rowDrag?.before === track.id
                       ? styles.dropBefore
                       : ''
@@ -1339,10 +1742,43 @@ function Arrange({
                     data-track-id={track.id}
                   >
                     {track.clips.map(clipButton)}
+                    {ghosts.filter((g) => g.track === track.id).map(ghostClip)}
+                    {hoverAt?.track === track.id ? (
+                      <DropMark
+                        x={xOfTick(hoverAt.tick, zoom)}
+                        alt={hover!.alt}
+                        label={hoverPlace()}
+                      />
+                    ) : null}
                   </div>
                 </div>
               );
             })}
+            {newRows.map((ghost, i) => (
+              <GhostRow
+                key={ghost.key}
+                name={newNames[i]}
+                width={width}
+                headClass={styles.head}
+              >
+                {ghostClip(ghost)}
+              </GhostRow>
+            ))}
+            {hoverNew.map((_, i) => (
+              <GhostRow
+                key={i}
+                hover
+                name={newNames[newRows.length + i]}
+                width={width}
+                headClass={styles.head}
+              >
+                <DropMark
+                  x={xOfTick(hoverAt!.tick, zoom)}
+                  alt={hover!.alt}
+                  label={i === 0 ? hoverPlace() : undefined}
+                />
+              </GhostRow>
+            ))}
             {model.parts.map((part) => {
               const name = partLabel(part, t);
               return (
@@ -1428,7 +1864,29 @@ function Arrange({
         >
           {inspector}
         </aside>
+        {importState?.open && importer ? (
+          importState.notice?.kind === 'memory' ? (
+            <ImportMemory notice={importState.notice} onClose={closeImport} />
+          ) : importState.rows.length > 0 ? (
+            <ImportResults
+              rows={importState.rows}
+              recording={recording}
+              onAnswer={answerImport}
+              onClose={closeImport}
+            />
+          ) : null
+        ) : null}
       </div>
+      {hover && (hover.refusal ? hover.target : hoverAt) ? (
+        <DropTag
+          x={hover.x}
+          y={hover.y}
+          alt={hover.alt}
+          name={hoverName(hover.files)}
+          note={hoverNote()}
+          refusal={hover.refusal}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirmTrack !== null}
         title={t('arrange.track.confirmTitle', {

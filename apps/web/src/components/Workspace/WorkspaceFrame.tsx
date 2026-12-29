@@ -109,6 +109,8 @@ import {
   type TransportInfo,
   type WorkspaceView,
 } from '../../lib/workspace';
+import { useAudioImport } from '../../hooks/useAudioImport';
+import type { ImportCommands } from '../../lib/audioImport/audioImport';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import styles from './WorkspaceFrame.module.css';
 
@@ -124,6 +126,8 @@ export type WorkspaceFrameProps = {
   inboxCount: number;
   /** The plugins found on this PC (the MIX view's insert picker). */
   plugins?: PluginCommands | null;
+  /** Importing audio files (D12, the desktop app). */
+  imports?: ImportCommands | null;
   /** The project list as a side view. */
   side: ReactNode;
   /**
@@ -199,6 +203,7 @@ export function WorkspaceFrame({
   onView,
   inboxCount,
   plugins = null,
+  imports: importCommands = null,
   side,
   onOpenSettings,
   settingsOpen = false,
@@ -308,6 +313,16 @@ export function WorkspaceFrame({
     if (audio.playing || audio.counting !== null) audio.stop();
     void syncroom.stop();
   };
+  // Goes on while another view shows (D12); another song gives it up.
+  const imports = useAudioImport({
+    commands: engine && !(songId && isSetId(songId)) ? importCommands : null,
+    songText,
+    songId,
+    title,
+    recording: audio.recording !== null,
+    prepare: audio.prepare,
+    unnamed: t('arrange.kind.audio'),
+  });
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   // The MIX view's chosen strip (the arrange view opens one).
   const [mixStrip, setMixStrip] = useState<string | null>(null);
@@ -1008,6 +1023,7 @@ export function WorkspaceFrame({
             solo={audio.solo}
             onSolo={audio.setSolo}
             isSet={songId !== null && isSetId(songId)}
+            imports={imports}
             onOpenMix={(key) => {
               setMixStrip(key);
               onView('mix');

@@ -126,6 +126,14 @@ const METHODS: [&str; 25] = [
     "debug.crash",
 ];
 
+/// The clips' memory (`clip.room`), in bytes at the output's rate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipRoom {
+    pub left: u64,
+    pub limit: u64,
+    pub rate: Option<u32>,
+}
+
 /// This installation's audio settings (`audio.json`); `None` = the default.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1545,9 +1553,9 @@ impl Engine {
     }
 
     /// What is left for more clips (`clip.room`, D12), once the clips being
-    /// read are counted: `(left, rate)`, in bytes at the output's rate.
+    /// read are counted, at the output's rate.
     /// Starts the engine when it does not run.
-    pub fn clip_room(&self) -> Result<(u64, Option<u32>), String> {
+    pub fn clip_room(&self) -> Result<ClipRoom, String> {
         self.start()?;
         let until = Instant::now() + CLIP_TIMEOUT;
         // One that starts again gets the song's clips back first.
@@ -1561,9 +1569,12 @@ impl Engine {
         loop {
             let room = self.request("clip.room", Value::Object(Map::new()), CALL_TIMEOUT)?;
             if room["reading"].as_u64().unwrap_or(0) == 0 || Instant::now() > until {
-                let left = room["left"].as_u64().ok_or("the engine told no room")?;
-                let rate = room["rate"].as_u64().and_then(|r| u32::try_from(r).ok());
-                return Ok((left, rate));
+                let bytes = |key: &str| room[key].as_u64().ok_or("the engine told no room");
+                return Ok(ClipRoom {
+                    left: bytes("left")?,
+                    limit: bytes("limit")?,
+                    rate: room["rate"].as_u64().and_then(|r| u32::try_from(r).ok()),
+                });
             }
             std::thread::sleep(WATCH_EVERY);
         }
@@ -2538,7 +2549,7 @@ mod tests {
         call("debug.crash", Value::Null);
         wait_until(&engine, |s| s.crashes == 1);
         // The room is told by the new engine, once it has everything back.
-        assert!(engine.clip_room().unwrap().0 > 0);
+        assert!(engine.clip_room().unwrap().left > 0);
         assert_eq!(engine.status().state, EngineState::Running);
         songs(&engine, json!({ "b": "current" }));
         let i = engine.lock();
