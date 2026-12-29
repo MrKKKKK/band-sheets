@@ -10,6 +10,9 @@
 //! unknown plugin may crash or hang): `--list <json array of folders>` lists
 //! the plugin files there without loading any (`plugin_files`), `--scan
 //! <file>` loads one and says what it offers (`plugin::scan_answer`).
+//! `--render <rate>` (#328, docs/export-design.md) is a run of its own that
+//! writes one song to a file (`render.start`): no sound card, the renderer
+//! on a thread of its own ([`Offline`]).
 //! JSON-RPC on stdin / stdout, one message per line; logs on stderr. It
 //! exits when stdin closes, so it never outlives the app.
 //!
@@ -30,15 +33,16 @@
 use std::collections::VecDeque;
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ice_engine::exclusive::Exclusive;
+use ice_engine::export::{Done, Fault, Spec, Watch};
 use ice_engine::host::{Host, run_loads};
 use ice_engine::input::{InputControls, InputFault, InputInfo};
-use ice_engine::mix::{Controls, Shared};
+use ice_engine::mix::{Controls, Renderer, Shared};
 use ice_engine::record::{Ended, Recorder, TakeFile};
 use ice_engine::send::LiveWant;
 use ice_engine::server::{
@@ -110,11 +114,21 @@ fn run_send(server: &Mutex<Server>, host: &mut Host) -> Vec<serde_json::Value> {
     closed
 }
 
+/// This engine writes a file (`--render`).
+static WRITES_FILE: AtomicBool = AtomicBool::new(false);
+/// Nobody reads what such an engine says any more: the main loop ends.
+static APP_GONE: AtomicBool = AtomicBool::new(false);
+
 fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     let mut out = out.lock().unwrap_or_else(|e| e.into_inner());
     if writeln!(out, "{value}").and_then(|()| out.flush()).is_err() {
-        // The app is gone.
-        std::process::exit(0);
+        // The app is gone. An engine writing a file leaves through the main
+        // loop, which removes what is not finished.
+        if WRITES_FILE.load(Ordering::Relaxed) {
+            APP_GONE.store(true, Ordering::Relaxed);
+        } else {
+            std::process::exit(0);
+        }
     }
 }
 
@@ -229,8 +243,84 @@ fn guard_plugins() {
 #[cfg(not(all(feature = "crumbs", windows)))]
 fn guard_plugins() {}
 
+/// How often the render thread takes what was sent while it waits.
+const TAKE_EVERY: Duration = Duration::from_millis(2);
+
+/// In place of the sound card in an engine that writes a file (`--render`):
+/// a thread with the renderer, which takes what is sent and then writes the
+/// one file. Dropped, it stops (what is not finished is removed).
+struct Offline {
+    watch: Arc<Watch>,
+    specs: Option<mpsc::Sender<Spec>>,
+    done: mpsc::Receiver<Result<Done, Fault>>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Offline {
+    fn start(rate: u32, shared: Arc<Shared>, watch: Arc<Watch>) -> (Self, Controls, DeviceInfo) {
+        let (tx, rx) = ice_engine::mix::channel(RING);
+        let (specs, wanted) = mpsc::channel::<Spec>();
+        let (say_done, done) = mpsc::channel();
+        let its_watch = watch.clone();
+        let thread = std::thread::spawn(move || {
+            let mut renderer = Renderer::new(rate, 2, rx, shared).to_file();
+            loop {
+                match wanted.recv_timeout(TAKE_EVERY) {
+                    Ok(spec) => {
+                        let done =
+                            ice_engine::export::render(&mut renderer, rate, &spec, &its_watch);
+                        let _ = say_done.send(done);
+                    }
+                    Err(mpsc::RecvTimeoutError::Timeout) => renderer.take_commands(),
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                }
+            }
+        });
+        let info = DeviceInfo {
+            host: "file".into(),
+            device: "file".into(),
+            sample_rate: rate,
+            channels: 2,
+            format: "f32".into(),
+            ..Default::default()
+        };
+        let offline = Self {
+            watch,
+            specs: Some(specs),
+            done,
+            thread: Some(thread),
+        };
+        (offline, tx, info)
+    }
+}
+
+impl Drop for Offline {
+    fn drop(&mut self) {
+        self.watch.cancel.store(true, Ordering::Relaxed);
+        self.specs = None;
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// VST3 plugins expect a single-threaded COM apartment on the main thread;
+/// opening a sound card makes it one, here nothing does.
+#[cfg(all(feature = "plugins", windows))]
+fn apartment() {
+    use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    // SAFETY: the main thread, before anything uses COM; never undone, as
+    // the process ends with it.
+    unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
+}
+
+#[cfg(not(all(feature = "plugins", windows)))]
+fn apartment() {}
+
 /// The sound card side, kept on the main thread.
 struct Output {
+    /// Instead of a sound card.
+    offline: Option<Offline>,
     #[cfg(feature = "device")]
     stream: Option<cpal::Stream>,
     shared: Arc<Shared>,
@@ -685,15 +775,33 @@ fn main() {
         return;
     }
     guard_plugins();
+    let render_rate = match arg("--render").map(|v| v.parse::<u32>()) {
+        None => None,
+        Some(Ok(rate)) if (8_000..=384_000).contains(&rate) => Some(rate),
+        Some(_) => {
+            eprintln!("ice-engine: --render takes a sample rate");
+            std::process::exit(2);
+        }
+    };
     let mut settings = settings_from_args();
     let shared = Arc::new(Shared::default());
     let mut output = Output {
         #[cfg(feature = "device")]
         stream: None,
         shared: shared.clone(),
+        offline: None,
     };
-    let (tx, info) = output.open(&settings);
-    let mut server = Server::new(tx, shared.clone(), info);
+    let mut server = if let Some(rate) = render_rate {
+        WRITES_FILE.store(true, Ordering::Relaxed);
+        apartment();
+        let watch = Arc::new(Watch::default());
+        let (offline, tx, info) = Offline::start(rate, shared.clone(), watch.clone());
+        output.offline = Some(offline);
+        Server::new(Some(tx), shared.clone(), info).offline(watch)
+    } else {
+        let (tx, info) = output.open(&settings);
+        Server::new(tx, shared.clone(), info)
+    };
     server.set_clip_bytes(ice_engine::clip::clip_bytes(memory()));
     let server = Arc::new(Mutex::new(server));
     let out = Arc::new(Mutex::new(std::io::stdout()));
@@ -752,9 +860,19 @@ fn main() {
     // What needs the input while it opens (exclusive mode).
     let mut waiting: VecDeque<Reply> = VecDeque::new();
     let mut last_try = Instant::now();
-    let mut host = Host::new();
+    let mut host = if render_rate.is_some() {
+        Host::offline()
+    } else {
+        Host::new()
+    };
+    // The `render.start` to answer.
+    let mut rendering: Option<serde_json::Value> = None;
     'run: loop {
-        let wait = if measuring.is_some() || input.opening.is_some() || !waiting.is_empty() {
+        let wait = if rendering.is_some()
+            || measuring.is_some()
+            || input.opening.is_some()
+            || !waiting.is_empty()
+        {
             Duration::from_millis(20)
         } else if host.busy() {
             PLUGIN_IDLE
@@ -766,6 +884,9 @@ fn main() {
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if APP_GONE.load(Ordering::Relaxed) {
+            break;
+        }
         // First what waited for the input, if it opened (or did not).
         input.poll();
         let mut todo = if input.opening.is_none() {
@@ -868,6 +989,12 @@ fn main() {
                 }
                 Reply::Loudness(id, job) => {
                     let _ = loudness.send((id, job));
+                }
+                Reply::Render(id, spec) => {
+                    let specs = output.offline.as_ref().and_then(|o| o.specs.as_ref());
+                    if specs.is_some_and(|s| s.send(spec).is_ok()) {
+                        rendering = Some(id);
+                    }
                 }
                 Reply::Monitor(id, on) => {
                     let answer = if on {
@@ -1094,6 +1221,25 @@ fn main() {
         closed.extend(host.collect(&|serial| live.contains(&serial)));
         for who in closed {
             write_line(&out, &editor_notice(&who));
+        }
+        if rendering.is_some()
+            && let Some(offline) = &output.offline
+        {
+            let done = match offline.done.try_recv() {
+                Ok(done) => Some(done),
+                Err(mpsc::TryRecvError::Empty) => None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err(Fault::Other("the render thread stopped".into())))
+                }
+            };
+            if let Some(done) = done {
+                let id = rendering.take().expect("rendering");
+                let answer = server
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .render_done(&id, done);
+                write_line(&out, &answer);
+            }
         }
         // A measurement answers once its clicks are done (or gives up).
         if let Some(m) = &measuring {

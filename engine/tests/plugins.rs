@@ -160,6 +160,27 @@ fn a_plugin_passes_the_sound_through_its_gain() {
 }
 
 #[test]
+fn a_plugin_is_told_when_it_works_for_a_file() {
+    for format in BOTH {
+        for offline in [false, true] {
+            let (mut p, mut q) =
+                plugin::load_for(path_of(format), None, RATE, BLOCK, offline).unwrap();
+            // Silent unless told so.
+            p.load_state(&host_state(format, &test_state(1.0, 5)))
+                .unwrap();
+            let input = tone();
+            let out = run(&mut q, &input);
+            if offline {
+                assert_eq!(out, input, "{format:?}");
+            } else {
+                assert!(out.iter().flatten().all(|&v| v == 0.0), "{format:?}");
+            }
+            p.close(q);
+        }
+    }
+}
+
+#[test]
 fn only_the_frames_every_buffer_has_are_processed() {
     for format in BOTH {
         let (p, mut q) = open(format);

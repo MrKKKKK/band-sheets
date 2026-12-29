@@ -99,6 +99,8 @@ mod imp {
     #[derive(Default)]
     pub struct Host {
         plugins: BTreeMap<u64, Hosted>,
+        /// To write a file, not to play (#328).
+        pub offline: bool,
     }
 
     impl Host {
@@ -123,8 +125,13 @@ mod imp {
                 }),
             };
             let _mark = mark(load.crumb, Doing::Load);
-            let (mut plugin, processor) =
-                plugin::load(&load.path, load.plugin.as_deref(), f64::from(rate), BLOCK)?;
+            let (mut plugin, processor) = plugin::load_for(
+                &load.path,
+                load.plugin.as_deref(),
+                f64::from(rate),
+                BLOCK,
+                self.offline,
+            )?;
             let state_error = match state {
                 None => None,
                 Some(Ok(bytes)) => plugin.load_state(&bytes).err(),
@@ -283,7 +290,9 @@ mod imp {
     use crate::server::{Loaded, PluginLoad};
 
     #[derive(Default)]
-    pub struct Host;
+    pub struct Host {
+        pub offline: bool,
+    }
 
     impl Host {
         pub fn load(&mut self, _load: &PluginLoad, _rate: u32) -> Result<Loaded, String> {
@@ -344,6 +353,13 @@ pub struct Host(imp::Host);
 impl Host {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Its plugins are told they work for a file, not for the ear (#328).
+    pub fn offline() -> Self {
+        let mut host = Self::new();
+        host.0.offline = true;
+        host
     }
 
     /// Loads one plugin of a job at `rate`, its state from a file or from

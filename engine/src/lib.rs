@@ -13,6 +13,7 @@
 //! - [`loudness`]: BS.1770 loudness and true peak, the master's meters (D7-4).
 //! - [`measure`]: each channel's loudness measured offline, for the initial
 //!   balance (D7-4).
+//! - [`export`]: the song written to an audio file (#328).
 //! - [`server`]: the protocol, platform-free like the core's `mcp`.
 //! - `device` (feature `device`): the output through `cpal` (WASAPI shared
 //!   on Windows).
@@ -33,6 +34,7 @@ pub mod detect;
 #[cfg(feature = "device")]
 pub mod device;
 pub mod exclusive;
+pub mod export;
 pub mod guard;
 pub mod host;
 pub mod input;

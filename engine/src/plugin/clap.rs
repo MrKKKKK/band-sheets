@@ -10,6 +10,7 @@ use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiSize, HostGui, HostGuiImpl, PluginGui, Window,
 };
 use clack_extensions::latency::{HostLatency, HostLatencyImpl, PluginLatency};
+use clack_extensions::render::{PluginRender, RenderMode};
 use clack_extensions::state::{HostState, HostStateImpl, PluginState};
 use clack_host::prelude::*;
 
@@ -158,6 +159,7 @@ pub fn load(
     id: Option<&str>,
     rate: f64,
     max_block: usize,
+    offline: bool,
 ) -> Result<(Clap, Processor), String> {
     let entry = load_entry(path)?;
     let id = match id {
@@ -189,6 +191,10 @@ pub fn load(
     let gui = handle.get_extension::<PluginGui>();
     let state = handle.get_extension::<PluginState>();
     let latency = handle.get_extension::<PluginLatency>();
+    if offline && let Some(render) = handle.get_extension::<PluginRender>() {
+        // Refused: it runs as it always does.
+        let _ = render.set(&handle, RenderMode::Offline);
+    }
     let config = PluginAudioConfiguration {
         sample_rate: rate,
         min_frames_count: 1,

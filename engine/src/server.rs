@@ -210,6 +210,21 @@
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
 //!   process at once: how a crashed plugin looks to the app) and
 //!   `debug.hang` (stops answering and sending meters, a hung plugin).
+//! - `render.start {path, temp, endTick, bits}` (protocol 23, #328,
+//!   docs/export-design.md; only in an engine started with `--render
+//!   <rate>`, which has no sound card): writes the song as a stereo WAV at
+//!   that rate, 16-bit (dithered), 24-bit or 32-bit float (`bits` 32), from
+//!   bar 1 to `endTick` (or the end of the last clip heard after it) and
+//!   until it has rung out, faster than it plays. `temp` = a file for the
+//!   first pass; neither may exist. Once per engine, when every clip and
+//!   plugin sent is loaded ([`Reply::Render`]). Answers `{frames, rate,
+//!   bits, loudness, samplePeak, truePeak, over, latencyCapped, inserts}`:
+//!   LUFS to 0.1, dBFS / dBTP to 0.01 (null for silence), `over` = a sample
+//!   past 0 dBFS (cut off in 16 / 24 bits), `latencyCapped` = plugins too
+//!   late to line up, `inserts` = as in the meters. A fault is -32008 with
+//!   `data.reason` (`cancelled` / `empty` / `tooLong` / `full` / `other`).
+//!   Meanwhile only `render.cancel` and `engine.*` are taken, and the
+//!   meters carry `render` (0–1).
 //!
 //! Notifications: `engine.meters` (see [`Server::meters`]),
 //! `engine.device` (the new `engine.hello` after the engine reopened a lost
@@ -225,6 +240,7 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
+use crate::export::{Done, Fault, Sample, Spec, Watch};
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, DECKS, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Next,
@@ -238,7 +254,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 22;
+pub const PROTOCOL: u32 = 23;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -414,6 +430,9 @@ pub enum Reply {
     /// ([`crate::measure::Job::run`]), answer with [`loudness_answer`],
     /// then [`Server::loudness_done`].
     Loudness(Value, crate::measure::Job),
+    /// Write the song on the render thread ([`crate::export::render`]),
+    /// answer with [`Server::render_done`].
+    Render(Value, crate::export::Spec),
 }
 
 /// A clip to read off the main thread.
@@ -449,8 +468,10 @@ struct StoredClip {
     place: ClipPlace,
     /// Counts reads, so an older read that ends later is dropped.
     serial: u64,
-    /// The bytes its samples take once read (None while reading).
+    /// The bytes the samples it plays take (None before the first read).
     bytes: Option<u64>,
+    /// New samples are being read.
+    reading: bool,
 }
 
 /// What `channel.set` names (D7-1); `insert.set` also names the
@@ -680,6 +701,18 @@ pub struct Server {
     /// input), and whether this one was given one.
     output: u64,
     live: bool,
+    /// An engine that writes a file (`--render`, #328).
+    offline: bool,
+    render: Render,
+    watch: Arc<Watch>,
+}
+
+/// Where an engine started with `--render` is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Render {
+    NotYet,
+    Running,
+    Done,
 }
 
 fn error(id: &Value, code: i64, message: impl Into<String>) -> Value {
@@ -787,7 +820,18 @@ impl Server {
             cut: None,
             output: 0,
             live: false,
+            offline: false,
+            render: Render::NotYet,
+            watch: Arc::default(),
         }
+    }
+
+    /// The server of an engine started with `--render`: no sound card, one
+    /// `render.start`. `watch` is the render thread's too.
+    pub fn offline(mut self, watch: Arc<Watch>) -> Self {
+        self.offline = true;
+        self.watch = watch;
+        self
     }
 
     /// The answer to `clip.peaks` for `path`'s peaks.
@@ -942,6 +986,7 @@ impl Server {
                     self.serial += 1;
                     c.serial = self.serial;
                     c.bytes = None;
+                    c.reading = true;
                     if has_output {
                         loads.push(Load {
                             id: None,
@@ -1066,6 +1111,7 @@ impl Server {
         })?;
         if let Some(c) = self.clips[load.project][load.clip].as_mut() {
             c.bytes = Some(bytes);
+            c.reading = false;
         }
         Ok(json!({ "slot": load.clip, "frames": frames }))
     }
@@ -1110,6 +1156,108 @@ impl Server {
     /// A `loudness.measure` job was answered.
     pub fn loudness_done(&mut self) {
         self.loudness_jobs = self.loudness_jobs.saturating_sub(1);
+    }
+
+    fn render_start(&mut self, p: &Map<String, Value>) -> Result<Spec, (i64, String)> {
+        let path = |key: &str| {
+            p.get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+                .ok_or_else(|| (-32602, format!("{key} is required")))
+        };
+        let end_tick = p
+            .get("endTick")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| (-32602, "endTick must be a number of ticks".to_string()))?;
+        let sample = p
+            .get("bits")
+            .and_then(Value::as_u64)
+            .and_then(Sample::from_bits)
+            .ok_or_else(|| (-32602, "bits must be 16, 24 or 32".to_string()))?;
+        let (path, temp) = (path("path")?, path("temp")?);
+        if self.render != Render::NotYet {
+            return Err((-32005, "one file per engine: start another".into()));
+        }
+        let reading = self.clips.iter().flatten().flatten();
+        if reading.into_iter().any(|c| c.reading) {
+            return Err((-32005, "a clip is still being read".into()));
+        }
+        self.sync_latency();
+        let projects = self.latencies_of_projects();
+        if compensate::plan(&projects, &self.decks, self.delay_cap()).0 != self.delays_sent {
+            // Some delays did not fit in the ring.
+            return Err((-32002, "the engine is busy: try again".into()));
+        }
+        self.render = Render::Running;
+        Ok(Spec {
+            path,
+            temp,
+            end_tick,
+            sample,
+            latency: self.latency(),
+        })
+    }
+
+    /// The render ended: the answer to its `render.start`.
+    pub fn render_done(&mut self, id: &Value, done: Result<Done, Fault>) -> Value {
+        // An insert it stopped (NaN) is among the troubled ones.
+        self.empty_trash();
+        self.render = Render::Done;
+        let done = match done {
+            Ok(done) => done,
+            Err(why) => {
+                return json!({ "jsonrpc": "2.0", "id": id, "error": {
+                    "code": -32008,
+                    "message": why.to_string(),
+                    "data": { "reason": why.reason() },
+                } });
+            }
+        };
+        let rounded = |v: f64, steps: f64| v.is_finite().then(|| (v * steps).round() / steps);
+        let peak = |v: f32| rounded(crate::loudness::db(f64::from(v)), 100.0);
+        let mut inserts = Map::new();
+        for (slot, project) in self.slots.iter().enumerate() {
+            if let Some(project) = project {
+                let troubled = self.troubled_inserts(slot);
+                if !troubled.is_empty() {
+                    inserts.insert(project.clone(), Value::Object(troubled));
+                }
+            }
+        }
+        result(
+            id,
+            json!({
+                "frames": done.frames,
+                "rate": done.rate,
+                "bits": done.sample.bits(),
+                "loudness": done.loudness.and_then(|v| rounded(v, 10.0)),
+                "samplePeak": peak(done.sample_peak),
+                "truePeak": peak(done.true_peak),
+                "over": done.sample_peak > 1.0,
+                "latencyCapped": self.latency_capped(),
+                "inserts": inserts,
+            }),
+        )
+    }
+
+    /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]).
+    fn latency_capped(&self) -> bool {
+        let projects = self.latencies_of_projects();
+        let cap = self.delay_cap();
+        compensate::plan(&projects, &self.decks, u64::MAX)
+            .0
+            .iter()
+            // The click is not in the file.
+            .any(|(at, frames)| *frames > cap && !matches!(at, DelayAt::Click(_)))
+    }
+
+    fn latencies_of_projects(&self) -> [Option<ProjectLatency>; MAX_PROJECTS] {
+        std::array::from_fn(|p| self.slots[p].is_some().then(|| self.latency_of(p)))
+    }
+
+    fn delay_cap(&self) -> u64 {
+        (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64
     }
 
     /// What `loudness.measure` measures: the project's parts and the
@@ -1356,6 +1504,31 @@ impl Server {
             "engine.shutdown" => Reply::Shutdown(result(&id, json!({}))),
             "debug.crash" => Reply::Crash,
             "debug.hang" => Reply::Hang,
+            "render.start" | "render.cancel" if !self.offline => Reply::Answer(error(
+                &id,
+                -32601,
+                "only in an engine started with --render",
+            )),
+            "render.cancel" => {
+                self.watch.cancel.store(true, Ordering::Relaxed);
+                Reply::Answer(result(&id, json!({})))
+            }
+            m if self.render == Render::Running && !m.starts_with("engine.") => {
+                Reply::Answer(error(&id, -32005, "writing a file"))
+            }
+            m if self.offline
+                && (m == "audio.open"
+                    || m == "engine.devices"
+                    || ["record.", "latency.", "input.", "send."]
+                        .iter()
+                        .any(|p| m.starts_with(p))) =>
+            {
+                Reply::Answer(error(&id, -32601, "not in an engine that writes a file"))
+            }
+            "render.start" => match self.render_start(params) {
+                Ok(spec) => Reply::Render(id, spec),
+                Err((code, why)) => Reply::Answer(error(&id, code, why)),
+            },
             "engine.devices" => Reply::Devices(id),
             m if self.recording.is_some()
                 && (m.starts_with("transport.")
@@ -2023,6 +2196,7 @@ impl Server {
                 "input": input,
                 "recording": recording,
                 "send": send,
+                "render": (self.render == Render::Running).then(|| round(self.watch.progress() as f32)),
             }
         })
     }
@@ -2448,6 +2622,7 @@ impl Server {
             place,
             serial: self.serial,
             bytes,
+            reading: true,
         });
         self.free_tracks(project);
         Ok(Err(Load {
@@ -2924,11 +3099,14 @@ impl Server {
             self.latencies = [0; DECKS];
             return;
         }
+        if self.render != Render::NotYet {
+            // What is left out at the file's front was counted when it
+            // began: a plugin stopped meanwhile moves nothing.
+            return;
+        }
         self.follow();
-        let projects: [Option<ProjectLatency>; MAX_PROJECTS] =
-            std::array::from_fn(|p| self.slots[p].is_some().then(|| self.latency_of(p)));
-        let cap = (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64;
-        let (wanted, latencies) = compensate::plan(&projects, &self.decks, cap);
+        let projects = self.latencies_of_projects();
+        let (wanted, latencies) = compensate::plan(&projects, &self.decks, self.delay_cap());
         self.latencies = latencies;
         // The next song starts so much earlier as it is later.
         if let Some(next) = self.next
@@ -4181,6 +4359,49 @@ mod tests {
         let mut out = vec![0.0; frames * 2];
         r.render(&mut out);
         s.shared.take_peaks()[1]
+    }
+
+    #[test]
+    fn a_file_waits_for_every_clip_and_leaves_out_the_whole_latency() {
+        let (s, mut r) = engine();
+        let mut s = s.offline(Arc::new(Watch::default()));
+        let path = wav_file("file", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0, "track": "a1",
+        });
+        set_and_run(&mut s, clip.clone()).unwrap();
+        // 1.25 + 1.25 s: later than the longest delay, none so long itself.
+        let mut late = |_: &PluginLoad| {
+            let mut loaded = times(1.0).0;
+            loaded.as_mut().unwrap().latency = 60_000;
+            loaded
+        };
+        for (kind, id) in [("track", Some("a1")), ("master", None)] {
+            let mut p = json!({ "project": "song", "kind": kind,
+                                "inserts": [insert("fx", "C:/late.clap")] });
+            if let Some(id) = id {
+                p["id"] = json!(id);
+            }
+            set_inserts(&mut s, p, &mut late);
+        }
+        let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "render.start", "params": {
+            "path": "C:/x.wav", "temp": "C:/x.tmp", "endTick": 960, "bits": 24 } })
+        .to_string();
+
+        // Another range of a clip that plays already is being read.
+        clip["len"] = json!(100);
+        let read = set_clip(&mut s, clip);
+        assert_eq!(answer(&mut s, &start)["error"]["code"], -32005);
+        run(&mut s, read);
+        r.take_commands();
+        match s.handle(&start) {
+            Reply::Render(_, spec) => assert_eq!(spec.latency, 120_000),
+            other => panic!("{other:?}"),
+        }
+        assert!(!s.latency_capped());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

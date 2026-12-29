@@ -195,6 +195,11 @@ pub fn header_pcm24(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER
     header(PCM, 24, sample_rate, channels, frames)
 }
 
+/// The header of a 16-bit WAV (#328).
+pub fn header_pcm16(sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER] {
+    header(PCM, 16, sample_rate, channels, frames)
+}
+
 /// Sizes past 4 GiB are kept at the most a header can say. A data chunk of
 /// an odd length is followed by one zero byte, which only `RIFF` counts.
 fn header(tag: u16, bits: u16, sample_rate: u32, channels: u16, frames: u64) -> [u8; HEADER] {

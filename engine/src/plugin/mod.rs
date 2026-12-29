@@ -157,10 +157,22 @@ pub fn load(
     rate: f64,
     max_block: usize,
 ) -> Result<(Plugin, Processor), String> {
+    load_for(path, id, rate, max_block, false)
+}
+
+/// As [`load`]; `offline` = to write a file, not to play (#328): the plugin
+/// is told so (some do better work then).
+pub fn load_for(
+    path: &Path,
+    id: Option<&str>,
+    rate: f64,
+    max_block: usize,
+    offline: bool,
+) -> Result<(Plugin, Processor), String> {
     match Format::of(path) {
-        Some(Format::Vst3) => vst3::load(path, id, rate, max_block)
+        Some(Format::Vst3) => vst3::load(path, id, rate, max_block, offline)
             .map(|(p, q)| (Plugin::Vst3(p), Processor::Vst3(q))),
-        Some(Format::Clap) => clap::load(path, id, rate, max_block)
+        Some(Format::Clap) => clap::load(path, id, rate, max_block, offline)
             .map(|(p, q)| (Plugin::Clap(p), Processor::Clap(q))),
         None => Err("neither a .vst3 nor a .clap".into()),
     }

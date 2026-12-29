@@ -5,7 +5,7 @@
 //! and the fault. A host sets a fault by setting the state, so every test
 //! runs through the plugin's real entry points.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 
 pub const STATE_LEN: usize = 10;
 
@@ -22,6 +22,8 @@ pub enum Fault {
     Nan = 3,
     /// Writes through a null pointer while its editor opens (the main thread).
     CrashInEditor = 4,
+    /// Silent unless it was told that it works for a file (#328).
+    OnlyOffline = 5,
 }
 
 impl Fault {
@@ -31,6 +33,7 @@ impl Fault {
             2 => Fault::HangInProcess,
             3 => Fault::Nan,
             4 => Fault::CrashInEditor,
+            5 => Fault::OnlyOffline,
             _ => Fault::None,
         }
     }
@@ -61,6 +64,7 @@ impl<T> MainOnly<T> {
 pub struct Settings {
     gain: AtomicU32,
     fault: AtomicU8,
+    offline: AtomicBool,
     on_change: std::sync::Mutex<Option<OnChange>>,
 }
 
@@ -69,6 +73,7 @@ impl Default for Settings {
         Settings {
             gain: AtomicU32::new(1.0f32.to_bits()),
             fault: AtomicU8::new(0),
+            offline: AtomicBool::new(false),
             on_change: std::sync::Mutex::new(None),
         }
     }
@@ -97,6 +102,11 @@ impl Settings {
 
     pub fn fault(&self) -> Fault {
         Fault::from_u8(self.fault.load(Ordering::Relaxed))
+    }
+
+    /// What the host said it works for.
+    pub fn set_offline(&self, offline: bool) {
+        self.offline.store(offline, Ordering::Relaxed);
     }
 
     pub fn save(&self) -> [u8; STATE_LEN] {
@@ -128,6 +138,7 @@ impl Settings {
             Fault::CrashInProcess => crash(),
             Fault::HangInProcess => hang(),
             Fault::Nan => output.fill(f32::NAN),
+            Fault::OnlyOffline if !self.offline.load(Ordering::Relaxed) => output.fill(0.0),
             _ => {
                 let gain = self.gain();
                 for (o, i) in output.iter_mut().zip(input) {
