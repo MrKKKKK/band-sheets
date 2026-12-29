@@ -8,22 +8,38 @@ import type { Note } from './roll';
 
 /** The keys stay as they are for so long: they are read. */
 export const GATHER_MS = 150;
-/** Changing all the time, they are read all the same. */
+/** Changing all the time, they are read all the same … */
 export const LATEST_MS = 400;
+/** … but not while the fingers of one chord land. */
+const LANDED_MS = 40;
+/** A chord let go before it was read is shown for so long. */
+export const SHORT_MS = 400;
 
 export interface Naming {
-  /** The keys seen last, and since when (ms of the app's clock). */
-  seen: string;
+  /** The keys that sounded and those that were down, seen last. */
+  all: string;
+  held: string;
+  /** Since when they are so (ms of the app's clock). */
   last: number;
   /** The first change not read yet; null = all read. */
   first: number | null;
+  /** When it was read last. */
+  read: number;
   chord: NamedChord | null;
   /** Something sounded when it was read, though it has no name. */
   sounding: boolean;
 }
 
 export function newNaming(): Naming {
-  return { seen: '/', last: 0, first: null, chord: null, sounding: false };
+  return {
+    all: '',
+    held: '',
+    last: 0,
+    first: null,
+    read: -Infinity,
+    chord: null,
+    sounding: false,
+  };
 }
 
 /** Reads what sounds at `time` once it has settled. */
@@ -33,27 +49,43 @@ export function nameChord(
   time: number,
   endOf: (note: Note, time: number) => number,
 ): void {
-  const down = new Set<number>();
-  const sounding = new Set<number>();
-  for (const note of notes) {
-    if (note.end !== null || endOf(note, time) < time) continue;
-    sounding.add(note.key);
-    if (note.off === null) down.add(note.key);
-  }
-  const list = (keys: Set<number>) => [...keys].sort((a, b) => a - b);
+  const list = (some: readonly Note[]) =>
+    [...new Set(some.map((note) => note.key))].sort((a, b) => a - b);
+  const sounding = notes.filter(
+    (note) => note.end === null && endOf(note, time) >= time,
+  );
   const all = list(sounding);
-  const held = list(down);
-  const seen = `${all.join()}/${held.join()}`;
-  if (seen !== naming.seen) {
-    naming.seen = seen;
+  const held = list(sounding.filter((note) => note.off === null));
+  // A named chord goes on when only the damper holds it any more.
+  const changed =
+    all.join() !== naming.all ||
+    (naming.chord === null && held.join() !== naming.held);
+  naming.all = all.join();
+  naming.held = held.join();
+  if (changed) {
     naming.last = time;
     naming.first ??= time;
   }
   if (naming.first === null) return;
-  if (time - naming.last < GATHER_MS && time - naming.first < LATEST_MS) return;
+  const rest = time - naming.last;
+  if (rest < GATHER_MS && (rest < LANDED_MS || time - naming.first < LATEST_MS))
+    return;
+  // Pressed since the last time, also when let go again.
+  const fresh = list(notes.filter((note) => note.at > naming.read));
   naming.first = null;
+  naming.read = time;
   naming.sounding = all.length > 0;
-  // Another chord while the damper still holds the last one: the keys down.
+  // Another chord while the damper still holds the last one: the keys down,
+  // or those pressed for a moment.
   naming.chord =
-    chordName(all) ?? (held.length < all.length ? chordName(held) : null);
+    chordName(all) ??
+    chordName(held) ??
+    (fresh.every((key) => all.includes(key)) || all.length === 0
+      ? chordName(fresh)
+      : null);
+  if (naming.chord && all.length === 0) {
+    // Read once more, to take it away.
+    naming.first = time;
+    naming.last = time + SHORT_MS - GATHER_MS;
+  }
 }

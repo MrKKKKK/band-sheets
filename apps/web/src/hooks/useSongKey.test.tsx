@@ -16,8 +16,17 @@ describe('the open song’s key', () => {
     const late = renderHook(() => useSongKey(channels));
     await waitFor(() => expect(late.result.current).toBe('Bb'));
 
+    const seen: (string | null)[] = [];
+    const spy = renderHook(() => {
+      const heard = useSongKey(channels);
+      if (seen.at(-1) !== heard) seen.push(heard);
+    });
+    await waitFor(() => expect(seen).toEqual([null, 'Bb']));
     main.rerender({ key: 'F#m' });
     await waitFor(() => expect(late.result.current).toBe('F#m'));
+    // Without a moment of none between.
+    expect(seen).toEqual([null, 'Bb', 'F#m']);
+    spy.unmount();
     // The song is closed.
     main.unmount();
     await waitFor(() => expect(late.result.current).toBeNull());

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { GATHER_MS, LATEST_MS } from './chord';
+import { GATHER_MS, LATEST_MS, SHORT_MS } from './chord';
 import { newRoll, press, readChord } from './roll';
 import type { Played } from './visualizer';
 
@@ -72,7 +72,8 @@ describe('nameChord', () => {
       [100, on(60)],
       ...run,
     );
-    expect(said[0]).toEqual([LATEST_MS, 'C']);
+    // A key moved at that moment: 40 ms later.
+    expect(said[0]).toEqual([LATEST_MS + 40, 'C']);
   });
 
   it('counts what the damper holds', () => {
@@ -106,6 +107,61 @@ describe('nameChord', () => {
       [GATHER_MS, 'C'],
       [310 + GATHER_MS, 'F#'],
     ]);
+  });
+
+  it('goes on while only the damper holds the chord', () => {
+    const { said } = names(
+      2000,
+      [0, damper(1)],
+      ...[48, 52, 55].map((k): [number, Played] => [0, on(k)]),
+      ...[48, 52, 55].map((k): [number, Played] => [300, off(k)]),
+      ...[54, 58, 61].map((k): [number, Played] => [310, on(k)]),
+      ...[54, 58, 61].map((k): [number, Played] => [700, off(k)]),
+      [1500, damper(0)],
+    );
+    expect(said).toEqual([
+      [GATHER_MS, 'C'],
+      [310 + GATHER_MS, 'F#'],
+      [1500 + GATHER_MS, null],
+    ]);
+  });
+
+  it('shows a chord let go at once, for a moment', () => {
+    const { said } = names(
+      1000,
+      ...[48, 52, 55].map((k): [number, Played] => [0, on(k)]),
+      ...[48, 52, 55].map((k): [number, Played] => [90, off(k)]),
+    );
+    expect(said).toEqual([
+      [90 + GATHER_MS, 'C'],
+      [90 + GATHER_MS + SHORT_MS, null],
+    ]);
+    // Also over what the damper still holds.
+    const held = names(
+      1000,
+      [0, damper(1)],
+      ...[48, 52, 55].map((k): [number, Played] => [0, on(k)]),
+      ...[48, 52, 55].map((k): [number, Played] => [200, off(k)]),
+      ...[54, 58, 61].map((k): [number, Played] => [300, on(k)]),
+      ...[54, 58, 61].map((k): [number, Played] => [380, off(k)]),
+    );
+    expect(held.said.map(([, name]) => name)).toEqual(['C', 'F#']);
+  });
+
+  it('does not read a chord whose fingers still land', () => {
+    const { said } = names(
+      1000,
+      [0, on(72)],
+      [130, off(72)],
+      [130, on(74)],
+      [260, off(74)],
+      [260, on(76)],
+      [380, off(76)],
+      [390, on(48)],
+      [400, on(52)],
+      [410, on(55)],
+    );
+    expect(said.map(([, name]) => name)).toEqual(['C']);
   });
 
   it('forgets a chord whose strings died away', () => {

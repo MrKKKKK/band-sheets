@@ -184,7 +184,7 @@ export function drawRoll(
     if (chord && chord.bass >= low && chord.bass <= high) {
       const [x, wide] = placeOf(chord.bass, low, white);
       const bottom = isBlack(chord.bass) ? line + BLACK_KEYS : h;
-      drawBassMark(ctx, x + wide / 2, bottom - 4, white);
+      drawBassMark(ctx, x + wide / 2, bottom - 4, wide);
     }
   }
 

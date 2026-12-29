@@ -87,9 +87,15 @@ for (const type of TYPES) {
   if (!tones) throw new Error(`chordTones does not read C${type}`);
   const set = tones.intervals.reduce((s, i) => s | bit(i), 0);
   if (!EXACT.has(set)) EXACT.set(set, type);
-  // A triad without its fifth is two notes only.
+  // A triad without its fifth is two notes only; an added ninth without it
+  // is any three steps of a scale (C D E).
   const short = set & ~bit(7);
-  if (short !== set && count(short) >= 3 && !NO_FIFTH.has(short))
+  if (
+    short !== set &&
+    count(short) >= 3 &&
+    !type.endsWith('add9') &&
+    !NO_FIFTH.has(short)
+  )
     NO_FIFTH.set(short, type);
 }
 
@@ -130,23 +136,33 @@ function anyRoot(set: number, types: Map<number, string>): Found | null {
   return best;
 }
 
-/** `F` over G: a chord on a bass that is not one of its notes. */
-function over(set: number, bass: number): Found | null {
+/**
+ * `F` over G: a chord on a bass that is not one of its notes, `apart`
+ * semitones above its root.
+ */
+function over(
+  set: number,
+  bass: number,
+  apart: (semitones: number) => boolean,
+): Found | null {
   const found = anyRoot(set & ~bit(bass), EXACT);
-  return found && UPPER.has(found.type) ? found : null;
+  return found && UPPER.has(found.type) && apart((bass - found.root + 12) % 12)
+    ? found
+    : null;
 }
 
 function find(set: number, bass: number): Found | null {
   const root = onBass(set, bass, EXACT);
   if (root) return root;
   const inverted = anyRoot(set, EXACT);
-  // `F/G`, not `Fadd9/G`; but `C7/Bb`, not `C/Bb`.
-  if (inverted && !INVERTED.has(inverted.type))
-    return over(set, bass) ?? inverted;
+  if (inverted && INVERTED.has(inverted.type)) return inverted;
   return (
-    inverted ??
-    over(set, bass) ??
+    // `F/G`, not `Fadd9/G`; but `C7(#9)/E`, not `Cm7/E`.
+    over(set, bass, (up) => up === 2 || up === 5) ??
     onBass(set, bass, NO_FIFTH) ??
+    inverted ??
+    // The other third in the bass is no chord.
+    over(set, bass, (up) => up !== 3 && up !== 4) ??
     anyRoot(set, NO_FIFTH)
   );
 }

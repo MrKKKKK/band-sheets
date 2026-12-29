@@ -3,7 +3,7 @@
  * know the song: the main window sends it over a `BroadcastChannel`, like
  * the pop-out panel's messages, when the window asks and when it changes.
  */
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   browserChannel,
   openChannel,
@@ -30,6 +30,8 @@ export function useSendSongKey(
   on: boolean,
   factory: ChannelFactory = browserChannel,
 ): void {
+  const live = useRef(key);
+  const send = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!on) return;
     const channel = openChannel<KeyMessage, HelloMessage>(
@@ -37,18 +39,24 @@ export function useSendSongKey(
       isHello,
       factory,
     );
-    const send = () => channel.post({ type: 'key', key });
+    const post = () => channel.post({ type: 'key', key: live.current });
     // Also when the page is loaded again.
     const gone = () => channel.post({ type: 'key', key: null });
-    const unlisten = channel.listen(send);
+    const unlisten = channel.listen(post);
     window.addEventListener('pagehide', gone);
-    send();
+    send.current = post;
     return () => {
+      send.current = null;
       window.removeEventListener('pagehide', gone);
       unlisten();
       gone();
       channel.close();
     };
+  }, [on, factory]);
+  // After the channel is open.
+  useEffect(() => {
+    live.current = key;
+    send.current?.();
   }, [key, on, factory]);
 }
 

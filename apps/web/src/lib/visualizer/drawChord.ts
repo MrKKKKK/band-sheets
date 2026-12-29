@@ -10,6 +10,8 @@ export const AFTER_CARD = 336;
 const LEFT = 34;
 const RIGHT = 300;
 const NAME_SIZE = 50;
+/** The degree is not wider. */
+const DEGREE = 140;
 const SANS = "'Noto Sans JP', system-ui, sans-serif";
 export const CHORD_FONT = `600 ${NAME_SIZE}px 'JetBrains Mono', ${SANS}`;
 
@@ -38,8 +40,8 @@ export function drawChordCard(
     ctx.font = `16px ${SANS}`;
     ctx.textAlign = 'right';
     ctx.fillStyle = '#a9c3fa';
-    ctx.fillText(card.degree, RIGHT, 46);
-    room -= ctx.measureText(card.degree).width + 10;
+    ctx.fillText(card.degree, RIGHT, 46, DEGREE);
+    room -= Math.min(ctx.measureText(card.degree).width, DEGREE) + 10;
   }
   const name = card.name ?? '—';
   ctx.textAlign = 'left';
@@ -55,18 +57,18 @@ export function drawChordCard(
   if (card.note && !small) {
     ctx.font = `13px ${SANS}`;
     ctx.fillStyle = '#9aa3b2';
-    ctx.fillText(card.note, LEFT, 106);
+    ctx.fillText(card.note, LEFT, 106, RIGHT - LEFT);
   }
 }
 
-/** The ▲ near the lower end of a key whose middle is `x`. */
+/** The ▲ near the lower end of a key `wide` units wide, its middle `x`. */
 export function drawBassMark(
   ctx: CanvasRenderingContext2D,
   x: number,
   bottom: number,
-  white: number,
+  wide: number,
 ): void {
-  const half = Math.min(6, white * 0.45);
+  const half = Math.min(6, wide * 0.42);
   ctx.beginPath();
   ctx.moveTo(x - half, bottom);
   ctx.lineTo(x, bottom - 10);

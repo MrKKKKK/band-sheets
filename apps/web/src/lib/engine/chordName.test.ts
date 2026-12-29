@@ -37,6 +37,14 @@ describe('chordName', () => {
     expect(name(low(D), F, G, Bb)).toBe('Gm7/D');
   });
 
+  it('keeps a chord with tensions over one of its own notes', () => {
+    expect(name(low(E), G, Bb, C + 12, Eb + 12)).toBe('C7(#9)/E');
+    expect(name(low(Bb), C, E, G, A)).toBe('C7(13)/Bb');
+    // Both thirds.
+    expect(name(low(Eb), C, E, G)).toBeNull();
+    expect(name(low(E), C, Eb, G)).toBeNull();
+  });
+
   it('lets the bass choose between two names', () => {
     expect(name(C, E, G, A)).toBe('C6');
     expect(name(low(A), C, E, G)).toBe('Am7');
@@ -59,6 +67,8 @@ describe('chordName', () => {
     expect(name(low(C), E, Bb, D + 12)).toBe('C9');
     expect(name(low(C), E, Bb, Db + 12)).toBe('C7(b9)');
     expect(name(low(C), E, A, Bb)).toBe('C7(13)');
+    expect(name(low(C), E, A, B)).toBe('C△7(13)');
+    expect(name(low(C), Eb, F, Bb)).toBe('Cm7(11)');
     // A whole chord comes first.
     expect(name(C, E, A)).toBe('Am/C');
   });
@@ -76,6 +86,9 @@ describe('chordName', () => {
 
   it('does not guess', () => {
     expect(name(C, Db, D)).toBeNull();
+    expect(name(C, D, E)).toBeNull();
+    expect(name(D, E, F)).toBeNull();
+    expect(name(D, E, C + 12)).toBeNull();
     expect(name(C, D, E, F, G, A, B)).toBeNull();
     expect(name(C, E, F, Gb, B)).toBeNull();
   });
