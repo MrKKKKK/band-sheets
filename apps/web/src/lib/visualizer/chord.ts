@@ -19,6 +19,8 @@ export interface Naming {
   /** The keys that sounded and those that were down, seen last. */
   all: string;
   held: string;
+  /** When the newest key was pressed. */
+  pressed: number;
   /** Since when they are so (ms of the app's clock). */
   last: number;
   /** The first change not read yet; null = all read. */
@@ -26,6 +28,8 @@ export interface Naming {
   /** When it was read last. */
   read: number;
   chord: NamedChord | null;
+  /** A chord that no longer sounds goes then. */
+  until: number | null;
   /** Something sounded when it was read, though it has no name. */
   sounding: boolean;
 }
@@ -34,10 +38,12 @@ export function newNaming(): Naming {
   return {
     all: '',
     held: '',
+    pressed: -Infinity,
     last: 0,
     first: null,
     read: -Infinity,
     chord: null,
+    until: null,
     sounding: false,
   };
 }
@@ -57,16 +63,25 @@ export function nameChord(
   const all = list(sounding);
   const held = list(sounding.filter((note) => note.off === null));
   // A named chord goes on when only the damper holds it any more.
+  const pressed = notes.at(-1)?.at ?? -Infinity;
   const changed =
+    pressed !== naming.pressed ||
     all.join() !== naming.all ||
     (naming.chord === null && held.join() !== naming.held);
   naming.all = all.join();
   naming.held = held.join();
+  naming.pressed = pressed;
   if (changed) {
     naming.last = time;
     naming.first ??= time;
   }
-  if (naming.first === null) return;
+  if (naming.first === null) {
+    if (naming.until !== null && time >= naming.until) {
+      naming.chord = null;
+      naming.until = null;
+    }
+    return;
+  }
   const rest = time - naming.last;
   if (rest < GATHER_MS && (rest < LANDED_MS || time - naming.first < LATEST_MS))
     return;
@@ -83,9 +98,5 @@ export function nameChord(
     (fresh.every((key) => all.includes(key)) || all.length === 0
       ? chordName(fresh)
       : null);
-  if (naming.chord && all.length === 0) {
-    // Read once more, to take it away.
-    naming.first = time;
-    naming.last = time + SHORT_MS - GATHER_MS;
-  }
+  naming.until = naming.chord && all.length === 0 ? time + SHORT_MS : null;
 }

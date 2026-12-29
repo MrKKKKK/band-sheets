@@ -148,6 +148,37 @@ describe('nameChord', () => {
     expect(held.said.map(([, name]) => name)).toEqual(['C', 'F#']);
   });
 
+  it('reads keys pressed again under the damper', () => {
+    const strike = (ms: number, ...keys: number[]): [number, Played][] => [
+      ...keys.map((k): [number, Played] => [ms, on(k)]),
+      ...keys.map((k): [number, Played] => [ms + 250, off(k)]),
+    ];
+    const { said } = names(
+      1500,
+      [0, damper(1)],
+      ...strike(0, 48, 52, 55),
+      ...strike(400, 54, 58, 61),
+      // All of them sound already.
+      ...strike(900, 48, 52, 55),
+    );
+    expect(said.map(([, name]) => name)).toEqual(['C', 'F#', 'C']);
+  });
+
+  it('gathers the chord after a short one as any other', () => {
+    const { said } = names(
+      1500,
+      ...[48, 52, 55].map((k): [number, Played] => [0, on(k)]),
+      ...[48, 52, 55].map((k): [number, Played] => [90, off(k)]),
+      [610, on(53)],
+      [680, on(57)],
+      [750, on(60)],
+    );
+    expect(said).toEqual([
+      [90 + GATHER_MS, 'C'],
+      [750 + GATHER_MS, 'F'],
+    ]);
+  });
+
   it('does not read a chord whose fingers still land', () => {
     const { said } = names(
       1000,
