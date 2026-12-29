@@ -107,6 +107,10 @@ import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { PluginSettingsPage } from './components/PluginSettings/PluginSettingsPage';
 import { desktopPlugins, type PluginCommands } from './lib/plugins/plugins';
+import {
+  desktopImports,
+  type ImportCommands,
+} from './lib/audioImport/audioImport';
 import type { DesktopSettingsPage } from './lib/desktopSettingsPages';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
@@ -174,6 +178,8 @@ export type RootProps = {
   mcp?: McpCommands | null;
   /** The desktop app's plugin search (D7-2). Default: Tauri's in the desktop app, else none. */
   plugins?: PluginCommands | null;
+  /** Importing audio files (D12). Default: Tauri's in the desktop app, else none. */
+  imports?: ImportCommands | null;
   /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
   engine?: EngineCommands | null;
   /** The pop-out performance panel's window (D5-3c). Default: Tauri's in the desktop app, else none. */
@@ -350,6 +356,7 @@ export function Root({
   midi: midiProp,
   mcp: mcpProp,
   plugins: pluginsProp,
+  imports: importsProp,
   engine: engineProp,
   popout: popoutProp,
   visualizer: visualizerProp,
@@ -804,6 +811,11 @@ export function Root({
     if (mcpProp !== undefined) return mcpProp;
     const invoke = tauriInvoke();
     return invoke ? desktopMcp(invoke) : null;
+  });
+  const [imports] = useState(() => {
+    if (importsProp !== undefined) return importsProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopImports(invoke) : null;
   });
   const [plugins] = useState(() => {
     if (pluginsProp !== undefined) return pluginsProp;
@@ -1467,6 +1479,7 @@ export function Root({
         }}
         inboxCount={inboxWaiting}
         plugins={plugins}
+        imports={imports}
         onOpenSettings={(page) =>
           setDesktopSettingsOpen({ register: null, page })
         }

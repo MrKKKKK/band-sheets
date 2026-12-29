@@ -1,3 +1,4 @@
+mod drops;
 mod engine;
 mod import;
 mod mcp;
@@ -43,10 +44,16 @@ pub fn run() {
             app.manage(std::sync::Arc::new(import::state(
                 app.path().app_local_data_dir().ok(),
             )));
+            app.manage(drops::Drops::default());
             app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
         })
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && let tauri::WindowEvent::DragDrop(event) = event
+            {
+                drops::window_event(window.app_handle(), event);
+            }
             if window.label() == "main"
                 && matches!(event, tauri::WindowEvent::CloseRequested { .. })
             {
@@ -116,6 +123,7 @@ pub fn run() {
             engine::engine_measure_latency,
             engine::engine_monitor_input,
             engine::engine_peaks,
+            drops::import_drops,
             import::import_pick,
             import::import_start,
             import::import_status,

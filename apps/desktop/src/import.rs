@@ -18,7 +18,7 @@ use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, State as Managed};
 
-use crate::engine::Engine;
+use crate::engine::{ClipRoom, Engine};
 use crate::sync::Sync;
 
 /// Files read at the same time.
@@ -91,6 +91,9 @@ pub enum Stored {
     /// So many bytes too much for the clips' memory: nothing was stored.
     TooMuch {
         over: u64,
+        /// What the files need, and what all clips may take.
+        needs: u64,
+        limit: u64,
     },
     Files {
         files: Vec<FileView>,
@@ -369,13 +372,13 @@ impl Imports {
 
     /// Puts files that were read (damaged ones, too, when the person wants
     /// them all the same) into `blobs/` with `put`: all of them or, when the
-    /// clips' memory has no room for all (`left` bytes at `rate` Hz; none =
+    /// clips' memory has no room for all (none =
     /// not known), none.
     pub fn store(
         &self,
         batch: u32,
         ids: &[usize],
-        room: Option<(u64, Option<u32>)>,
+        room: Option<ClipRoom>,
         put: impl Fn(&Path) -> Result<String, String>,
     ) -> Result<Stored, String> {
         let mut works = Vec::new();
@@ -396,7 +399,7 @@ impl Imports {
                     return Err(format!("file {id} twice"));
                 }
                 works.push((id, work.clone()));
-                let rate = room.and_then(|(_, rate)| rate).unwrap_or(info.rate);
+                let rate = room.and_then(|r| r.rate).unwrap_or(info.rate);
                 needs = needs.saturating_add(ice_engine::clip::needs(
                     info.frames,
                     info.rate,
@@ -404,10 +407,14 @@ impl Imports {
                     info.channels,
                 ));
             }
-            if let Some((left, _)) = room
+            if let Some(ClipRoom { left, limit, .. }) = room
                 && needs > left
             {
-                return Ok(Stored::TooMuch { over: needs - left });
+                return Ok(Stored::TooMuch {
+                    over: needs - left,
+                    needs,
+                    limit,
+                });
             }
             for &id in ids {
                 let item = &mut items[id];
@@ -703,10 +710,20 @@ mod tests {
 
         // No room for both: nothing is stored.
         let needs = 48_000 * 8 + ice_engine::clip::needs(info(1).frames, info(1).rate, 48_000, 2);
-        let room = |left| Some((left, Some(48_000)));
+        let room = |left| {
+            Some(ClipRoom {
+                left,
+                limit: 9_000_000,
+                rate: Some(48_000),
+            })
+        };
         assert_eq!(
             imports.store(batch, &[0, 1], room(needs - 5), |_| unreachable!()),
-            Ok(Stored::TooMuch { over: 5 })
+            Ok(Stored::TooMuch {
+                over: 5,
+                needs,
+                limit: 9_000_000
+            })
         );
         // The disk is full at the second one: both can be tried again.
         let puts = std::cell::Cell::new(0);

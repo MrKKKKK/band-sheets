@@ -68,6 +68,8 @@
 }
 
 .body {
+  /* The import's results lie over it (D12). */
+  position: relative;
   flex: 1 1 auto;
   display: flex;
   min-height: 0;
@@ -206,6 +208,12 @@
   display: flex;
   height: 56px;
   border-bottom: 1px solid var(--frame-border);
+}
+
+/* Files are held over an audio track (D12). */
+.rowTarget,
+.rowTarget .head {
+  background: var(--frame-active-bg);
 }
 
 .head {

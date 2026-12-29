@@ -195,6 +195,8 @@ export type WorkspaceEngine = {
   status: EngineStatus | null;
   /** Reads the status now (after a call made elsewhere). */
   refresh(): Promise<void>;
+  /** Starts the engine and gives it the song as it is now (D12). */
+  prepare(): Promise<void>;
   playing: boolean;
   /** The tempo the engine plays at (the song's, at the practice speed). */
   bpm: number;
@@ -1694,6 +1696,7 @@ export function useWorkspaceEngine(
     // A stopped engine runs no insert (a restarted one answers again).
     insertStates: running ? shownStates : NO_STATES,
     unsavedInserts: unsaved,
+    prepare,
     measureLoudness: async () => {
       if (!engine) throw new Error('no engine');
       await prepare();
