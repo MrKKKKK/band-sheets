@@ -201,7 +201,9 @@ export function importWords(state: ImportState, t: Translate): string | null {
   const { job, rows, notice } = state;
   if (job?.shown) {
     const files = job.files.filter((f) => f.state !== 'cancelled');
-    const read = files.filter((f) => f.state === 'read');
+    const read = files.filter(
+      (f) => f.state === 'read' || f.state === 'stored',
+    );
     if (job.phase === 'recording')
       return read.length === 1
         ? t('arrange.import.recordingOne', { name: read[0].name })
