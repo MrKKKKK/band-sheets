@@ -1550,6 +1550,14 @@ impl Engine {
     pub fn clip_room(&self) -> Result<(u64, Option<u32>), String> {
         self.start()?;
         let until = Instant::now() + CLIP_TIMEOUT;
+        // One that starts again gets the song's clips back first.
+        while matches!(
+            self.status().state,
+            EngineState::Starting | EngineState::Restarting
+        ) && Instant::now() < until
+        {
+            std::thread::sleep(WATCH_EVERY);
+        }
         loop {
             let room = self.request("clip.room", Value::Object(Map::new()), CALL_TIMEOUT)?;
             if room["reading"].as_u64().unwrap_or(0) == 0 || Instant::now() > until {
@@ -2529,6 +2537,9 @@ mod tests {
 
         call("debug.crash", Value::Null);
         wait_until(&engine, |s| s.crashes == 1);
+        // The room is told by the new engine, once it has everything back.
+        assert!(engine.clip_room().unwrap().0 > 0);
+        assert_eq!(engine.status().state, EngineState::Running);
         songs(&engine, json!({ "b": "current" }));
         let i = engine.lock();
         assert_eq!(

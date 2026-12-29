@@ -36,6 +36,8 @@ const MAX_GAIN: f64 = 24.0;
 const SLACK: u64 = 4_608;
 /// How much of an M4A's index is read for its trim.
 const MAX_MOOV: u64 = 64 << 20;
+/// The most bytes between two MP3 packets looked through (a tag's pictures).
+const MAX_JUNK: usize = 64 << 20;
 
 /// Why nothing was read: `reason` is for the app, `message` for the log.
 #[derive(Debug, Clone, PartialEq)]
@@ -417,13 +419,14 @@ fn decode(
     let expected = match (track.num_frames, trim) {
         (Some(n), Some(t)) if mp3 => {
             let padding = u64::from(track.padding.unwrap_or(0));
-            Some(n + t.start + padding)
+            Some(n.saturating_add(t.start).saturating_add(padding))
         }
         (Some(n), _) if !mp3 && in_frames(&track, rate) && !endless => Some(n),
         _ => None,
     };
     sink.skip = trim.map_or(0, |t| t.start);
-    let mut follow = if mp3 {
+    // In another container its packets need not follow each other.
+    let mut follow = if mp3 && format.format_info().short_name == "mp3" {
         Some(Follow::new(
             File::open(input).map_err(|e| fail("cannotOpen", e))?,
         ))
@@ -457,8 +460,15 @@ fn decode(
                 break;
             }
         };
-        if follow.as_mut().is_some_and(|f| f.lost_before(&packet.data)) {
-            reader.damage.shifted.get_or_insert(sink.total);
+        match follow.as_mut().map(|f| f.lost_before(&packet.data)) {
+            None | Some(Some(false)) => {}
+            // The first place is enough.
+            Some(Some(true)) => {
+                reader.damage.shifted.get_or_insert(sink.total);
+                follow = None;
+            }
+            // Not found: never searched for again.
+            Some(None) => follow = None,
         }
         if !reader.take(&packet, sink)? {
             break;
@@ -625,13 +635,13 @@ impl Follow {
         true
     }
 
-    /// Whether something between the last packet and this one was lost.
-    fn lost_before(&mut self, data: &[u8]) -> bool {
+    /// Whether something between the last packet and this one was lost;
+    /// none = this one is not to be found.
+    fn lost_before(&mut self, data: &[u8]) -> Option<bool> {
         let mut junk = 0;
         loop {
-            if !self.fill(junk + data.len()) {
-                // Not found: nothing to say.
-                return false;
+            if junk > MAX_JUNK || !self.fill(junk + data.len()) {
+                return None;
             }
             if self.buf[self.at + junk..].starts_with(data) {
                 break;
@@ -649,7 +659,7 @@ impl Follow {
         let lost = self.begun && junk > 0 && !tag;
         self.begun = true;
         self.at += junk + data.len();
-        lost
+        Some(lost)
     }
 }
 
@@ -674,7 +684,7 @@ fn moov(input: &Path) -> Option<Vec<u8>> {
     let mut file = File::open(input).ok()?;
     let len = file.metadata().ok()?.len();
     let mut at = 0u64;
-    while at + 8 <= len {
+    while len.saturating_sub(at) >= 8 {
         file.seek(SeekFrom::Start(at)).ok()?;
         let mut head = [0u8; 16];
         let got = file.read(&mut head).ok()?;
@@ -687,7 +697,7 @@ fn moov(input: &Path) -> Option<Vec<u8>> {
             return None;
         }
         if &head[4..8] == b"moov" {
-            if at + size > len || size > MAX_MOOV {
+            if size > len - at || size > MAX_MOOV {
                 return None;
             }
             let mut body = vec![0; (size - begins) as usize];
@@ -731,8 +741,9 @@ fn itunes_trim(moov: &[u8]) -> Option<Trim> {
     let rest = &moov[tag + 8..];
     let data = rest.windows(4).take(64).position(|w| w == b"data")?;
     // The data's type and language come first.
-    let text = rest.get(data + 12..)?;
-    let text = std::str::from_utf8(&text[..text.len().min(44)]).ok()?;
+    let size = be32(rest, data.checked_sub(4)?)? as usize;
+    let text = rest.get(data + 12..(data - 4).checked_add(size)?)?;
+    let text = std::str::from_utf8(text).ok()?;
     let mut fields = text.split_ascii_whitespace().skip(1);
     let start = u64::from_str_radix(fields.next()?, 16).ok()?;
     let _padding = fields.next()?;
@@ -777,14 +788,17 @@ fn edit_trim(moov: &[u8], id: u32, rate: u32) -> Option<Trim> {
         }
     }
     let &(duration, begins) = edits.first()?;
-    let frames = |n: u64, scale: u32| u128::from(n) * u128::from(rate) / u128::from(scale);
+    let frames = |n: u64, scale: u32| {
+        let frames = u128::from(n) * u128::from(rate) / u128::from(scale);
+        u64::try_from(frames).unwrap_or(u64::MAX)
+    };
     // The film's units are coarse: never too short by one of them.
     let end = (edits.len() == 1 && duration > 0).then(|| {
         let more = u64::from(film < rate);
-        End::Valid(frames(duration + more, film) as u64)
+        End::Valid(frames(duration.saturating_add(more), film))
     });
     Some(Trim {
-        start: frames(begins, media) as u64,
+        start: frames(begins, media),
         end,
     })
 }
@@ -1040,6 +1054,38 @@ mod tests {
         assert_eq!(done.frames, 24_000);
         assert_eq!(got, all[2 * 2_112..2 * 26_112]);
         assert!(whole.frames > 26_112);
+    }
+
+    #[test]
+    fn sizes_that_lie_are_no_index() {
+        let dir = Dir::new("sizes");
+        let file = dir.0.join("lies.m4a");
+        let free = [0, 0, 0, 8, b'f', b'r', b'e', b'e'];
+        for (name, size) in [
+            (b"skip", u64::MAX - 7),
+            (b"skip", u64::MAX - 8),
+            (b"moov", u64::MAX),
+        ] {
+            let mut bytes = free.to_vec();
+            bytes.extend([0, 0, 0, 1]);
+            bytes.extend(name);
+            bytes.extend(size.to_be_bytes());
+            bytes.extend([0; 32]);
+            std::fs::write(&file, bytes).unwrap();
+            assert_eq!(moov(&file), None);
+        }
+    }
+
+    #[test]
+    fn a_packet_that_is_not_in_the_file_is_told_as_such() {
+        let dir = Dir::new("follow");
+        let file = dir.0.join("packets");
+        std::fs::write(&file, b"onetwo..three").unwrap();
+        let mut follow = Follow::new(File::open(&file).unwrap());
+        assert_eq!(follow.lost_before(b"one"), Some(false));
+        assert_eq!(follow.lost_before(b"two"), Some(false));
+        assert_eq!(follow.lost_before(b"three"), Some(true));
+        assert_eq!(follow.lost_before(b"four"), None);
     }
 
     #[test]

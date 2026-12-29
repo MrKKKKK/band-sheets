@@ -790,7 +790,7 @@ fn import_command() -> bool {
         say(&serde_json::json!({ "progress": p }))
     });
     // Nobody there any more: the file is nobody's.
-    if !say(&answer) {
+    if !say(&answer) && answer["done"].is_object() {
         let _ = std::fs::remove_file(output);
     }
     true
@@ -818,7 +818,8 @@ fn import_answer(
 }
 
 fn main() {
-    if plugin_command() || import_command() {
+    // First the one that takes any file name: the other reads them as text.
+    if import_command() || plugin_command() {
         return;
     }
     guard_plugins();

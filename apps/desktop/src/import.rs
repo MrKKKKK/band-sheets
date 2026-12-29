@@ -339,7 +339,8 @@ impl Imports {
         view(&self.lock(), batch)
     }
 
-    /// 「やめる」: one file, or all of them. What is stored stays.
+    /// 「やめる」: one file, or all of them. What is stored, or being stored,
+    /// stays as it is.
     pub fn cancel(&self, batch: u32, id: Option<usize>) -> Result<Batch, String> {
         let mut inner = self.lock();
         let (_, items) = inner.batches.get_mut(&batch).ok_or("no such batch")?;
@@ -385,6 +386,7 @@ impl Imports {
             for (n, &id) in ids.iter().enumerate() {
                 let Some(Item {
                     step: Step::Read { info },
+                    work: Some(work),
                     ..
                 }) = items.get(id)
                 else {
@@ -393,6 +395,7 @@ impl Imports {
                 if ids[..n].contains(&id) {
                     return Err(format!("file {id} twice"));
                 }
+                works.push((id, work.clone()));
                 let rate = room.and_then(|(_, rate)| rate).unwrap_or(info.rate);
                 needs = needs.saturating_add(ice_engine::clip::needs(
                     info.frames,
@@ -411,12 +414,15 @@ impl Imports {
                 if let Step::Read { info } = &item.step {
                     item.step = Step::Storing { info: info.clone() };
                 }
-                works.push((id, item.work.clone().ok_or("no work file")?));
             }
         }
         // Copied without the lock: the page goes on asking.
         let mut stored: Vec<(usize, Result<String, String>)> = Vec::new();
         for (id, work) in &works {
+            // Discarded meanwhile: no more copies.
+            if !self.lock().batches.contains_key(&batch) {
+                break;
+            }
             let blob = put(work);
             let failed = blob.is_err();
             stored.push((*id, blob));
@@ -717,6 +723,21 @@ mod tests {
             imports.status(batch).unwrap().files[0].step,
             Step::Read { .. }
         ));
+        // Discarded while the first one is copied: the second one is not.
+        let gone = imports
+            .offer(vec![media("burst.ogg"), media("plain.mp3")])
+            .batch;
+        imports.start(gone).unwrap();
+        settled(&imports, gone);
+        puts.set(0);
+        let over = imports.store(gone, &[0, 1], None, |_| {
+            puts.set(puts.get() + 1);
+            imports.discard(gone);
+            Ok("a.wav".into())
+        });
+        assert!(over.is_err());
+        assert_eq!(puts.get(), 1);
+        assert_eq!(works(&work), 1 + 3);
         let done = imports
             .store(batch, &[0, 1], room(needs), |work| {
                 assert!(work.is_file());
