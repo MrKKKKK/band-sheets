@@ -11,6 +11,8 @@ import {
   type FakeVisualizer,
 } from '../lib/visualizer/fakeVisualizer';
 import { drawKit } from '../lib/visualizer/drawKit';
+import { VISUALIZER_CHANNEL } from '../hooks/useSongKey';
+import { createFakeChannels } from '../lib/popout/fakePopout';
 import { DEFAULT_LAYOUT, PADS } from '../lib/visualizer/kit';
 import { drawLanes } from '../lib/visualizer/drawLanes';
 import { drawRoll } from '../lib/visualizer/drawRoll';
@@ -67,6 +69,7 @@ const setup = (
     speed?: string;
     keys?: string;
     range?: string;
+    chords?: boolean;
   } = {},
 ) => ({
   commands: createFakeVisualizer(ports),
@@ -186,6 +189,7 @@ export const EveryFrame: Story = {
                   dim: still,
                   range,
                   damper: '',
+                  chord: null,
                   flow: 185,
                 });
             const trails = newTrails();
@@ -329,6 +333,8 @@ export const BarAndChoices: Story = {
       drums: 'TD-17',
       keys: null,
       range: 'all',
+      chords: true,
+      degrees: true,
       layouts: {},
     });
     await userEvent.click(c.getByLabelText('常に手前'));
@@ -584,6 +590,101 @@ export const PianoRollPlayedGreen: Story = {
     background: 'green',
   }),
   render: (args) => <Tune {...args} />,
+};
+
+/** The song's key, as the main window sends it. */
+function withKey(key: string) {
+  const channels = createFakeChannels();
+  const main = channels(VISUALIZER_CHANNEL);
+  const send = () => main.postMessage({ type: 'key', key });
+  main.addEventListener('message', send);
+  return channels;
+}
+/** Holds `keys`, as soon as the keyboard is listened to. */
+const chord =
+  (...keys: number[]): NonNullable<Story['play']> =>
+  async ({ args }) => {
+    const fake = args.commands as FakeVisualizer;
+    await waitFor(() => expect(fake.listening).toBe('UM-ONE'));
+    fake.play({ type: 'sustain', depth: 0.6 }, ...keys.map((k) => on(k, 90)));
+    // Named, and grown a little.
+    await new Promise((done) => setTimeout(done, 1200));
+  };
+const KEYBOARD = { view: 'roll', keys: 'UM-ONE' };
+
+/** The chord's name, its degree and its bass (canvas VizChord). */
+export const ChordName: Story = {
+  args: { ...setup(['UM-ONE'], KEYBOARD), channels: withKey('C') },
+  play: chord(52, 60, 67, 72),
+};
+export const ChordNameLong: Story = {
+  args: {
+    ...setup(['UM-ONE'], { ...KEYBOARD, background: 'green' }),
+    channels: withKey('C#m'),
+  },
+  play: chord(56, 59, 64, 73, 78, 83),
+};
+export const ChordNameBlackBass: Story = {
+  args: setup(['UM-ONE'], { ...KEYBOARD, range: 'played' }),
+  play: chord(54, 58, 61, 64),
+};
+export const ChordNameUnreadable: Story = {
+  args: setup(['UM-ONE'], KEYBOARD),
+  play: chord(60, 61, 62),
+};
+export const ChordNameSmall: Story = {
+  args: { ...setup(['UM-ONE'], KEYBOARD), channels: withKey('C') },
+  render: (args) => (
+    <div style={{ width: 480, height: 340, transform: 'scale(1)' }}>
+      <VisualizerScreen {...args} />
+    </div>
+  ),
+  play: chord(52, 60, 67),
+};
+
+/** 「コード名を出す」 and 「度数を出す」, kept on this PC. */
+export const ChordNameChoices: Story = {
+  args: {
+    ...setup(['UM-ONE'], KEYBOARD),
+    channels: withKey('C'),
+    barMs: 60_000,
+  },
+  play: async (context) => {
+    const { args, canvasElement } = context;
+    const c = within(canvasElement);
+    await chord(52, 60, 67)(context);
+    /** How many pixels of the degree's place are lit. */
+    const lit = (x: number, y: number, w: number, h: number) => {
+      const canvas = canvasElement.querySelector('canvas')!;
+      const scale = Math.min(canvas.width / 900, canvas.height / 640);
+      const [a, b, wide, high] = [x, y, w, h].map((v) => Math.round(v * scale));
+      const { data } = canvas.getContext('2d')!.getImageData(a, b, wide, high);
+      let n = 0;
+      for (let i = 2; i < data.length; i += 4) if (data[i] > 150) n++;
+      return n;
+    };
+    const name = () => lit(34, 40, 90, 40);
+    const degree = () => lit(200, 32, 100, 18);
+    await waitFor(() => expect(name()).toBeGreaterThan(20));
+    await expect(degree()).toBeGreaterThan(10);
+
+    await userEvent.pointer({
+      target: c.getByTestId('visualizer-screen'),
+      coords: { x: 50, y: 50 },
+    });
+    await userEvent.click(c.getByLabelText('度数を出す'));
+    await waitFor(() => expect(degree()).toBe(0));
+    await expect(name()).toBeGreaterThan(20);
+    await userEvent.click(c.getByLabelText('コード名を出す'));
+    await expect(c.getByLabelText('度数を出す')).toBeDisabled();
+    await expect(loadVisualizerSettings(args.storage)).toMatchObject({
+      chords: false,
+      degrees: false,
+    });
+    // Only the piano roll has them.
+    await userEvent.click(c.getByRole('button', { name: 'レーン' }));
+    await expect(c.queryByLabelText('コード名を出す')).toBeNull();
+  },
 };
 
 export const PianoRollFlows: Story = {

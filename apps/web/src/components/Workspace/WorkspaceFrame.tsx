@@ -95,6 +95,7 @@ import type { SetPlayContext } from '../../lib/setPlay';
 import { displayKey, transposeKey } from '../../lib/transpose';
 import { useSetAdvance } from '../../hooks/useSetAdvance';
 import { usePopoutHost } from '../../hooks/usePopoutHost';
+import { useSendSongKey } from '../../hooks/useSongKey';
 import { isSetId } from '../../lib/setlist';
 import type { ChannelFactory, PopoutCommands } from '../../lib/popout/popout';
 import {
@@ -285,6 +286,14 @@ export function WorkspaceFrame({
           : written.key,
     }),
     [written, setTempo, setTranspose],
+  );
+  // The visualizer spells the chords played for it (#342).
+  useSendSongKey(
+    (setTranspose !== 0 ? transposeKey(written.key, setTranspose) : null) ??
+      written.key ??
+      null,
+    onOpenVisualizer !== undefined,
+    popoutChannels,
   );
   const syncroom = useSyncroom(
     engine,

@@ -4,6 +4,9 @@
  * it is down and then flows upwards. What only the damper still holds goes on
  * hatched inside an outline. How hard it was hit shows by brightness.
  */
+import { degreeOf, showChord } from '../engine/chordName';
+import { displayKey } from '../transpose';
+import { AFTER_CARD, drawBassMark, drawChordCard } from './drawChord';
 import { appTime, unitsIn, type Size } from './flow';
 import { BACKGROUNDS, EDGE, isSmall, mix, Pen, type PenOptions } from './pen';
 import { endOf, type Note, type Roll } from './roll';
@@ -25,6 +28,19 @@ export interface RollOptions extends PenOptions, Size {
   range: 'all' | 'played';
   /** Over the damper's gauge. */
   damper: string;
+  /** The chord's name; null = not shown. */
+  chord: ChordOptions | null;
+}
+
+export interface ChordOptions {
+  /** The open song's key (`parseKey`); null = not known. */
+  key: string | null;
+  /** The root's degree in that key, too. */
+  degree: boolean;
+  /** 「キー {key}」, 「ベース ▲」 and 「コードとして読めない」. */
+  keyName(key: string): string;
+  bass: string;
+  unreadable: string;
 }
 
 const isBlack = (key: number) => [1, 3, 6, 8, 10].includes(key % 12);
@@ -144,12 +160,41 @@ export function drawRoll(
       if (lit) pen.fill(COLOR, 1, (c) => c.rect(x, line - 5, wide, 4));
     }
 
-  if (roll.depth !== null && !isSmall(o.width, o.height)) {
-    pen.text(o.damper, 14, 20, 12, 'left');
+  const small = isSmall(o.width, o.height);
+  // Without an instrument there is nothing to name.
+  const card = o.dim ? null : o.chord;
+  if (card) {
+    const { chord, sounding } = roll.naming;
+    const { key } = card;
+    const degree =
+      chord && card.degree && key !== null ? degreeOf(chord.root, key) : null;
+    drawChordCard(
+      ctx,
+      pen,
+      {
+        name: chord && showChord(chord.symbol, key),
+        degree:
+          degree !== null && key !== null
+            ? `${degree} · ${card.keyName(displayKey(key))}`
+            : '',
+        note: chord ? card.bass : sounding ? card.unreadable : '',
+      },
+      small,
+    );
+    if (chord && chord.bass >= low && chord.bass <= high) {
+      const [x, wide] = placeOf(chord.bass, low, white);
+      const bottom = isBlack(chord.bass) ? line + BLACK_KEYS : h;
+      drawBassMark(ctx, x + wide / 2, bottom - 4, white);
+    }
+  }
+
+  if (roll.depth !== null && !small) {
+    const left = card ? AFTER_CARD : 14;
+    pen.text(o.damper, left, card ? 30 : 20, 12, 'left');
     const steps = Math.ceil(roll.depth * 4);
     for (let i = 0; i < 4; i++) {
       const box = (c: CanvasRenderingContext2D) =>
-        c.roundRect(14 + i * 16, 34, 12, 18, 2);
+        c.roundRect(left + i * 16, card ? 42 : 34, 12, 18, 2);
       if (i < steps) pen.mark(DAMPER, 1, box);
       pen.stroke(DAMPER, 1.5, box);
     }

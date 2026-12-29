@@ -13,7 +13,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { KitPanel } from '../components/Visualizer/KitPanel';
 import { LaneOrderEditor } from '../components/Visualizer/LaneOrderEditor';
 import { LayoutEditor } from '../components/Visualizer/LayoutEditor';
+import { useSongKey } from '../hooks/useSongKey';
 import { useT } from '../hooks/useT';
+import type { ChannelFactory } from '../lib/popout/popout';
 import {
   loadVisualizerSettings,
   saveVisualizerSettings,
@@ -23,7 +25,8 @@ import {
 } from '../lib/storage';
 import { drawKit, type KitOptions } from '../lib/visualizer/drawKit';
 import { drawLanes, flowing } from '../lib/visualizer/drawLanes';
-import { drawRoll } from '../lib/visualizer/drawRoll';
+import { CHORD_FONT } from '../lib/visualizer/drawChord';
+import { drawRoll, type ChordOptions } from '../lib/visualizer/drawRoll';
 import { FLOW } from '../lib/visualizer/flow';
 import { PAD_NAMES, PADS } from '../lib/visualizer/kit';
 import {
@@ -32,7 +35,7 @@ import {
   type SavedLayout,
 } from '../lib/visualizer/layout';
 import { listenToDevice, type ListenState } from '../lib/visualizer/listen';
-import { newRoll, press, rolling } from '../lib/visualizer/roll';
+import { newRoll, press, readChord, rolling } from '../lib/visualizer/roll';
 import { hear, known, moving, newStage } from '../lib/visualizer/stage';
 import { newTrails, trace } from '../lib/visualizer/trails';
 import type {
@@ -48,6 +51,8 @@ export type VisualizerScreenProps = {
   storage: KeyValueStorage | null;
   /** How long the bar stays after the mouse stops. */
   barMs?: number;
+  /** Tests: the channel to the main window. */
+  channels?: ChannelFactory;
 };
 
 const BAR_MS = 3000;
@@ -102,6 +107,7 @@ export function VisualizerScreen({
   commands,
   storage,
   barMs = BAR_MS,
+  channels,
 }: VisualizerScreenProps) {
   const t = useT();
   const [settings, setSettings] = useState(() =>
@@ -119,7 +125,8 @@ export function VisualizerScreen({
   const [stage] = useState(newStage);
   const [trails] = useState(newTrails);
   const [roll] = useState(newRoll);
-  const { background, range, speed, view } = settings;
+  const { background, chords, degrees, range, speed, view } = settings;
+  const songKey = useSongKey(channels);
   const playedAs: PlayedAs = view === 'roll' ? 'keys' : 'drums';
   const chosen = settings[playedAs];
   const heard = found?.as === playedAs ? found : null;
@@ -159,6 +166,7 @@ export function VisualizerScreen({
         flow: number;
         range: VisualizerSettings['range'];
         damper: string;
+        chord: ChordOptions | null;
       })
     | null
   >(null);
@@ -183,6 +191,7 @@ export function VisualizerScreen({
       const o = { ...options.current, width, height };
       let more = moving(stage, now);
       if (o.view === 'roll') {
+        readChord(roll, now);
         drawRoll(ctx, roll, now, o);
         more = rolling(roll, now, o);
       } else if (o.view === 'lanes') {
@@ -203,6 +212,15 @@ export function VisualizerScreen({
         flow: FLOW[speed],
         range,
         damper: t('visualizer.damper'),
+        chord: chords
+          ? {
+              key: songKey,
+              degree: degrees,
+              keyName: (key) => t('visualizer.chord.key', { key }),
+              bass: t('visualizer.chord.bass'),
+              unreadable: t('visualizer.chord.unreadable'),
+            }
+          : null,
         background,
         layout: layout.places,
         lanes: layout,
@@ -223,12 +241,27 @@ export function VisualizerScreen({
     update();
     motion?.addEventListener('change', update);
     return () => motion?.removeEventListener('change', update);
-  }, [view, speed, range, background, offline, isEditing, layout, paint, t]);
+  }, [
+    view,
+    speed,
+    range,
+    chords,
+    degrees,
+    songKey,
+    background,
+    offline,
+    isEditing,
+    layout,
+    paint,
+    t,
+  ]);
 
   useEffect(() => {
     const c = canvas.current;
     // The names' font may come after the first frame.
     void document.fonts?.ready.then(paint);
+    // Only the canvas uses it: nothing else would load it.
+    void document.fonts?.load(CHORD_FONT, 'C').then(paint, () => {});
     window.addEventListener('resize', paint);
     const seen =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(paint);
@@ -568,6 +601,27 @@ export function VisualizerScreen({
               </button>
             ))}
           </div>
+        ) : null}
+        {view === 'roll' ? (
+          <>
+            <label className={styles.field}>
+              <input
+                type="checkbox"
+                checked={chords}
+                onChange={(e) => change({ chords: e.target.checked })}
+              />
+              {t('visualizer.chord.show')}
+            </label>
+            <label className={styles.field}>
+              <input
+                type="checkbox"
+                checked={degrees}
+                disabled={!chords}
+                onChange={(e) => change({ degrees: e.target.checked })}
+              />
+              {t('visualizer.chord.degrees')}
+            </label>
+          </>
         ) : null}
         <label className={styles.field}>
           {t('visualizer.device')}

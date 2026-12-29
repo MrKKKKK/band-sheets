@@ -11,6 +11,7 @@ import {
   type Clock,
   type Size,
 } from './flow';
+import { nameChord, newNaming, type Naming } from './chord';
 import type { PlayedEvent } from './visualizer';
 
 /** From here the damper holds the notes. */
@@ -37,10 +38,18 @@ export interface Roll {
   depth: number | null;
   /** The lowest and the highest key played. */
   range: [number, number] | null;
+  /** The chord they make. */
+  naming: Naming;
 }
 
 export function newRoll(): Roll {
-  return { notes: [], clock: null, depth: null, range: null };
+  return {
+    notes: [],
+    clock: null,
+    depth: null,
+    range: null,
+    naming: newNaming(),
+  };
 }
 
 export function press(roll: Roll, event: PlayedEvent, now: number): void {
@@ -88,6 +97,11 @@ export function press(roll: Roll, event: PlayedEvent, now: number): void {
 export function endOf(note: Note, time: number): number {
   if (note.end !== null) return note.end;
   return note.off === null ? time : Math.min(time, note.off + RING_MS);
+}
+
+/** Names the chord that sounds now; called for every frame. */
+export function readChord(roll: Roll, now: number): void {
+  nameChord(roll.naming, roll.notes, appTime(roll.clock, now), endOf);
 }
 
 /** Something still flows: another frame is needed. */
