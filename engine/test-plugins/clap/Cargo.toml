@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 clack-plugin = "0.2"
-clack-extensions = { version = "0.2", features = ["clack-plugin", "audio-ports", "gui", "state"] }
+clack-extensions = { version = "0.2", features = ["clack-plugin", "audio-ports", "gui", "render", "state"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

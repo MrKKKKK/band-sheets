@@ -190,7 +190,10 @@ impl IAudioProcessorTrait for Plugin {
         0
     }
 
-    unsafe fn setupProcessing(&self, _setup: *mut ProcessSetup) -> tresult {
+    unsafe fn setupProcessing(&self, setup: *mut ProcessSetup) -> tresult {
+        let offline =
+            (*setup).processMode == vst3::Steinberg::Vst::ProcessModes_::kOffline as int32;
+        self.settings.set_offline(offline);
         kResultOk
     }
 
@@ -202,6 +205,10 @@ impl IAudioProcessorTrait for Plugin {
         let Some(data) = data.as_mut() else {
             return kInvalidArgument;
         };
+        // The same as at the setup, or it is not told right.
+        self.settings.set_offline(
+            data.processMode == vst3::Steinberg::Vst::ProcessModes_::kOffline as int32,
+        );
         let frames = data.numSamples.max(0) as usize;
         if frames == 0 || data.numInputs < 1 || data.numOutputs < 1 {
             return kResultOk;

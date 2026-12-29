@@ -1131,6 +1131,8 @@ pub struct Renderer {
     arm: Option<Arm>,
     probe: Option<Probe>,
     synth: Synth,
+    /// Writing a file, not playing ([`Renderer::to_file`]).
+    file: bool,
     feed: Feed,
     shared: Arc<Shared>,
 }
@@ -1184,9 +1186,67 @@ impl Renderer {
             arm: None,
             probe: None,
             synth: Synth::new(f64::from(sample_rate)),
+            file: false,
             feed,
             shared,
         }
+    }
+
+    /// For writing a file (#328, [`crate::export`]): what goes past ±1 is
+    /// kept, for who writes it to say.
+    pub fn to_file(mut self) -> Self {
+        self.file = true;
+        self
+    }
+
+    /// Takes what was sent, making no sound: between lines while nothing is
+    /// written yet, so the plugins have run only as long as they are told
+    /// to and the same song gives the same file.
+    pub fn take_commands(&mut self) {
+        while let Ok(command) = self.feed.commands.pop() {
+            self.apply(command);
+        }
+    }
+
+    /// Stopped, everything taken, each fader where it is set (not moving
+    /// there from 0 dB, which would let a muted track's first notes out).
+    pub fn settle(&mut self) {
+        self.take_commands();
+        self.halt();
+        for strip in self.strips.iter_mut().flatten() {
+            *strip = Strip::new(strip.settings);
+        }
+    }
+
+    pub fn play_from_start(&mut self) {
+        self.decks[self.now].frame = 0;
+        self.start();
+    }
+
+    /// The frame the song ends at: `end_tick`, or the end of the last clip
+    /// that is heard.
+    pub fn song_end(&self, end_tick: u64) -> u64 {
+        let mut end = 0;
+        for project in 0..MAX_PROJECTS {
+            if !self.buses[project].on {
+                continue;
+            }
+            let tick_frames = self.deck(project).tick_frames(self.sample_rate);
+            let at = |tick: u64| (tick as f64 * tick_frames).round() as u64;
+            end = end.max(at(end_tick));
+            for clip in &self.clips[project] {
+                let Some(audio) = &clip.audio else { continue };
+                let silent = clip.place.channel.is_some_and(|t| {
+                    self.strips[project][FIRST_TRACK + usize::from(t)]
+                        .settings
+                        .mute
+                });
+                if !clip.place.mute && !silent {
+                    end = end.max(at(clip.place.tick) + audio.frames() as u64);
+                }
+            }
+        }
+        end
     }
 
     /// The clock of a project's deck.
@@ -1959,9 +2019,7 @@ impl Renderer {
     /// Fills `out` (interleaved, `channels` per frame).
     pub fn render(&mut self, out: &mut [f32]) {
         let began = self.shared.now_ns();
-        while let Ok(command) = self.feed.commands.pop() {
-            self.apply(command);
-        }
+        self.take_commands();
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
         let mut true_peak = 0.0f32;
@@ -2015,7 +2073,10 @@ impl Renderer {
                     mix[1] += self.send.back(1)[i];
                 }
                 for (c, m) in mix.iter_mut().enumerate() {
-                    *m = (*m * self.master_gain).clamp(-1.0, 1.0);
+                    *m *= self.master_gain;
+                    if !self.file {
+                        *m = m.clamp(-1.0, 1.0);
+                    }
                     peaks[0][c] = peaks[0][c].max(m.abs());
                 }
                 match chunk {

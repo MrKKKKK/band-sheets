@@ -449,6 +449,8 @@ struct Editor {
 
 /// The audio thread's side.
 pub struct Processor {
+    /// `ProcessModes_`.
+    mode: int32,
     processor: ComPtr<IAudioProcessor>,
     changes: ComWrapper<NoChanges>,
     events: ComWrapper<NoEvents>,
@@ -469,7 +471,13 @@ pub fn load(
     id: Option<&str>,
     rate: f64,
     max_block: usize,
+    offline: bool,
 ) -> Result<(Vst3, Processor), String> {
+    let mode = if offline {
+        ProcessModes_::kOffline
+    } else {
+        ProcessModes_::kRealtime
+    } as int32;
     let module = load_module(path)?;
     let cid = match id {
         Some(id) => parse_class_id(id).ok_or_else(|| format!("{id} is not a class id"))?,
@@ -565,7 +573,7 @@ pub fn load(
             return Err("the plugin cannot process 32-bit samples".into());
         }
         let mut setup = ProcessSetup {
-            processMode: ProcessModes_::kRealtime as int32,
+            processMode: mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             maxSamplesPerBlock: max_block as int32,
             sampleRate: rate,
@@ -600,6 +608,7 @@ pub fn load(
             module: module.clone(),
         };
         let processor = Processor {
+            mode,
             processor,
             changes: ComWrapper::new(NoChanges),
             events: ComWrapper::new(NoEvents),
@@ -905,7 +914,7 @@ impl Processor {
             .as_com_ref::<IEventList>()
             .map_or(std::ptr::null_mut(), |e| e.as_ptr());
         let mut data = ProcessData {
-            processMode: ProcessModes_::kRealtime as int32,
+            processMode: self.mode,
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             numSamples: frames as int32,
             numInputs: 1,

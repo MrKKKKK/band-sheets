@@ -15,6 +15,7 @@ use clack_extensions::audio_ports::{
 use clack_extensions::gui::{
     GuiApiType, GuiConfiguration, GuiSize, PluginGui, PluginGuiImpl, Window,
 };
+use clack_extensions::render::{PluginRender, PluginRenderImpl, RenderMode};
 use clack_extensions::state::{HostState, PluginState, PluginStateImpl};
 use clack_plugin::prelude::*;
 use clack_plugin::stream::{InputStream, OutputStream};
@@ -34,6 +35,7 @@ impl Plugin for TestGain {
     fn declare_extensions(builder: &mut PluginExtensions<Self>, _shared: Option<&Shared>) {
         builder
             .register::<PluginAudioPorts>()
+            .register::<PluginRender>()
             .register::<PluginState>()
             .register::<PluginGui>();
     }
@@ -158,6 +160,19 @@ impl PluginAudioPortsImpl for MainThread<'_> {
                 in_place_pair: None,
             });
         }
+    }
+}
+
+impl PluginRenderImpl for MainThread<'_> {
+    fn has_hard_realtime_requirement(&self) -> bool {
+        false
+    }
+
+    fn set(&self, mode: RenderMode) -> Result<(), PluginError> {
+        self.shared
+            .settings
+            .set_offline(mode == RenderMode::Offline);
+        Ok(())
     }
 }
 
