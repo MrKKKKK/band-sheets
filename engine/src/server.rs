@@ -128,6 +128,9 @@
 //!   setting an id again with the same `path`, `in` and `len` only moves it
 //!   and answers at once with `{slot}`. At most `maxClips` a project and
 //!   [`Server::set_clip_bytes`] of samples in all. `clip.remove {project, id}`.
+//! - `clip.room` (protocol 24, D12): what is left for more clips, `{limit,
+//!   left, rate, reading}` (bytes at the output's `rate`, null without an
+//!   output; `reading` = clips still being read, not in `left` yet).
 //! - `clip.peaks {path}` (protocol 5, D6-3, docs/arrange-design.md §2): the
 //!   waveform of the whole WAV at `path`, read on the peaks thread (never
 //!   delaying a `clip.set`; [`Reply::Peaks`], answered by
@@ -254,7 +257,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 23;
+pub const PROTOCOL: u32 = 24;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -1974,6 +1977,17 @@ impl Server {
                     }
                 }
                 Ok(json!({ "missing": missing }))
+            }
+            "clip.room" => {
+                let clips = || self.clips.iter().flatten().flatten();
+                let used: u64 = clips().filter_map(|c| c.bytes).sum();
+                let rate = self.info.sample_rate;
+                Ok(json!({
+                    "limit": self.clip_bytes,
+                    "left": self.clip_bytes.saturating_sub(used),
+                    "rate": (rate > 0).then_some(rate),
+                    "reading": clips().filter(|c| c.reading).count(),
+                }))
             }
             "clip.remove" => {
                 let project = self.project(p)?;
@@ -4472,6 +4486,16 @@ mod tests {
         let p = peak(&mut r2, &s, 100);
         assert!(p[0] > 1.0, "the gain stays: {p:?}");
 
+        // What is left for more clips (D12).
+        let room = call(&mut s, "clip.room", json!({}))["result"].clone();
+        let bytes: u64 = s.clips[0].iter().flatten().filter_map(|c| c.bytes).sum();
+        assert!(bytes > 0);
+        assert_eq!(room["left"], s.clip_bytes - bytes);
+        assert_eq!(
+            (&room["limit"], &room["reading"]),
+            (&json!(s.clip_bytes), &json!(0))
+        );
+        assert_eq!(room["rate"], s.info.sample_rate);
         assert_eq!(
             call(
                 &mut s,

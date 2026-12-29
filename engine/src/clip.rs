@@ -22,6 +22,12 @@ pub fn clip_bytes(memory: Option<u64>) -> u64 {
     memory.map_or(MAX_CLIP_BYTES, |m| (m / 4).min(MAX_CLIP_BYTES))
 }
 
+/// The memory `frames` at `rate` Hz take at the output's rate.
+pub fn needs(frames: u64, rate: u32, out_rate: u32, channels: u64) -> u64 {
+    let out_frames = (frames as f64 * f64::from(out_rate) / f64::from(rate)).ceil() as u64;
+    out_frames.saturating_mul(channels.min(2) * 4)
+}
+
 /// Why a clip is not read when the other clips leave only `budget` bytes.
 pub fn too_long(path: &Path, budget: u64) -> String {
     format!(
@@ -108,9 +114,7 @@ pub fn load(
         ));
     }
     let len = len.min(info.frames - start);
-    let channels = usize::from(info.channels).min(2) as u64;
-    let out_frames = (len as f64 * f64::from(out_rate) / f64::from(info.sample_rate)).ceil() as u64;
-    if out_frames.saturating_mul(channels * 4) > budget {
+    if needs(len, info.sample_rate, out_rate, u64::from(info.channels)) > budget {
         return Err(too_long(path, budget));
     }
     let samples = wav::read_frames(&mut file, &info, start, len)

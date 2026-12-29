@@ -19,6 +19,8 @@
 //!   on Windows).
 //! - [`guard`]: crumbs that tell which plugin crashed, silence for NaN (D7).
 //! - [`host`]: the plugins the inserts run, on the main thread (D7-3).
+//! - `import` (feature `import`): audio files of other formats read into a
+//!   WAV (`--import`, D12).
 //! - [`input`]: the one input stream shared by takes, the level, the
 //!   loopback and live input; [`live`]: live input read at the output's
 //!   clock (D8-1).
@@ -37,6 +39,8 @@ pub mod exclusive;
 pub mod export;
 pub mod guard;
 pub mod host;
+#[cfg(feature = "import")]
+pub mod import;
 pub mod input;
 pub mod limiter;
 pub mod live;

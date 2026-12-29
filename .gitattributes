@@ -1,3 +1,5 @@
 # Rust sources stay LF whatever the editor writes (#176 committed some as CRLF).
 *.rs text eol=lf
 *.toml text eol=lf
+# Audio the engine reads in its tests, byte for byte.
+engine/tests/media/* binary

@@ -770,8 +770,56 @@ fn scan_answer(_path: &std::path::Path) -> serde_json::Value {
     serde_json::json!({ "error": "this engine has no plugin support" })
 }
 
+/// `--import <file> <wav>` (D12): `{"progress": 0…1}` lines, then
+/// `{"done": …}` or `{"error": {reason, message}}`. False for another run.
+fn import_command() -> bool {
+    // Any file name, also one that is no Unicode.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_none_or(|a| a != "--import") {
+        return false;
+    }
+    let (Some(input), Some(output)) = (args.next(), args.next()) else {
+        eprintln!("ice-engine: --import takes a file and the WAV to write");
+        std::process::exit(2);
+    };
+    let say = |line: &serde_json::Value| {
+        let mut out = std::io::stdout();
+        writeln!(out, "{line}").and_then(|()| out.flush()).is_ok()
+    };
+    let answer = import_answer(&PathBuf::from(input), &PathBuf::from(&output), &mut |p| {
+        say(&serde_json::json!({ "progress": p }))
+    });
+    // Nobody there any more: the file is nobody's.
+    if !say(&answer) && answer["done"].is_object() {
+        let _ = std::fs::remove_file(output);
+    }
+    true
+}
+
+#[cfg(feature = "import")]
+fn import_answer(
+    input: &std::path::Path,
+    output: &std::path::Path,
+    progress: &mut dyn FnMut(f64) -> bool,
+) -> serde_json::Value {
+    match ice_engine::import::import(input, output, progress) {
+        Ok(done) => serde_json::json!({ "done": done.to_json() }),
+        Err(e) => serde_json::json!({ "error": { "reason": e.reason, "message": e.message } }),
+    }
+}
+
+#[cfg(not(feature = "import"))]
+fn import_answer(
+    _input: &std::path::Path,
+    _output: &std::path::Path,
+    _progress: &mut dyn FnMut(f64) -> bool,
+) -> serde_json::Value {
+    serde_json::json!({ "error": { "reason": "unsupported", "message": "this engine reads no files" } })
+}
+
 fn main() {
-    if plugin_command() {
+    // First the one that takes any file name: the other reads them as text.
+    if import_command() || plugin_command() {
         return;
     }
     guard_plugins();
