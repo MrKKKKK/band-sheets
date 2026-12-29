@@ -168,6 +168,18 @@ describe('createImporter', () => {
     await s.importer.begin(await s.drop('c.wav'), TARGET);
     expect(s.clips()).toBe(1);
     expect(files.batches.size).toBe(0);
+
+    // One after the other.
+    s.meanwhile.push(
+      () => void s.importer.cancel(0),
+      () => void s.importer.cancel(1),
+      () => {
+        s.at.recording = false;
+      },
+    );
+    await s.importer.begin(await s.drop('d.wav', 'e.wav'), TARGET);
+    expect(s.clips()).toBe(1);
+    expect(s.importer.get().job).toBeNull();
   });
 
   it('tries a damaged file again after the song was full', async () => {

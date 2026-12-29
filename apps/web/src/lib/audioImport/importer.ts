@@ -246,6 +246,8 @@ export function createImporter(deps: ImporterDeps) {
         ? 'notWritten'
         : { kind: 'limit', limit: written };
     };
+    // Said at once, also while another batch waits for the recording.
+    if (deps.recording()) phase('recording');
     const result = storing
       .then(run)
       .catch((e: unknown): Outcome => ({ kind: 'failed', error: String(e) }));
@@ -406,9 +408,14 @@ export function createImporter(deps: ImporterDeps) {
         const seen = await commands.cancel(job.batch, id);
         if (state.job?.batch !== job.batch || state.job.phase === 'storing')
           return;
-        // One that was stored already is only not written.
+        // One that was stored already is only not written; it stays so here.
+        const over = new Set(
+          state.job.files.flatMap((f) =>
+            f.state === 'cancelled' ? [f.id] : [],
+          ),
+        ).add(id);
         const files = sortByName(seen.files).map((f): ImportFile =>
-          f.id === id ? { id, name: f.name, state: 'cancelled' } : f,
+          over.has(f.id) ? { id: f.id, name: f.name, state: 'cancelled' } : f,
         );
         if (files.every((f) => f.state === 'cancelled')) {
           set({ job: null });
