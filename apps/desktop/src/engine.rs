@@ -1544,6 +1544,23 @@ impl Engine {
         self.request("clip.peaks", json!({ "path": path }), CLIP_TIMEOUT)
     }
 
+    /// What is left for more clips (`clip.room`, D12), once the clips being
+    /// read are counted: `(left, rate)`, in bytes at the output's rate.
+    /// Starts the engine when it does not run.
+    pub fn clip_room(&self) -> Result<(u64, Option<u32>), String> {
+        self.start()?;
+        let until = Instant::now() + CLIP_TIMEOUT;
+        loop {
+            let room = self.request("clip.room", Value::Object(Map::new()), CALL_TIMEOUT)?;
+            if room["reading"].as_u64().unwrap_or(0) == 0 || Instant::now() > until {
+                let left = room["left"].as_u64().ok_or("the engine told no room")?;
+                let rate = room["rate"].as_u64().and_then(|r| u32::try_from(r).ok());
+                return Ok((left, rate));
+            }
+            std::thread::sleep(WATCH_EVERY);
+        }
+    }
+
     /// The takes being recorded.
     #[cfg(test)]
     fn recording(&self) -> Vec<PathBuf> {

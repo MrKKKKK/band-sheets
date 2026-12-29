@@ -8,7 +8,10 @@ edition = "2024"
 rust-version = "1.92"
 
 [features]
-default = ["device", "plugins"]
+default = ["device", "plugins", "import"]
+# Reading audio files of other formats (`--import`, D12). The desktop app
+# only talks to that process, so it builds this crate without it.
+import = ["dep:symphonia"]
 # The sound card (cpal: WASAPI shared on Windows). Off in CI on Linux, which
 # has no ALSA headers: everything else is tested without it.
 # With it, on Windows, the exclusive input (#257; `windows` as cpal has it).
@@ -26,6 +29,9 @@ rtrb = "0.4"
 # Clips at another sample rate are converted when they are read (D6-2).
 rubato = "5.1"
 serde_json = "1.0"
+# AIFF, FLAC, MP3, Ogg Vorbis and AAC for `--import` (D12). MPL-2.0: see
+# THIRD_PARTY.md.
+symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["aac", "aiff", "all-meta", "flac", "isomp4", "mp3", "ogg", "opt-simd", "pcm", "vorbis", "wav"] }
 vst3 = { version = "0.3", optional = true }
 clack-host = { version = "0.2", optional = true }
 clack-extensions = { version = "0.2", optional = true, features = ["clack-host", "gui", "state", "audio-ports", "params", "latency", "render"] }

@@ -34,6 +34,7 @@
     "active": true,
     "targets": ["nsis"],
     "externalBin": ["binaries/ice-engine"],
+    "resources": { "../../engine/THIRD_PARTY.md": "THIRD_PARTY.md" },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

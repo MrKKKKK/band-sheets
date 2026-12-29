@@ -1,4 +1,5 @@
 mod engine;
+mod import;
 mod mcp;
 mod midi;
 mod panel;
@@ -38,6 +39,9 @@ pub fn run() {
             ));
             app.manage(std::sync::Arc::new(plugins::state(
                 app.path().app_config_dir().ok(),
+            )));
+            app.manage(std::sync::Arc::new(import::state(
+                app.path().app_local_data_dir().ok(),
             )));
             app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
@@ -112,6 +116,12 @@ pub fn run() {
             engine::engine_measure_latency,
             engine::engine_monitor_input,
             engine::engine_peaks,
+            import::import_pick,
+            import::import_start,
+            import::import_status,
+            import::import_cancel,
+            import::import_store,
+            import::import_discard,
             plugins::plugins_status,
             plugins::plugins_scan,
             plugins::plugins_retry,
