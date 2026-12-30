@@ -277,10 +277,12 @@ impl Midi {
     pub fn rescan(&self) -> Devices {
         let mut inputs = self.inputs.lock().unwrap();
         self.shared.play.close();
-        for port in inputs.iter().flat_map(|i| &i.open) {
-            self.shared.takes.close_device(&port.name);
-        }
+        let before = inputs.as_ref().map(Inputs::devices).unwrap_or_default();
         *inputs = None; // close first: some drivers allow one opener per port
+        // Only now nothing more comes from them.
+        for name in &before.inputs {
+            self.shared.takes.close_device(name);
+        }
         let opened = open_all(&self.shared);
         let devices = opened.devices();
         *inputs = Some(opened);
@@ -390,11 +392,13 @@ impl Inputs {
             .into_iter()
             .partition(|p| ids.contains(&p.id));
         self.open = open;
-        for port in gone {
+        // Closed first: nothing more comes from them.
+        let gone: Vec<String> = gone.into_iter().map(|p| p.name).collect();
+        for name in &gone {
             // Another port of that name may still be listened to.
-            if !self.open.iter().any(|p| p.name == port.name) {
-                shared.play.close_device(&port.name);
-                shared.takes.close_device(&port.name);
+            if !self.open.iter().any(|p| p.name == *name) {
+                shared.play.close_device(name);
+                shared.takes.close_device(name);
             }
         }
         let mut errors = Vec::new();

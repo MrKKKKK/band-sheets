@@ -1129,12 +1129,25 @@ fn main() {
                 // Only MIDI: no input to wait for.
                 Reply::RecordStart { id, takes, tick } if takes.is_empty() => {
                     monitoring = false;
+                    // A level still waiting for its input must not open it
+                    // during the recording.
+                    waiting.retain(|w| match w {
+                        Reply::Monitor(id, _) => {
+                            write_line(&out, &result(id, serde_json::json!({})));
+                            false
+                        }
+                        _ => true,
+                    });
                     shared.reset_recording();
                     shared.input_flowing.store(true, Ordering::Relaxed);
-                    let begun = server
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .begin_recording(tick, Vec::new());
+                    let begun = {
+                        let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
+                        s.set_monitoring(false);
+                        s.begin_recording(tick, Vec::new())
+                    };
+                    if begun.is_err() {
+                        shared.reset_recording();
+                    }
                     let answer = match begun {
                         Ok(()) => result(&id, serde_json::json!({ "tick": tick, "takes": [] })),
                         Err((_, why)) => failure(&id, why),

@@ -318,14 +318,20 @@ impl Takes {
             "tracks": tracks, "devices": devices, "tick": tick, "clockNs": clock,
         });
         let _ = log.lines.send(head.to_string());
-        let left = self.running.lock().unwrap().replace(Running {
+        self.forget();
+        *self.running.lock().unwrap() = Some(Running {
             tracks,
             devices,
             messages: Vec::new(),
             clock,
             log,
         });
-        // Its engine died, and nobody asked for it.
+    }
+
+    /// A recording whose engine died and that nobody stopped is over: its
+    /// file stays, and it is not taken for the one that begins now.
+    fn forget(&self) {
+        let left = self.running.lock().unwrap().take();
         if let Some(left) = left {
             let _ = self.drop_empty(left);
         }
@@ -354,7 +360,9 @@ pub fn record_start(
     tracks: Vec<MidiTrackWant>,
 ) -> Result<Value, String> {
     if tracks.is_empty() {
-        return engine.record_start(takes, false);
+        let answer = engine.record_start(takes, false)?;
+        midi.takes().forget();
+        return Ok(answer);
     }
     if let Some(want) = tracks.iter().find(|t| !midi.has_input(&t.device)) {
         return Err(format!("no MIDI input: {}", want.device));
@@ -629,6 +637,15 @@ mod tests {
         let text = std::fs::read_to_string(&log).unwrap();
         assert_eq!(text.lines().count(), 4, "{text}");
         std::fs::remove_file(&log).unwrap();
+
+        // One that nobody stopped is not the next recording's, and stays.
+        start(tracks.clone()).unwrap();
+        let log = logs().unwrap();
+        midi.feed("D1", &[0x90, 60, 80]);
+        midi.takes().forget();
+        assert!(log.exists() && logs().is_none());
+        std::fs::remove_file(&log).unwrap();
+        engine.record_stop(&[], audio).unwrap();
 
         // The engine dies: the error says where it is.
         start(tracks).unwrap();
