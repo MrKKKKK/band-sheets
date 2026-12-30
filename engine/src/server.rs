@@ -3031,27 +3031,41 @@ impl Server {
         }
         self.has_output()?;
         let slot = self.take_track(project, id)?;
+        // One that did not get its notes keeps no slot.
+        self.send_midi(project, slot, mix, data)
+            .inspect_err(|_| self.free_tracks(project))?;
+        self.sync_channels(project)?;
+        self.sync_chains(project)?;
+        Ok(json!({ "slot": slot }))
+    }
+
+    /// A MIDI track's mix and notes (none = the ones it has), each kept as
+    /// soon as the audio thread gets it.
+    fn send_midi(
+        &mut self,
+        project: usize,
+        slot: usize,
+        mix: PartMix,
+        data: Option<PartData>,
+    ) -> Result<(), (i64, String)> {
         let part = FIRST_TRACK + slot;
         // The mute first: a muted track's new notes never sound.
         let mut parts = [None; SOURCES];
         parts[part] = Some(mix);
         self.send(Command::Mix { project, parts })?;
+        if let Some(notes) = &mut self.midi[project][slot] {
+            notes.mute = mix.mute;
+        }
         if let Some(data) = data {
             self.send(Command::Part {
                 project,
                 part,
                 data: Some(Box::new(data.clone())),
             })?;
-            self.midi[project][slot] = Some(StoredNotes {
-                data,
-                mute: mix.mute,
-            });
-        } else if let Some(notes) = &mut self.midi[project][slot] {
-            notes.mute = mix.mute;
+            let mute = mix.mute;
+            self.midi[project][slot] = Some(StoredNotes { data, mute });
         }
-        self.sync_channels(project)?;
-        self.sync_chains(project)?;
-        Ok(json!({ "slot": slot }))
+        Ok(())
     }
 
     /// `channel.set`.
@@ -5503,6 +5517,21 @@ mod tests {
             json!({ "project": "p", "kind": "track", "id": "m1" }),
         );
         assert!(s.tracks[0].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_midi_track_that_did_not_get_through_leaves_nothing() {
+        // Nobody takes the commands: room for the project's two, then for
+        // the track's mix but not its notes.
+        let (tx, _rx) = crate::mix::channel(3);
+        let mut s = Server::new(Some(tx), Arc::new(Shared::default()), info());
+        let made = call(&mut s, "project.set", json!({ "id": "p" }));
+        assert!(made.get("error").is_none(), "{made}");
+        let notes = json!({ "project": "p", "track": "m1", "instrument": "bass",
+                            "notes": [[0, 960, 40, 100]] });
+        assert_eq!(call(&mut s, "midi.set", notes)["error"]["code"], -32002);
+        assert!(s.tracks[0].iter().all(Option::is_none));
+        assert!(s.midi[0].iter().all(Option::is_none));
     }
 
     #[test]
