@@ -86,6 +86,11 @@ export interface AudioSettings {
    */
   trackInputs?: TrackInput[];
   /**
+   * The MIDI port each song's MIDI track listens to (D11), the one chosen
+   * last at the end: only `setTrackMidi` changes them (`setAudio` keeps them).
+   */
+  trackMidi?: TrackMidi[];
+  /**
    * What this PC sends to SYNCROOM (D8-3): only `setSend` changes it
    * (`setAudio` keeps it). None from older apps.
    */
@@ -134,6 +139,13 @@ export interface TrackInput {
   channel: number;
   /** With the next channel, as one stereo take (#303). */
   stereo?: boolean;
+}
+
+/** The MIDI port (by name) a song's MIDI track listens to (D11). */
+export interface TrackMidi {
+  song: string;
+  track: string;
+  device: string;
 }
 
 /** How much later a sound comes in than the engine's clocks say (ms). */
@@ -393,6 +405,15 @@ export interface EngineCommands {
     stereo?: boolean,
   ): Promise<AudioSettings>;
   /**
+   * Keeps the MIDI port `song`'s MIDI `track` listens to (null = none), like
+   * `setTrackInput`.
+   */
+  setTrackMidi(
+    song: string,
+    track: string,
+    device: string | null,
+  ): Promise<AudioSettings>;
+  /**
    * Keeps what this PC sends to SYNCROOM, and turns it on or off (`on` left
    * out = as it is). Works while the engine is not running.
    */
@@ -420,6 +441,11 @@ export interface EngineCommands {
    */
   peaks(blob: string): Promise<BlobPeaks>;
   /**
+   * The notes in a MIDI clip's file (D11). Works while the engine is not
+   * running.
+   */
+  midiNotes(blob: string): Promise<BlobNotes>;
+  /**
    * A running insert's state (its plugin's own bytes) stored as a
    * `<sha256>.state` blob in the sync folder (D7-3b): the name its line
    * then names. Fails without a sync folder or a running insert.
@@ -439,6 +465,12 @@ export type BlobPeaks =
       peaks: string;
     }
   | { waiting: true };
+
+/** A note of a MIDI clip's file: `[at, len, key, velocity]` in its ticks. */
+export type BlobNote = readonly [number, number, number, number];
+
+/** `engine_midi_notes`' answer: the notes as played (no kit). */
+export type BlobNotes = { notes: BlobNote[] } | { waiting: true };
 
 /** The peak bytes of a `BlobPeaks`. */
 export function decodePeaks(base64: string): Uint8Array {
@@ -468,6 +500,12 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
         channel,
         stereo,
       }) as Promise<AudioSettings>,
+    setTrackMidi: (song, track, device) =>
+      invoke('engine_set_track_midi', {
+        song,
+        track,
+        device,
+      }) as Promise<AudioSettings>,
     setSend: (settings, on) =>
       invoke('engine_set_send', { settings, on: on ?? null }),
     sendBridge: () =>
@@ -479,6 +517,8 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),
     peaks: (blob) => invoke('engine_peaks', { blob }) as Promise<BlobPeaks>,
+    midiNotes: (blob) =>
+      invoke('engine_midi_notes', { blob }) as Promise<BlobNotes>,
     insertState: (insert) =>
       invoke('engine_insert_state', { params: insert }) as Promise<{
         state: string;

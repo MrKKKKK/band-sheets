@@ -17,6 +17,7 @@ import {
   removeTrackLines,
   renameTrackLine,
   setTrackRoleLine,
+  setTrackSoundLine,
   removeLine,
   replaceLines,
   setClipField,
@@ -297,6 +298,7 @@ describe('editing tracks (D6-3b)', () => {
   it('numbers a new track by the first free a<n>', () => {
     expect(newTrackNumber(timeline().tracks)).toBe(2);
     expect(newTrackNumber([])).toBe(1);
+    expect(newTrackNumber(timeline().tracks, 'm')).toBe(1);
   });
 
   it('adds a track line after the last track, else before the clips, else at the end', () => {
@@ -343,6 +345,12 @@ describe('editing tracks (D6-3b)', () => {
     expect(setTrackRoleLine(drums, 'other')).toBe(
       '{x_track: m1 | ドラム | MIDI | sound: Drums | kit: ad5, 49=crash2.bow, 31=- | role: other}',
     );
+    expect(setTrackSoundLine(drums, 'bass')).toBe(
+      '{x_track: m1 | ドラム | MIDI | sound: bass | kit: ad5, 49=crash2.bow, 31=-}',
+    );
+    expect(
+      setTrackSoundLine(read('{x_track: m1 | ピアノ | midi}'), 'lead'),
+    ).toBe('{x_track: m1 | ピアノ | midi | sound: lead}');
     // An audio clip never opens a `.mid`, nor a MIDI one a recording.
     const mid = `${'0a'.repeat(32)}.mid`;
     expect(MIDI_NAME.test(mid)).toBe(true);

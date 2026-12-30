@@ -6,6 +6,8 @@
 import {
   FAKE_HELLO,
   fakeBlobPeaks,
+  fakeNotes,
+  withTrackMidi,
   fakeMeters,
   editorOf,
   fakeStateName,
@@ -302,6 +304,7 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       return fakeBlobPeaks(blob);
     },
+    midiNotes: async () => ({ notes: fakeNotes() }),
     sends,
     setSending: (over) => {
       sending = { ...sending, ...over };
@@ -420,6 +423,10 @@ export function createFakeAudioEngine(
       };
       return settings;
     },
+    setTrackMidi: async (song, track, device) => {
+      settings = withTrackMidi(settings, song, track, device);
+      return settings;
+    },
     recordStop: async () => {
       records.push('stop');
       const m = meters();
@@ -507,6 +514,7 @@ export function createFakeAudioEngine(
         ...next,
         latencyOffsets: settings.latencyOffsets,
         trackInputs: settings.trackInputs,
+        trackMidi: settings.trackMidi,
         send: settings.send,
       };
       saved.push(next);

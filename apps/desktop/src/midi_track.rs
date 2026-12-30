@@ -136,6 +136,21 @@ fn read(
         .map_err(|e| e.to_string())
 }
 
+/// A clip's file as the page draws it (`engine_midi_notes`).
+pub fn notes(
+    name: &str,
+    blob: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
+) -> Result<Value, String> {
+    let Some(clip) = read(name, blob)? else {
+        return Ok(json!({ "waiting": true }));
+    };
+    let notes = clip.notes().iter();
+    let notes: Vec<Value> = notes
+        .map(|n| json!([n.at, n.len, n.key, n.velocity]))
+        .collect();
+    Ok(json!({ "notes": notes }))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -209,6 +224,22 @@ pub mod tests {
         assert_eq!(answer["failed"][1]["error"], "not a blob");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&broken).unwrap();
+    }
+
+    #[test]
+    fn a_clips_file_is_given_to_the_page_as_played() {
+        let path = file("draw", &[(0, 480, 60), (960, 10, 31)]);
+        let here = |_: &str| Ok(Some(path.clone()));
+        assert_eq!(
+            notes("a.mid", &here).unwrap(),
+            json!({ "notes": [[0, 480, 60, 100], [960, 10, 31, 100]] })
+        );
+        assert_eq!(
+            notes("a.mid", &|_| Ok(None)).unwrap(),
+            json!({ "waiting": true })
+        );
+        assert!(notes("a.wav", &here).is_err());
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]

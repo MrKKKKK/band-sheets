@@ -22,7 +22,7 @@ export interface FakeMidi extends MidiCommands {
   release(trigger: MidiTrigger, device: string): void;
   /** Whether a learn is waiting. */
   learning(): boolean;
-  /** Ports found by the next `devices()` call. */
+  /** Ports found by the next `devices()` / `inputs()` call. */
   setInputs(inputs: string[], error?: string): void;
 }
 
@@ -64,6 +64,7 @@ export function createFakeMidi(
 
   return {
     devices: async () => ({ ...devices, inputs: [...devices.inputs] }),
+    inputs: async () => ({ ...devices, inputs: [...devices.inputs] }),
     mappings: async () => copy(),
     learn: (action) =>
       new Promise((resolve) => {

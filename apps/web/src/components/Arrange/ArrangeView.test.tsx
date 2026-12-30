@@ -11,6 +11,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import { createFakeMidi } from '../../lib/midi/fakeMidi';
+import { TRACK_MIDI_EVERY_MS } from '../../hooks/useTrackMidi';
 import { useAudioImport } from '../../hooks/useAudioImport';
 import {
   createFakeImports,
@@ -541,7 +543,9 @@ describe('ArrangeView', () => {
 
     it('adds an audio track, chosen and focused', async () => {
       const { user, store } = editable();
-      await user.click(screen.getByRole('button', { name: '＋ 音声トラック' }));
+      await user.click(screen.getByRole('button', { name: '＋ トラック ▾' }));
+      await user.click(screen.getByRole('button', { name: /^音声トラック/ }));
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       expect(trackLines(store.get()!)).toEqual([
         '{x_track: a1 | 歌 | audio}',
         '{x_track: a2 | ギター | audio}',
@@ -689,7 +693,7 @@ describe('ArrangeView', () => {
       const { user, store } = editable(
         TEXT.replace(
           '{x_track: a2 | ギター | audio}',
-          '{x_track: a2 | ギター | audio}\n{x_track: m1 | 謎 | midi}',
+          '{x_track: a2 | ギター | audio}\n{x_track: m1 | 謎 | hologram}',
         ),
       );
       await user.click(
@@ -849,6 +853,173 @@ describe('ArrangeView', () => {
   });
 });
 
+describe('ArrangeView: MIDI tracks (D11)', () => {
+  const MID = `${'ab'.repeat(32)}.mid`;
+  const LATE = `${'cd'.repeat(32)}.mid`;
+  const BAD = `${'ef'.repeat(32)}.mid`;
+  const SONG = TEXT.replace(
+    '{x_clip: c1',
+    [
+      '{x_track: m1 | ドラム | midi | sound: drums | kit: ad5}',
+      '{x_track: m2 | ピアノ | midi}',
+      `{x_clip: d1 | m1 | ${MID} | at: A#1 1.1 | bar: 1.1 | in: 0 | len: ${2 * BAR}}`,
+      `{x_clip: d2 | m1 | ${LATE} | at: サビ#1 1.1 | bar: 3.1 | in: 0 | len: ${BAR} | mute: 1}`,
+      `{x_clip: p1 | m2 | ${BAD} | at: A#1 1.1 | bar: 1.1 | in: 0 | len: 960}`,
+      '{x_clip: c1',
+    ].join('\n'),
+  );
+  const trigger = { kind: 'cc', number: 1, channel: 1 } as const;
+  const instruments = () =>
+    createFakeMidi({
+      inputs: ['nano', 'aD5', 'UM-ONE'],
+      mappings: [{ action: 'viewer.next', trigger, device: 'nano' }],
+    });
+  function editable(text = SONG, over: Partial<ArrangeViewProps> = {}) {
+    const engine = createFakeEngine({ state: 'running' });
+    engine.missingBlobs.add(LATE);
+    const read = engine.midiNotes;
+    engine.midiNotes = async (blob) => {
+      if (blob === BAD) throw new Error('not MIDI');
+      return read(blob);
+    };
+    const midi = instruments();
+    const result = setup({ engine, midi, songId: 's1', ...over }, text);
+    result.store.setEditor((change) => {
+      result.store.set(change(result.store.get()!));
+      return true;
+    });
+    return { ...result, engine, midi };
+  }
+  const line = (text: string, id: string) =>
+    text.split('\n').find((l) => l.startsWith(`{x_track: ${id} `));
+  const live = () => screen.getByTestId('arrange-live');
+  const head = (id: string) =>
+    within(screen.getByTestId(`track-${id}`)).getAllByRole('button')[0];
+
+  it('draws their clips with the notes, or why there are none', async () => {
+    // Read by the app: also while the engine does not run.
+    editable(SONG, { running: false });
+    expect(await screen.findByTestId('notes-d1')).toBeInTheDocument();
+    expect(screen.getByTestId('clip-d1')).toHaveAccessibleName(
+      'd1：1.1 から 2 小節（MIDI）',
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('clip-d2')).toHaveAccessibleName(
+        'd2：3.1 から 1 小節（MIDI）、消音、MIDI ファイルを待っています',
+      ),
+    );
+    await waitFor(() =>
+      expect(screen.getByTestId('clip-p1')).toHaveTextContent(
+        '! p1 · 読めませんでした',
+      ),
+    );
+    expect(screen.queryByTestId('arrange-arm-m1')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('arrange-others')).toHaveTextContent('⚠ c3');
+  });
+
+  it('shows a clip’s length and notes, without a gain', async () => {
+    const { user, store } = editable();
+    await screen.findByTestId('notes-d1');
+    await user.click(screen.getByTestId('clip-d1'));
+    const inspector = screen.getByRole('complementary', {
+      name: 'インスペクター',
+    });
+    expect(inspector).toHaveTextContent('長さ2 小節');
+    expect(inspector).toHaveTextContent('音符16 個');
+    expect(
+      within(inspector).queryByLabelText('音量（dB）'),
+    ).not.toBeInTheDocument();
+    screen.getByTestId('clip-d1').focus();
+    await user.keyboard('{ArrowRight}');
+    expect(store.get()).toContain(`bar: 1.2 | in: 0 | len: ${2 * BAR}`);
+  });
+
+  it('adds one that listens to the instrument there is, and changes it', async () => {
+    const { user, store, engine, midi } = editable(TEXT);
+    await engine.setTrackMidi('other', 'm1', 'aD5');
+    await user.click(screen.getByTestId('arrange-add-track'));
+    await user.click(screen.getByRole('button', { name: /^MIDI のトラック/ }));
+    await waitFor(() =>
+      expect(line(store.get()!, 'm1')).toBe(
+        '{x_track: m1 | MIDI 1 | midi | sound: drums}',
+      ),
+    );
+    expect(live()).toHaveTextContent('MIDI 1 を足しました（入力：aD5）');
+    await waitFor(() => expect(head('m1')).toHaveTextContent('MIDI · aD5'));
+    expect(head('m1')).toHaveFocus();
+
+    const select = screen.getByLabelText('入力の機器');
+    expect(select).toHaveValue('aD5');
+    expect(
+      screen.getByRole('option', { name: 'nano（操作用・選べません）' }),
+    ).toBeDisabled();
+    await user.selectOptions(select, 'UM-ONE');
+    await waitFor(() =>
+      expect(live()).toHaveTextContent('MIDI 1の入力を UM-ONE にしました'),
+    );
+    expect((await engine.audioSettings()).trackMidi).toEqual([
+      { song: 'other', track: 'm1', device: 'aD5' },
+      { song: 's1', track: 'm1', device: 'UM-ONE' },
+    ]);
+    // Unplugged: its name stays chosen.
+    midi.setInputs(['nano', 'aD5']);
+    await waitFor(
+      () =>
+        expect(head('m1')).toHaveTextContent('MIDI · 入力：つながっていません'),
+      { timeout: TRACK_MIDI_EVERY_MS + 1500 },
+    );
+    expect(select).toHaveDisplayValue('UM-ONE（つながっていません）');
+    await user.selectOptions(select, 'なし');
+    await waitFor(() =>
+      expect(head('m1')).toHaveTextContent('MIDI · 入力なし'),
+    );
+
+    await user.selectOptions(screen.getByLabelText('音'), 'リード');
+    expect(line(store.get()!, 'm1')).toBe(
+      '{x_track: m1 | MIDI 1 | midi | sound: lead}',
+    );
+    expect(live()).toHaveTextContent('MIDI 1の音をリードにしました');
+  }, 10_000);
+
+  it('adds one without an input when no instrument is there', async () => {
+    const { user, store } = editable(TEXT, {
+      midi: createFakeMidi({ inputs: [] }),
+    });
+    await user.click(screen.getByTestId('arrange-add-track'));
+    await user.click(screen.getByRole('button', { name: /^MIDI のトラック/ }));
+    await waitFor(() =>
+      expect(line(store.get()!, 'm1')).toBe(
+        '{x_track: m1 | MIDI 1 | midi | sound: chords}',
+      ),
+    );
+    expect(live()).toHaveTextContent('MIDI 1 を足しました');
+  });
+
+  it('drags a clip only onto a track of its kind', async () => {
+    const { store } = editable();
+    const clip = screen.getByTestId('clip-d1');
+    const over = (id: string) => {
+      document.elementsFromPoint = () => [
+        document.querySelector(`[data-track-id="${id}"]`)!,
+      ];
+    };
+    const drag = (id: string) => {
+      over(id);
+      fireEvent.pointerDown(clip, { button: 0, clientX: 0, clientY: 0 });
+      fireEvent.pointerMove(clip, { clientX: 0, clientY: 60 });
+      fireEvent.pointerUp(clip);
+    };
+    try {
+      drag('a1');
+      expect(store.get()).toContain('{x_clip: d1 | m1 |');
+      drag('m2');
+      expect(store.get()).toContain('{x_clip: d1 | m2 |');
+    } finally {
+      Reflect.deleteProperty(document, 'elementsFromPoint');
+    }
+  });
+});
+
 describe('ArrangeView: audio files (D12)', () => {
   const noWait = async () => {};
   function Importing({
@@ -920,6 +1091,22 @@ describe('ArrangeView: audio files (D12)', () => {
   afterEach(() => {
     vi.restoreAllMocks();
     Reflect.deleteProperty(document, 'elementsFromPoint');
+  });
+
+  it('puts a file held over a MIDI track onto a new one (D11)', async () => {
+    const files = createFakeImports();
+    const { store } = await importing(files);
+    act(() =>
+      store.set(
+        TEXT.replace('{x_clip: c1', '{x_track: m1 | 鍵盤 | midi}\n{x_clip: c1'),
+      ),
+    );
+    under('m1');
+    act(() => files.drop(['gt.wav'], BAR_3));
+    await waitFor(() =>
+      expect(store.get()).toContain('{x_track: a3 | gt | audio}'),
+    );
+    expect(store.get()).toContain('{x_clip: clip-1 | a3 |');
   });
 
   it('shows where a file would go and puts it there: onto the track, at the bar', async () => {

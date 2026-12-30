@@ -235,6 +235,9 @@
 .head.audio {
   border-left-color: var(--arrange-audio-edge);
 }
+.head.midi {
+  border-left-color: var(--arrange-midi-edge);
+}
 .head.drums {
   border-left-color: var(--arrange-drums-edge);
 }
@@ -249,7 +252,10 @@
 }
 
 .name {
-  flex: 1 1 auto;
+  /* Under the buttons too: the second line has the head's whole width. */
+  flex: 1 0 auto;
+  width: 100%;
+  margin-right: -84px;
   min-width: 0;
   display: flex;
   flex-direction: column;
@@ -277,9 +283,31 @@
   white-space: nowrap;
 }
 
+/* Room for M, S and R beside the name. */
+.name .nameText {
+  max-width: calc(100% - 80px);
+}
+
 .kind {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--frame-text-muted);
   font-size: 10px;
+}
+
+.m,
+.s,
+.r,
+.rSpace {
+  align-self: flex-start;
+  margin-top: 8px;
+}
+
+/* A MIDI track's instrument is not there (D11). */
+.away {
+  color: var(--frame-muted-text);
 }
 
 .m,
@@ -403,6 +431,59 @@
 .clipCheck {
   border-style: dashed;
   border-color: var(--frame-muted-text);
+}
+
+/* A MIDI clip (D11): dark, its notes and frame in the instrument's color. */
+.midiClip {
+  background: var(--arrange-midi-bg);
+}
+
+.midiClip.drums {
+  border-color: var(--arrange-drums-edge);
+  color: var(--arrange-drums-text);
+}
+.midiClip.bass {
+  border-color: var(--arrange-bass-edge);
+  color: var(--arrange-bass-text);
+}
+.midiClip.chords {
+  border-color: var(--arrange-chords-edge);
+  color: var(--arrange-chords-text);
+}
+.midiClip.lead {
+  border-color: var(--arrange-lead-edge);
+  color: var(--arrange-lead-text);
+}
+
+.midiClip.clipMuted,
+.midiClip.midiWaiting {
+  border-style: dashed;
+}
+
+.midiClip.clipCheck {
+  border-color: var(--frame-muted-text);
+}
+
+.midiClip.midiWaiting {
+  background: repeating-linear-gradient(
+    135deg,
+    var(--arrange-midi-bg) 0 8px,
+    var(--import-stripe) 8px 16px
+  );
+}
+
+.midiClip.midiFailed {
+  border-color: var(--frame-error);
+  background: var(--frame-error-bg);
+  color: var(--frame-error);
+}
+
+.midiClip:hover .edgeStart,
+.midiClip:hover .edgeEnd,
+.midiClip[aria-pressed='true'] .edgeStart,
+.midiClip[aria-pressed='true'] .edgeEnd {
+  background: currentColor;
+  opacity: 0.6;
 }
 
 .clipName {

@@ -162,6 +162,11 @@ pub struct AudioSettings {
     /// `set_audio` keeps them.
     #[serde(default)]
     pub track_inputs: Vec<TrackInput>,
+    /// The MIDI instrument each song's MIDI tracks listen to (D11: this
+    /// installation's, like `track_inputs`), the one chosen last at the end.
+    /// Only `set_track_midi` changes them; `set_audio` keeps them.
+    #[serde(default)]
+    pub track_midi: Vec<TrackMidi>,
     /// What this PC sends to SYNCROOM (D8-3). Only `set_send` changes it;
     /// `set_audio` keeps it.
     #[serde(default)]
@@ -193,6 +198,16 @@ pub struct TrackInput {
     /// `channel` and the next one, as one stereo take (#303).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub stereo: bool,
+}
+
+/// The MIDI port a song's MIDI track listens to on this installation.
+#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackMidi {
+    pub song: String,
+    pub track: String,
+    /// The port's name: it may not be there now.
+    pub device: String,
 }
 
 /// One take of `engine_record_start` (#303): the input's channels it gets
@@ -275,6 +290,20 @@ impl AudioSettings {
                 track: track.to_string(),
                 channel,
                 stereo,
+            });
+        }
+    }
+
+    /// Keeps `device` for `song`'s `track` (`None` = no input), as the one
+    /// chosen last.
+    fn keep_track_midi(&mut self, song: &str, track: &str, device: Option<String>) {
+        self.track_midi
+            .retain(|t| !(t.song == song && t.track == track));
+        if let Some(device) = device {
+            self.track_midi.push(TrackMidi {
+                song: song.to_string(),
+                track: track.to_string(),
+                device,
             });
         }
     }
@@ -1406,6 +1435,7 @@ impl Engine {
             *kept = AudioSettings {
                 latency_offsets: std::mem::take(&mut kept.latency_offsets),
                 track_inputs: std::mem::take(&mut kept.track_inputs),
+                track_midi: std::mem::take(&mut kept.track_midi),
                 send: std::mem::take(&mut kept.send),
                 bridge_path: kept.bridge_path.take(),
                 ..settings
@@ -1448,6 +1478,17 @@ impl Engine {
             return Err(format!("a channel is 1…{last}"));
         }
         self.change_settings(|s| s.keep_track_input(song, track, channel, stereo))
+    }
+
+    /// Keeps the MIDI port `song`'s `track` listens to (`None` = none) in
+    /// `audio.json`; the settings as saved.
+    pub fn set_track_midi(
+        &self,
+        song: &str,
+        track: &str,
+        device: Option<String>,
+    ) -> Result<AudioSettings, String> {
+        self.change_settings(|s| s.keep_track_midi(song, track, device))
     }
 
     /// Starts recording `takes` (#303: each one or two of the input's
@@ -1913,6 +1954,18 @@ pub fn engine_set_track_input(
     engine.set_track_input(&song, &track, channel, stereo.unwrap_or(false))
 }
 
+/// The MIDI port a song's MIDI track listens to (D11; `None` = none): kept
+/// in `audio.json`.
+#[tauri::command(async)]
+pub fn engine_set_track_midi(
+    engine: State<'_, Engine>,
+    song: String,
+    track: String,
+    device: Option<String>,
+) -> Result<AudioSettings, String> {
+    engine.set_track_midi(&song, &track, device)
+}
+
 #[tauri::command(async)]
 pub fn engine_measure_latency(engine: State<'_, Engine>) -> Result<Value, String> {
     engine.measure_latency()
@@ -1950,6 +2003,18 @@ pub fn engine_peaks(
         Some(path) => engine.peaks(&path),
         None => Ok(json!({ "waiting": true })),
     }
+}
+
+/// The notes of a MIDI clip's file (D11) for the arrange view: `{notes: [[at,
+/// len, key, velocity], …]}` in ticks from the file's start, as played (no
+/// kit, no transposing), or `{waiting: true}` while it has not come. Needs
+/// no engine.
+#[tauri::command(async)]
+pub fn engine_midi_notes(
+    sync: State<'_, crate::sync::Sync>,
+    blob: String,
+) -> Result<Value, String> {
+    crate::midi_track::notes(&blob, &|name| sync.blob_path(name))
 }
 
 /// Why an insert of the page is not given to the engine.
@@ -3135,6 +3200,26 @@ pub mod tests {
         assert_eq!(read.track_input("song-1", "a1"), 2);
         engine.set_track_input("song-1", "a1", None, false).unwrap();
         assert!(engine.audio_settings().track_inputs.is_empty());
+        // The MIDI instruments likewise, the one chosen last at the end.
+        let choose = |song: &str, track: &str, device: Option<&str>| {
+            engine
+                .set_track_midi(song, track, device.map(String::from))
+                .unwrap();
+        };
+        choose("song-1", "m1", Some("aD5"));
+        choose("song-2", "m1", Some("UM-ONE"));
+        choose("song-1", "m1", Some("TD-17"));
+        engine.set_audio(AudioSettings::default()).unwrap();
+        let saved = AudioSettings::load(&file);
+        assert_eq!(
+            serde_json::to_value(&saved.track_midi).unwrap(),
+            json!([
+                { "song": "song-2", "track": "m1", "device": "UM-ONE" },
+                { "song": "song-1", "track": "m1", "device": "TD-17" },
+            ])
+        );
+        choose("song-2", "m1", None);
+        assert_eq!(engine.audio_settings().track_midi.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

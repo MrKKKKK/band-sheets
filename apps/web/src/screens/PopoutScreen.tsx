@@ -50,6 +50,7 @@ const noMidi = () => Promise.reject(new Error('演奏パネルの窓では使え
 /** The panel never runs a poll or the settings page. */
 const PANEL_MIDI: MidiCommands = {
   devices: noMidi,
+  inputs: noMidi,
   mappings: noMidi,
   learn: noMidi,
   cancelLearn: noMidi,

@@ -120,6 +120,8 @@
   --arrange-audio-edge: #5b8def;
   --arrange-audio-text: #c9d8fb; /* ~8:1 on --arrange-audio-bg */
   --arrange-audio-wave: #a9c3fa;
+  --arrange-midi-bg: #232a36; /* D11: a MIDI clip */
+  --arrange-midi-edge: #2fb5a0;
   --arrange-lead-bg: #1d3a52;
   --arrange-lead-edge: #4aa3df;
   --arrange-lead-text: #c4e4fa;
