@@ -33,13 +33,15 @@ use serde_json::{Map, Value, json};
 use tauri::{AppHandle, Manager, State as Managed};
 
 use crate::engine::{Engine, InsertOrder, LeftOut, channel_who, clip_path, insert_params};
+use crate::midi_track::midi_track;
 
 /// The calls a song is made of.
-const CALLS: [&str; 7] = [
+const CALLS: [&str; 8] = [
     "project.set",
     "transport.tempo",
     "part.set",
     "part.mix",
+    "midi.set",
     "channel.set",
     "insert.set",
     "clip.set",
@@ -433,6 +435,17 @@ pub fn song_calls(calls: Vec<PageCall>, skip: &[Value], names: &Names) -> Result
                         continue;
                     }
                 }
+            }
+            "midi.set" => {
+                let track = midi_track(&params, names.blob)?;
+                let waiting = track.waiting.iter();
+                let waiting = waiting.map(|id| json!({ "id": id, "state": "waiting" }));
+                song.notes.clips.extend(waiting);
+                let failed = track.failed.iter();
+                song.notes.clips.extend(
+                    failed.map(|(id, e)| json!({ "id": id, "state": "failed", "error": e })),
+                );
+                track.params
             }
             "insert.set" => song.chain(params, skip, names)?,
             _ => params,
@@ -2278,6 +2291,14 @@ mod tests {
             all_inserts(&[page("insert.set", chain)]),
             [json!({ "project": "song", "kind": "master", "insert": "fx" })]
         );
+        // A MIDI track's clips are read into notes; what is not here is said.
+        let midi = json!({ "project": "song", "track": "m", "sound": "bass", "clips": [
+            { "id": "m1", "blob": "gone.mid", "tick": 0, "in": 0, "len": 960 },
+        ] });
+        let song = names(vec![page("midi.set", midi)], &[]).unwrap();
+        assert_eq!(song.calls[0].1["notes"], json!([]));
+        assert_eq!(song.notes.clips[0]["id"], "m1");
+        assert_eq!(song.notes.clips[0]["state"], "failed");
         for bad in ["transport.play", "render.start", "send.set"] {
             assert!(names(vec![page(bad, json!({}))], &[]).is_err(), "{bad}");
         }

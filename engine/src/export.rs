@@ -1308,6 +1308,23 @@ mod tests {
     }
 
     #[test]
+    fn a_midi_track_is_written_to_the_end_of_its_last_note() {
+        let mut e = Engine::new("midi");
+        let mut set = |mute: bool| {
+            let notes = json!([[0, 480, 40, 100], [BAR, 960, 43, 100]]);
+            let p = json!({ "project": "s", "track": "m", "instrument": "bass",
+                "notes": notes, "mute": mute });
+            assert!(e.call("midi.set", p).get("error").is_none());
+            e.renderer.take_commands();
+            e.renderer.song_end(960)
+        };
+        let muted = set(true);
+        assert_eq!(set(false), muted * (BAR + 960) / 960);
+        let (answer, _) = e.render(BAR, 24);
+        assert!(answer["samplePeak"].as_f64().is_some(), "{answer}");
+    }
+
+    #[test]
     fn a_format_nobody_can_write_is_said_at_once() {
         let mut e = Engine::new("none");
         let mut spec = e.spec("out.mp3", BAR, 24);
@@ -1409,13 +1426,17 @@ mod tests {
     }
 
     /// Two tracks, one with a late plugin and a send to a late return, a
-    /// part, a muted track; a master that would spoil the sum.
+    /// part, a MIDI track, a muted track; a master that would spoil the sum.
     fn band(name: &str) -> Engine {
         let mut e = Engine::new(name);
         e.clip("c", &tone(96_000, 0.25), json!({}));
         e.clip("d", &tone(60_000, 0.125), json!({ "track": "plain" }));
         e.clip("m", &tone(60_000, 0.5), json!({ "track": "quiet" }));
         let note = json!([[960, 480, 40, 100]]);
+        e.call(
+            "midi.set",
+            json!({ "project": "s", "track": "midi", "instrument": "chords", "notes": note }),
+        );
         e.call(
             "part.set",
             json!({ "project": "s", "id": "p", "instrument": "bass", "notes": note }),
@@ -1453,10 +1474,11 @@ mod tests {
         e.reply("render.start", params)
     }
 
-    const ALL: [(&str, &str); 4] = [
+    const ALL: [(&str, &str); 5] = [
         ("part", "p"),
         ("track", "t"),
         ("track", "plain"),
+        ("track", "midi"),
         ("return", "rv"),
     ];
 
@@ -1581,6 +1603,9 @@ mod tests {
             let mut e = Engine::new(&format!("capped-{kind}"));
             e.clip("c", &tone(1_000, 0.25), json!({}));
             e.clip("d", &tone(1_000, 0.25), json!({ "track": "plain" }));
+            let midi = json!({ "project": "s", "track": "midi", "instrument": "bass",
+                "notes": [] });
+            e.call("midi.set", midi);
             let rv = json!({ "project": "s", "kind": "return", "id": "rv" });
             e.call("channel.set", rv);
             // Longer than a delay goes: the others cannot wait for it.

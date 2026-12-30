@@ -51,6 +51,10 @@
 //! - Peaks (D6-3, docs/arrange-design.md §2): `engine_peaks(blob)` asks the
 //!   engine for a blob's waveform (`clip.peaks` with its path; not one of
 //!   [`METHODS`]), `{waiting: true}` while the file has not come.
+//! - MIDI tracks (D11, docs/midi-design.md §5): the page's `midi.set` names
+//!   the track's clips and their `.mid` blobs; [`crate::midi_track`] reads
+//!   them into the notes the engine plays, and the answer says the clips
+//!   left out (`waiting`, `failed`).
 //! - Loudness (D7-4): the page's `loudness.measure` (in [`METHODS`]) waits
 //!   up to [`CLIP_TIMEOUT`], as the engine reads every clip of the song.
 //! - The next song without a gap (#240, docs/attacca-design.md): the page's
@@ -98,7 +102,7 @@ const WATCH_EVERY: Duration = Duration::from_millis(100);
 pub const REAP_LIMIT: Duration = Duration::from_secs(5);
 
 /// What the page may ask of the engine (`engine_call`).
-const METHODS: [&str; 25] = [
+const METHODS: [&str; 27] = [
     "engine.ping",
     "engine.status",
     "transport.play",
@@ -115,6 +119,8 @@ const METHODS: [&str; 25] = [
     "part.set",
     "part.remove",
     "part.mix",
+    "midi.set",
+    "midi.remove",
     "clip.set",
     "clip.remove",
     "channel.set",
@@ -362,6 +368,8 @@ struct Wanted {
     /// `part.set` params by (project, part id), with the mix of later
     /// `part.mix` calls folded in.
     parts: BTreeMap<(String, String), Map<String, Value>>,
+    /// `midi.set` params (as notes) by (project, track id).
+    midi: BTreeMap<(String, String), Map<String, Value>>,
     /// `clip.set` params (with the path) by (project, clip id).
     clips: BTreeMap<(String, String), Map<String, Value>>,
     /// `channel.set` params by (project, kind, id), later calls folded in
@@ -380,6 +388,7 @@ impl Wanted {
     fn forget(&mut self, id: &str) {
         self.projects.remove(id);
         self.parts.retain(|(project, _), _| project != id);
+        self.midi.retain(|(project, _), _| project != id);
         self.clips.retain(|(project, _), _| project != id);
         self.channels.retain(|(project, _, _), _| project != id);
         self.inserts.retain(|(project, _, _), _| project != id);
@@ -812,6 +821,7 @@ impl Engine {
             .chain(wanted.loop_bars.map(|p| ("transport.loop", p)))
             .chain(wanted.projects.into_values().map(|p| ("project.set", p)))
             .chain(wanted.parts.into_values().map(|p| ("part.set", p)))
+            .chain(wanted.midi.into_values().map(|p| ("midi.set", p)))
             .chain(wanted.channels.into_values().map(|p| ("channel.set", p)))
             .chain(wanted.master.map(|p| ("master.gain", p)))
         {
@@ -1231,6 +1241,18 @@ impl Engine {
                     i.wanted.channels.entry(key).or_default().extend(params);
                 } else {
                     i.wanted.channels.remove(&key);
+                }
+            }
+            ("midi.set" | "midi.remove", _) => {
+                let text = |key: &str| params.get(key).and_then(Value::as_str);
+                let key = (text("project"), text("track"));
+                if let (Some(project), Some(track)) = key {
+                    let key = (project.to_string(), track.to_string());
+                    if method == "midi.set" {
+                        i.wanted.midi.entry(key).or_default().extend(params);
+                    } else {
+                        i.wanted.midi.remove(&key);
+                    }
                 }
             }
             ("clip.remove", _) => {
@@ -2010,6 +2032,14 @@ pub fn engine_call(
         let answer = engine.call(&method, Value::Object(params))?;
         return Ok(insert_answer(answer, &order));
     }
+    if method == "midi.set" {
+        let Value::Object(params) = params else {
+            return Err("params must be an object".into());
+        };
+        let track = crate::midi_track::midi_track(&params, &|name| sync.blob_path(name))?;
+        let answer = engine.call(&method, Value::Object(track.params.clone()))?;
+        return Ok(track.answer(answer));
+    }
     if method == "clip.set" {
         let Value::Object(params) = params else {
             return Err("params must be an object".into());
@@ -2646,6 +2676,16 @@ pub mod tests {
                 json!({ "project": "song-a", "parts": { "ドラム": { "mute": true } } }),
             )
             .unwrap();
+        let midi = |params: Value| engine.call("midi.set", params).unwrap();
+        midi(
+            json!({ "project": "song-a", "track": "m1", "instrument": "bass",
+            "notes": [[0, 480, 40, 100]] }),
+        );
+        midi(json!({ "project": "song-a", "track": "m1", "mute": true }));
+        midi(json!({ "project": "song-a", "track": "m2", "instrument": "lead", "notes": [] }));
+        engine
+            .call("midi.remove", json!({ "project": "song-a", "track": "m2" }))
+            .unwrap();
         let channel = |change: Value| {
             let mut p = json!({ "project": "song-a", "kind": "return", "id": "rev" });
             p.as_object_mut()
@@ -2708,6 +2748,11 @@ pub mod tests {
                 (rev["gain"].clone(), rev["pan"].clone()),
                 (json!(-6), json!(0.5))
             );
+            let midi: Vec<_> = i.wanted.midi.iter().collect();
+            assert_eq!(midi.len(), 1, "the other was removed");
+            assert_eq!((midi[0].0).1, "m1");
+            assert_eq!(midi[0].1["mute"], true, "and its notes are kept");
+            assert_eq!(midi[0].1["notes"], json!([[0, 480, 40, 100]]));
             assert!(
                 !i.wanted.channels.contains_key(&key("track", "gt")),
                 "removed"
@@ -2729,6 +2774,15 @@ pub mod tests {
             .is_some_and(|m| m["parts"]["song-a"].get("ドラム").is_some())
         {
             assert!(Instant::now() < until, "the part is back after the crash");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let until = Instant::now() + Duration::from_secs(5);
+        while !engine
+            .status()
+            .meters
+            .is_some_and(|m| m["channels"]["song-a"]["track"].get("m1").is_some())
+        {
+            assert!(Instant::now() < until, "the MIDI track is back too");
             std::thread::sleep(Duration::from_millis(20));
         }
         let until = Instant::now() + Duration::from_secs(5);
