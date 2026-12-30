@@ -134,9 +134,10 @@ impl Flac {
 /// long one of a FLAC on several threads, as it takes five times a WAV's
 /// time.
 pub fn read_range(path: &Path, audio: &mut Audio, start: u64, len: u64) -> io::Result<Vec<f32>> {
+    let info = audio.info;
     let AudioInfo {
         frames, channels, ..
-    } = audio.info;
+    } = info;
     let start = start.min(frames);
     let len = len.min(frames - start);
     if matches!(audio.file, Kind::Wav(..)) || len < SPLIT_FRAMES {
@@ -149,16 +150,19 @@ pub fn read_range(path: &Path, audio: &mut Audio, start: u64, len: u64) -> io::R
             .chunks_mut(each as usize * usize::from(channels))
             .zip((start..).step_by(each as usize))
             .map(|(piece, at)| {
-                scope.spawn(move || match open(path)?.file {
-                    Kind::Flac(mut flac) => flac.read(at, channels, piece),
-                    Kind::Wav(..) => Err(io::Error::other("the file changed")),
+                scope.spawn(move || match open(path)? {
+                    Audio {
+                        info: now,
+                        file: Kind::Flac(mut flac),
+                    } if now == info => flac.read(at, channels, piece),
+                    _ => Err(io::Error::other("the file changed")),
                 })
             })
             .collect();
-        pieces.into_iter().try_for_each(|piece| {
-            piece
-                .join()
-                .unwrap_or_else(|_| Err(io::Error::other("the FLAC decoder failed")))
+        // Every one is joined: a panic of one left alone would go on here.
+        let ends: Vec<_> = pieces.into_iter().map(|piece| piece.join()).collect();
+        ends.into_iter().try_for_each(|end| {
+            end.unwrap_or_else(|_| Err(io::Error::other("the FLAC decoder failed")))
         })
     })?;
     Ok(out)
@@ -167,6 +171,9 @@ pub fn read_range(path: &Path, audio: &mut Audio, start: u64, len: u64) -> io::R
 /// Writes the WAV `from` (16 or 24 bits) as the FLAC `to`, and reads it
 /// back: every sample is the same, or it fails and `to` is gone.
 pub fn compress(from: &Path, to: &Path) -> io::Result<()> {
+    if from == to {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     let done = write_flac(from, to).and_then(|()| same(from, to));
     if done.is_err() {
         let _ = std::fs::remove_file(to);

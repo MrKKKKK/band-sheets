@@ -44,8 +44,9 @@ impl Drop for Smaller {
     }
 }
 
-/// Each of `wavs`, in their order; the ones not begun when `stop` says so
-/// are left out.
+/// One for each of `wavs`, in their order, whatever happens: the callers
+/// remove a WAV by its place here. The ones not begun when `stop` says so
+/// stay WAVs.
 pub fn smaller(wavs: &[PathBuf], stop: impl Fn() -> bool + Sync) -> Vec<Smaller> {
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
@@ -58,15 +59,24 @@ pub fn smaller(wavs: &[PathBuf], stop: impl Fn() -> bool + Sync) -> Vec<Smaller>
         }
         done
     };
-    let mut all: Vec<_> = std::thread::scope(|scope| {
+    let mut all: Vec<Option<Smaller>> = wavs.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
         let workers = (cores / 2).clamp(1, WORKERS).min(wavs.len());
         let threads: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
-        (threads.into_iter())
+        for (n, one) in threads
+            .into_iter()
             .flat_map(|t| t.join().unwrap_or_default())
-            .collect()
+        {
+            all[n] = Some(one);
+        }
     });
-    all.sort_by_key(|(n, _)| *n);
-    all.into_iter().map(|(_, one)| one).collect()
+    let as_it_is = |wav: &PathBuf| Smaller {
+        wav: wav.clone(),
+        flac: None,
+    };
+    (all.into_iter().zip(wavs))
+        .map(|(one, wav)| one.unwrap_or_else(|| as_it_is(wav)))
+        .collect()
 }
 
 /// Removes what a run that ended in the middle left in `dir`: a FLAC there
@@ -111,7 +121,19 @@ mod tests {
         drop(made);
         let left = || std::fs::read_dir(&dir).unwrap().count();
         assert_eq!(left(), 6);
-        assert!(smaller(&wavs, || true).is_empty());
+        let stopped = smaller(&wavs, || true);
+        assert!(stopped.iter().map(Smaller::path).eq(&wavs));
+        // One that fails in the middle takes no other's place.
+        let calls = AtomicUsize::new(0);
+        let made = smaller(&wavs, || {
+            assert!(calls.fetch_add(1, Ordering::Relaxed) != 5, "on purpose");
+            false
+        });
+        assert_eq!(made.len(), 6);
+        for (one, wav) in made.iter().zip(&wavs) {
+            assert_eq!(one.path().with_extension("wav"), *wav);
+        }
+        drop(made);
         assert!(smaller(&[], || false).is_empty());
         std::fs::write(dir.join("old.flac"), "").unwrap();
         clean(&dir);
