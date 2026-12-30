@@ -26,7 +26,7 @@ import { mixModel, type MixModel, type MixStrip } from '../engine/mixView';
 import { readEngineSong } from '../engine/readSong';
 import { mixParams, secondsAt, type PartMutes } from '../engine/session';
 import { loadSong, tempoParams, type EngineSong } from '../engine/songParts';
-import { loadClips, placeOfTick, tickOf } from '../engine/timeline';
+import { loadClips, placeOfTick } from '../engine/timeline';
 import { parseSong } from '../parseSong';
 import type { Song } from '../song';
 import type {
@@ -266,15 +266,14 @@ export function namedClips(
         (s) => s.key === `track:${c.track}`,
       );
       const first = placeOfTick(from.engine, c.tick).bar;
-      const end = placeOfTick(from.engine, clipEnd(from, c.id));
-      // One that ends on a bar's line does not reach into that bar.
-      const whole =
-        tickOf(from.engine, { bar: end.bar, beat: 1 }) >= clipEnd(from, c.id);
+      // One that ends on a bar's line does not reach into that bar, also
+      // when rounding puts it a hair (≈ 1 ms) over.
+      const last = placeOfTick(from.engine, clipEnd(from, c.id) - 2).bar;
       return {
         id: c.id,
         track: track?.name ?? c.track,
         first,
-        last: Math.max(first, whole ? end.bar - 1 : end.bar),
+        last: Math.max(first, last),
       };
     });
 }

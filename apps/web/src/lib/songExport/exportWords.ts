@@ -133,7 +133,12 @@ export function passedBy(
       const id = colon < 0 ? undefined : key.slice(colon + 1);
       for (const [insert, state] of Object.entries(inserts)) {
         if (
-          out.some((i) => i.kind === kind && i.id === id && i.insert === insert)
+          out.some(
+            (i) =>
+              i.kind === kind &&
+              (i.id ?? undefined) === id &&
+              i.insert === insert,
+          )
         )
           continue;
         out.push({

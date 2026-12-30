@@ -62,6 +62,9 @@ const open = async () => {
   await userEvent.keyboard('{Control>}[KeyE]{/Control}');
   return screen.findByRole('dialog', { name: 'ミックス・マスターを書き出す' });
 };
+/** Shown, not the live region's copy. */
+const seen = (text: string | RegExp) =>
+  screen.findByText(text, { selector: 'strong, span' });
 /** In the dialog while there is one. */
 const button = async (name: string) =>
   within(screen.queryByRole('dialog') ?? document.body).findByRole('button', {
@@ -78,7 +81,7 @@ describe('writing the song to a file (#328)', () => {
     expect(dialog).toHaveTextContent('自分の変更 3 か所');
     await userEvent.click(await screen.findByRole('radio', { name: '16 bit' }));
     await press('書き出す…');
-    expect(await screen.findByText('準備しています…')).toBeVisible();
+    expect(await seen('準備しています…')).toBeVisible();
     expect(exports.picked).toBe(1);
     expect(exports.requests[0]).toMatchObject({ song: 's1', bits: 16 });
     act(() => exports.set({ phase: 'writing', progress: 0.5, elapsedMs: 900 }));
@@ -110,7 +113,7 @@ describe('writing the song to a file (#328)', () => {
     expect(exports.requests).toHaveLength(0);
     // The place is known now: not asked again.
     await press('書き出す');
-    expect(await screen.findByText('準備しています…')).toBeVisible();
+    expect(await seen('準備しています…')).toBeVisible();
     expect(exports.picked).toBe(3);
   });
 
@@ -119,7 +122,8 @@ describe('writing the song to a file (#328)', () => {
     render(<Frame exports={exports} />);
     await open();
     await press('書き出す…');
-    await screen.findByText('準備しています…');
+    await seen('準備しています…');
+    expect(screen.getByTestId('export-live')).toHaveTextContent('準備');
     await press('閉じる');
     const chip = () => screen.getByTestId('export-chip');
     expect(chip()).toHaveTextContent('書き出しの準備中');
@@ -135,13 +139,37 @@ describe('writing the song to a file (#328)', () => {
     expect(screen.queryByTestId('export-chip')).toBeNull();
   });
 
+  it('gives the focus back to the top band while it goes on', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} />);
+    await open();
+    await press('書き出す…');
+    await seen('準備しています…');
+    await press('閉じる');
+    await press('書き出しの準備中');
+    await press('閉じる');
+    expect(await button('書き出しの準備中')).toHaveFocus();
+  });
+
+  it('begins nothing once it was closed while asking for the place', async () => {
+    const exports = createFakeExports();
+    let answer: (picked: { path: string }) => void = () => {};
+    exports.pick = () => new Promise((resolve) => (answer = resolve));
+    render(<Frame exports={exports} />);
+    await open();
+    await press('書き出す…');
+    await press('閉じる');
+    await act(async () => answer({ path: 'D:\\a.wav' }));
+    expect(exports.requests).toHaveLength(0);
+  });
+
   it('gives a file up', async () => {
     const exports = createFakeExports();
     render(<Frame exports={exports} />);
     await open();
     await press('書き出す…');
     await press('やめる');
-    expect(await screen.findByText(/書き出しをやめました/)).toBeVisible();
+    expect(await seen(/書き出しをやめました/)).toBeVisible();
     await waitFor(() => expect(exports.view).toBeNull());
   });
 
@@ -179,7 +207,7 @@ describe('writing the song to a file (#328)', () => {
     render(<Frame exports={exports} initialView="mix" />);
     await userEvent.click(screen.getByTestId('mix-export'));
     await press('書き出す…');
-    await screen.findByText('準備しています…');
+    await seen('準備しています…');
     act(() =>
       exports.finish({
         samplePeak: 2.4,
@@ -200,7 +228,7 @@ describe('writing the song to a file (#328)', () => {
     render(<Frame exports={exports} />);
     await open();
     await press('書き出す…');
-    await screen.findByText('準備しています…');
+    await seen('準備しています…');
     const insert = {
       project: exports.requests[0].calls[0].params.id as string,
       kind: 'track' as const,
@@ -210,9 +238,22 @@ describe('writing the song to a file (#328)', () => {
     act(() => exports.fail({ reason: 'plugin', insert }));
     expect(await screen.findByRole('alert')).toHaveTextContent('OldComp');
     await press('「OldComp」を止めてやり直す');
-    await screen.findByText('準備しています…');
+    await seen('準備しています…');
     expect(exports.picked).toBe(1);
     expect(exports.requests[1].skip).toEqual([insert]);
+    // Another try keeps it out, also after the dialog was closed meanwhile;
+    // going back to the choices does not.
+    await press('閉じる');
+    act(() => exports.fail({ reason: 'engine' }));
+    await press('結果を見る');
+    await press('やり直す');
+    await seen('準備しています…');
+    expect(exports.requests[2].skip).toEqual([insert]);
+    act(() => exports.fail({ reason: 'engine' }));
+    await press('設定を変えてもう一度');
+    await press('書き出す…');
+    await seen('準備しています…');
+    expect(exports.requests[3].skip).toEqual([]);
   });
 
   it('shows a file begun before the frame came, and begins none in a session', async () => {
@@ -228,7 +269,7 @@ describe('writing the song to a file (#328)', () => {
       skip: [],
     });
     render(<Frame exports={exports} mode="session" />);
-    await userEvent.click(await screen.findByTestId('export-chip'));
+    await press('書き出しの準備中');
     act(() => exports.finish());
     expect(await screen.findByText('✓ 書き出しました（11 秒）')).toBeVisible();
     expect(

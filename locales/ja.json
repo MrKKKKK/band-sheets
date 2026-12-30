@@ -916,6 +916,7 @@
   "export.step.write": "音を書き出す",
   "export.step.finish": "音量を測って仕上げる",
   "export.done": "✓ 書き出しました（{seconds} 秒）",
+  "export.said.done": "書き出しました",
   "export.stereo": "ステレオ",
   "export.loudness": "ラウドネス",
   "export.truePeak": "トゥルーピーク",

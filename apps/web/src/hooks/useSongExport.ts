@@ -4,6 +4,7 @@
  * without it) and followed while it runs.
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { InsertEditor } from '../lib/engine/engine';
 import {
   isOver,
   type ExportCommands,
@@ -19,6 +20,8 @@ export interface ExportJob {
   title: string;
   /** How long the song is. */
   seconds: number;
+  /** The plugins it passes by because a run stopped in them. */
+  skip: InsertEditor[];
 }
 
 export interface SongExport {
@@ -53,6 +56,8 @@ export function useSongExport(
   const [gaveUp, setGaveUp] = useState(false);
   // An answer asked for before the latest action says how it was.
   const acts = useRef(0);
+  // Of two reads the later one asked is right, whichever answers first.
+  const reads = useRef({ asked: 0, taken: 0 });
 
   const take = useCallback((next: ExportView | null) => {
     setView(next?.phase === 'cancelled' ? null : next);
@@ -73,10 +78,13 @@ export function useSongExport(
   const read = useCallback(async () => {
     if (!commands) return;
     const act = acts.current;
+    const n = (reads.current.asked += 1);
     const next = await commands.status();
-    if (act !== acts.current) return;
+    if (act !== acts.current || n < reads.current.taken) return;
+    reads.current.taken = n;
     take(next);
     if (next?.phase === 'cancelled') {
+      acts.current += 1;
       setGaveUp(true);
       await commands.dismiss();
     }
@@ -115,7 +123,12 @@ export function useSongExport(
       setGaveUp(false);
       const next = await commands.start(request);
       acts.current += 1;
-      setJob({ id: next.id, title, seconds: request.seconds });
+      setJob({
+        id: next.id,
+        title,
+        seconds: request.seconds,
+        skip: request.skip,
+      });
       take(next);
     },
     cancel: async () => {

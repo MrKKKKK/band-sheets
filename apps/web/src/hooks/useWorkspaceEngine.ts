@@ -418,6 +418,12 @@ export function useWorkspaceEngine(
   const channelsSent = useRef<Map<string, string>>(new Map());
   // The inserts' chains as last sent (D7-3), and how they run.
   const insertsSent = useRef<Map<string, string>>(new Map());
+  const [waitingClips, setWaitingClips] = useState<readonly string[]>(NO_IDS);
+  const clipsWaiting = waitingClips.length > 0;
+  /** Those that could not be read, with what was sent of them then. */
+  const [failedClips, setFailedClips] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
   const [insertStates, setInsertStates] = useState<
     Record<string, readonly InsertState[]>
   >({});
@@ -427,6 +433,8 @@ export function useWorkspaceEngine(
   if (statesFor !== songKey) {
     setStatesFor(songKey);
     setInsertStates({});
+    setWaitingClips(NO_IDS);
+    setFailedClips(new Map());
   }
   const keyLoaded = useRef(songKey);
   // A song that went on, until its editor gives its text.
@@ -444,6 +452,9 @@ export function useWorkspaceEngine(
     channelsSent.current = next.channels;
     insertsSent.current = next.inserts;
     setInsertStates(Object.fromEntries(next.states));
+    // A song is only made ready with all its files.
+    setWaitingClips(NO_IDS);
+    setFailedClips(new Map());
     mutesRef.current = next.mutes;
     setMutesState(next.mutes);
     setEngineSong(next.song);
@@ -590,12 +601,6 @@ export function useWorkspaceEngine(
     return p.read();
   }, [engineSong]);
 
-  const [waitingClips, setWaitingClips] = useState<readonly string[]>(NO_IDS);
-  const clipsWaiting = waitingClips.length > 0;
-  /** Those that could not be read, with what was sent of them then. */
-  const [failedClips, setFailedClips] = useState<ReadonlyMap<string, string>>(
-    new Map(),
-  );
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
   const clipFailure = useRef('');
@@ -725,6 +730,8 @@ export function useWorkspaceEngine(
           channelsSent.current = new Map();
           insertsSent.current = new Map();
           setInsertStates({});
+          setWaitingClips(NO_IDS);
+          setFailedClips(new Map());
         }
         await engine.call('project.set', {
           id: projectRef.current,

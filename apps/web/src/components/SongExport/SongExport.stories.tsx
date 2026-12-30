@@ -59,7 +59,7 @@ const open = async (canvasElement: HTMLElement) => {
 const begin = async (canvasElement: HTMLElement) => {
   const d = await open(canvasElement);
   await userEvent.click(await d.findByRole('button', { name: '書き出す…' }));
-  await d.findByText('準備しています…');
+  await d.findByText('準備しています…', { selector: 'strong' });
   return d;
 };
 
@@ -87,7 +87,7 @@ export const Writing: Story = {
   play: async ({ canvasElement }) => {
     const d = await begin(canvasElement);
     exports.set({ phase: 'writing', progress: 0.1, elapsedMs: 1000 });
-    await d.findByText('書き出しています');
+    await d.findByText('書き出しています', { selector: 'strong' });
     exports.set({ progress: 0.46, elapsedMs: 6000 });
     await d.findByText(/残り/);
   },

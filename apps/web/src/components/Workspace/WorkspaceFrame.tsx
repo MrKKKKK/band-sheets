@@ -347,7 +347,7 @@ export function WorkspaceFrame({
   // from 制作 (a setlist plays its songs in other keys and tempos).
   const exporting = useSongExport(engine ? exportCommands : null);
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportChecking, setExportChecking] = useState(false);
+  const [exportChecking, setExportChecking] = useState(0);
   const exportable =
     exporting !== null &&
     !session &&
@@ -358,11 +358,11 @@ export function WorkspaceFrame({
     setExportOpen(true);
     if (!exportable || audio.recording !== null) return;
     // The engine knows which plugins and recordings are there.
-    setExportChecking(true);
+    setExportChecking((n) => n + 1);
     void audio
       .prepare()
       .catch(() => {})
-      .finally(() => setExportChecking(false));
+      .finally(() => setExportChecking((n) => n - 1));
   };
   const exportKey = useRef<(e: KeyboardEvent) => void>(() => {});
   useLayoutEffect(() => {
@@ -886,8 +886,12 @@ export function WorkspaceFrame({
             storage={storage}
           />
         ) : null}
-        {exporting && !exportOpen ? (
-          <ExportChip exports={exporting} onOpen={openExport} />
+        {exporting ? (
+          <ExportChip
+            exports={exporting}
+            hidden={exportOpen}
+            onOpen={openExport}
+          />
         ) : null}
         {session ? null : <span className={styles.place}>{place}</span>}
       </header>
@@ -1161,7 +1165,7 @@ export function WorkspaceFrame({
                     : undefined,
                   waitingClips: audio.waitingClips,
                   failedClips: audio.failedClips,
-                  checking: exportChecking,
+                  checking: exportChecking > 0,
                   mine: mineCount,
                 }
               : null

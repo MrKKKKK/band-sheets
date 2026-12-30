@@ -916,6 +916,7 @@
   "export.step.write": "Export dialog: step 2 of 3.",
   "export.step.finish": "Export dialog: step 3 of 3.",
   "export.done": "Export dialog: done, with how long it took.",
+  "export.said.done": "Export dialog: read out by screen readers when the file was written.",
   "export.stereo": "Export dialog: part of the file's description.",
   "export.loudness": "Export dialog: tile label: integrated loudness, in LUFS.",
   "export.truePeak": "Export dialog: tile label: true peak.",

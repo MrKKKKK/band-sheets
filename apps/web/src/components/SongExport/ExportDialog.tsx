@@ -115,8 +115,15 @@ export function ExportDialog(props: ExportDialogProps) {
   const [problem, setProblem] = useState('');
   /** 「やめる」 was pressed here. */
   const [cancelled, setCancelled] = useState(false);
-  const [skip, setSkip] = useState<InsertEditor[]>([]);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Closed while the place was asked for: nothing begins behind it.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
 
   const { commands } = exports;
   const songId = source?.songId ?? null;
@@ -126,7 +133,8 @@ export function ExportDialog(props: ExportDialogProps) {
     let gone = false;
     commands.target(songId, title).then(
       (next) => {
-        if (!gone) setTarget(next);
+        // What was chosen meanwhile stays (the title may still change).
+        if (!gone) setTarget((was) => was ?? next);
       },
       (e: unknown) => {
         if (!gone) setProblem(t('export.problem', { message: String(e) }));
@@ -183,7 +191,7 @@ export function ExportDialog(props: ExportDialogProps) {
   const begin = async (left: InsertEditor[]) => {
     const text = source?.songText.get();
     const now = typeof text === 'string' ? readExportSong(text) : null;
-    if (!source || !now || !target) return;
+    if (!source || !now || !target || closed.current) return;
     const request = await exportRequest(now, source.mix, {
       song: source.songId,
       project: source.project,
@@ -191,21 +199,26 @@ export function ExportDialog(props: ExportDialogProps) {
       rate: target.rate,
       skip: left,
     });
+    if (closed.current) return;
     await exports.start(request, source.title);
   };
-  const go = (ask: boolean, left = skip) =>
+  const go = (ask: boolean, left: InsertEditor[] = []) =>
     act(async () => {
       if (ask && !(await pick())) return;
-      setSkip(left);
       await begin(left);
     });
   const close = () => {
-    if (phase === 'done' || phase === 'failed') void exports.dismiss();
+    if (phase === 'done' || phase === 'failed')
+      void exports.dismiss().catch(() => {});
     onClose();
   };
   const giveUp = () => {
     setCancelled(true);
-    void act(exports.cancel);
+    void act(async () => {
+      await exports.cancel();
+      // There is nothing to go back to.
+      if (!source) onClose();
+    });
   };
   /** The file made stays: where the next one goes is asked again. */
   const another = async () => {
@@ -221,20 +234,8 @@ export function ExportDialog(props: ExportDialogProps) {
   const canBegin = source !== null && from !== null && target !== null;
   const ofThis = view === null || view.song === songId;
   const beginOff = !canBegin || busy || recording;
-  const button = (
-    label: string,
-    onClick: () => void,
-    { primary = false, disabled = false, start = false } = {},
-  ) => (
-    <button
-      type="button"
-      className={`${styles.button} ${primary ? styles.primary : ''} ${start ? styles.start : ''}`}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {label}
-    </button>
-  );
+
+  const said = stageSaid(view, cancelled && exports.gaveUp);
 
   let content: ReactNode;
   let footer: ReactNode;
@@ -278,7 +279,12 @@ export function ExportDialog(props: ExportDialogProps) {
                   mark="M"
                   what={t('export.warn.silent', { count: String(silentCount) })}
                   note={silentLine(silent, from, t)}
-                  end={button(t('export.warn.openMix'), () => openMix(false))}
+                  end={
+                    <FootButton
+                      label={t('export.warn.openMix')}
+                      onClick={() => openMix(false)}
+                    />
+                  }
                 />
               ) : null}
               {troubled.length > 0 ? (
@@ -325,7 +331,7 @@ export function ExportDialog(props: ExportDialogProps) {
     );
     footer = (
       <>
-        <span className={styles.footNote} role="status">
+        <span className={styles.footNote}>
           {recording
             ? t('export.recording')
             : cancelled && exports.gaveUp
@@ -336,12 +342,13 @@ export function ExportDialog(props: ExportDialogProps) {
                   ? t('export.warn.foot', { count: String(count) })
                   : ''}
         </span>
-        {button(t('export.close'), close)}
-        {button(
-          t(picked ? 'export.begin' : 'export.beginAsk'),
-          () => void go(!picked),
-          { primary: true, disabled: beginOff },
-        )}
+        <FootButton label={t('export.close')} onClick={close} />
+        <FootButton
+          label={t(picked ? 'export.begin' : 'export.beginAsk')}
+          onClick={() => void go(!picked)}
+          primary
+          disabled={beginOff}
+        />
       </>
     );
   } else if (stage === 'preparing') {
@@ -361,10 +368,12 @@ export function ExportDialog(props: ExportDialogProps) {
     footer = (
       <>
         <span className={styles.footNote}>{t('export.goesOn')}</span>
-        {button(t('export.cancel'), giveUp, {
-          disabled: busy,
-        })}
-        {button(t('export.close'), close)}
+        <FootButton
+          label={t('export.cancel')}
+          onClick={giveUp}
+          disabled={busy}
+        />
+        <FootButton label={t('export.close')} onClick={close} />
       </>
     );
   } else if (view.phase === 'done' && view.result) {
@@ -372,19 +381,27 @@ export function ExportDialog(props: ExportDialogProps) {
     content = <Result view={view} from={ofThis ? from : null} />;
     footer = (
       <>
-        {level !== 'ok' && ofThis && source
-          ? button(t('export.openMaster'), () => openMix(true), {
-              start: true,
-            })
-          : null}
-        {ofThis && source
-          ? button(t('export.again'), () => void act(another), {
-              start: level === 'ok',
-              disabled: busy,
-            })
-          : null}
-        {button(t('export.reveal'), () => void reveal(), { disabled: busy })}
-        {button(t('export.close'), close, { primary: true })}
+        {level !== 'ok' && ofThis && source ? (
+          <FootButton
+            label={t('export.openMaster')}
+            onClick={() => openMix(true)}
+            start
+          />
+        ) : null}
+        {ofThis && source ? (
+          <FootButton
+            label={t('export.again')}
+            onClick={() => void act(another)}
+            start={level === 'ok'}
+            disabled={busy}
+          />
+        ) : null}
+        <FootButton
+          label={t('export.reveal')}
+          onClick={() => void reveal()}
+          disabled={busy}
+        />
+        <FootButton label={t('export.close')} onClick={close} primary />
       </>
     );
   } else {
@@ -399,6 +416,8 @@ export function ExportDialog(props: ExportDialogProps) {
     const place =
       failure?.reason === 'full' || failure?.reason === 'cannotWrite';
     const insert = failure?.reason === 'plugin' ? failure.insert : null;
+    // Again as it was, without the plugins it already passed by.
+    const skip = exports.job?.skip ?? [];
     content = (
       <>
         <div role="alert" className={`${styles.box} ${styles.bad}`}>
@@ -416,31 +435,43 @@ export function ExportDialog(props: ExportDialogProps) {
       <>
         {ofThis && source ? (
           <>
-            {place
-              ? button(t('export.elsewhere'), () => void go(true), {
-                  start: true,
-                  disabled: beginOff,
-                })
-              : button(t('export.again'), () => void act(exports.dismiss), {
-                  start: true,
-                  disabled: busy,
-                })}
-            {insert
-              ? button(
-                  t('export.without', { plugin: lines?.plugin ?? '' }),
-                  () => void go(false, [...skip, insert]),
-                  { disabled: beginOff },
-                )
-              : null}
+            {place ? (
+              <FootButton
+                label={t('export.elsewhere')}
+                onClick={() => void go(true, skip)}
+                start
+                disabled={beginOff}
+              />
+            ) : (
+              <FootButton
+                label={t('export.again')}
+                onClick={() => void act(exports.dismiss)}
+                start
+                disabled={busy}
+              />
+            )}
+            {insert ? (
+              <FootButton
+                label={t('export.without', { plugin: lines?.plugin ?? '' })}
+                onClick={() => void go(false, [...skip, insert])}
+                disabled={beginOff}
+              />
+            ) : null}
           </>
         ) : null}
-        {button(t('export.close'), close, { primary: !(ofThis && source) })}
-        {ofThis && source
-          ? button(t('export.retry'), () => void go(false), {
-              primary: true,
-              disabled: beginOff,
-            })
-          : null}
+        <FootButton
+          label={t('export.close')}
+          onClick={close}
+          primary={!(ofThis && source)}
+        />
+        {ofThis && source ? (
+          <FootButton
+            label={t('export.retry')}
+            onClick={() => void go(false, skip)}
+            primary
+            disabled={beginOff}
+          />
+        ) : null}
       </>
     );
   }
@@ -471,6 +502,9 @@ export function ExportDialog(props: ExportDialogProps) {
         </ul>
       </nav>
       <div className={styles.main} data-testid="export" data-stage={stage}>
+        <p role="status" className={styles.srOnly} data-testid="export-live">
+          {said ? t(said) : ''}
+        </p>
         <div className={styles.head}>
           <h2 ref={heading} tabIndex={-1}>
             {t('export.heading')}
@@ -497,6 +531,36 @@ function useExportSong(source: ExportSource | null): ExportSong | null {
   return useMemo(
     () => (has && typeof text === 'string' ? readExportSong(text) : null),
     [has, text],
+  );
+}
+
+function FootButton({
+  label,
+  onClick,
+  primary = false,
+  start = false,
+  disabled = false,
+}: {
+  label: string;
+  onClick(): void;
+  primary?: boolean;
+  /** At the left end. */
+  start?: boolean;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      className={[
+        styles.button,
+        primary ? styles.primary : '',
+        start ? styles.start : '',
+      ].join(' ')}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {label}
+    </button>
   );
 }
 
@@ -659,6 +723,29 @@ function Choices({
   );
 }
 
+const phaseLabel = (view: ExportView): MessageKey =>
+  view.phase === 'preparing'
+    ? 'export.progress.preparing'
+    : view.phase === 'finishing'
+      ? 'export.progress.finishing'
+      : 'export.progress.writing';
+
+/** What the one live region says; the red boxes are alerts of their own. */
+function stageSaid(
+  view: ExportView | null,
+  cancelled: boolean,
+): MessageKey | null {
+  if (!view) return cancelled ? 'export.gaveUp' : null;
+  if (view.phase === 'failed') return null;
+  if (view.phase !== 'done') return phaseLabel(view);
+  const level = view.result ? levelOf(view.result) : 'ok';
+  return level === 'clipped'
+    ? null
+    : level === 'risky'
+      ? 'export.risky.title'
+      : 'export.said.done';
+}
+
 function Progress({
   exports,
   view,
@@ -695,13 +782,7 @@ function Progress({
           ]
             .filter(Boolean)
             .join(' · ');
-  const said = t(
-    view.phase === 'preparing'
-      ? 'export.progress.preparing'
-      : view.phase === 'finishing'
-        ? 'export.progress.finishing'
-        : 'export.progress.writing',
-  );
+  const said = t(phaseLabel(view));
   return (
     <section
       className={styles.progress}
@@ -709,7 +790,7 @@ function Progress({
       data-testid="export-progress"
     >
       <p>
-        <strong role="status">{said}</strong>
+        <strong>{said}</strong>
         <span className={styles.detail}>{detail}</span>
       </p>
       <div
@@ -777,13 +858,13 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
           <span>{clipped.help}</span>
         </div>
       ) : risky ? (
-        <div role="status" className={`${styles.box} ${styles.care}`}>
+        <div className={`${styles.box} ${styles.care}`}>
           <strong>{t('export.risky.title')}</strong>
           <span>{risky.what}</span>
           <span>{risky.help}</span>
         </div>
       ) : (
-        <div role="status" className={`${styles.box} ${styles.good}`}>
+        <div className={`${styles.box} ${styles.good}`}>
           <strong>
             {t('export.done', {
               seconds: String(Math.max(1, Math.round(view.elapsedMs / 1000))),
