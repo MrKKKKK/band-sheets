@@ -9,6 +9,12 @@
 //!   a layer of its own ([`crate::Project::write_draft`]) and reaches the
 //!   inbox as a proposal; the AI never writes the mainline or the person's
 //!   own layer.
+//! - **Audio files** (D12, docs/import-design.md §4): [`IMPORT_AUDIO`] names
+//!   files on the person's PC, which the app reads only once the person
+//!   allows it. That can take minutes, longer than some clients wait for a
+//!   tool, so the answer may be "asked" or "reading" and [`IMPORT_STATUS`]
+//!   waits on. Both are offered only while the app can ask
+//!   ([`Backend::takes_imports`]).
 //! - **Errors**: a tool that fails answers a result with `isError` (the AI
 //!   reads the reason and can try again); a malformed message answers a
 //!   JSON-RPC error.
@@ -26,6 +32,12 @@ pub const SERVER_NAME: &str = "band-sheets";
 pub const LIST_SONGS: &str = "list_songs";
 pub const READ_SONG: &str = "read_song";
 pub const WRITE_DRAFT: &str = "write_draft";
+pub const IMPORT_AUDIO: &str = "import_audio";
+pub const IMPORT_STATUS: &str = "import_status";
+
+/// Files in one [`IMPORT_AUDIO`] (a song's audio tracks).
+pub const MAX_IMPORT_FILES: usize = 24;
+const MAX_FILE_PLACE: usize = 1024;
 
 /// How a song is written, for the AI (the server's `instructions` and the
 /// tools' descriptions).
@@ -90,6 +102,129 @@ pub struct DraftRequest {
     pub title: String,
 }
 
+/// [`IMPORT_AUDIO`]'s arguments. All files begin at the same place.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImportRequest {
+    pub song: String,
+    /// Absolute places on this PC ([`local_file`]).
+    pub files: Vec<String>,
+    /// A section's label: `bar` counts from its first bar. Without one, from
+    /// the song's.
+    pub section: Option<String>,
+    /// Which of the sections with that label, from 1.
+    #[serde(default = "one")]
+    pub occurrence: u32,
+    #[serde(default = "one")]
+    pub bar: u32,
+    #[serde(default = "one")]
+    pub beat: u32,
+    /// An audio track's id, for one file only; else a new track per file.
+    pub track: Option<String>,
+    /// The draft's title.
+    pub title: String,
+}
+
+fn one() -> u32 {
+    1
+}
+
+impl ImportRequest {
+    /// What can be said without looking at the files (nothing on the disk is
+    /// touched before the person allows it).
+    fn check(&self) -> Result<(), String> {
+        if self.files.is_empty() || self.files.len() > MAX_IMPORT_FILES {
+            return Err(format!("give 1-{MAX_IMPORT_FILES} files"));
+        }
+        for (i, file) in self.files.iter().enumerate() {
+            if !local_file(file) {
+                return Err(format!(
+                    "{file:?} is not an absolute path of a file on this PC (like \
+                     C:\\Music\\vocal.wav, without \"..\")"
+                ));
+            }
+            if self.files[..i].contains(file) {
+                return Err(format!("{file:?} is given twice"));
+            }
+        }
+        if self.track.is_some() && self.files.len() > 1 {
+            return Err("a track takes one file: leave out track to give each file its own".into());
+        }
+        if self.occurrence == 0 || self.bar == 0 || self.beat == 0 {
+            return Err("occurrence, bar and beat count from 1".into());
+        }
+        match crate::project::validate_message(&self.title) {
+            Ok(Some(_)) => Ok(()),
+            _ => Err("the title must be one line of 1-100 characters".into()),
+        }
+    }
+}
+
+/// Whether `path` names a file of this PC plainly, so that what the person is
+/// shown is what is read: a drive letter (no network place, which would send
+/// the person's sign-in there, and no device), no `..`, no stream (`a:b`), and
+/// no characters that are not seen or that turn the text around.
+pub fn local_file(path: &str) -> bool {
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
+    };
+    if path.chars().count() > MAX_FILE_PLACE || path.chars().any(hidden) {
+        return false;
+    }
+    let mut start = path.chars();
+    let drive = start.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && start.next() == Some(':')
+        && matches!(start.next(), Some('\\' | '/'));
+    let rest = start.as_str();
+    drive
+        && !rest.contains([':', '*', '?', '"', '<', '>', '|'])
+        && rest.split(['\\', '/']).all(|part| {
+            // Windows drops dots and spaces at a name's end.
+            !part.is_empty() && !part.ends_with(['.', ' '])
+        })
+}
+
+/// A file that did not get into the draft.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOutFile {
+    pub name: String,
+    pub reason: String,
+}
+
+/// How an import stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum ImportState {
+    /// The person has not answered yet.
+    Asked,
+    /// Allowed: the files are being read.
+    Reading,
+    /// A draft with the audio is in the inbox.
+    #[serde(rename_all = "camelCase")]
+    Done {
+        writer: String,
+        imported: Vec<String>,
+        left_out: Vec<LeftOutFile>,
+    },
+    /// The person said no, or did not answer in time.
+    Refused {
+        reason: String,
+    },
+    Failed {
+        reason: String,
+    },
+}
+
+/// [`IMPORT_AUDIO`]'s and [`IMPORT_STATUS`]'s answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportAnswer {
+    pub request: u32,
+    #[serde(flatten)]
+    pub state: ImportState,
+}
+
 /// What the server reads and writes: the app's songs.
 pub trait Backend {
     fn list_songs(&mut self) -> Result<Vec<SongInfo>, String>;
@@ -101,6 +236,23 @@ pub trait Backend {
         client: &str,
         draft: &DraftRequest,
     ) -> Result<(DraftWritten, String), String>;
+    /// Whether the app can ask the person about audio files now.
+    fn takes_imports(&self) -> bool {
+        false
+    }
+    /// Asks the person about `request` (checked) and waits a while. The app
+    /// keeps its own log of what was asked and what came of it.
+    fn import_audio(
+        &mut self,
+        _client: &str,
+        _request: &ImportRequest,
+    ) -> Result<ImportAnswer, String> {
+        Err("not supported".into())
+    }
+    /// Waits a while for that request to end.
+    fn import_status(&mut self, _request: u32) -> Result<ImportAnswer, String> {
+        Err("not supported".into())
+    }
 }
 
 /// A song text's title (`{title: …}`), empty without one.
@@ -173,7 +325,88 @@ pub fn unavailable(message: &Value, reason: &str) -> Option<Value> {
     Some(error(id, -32000, reason))
 }
 
-fn tools() -> Value {
+fn import_tools() -> [Value; 2] {
+    [
+        json!({
+            "name": IMPORT_AUDIO,
+            "title": "Import audio files",
+            "description": format!(
+                "Puts audio files of this PC (WAV, AIFF, FLAC, MP3, Ogg Vorbis, M4A/AAC) into a \
+                 song, all beginning at the same place, each on a new audio track. The person is \
+                 asked in the app first and nothing is read before they allow it, so give all \
+                 files that belong together in ONE call. The result is a draft in their inbox, \
+                 like write_draft's. The answer's state: asked / reading = not over yet, call \
+                 {IMPORT_STATUS} with its request; done = the draft is there (leftOut = files \
+                 that could not be used); refused = the person said no: do not ask again unless \
+                 they tell you to; failed = see the reason."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "song": { "type": "string", "description": "The song id from list_songs." },
+                    "files": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "minItems": 1,
+                        "maxItems": MAX_IMPORT_FILES,
+                        "description": "Absolute paths on this PC, e.g. C:\\Music\\vocal.wav.",
+                    },
+                    "section": {
+                        "type": "string",
+                        "description": "A chart section's label: bar counts from its first bar. \
+                            Without it, bar counts from the song's first bar.",
+                    },
+                    "occurrence": {
+                        "type": "integer", "minimum": 1,
+                        "description": "Which of the sections with that label (default 1).",
+                    },
+                    "bar": { "type": "integer", "minimum": 1, "description": "Default 1." },
+                    "beat": { "type": "integer", "minimum": 1, "description": "Default 1." },
+                    "track": {
+                        "type": "string",
+                        "description": "The id of an audio track of the song to put ONE file on, \
+                            instead of a new track.",
+                    },
+                    "title": {
+                        "type": "string",
+                        "description": "One line (at most 100 characters) saying what this draft \
+                            is, in the language of the song.",
+                    },
+                },
+                "required": ["song", "files", "title"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": false, "destructiveHint": false },
+        }),
+        json!({
+            "name": IMPORT_STATUS,
+            "title": "Wait for an import",
+            "description": format!(
+                "Waits up to a minute for an {IMPORT_AUDIO} request and says how it stands. While \
+                 the state is asked or reading, call it again."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "request": { "type": "integer", "description": "The request from import_audio." },
+                },
+                "required": ["request"],
+                "additionalProperties": false,
+            },
+            "annotations": { "readOnlyHint": true },
+        }),
+    ]
+}
+
+fn tools(imports: bool) -> Value {
+    let mut tools = song_tools();
+    if imports && let Some(list) = tools.as_array_mut() {
+        list.extend(import_tools());
+    }
+    tools
+}
+
+fn song_tools() -> Value {
     json!([
         {
             "name": LIST_SONGS,
@@ -253,11 +486,14 @@ fn call(
     args: &Value,
     client: &str,
     backend: &mut impl Backend,
-) -> Result<(Value, Activity), String> {
+) -> Result<(Value, Option<Activity>), String> {
     match name {
         LIST_SONGS => {
             let songs = backend.list_songs()?;
-            Ok((tool_text(&json!({ "songs": songs })), Activity::ListedSongs))
+            Ok((
+                tool_text(&json!({ "songs": songs })),
+                Some(Activity::ListedSongs),
+            ))
         }
         READ_SONG => {
             let song = str_arg(args, "song")?;
@@ -266,7 +502,7 @@ fn call(
                 song: read.id.clone(),
                 title: read.title.clone(),
             };
-            Ok((tool_text(&read), activity))
+            Ok((tool_text(&read), Some(activity)))
         }
         WRITE_DRAFT => {
             let draft: DraftRequest =
@@ -278,7 +514,21 @@ fn call(
                 title: draft.title.clone(),
                 blocks: written.blocks.len(),
             };
-            Ok((tool_text(&written), activity))
+            Ok((tool_text(&written), Some(activity)))
+        }
+        IMPORT_AUDIO => {
+            let request: ImportRequest =
+                serde_json::from_value(args.clone()).map_err(|e| format!("arguments: {e}"))?;
+            request.check()?;
+            Ok((tool_text(&backend.import_audio(client, &request)?), None))
+        }
+        IMPORT_STATUS => {
+            let request = args
+                .get("request")
+                .and_then(Value::as_u64)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or("missing argument \"request\"")?;
+            Ok((tool_text(&backend.import_status(request)?), None))
         }
         _ => unreachable!("checked by the caller"),
     }
@@ -353,19 +603,24 @@ pub fn handle(message: &Value, client: &str, backend: &mut impl Backend) -> Answ
             }
         }
         "ping" => reply(result(id, json!({}))),
-        "tools/list" => reply(result(id, json!({ "tools": tools() }))),
+        "tools/list" => reply(result(
+            id,
+            json!({ "tools": tools(backend.takes_imports()) }),
+        )),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return reply(error(id, INVALID_PARAMS, "missing tool name"));
             };
-            if ![LIST_SONGS, READ_SONG, WRITE_DRAFT].contains(&name) {
+            let known = [LIST_SONGS, READ_SONG, WRITE_DRAFT].contains(&name)
+                || ([IMPORT_AUDIO, IMPORT_STATUS].contains(&name) && backend.takes_imports());
+            if !known {
                 return reply(error(id, INVALID_PARAMS, &format!("unknown tool {name:?}")));
             }
             let args = params.get("arguments").cloned().unwrap_or(json!({}));
             match call(name, &args, client, backend) {
                 Ok((value, activity)) => Answer {
                     reply: Some(result(id, value)),
-                    activity: Some(activity),
+                    activity,
                 },
                 Err(reason) => Answer {
                     reply: Some(result(id, tool_error(&reason))),
@@ -392,6 +647,8 @@ mod tests {
     #[derive(Default)]
     struct Fake {
         drafts: Vec<(String, DraftRequest)>,
+        takes_imports: bool,
+        imports: Vec<ImportRequest>,
     }
 
     impl Backend for Fake {
@@ -428,6 +685,28 @@ mod tests {
                 }],
             };
             Ok((written, "曲A".into()))
+        }
+        fn takes_imports(&self) -> bool {
+            self.takes_imports
+        }
+        fn import_audio(
+            &mut self,
+            _client: &str,
+            request: &ImportRequest,
+        ) -> Result<ImportAnswer, String> {
+            self.imports.push(request.clone());
+            Ok(ImportAnswer {
+                request: 4,
+                state: ImportState::Asked,
+            })
+        }
+        fn import_status(&mut self, request: u32) -> Result<ImportAnswer, String> {
+            let state = ImportState::Done {
+                writer: "d1.ai-1".into(),
+                imported: vec!["a.wav".into()],
+                left_out: vec![],
+            };
+            Ok(ImportAnswer { request, state })
         }
     }
 
@@ -558,6 +837,83 @@ mod tests {
         let msg = request("tools/call", json!({ "name": "delete_everything" }));
         let reply = handle(&msg, "", &mut fake).reply.unwrap();
         assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+    }
+
+    fn tool(fake: &mut Fake, name: &str, args: Value) -> Answer {
+        let params = json!({ "name": name, "arguments": args });
+        handle(&request("tools/call", params), "ai", fake)
+    }
+
+    #[test]
+    fn audio_files_are_asked_for_only_when_the_app_can_ask() {
+        let mut fake = Fake::default();
+        let args = json!({ "song": "s1", "files": ["C:\\Music\\a.wav"], "title": "歌" });
+        let count = |fake: &mut Fake| {
+            let reply = handle(&request("tools/list", json!({})), "", fake).reply;
+            reply.unwrap()["result"]["tools"].as_array().unwrap().len()
+        };
+        assert_eq!(count(&mut fake), 3);
+        let reply = tool(&mut fake, IMPORT_AUDIO, args.clone()).reply.unwrap();
+        assert_eq!(reply["error"]["code"], INVALID_PARAMS);
+
+        fake.takes_imports = true;
+        assert_eq!(count(&mut fake), 5);
+        let answer = tool(&mut fake, IMPORT_AUDIO, args);
+        // The app logs it itself.
+        assert_eq!(answer.activity, None);
+        let said = &answer.reply.unwrap()["result"]["structuredContent"];
+        assert_eq!(*said, json!({ "request": 4, "state": "asked" }));
+        let asked = &fake.imports[0];
+        assert_eq!((asked.occurrence, asked.bar, asked.beat), (1, 1, 1));
+        let reply = tool(&mut fake, IMPORT_STATUS, json!({ "request": 4 })).reply;
+        let said = &reply.unwrap()["result"]["structuredContent"];
+        assert_eq!(said["state"], "done");
+        assert_eq!(said["leftOut"], json!([]));
+
+        for wrong in [
+            json!({ "song": "s1", "files": [], "title": "歌" }),
+            json!({ "song": "s1", "files": ["a.wav"], "title": "歌" }),
+            json!({ "song": "s1", "files": ["C:\\a.wav", "C:\\a.wav"], "title": "歌" }),
+            json!({ "song": "s1", "files": ["C:\\a.wav", "C:\\b.wav"], "track": "a1", "title": "歌" }),
+            json!({ "song": "s1", "files": ["C:\\a.wav"], "bar": 0, "title": "歌" }),
+            json!({ "song": "s1", "files": ["C:\\a.wav"], "title": "" }),
+            json!({ "song": "s1", "files": ["C:\\a.wav"], "title": "歌", "place": 3 }),
+        ] {
+            let reply = tool(&mut fake, IMPORT_AUDIO, wrong.clone()).reply.unwrap();
+            assert_eq!(reply["result"]["isError"], true, "{wrong}");
+        }
+        assert_eq!(fake.imports.len(), 1);
+    }
+
+    #[test]
+    fn a_file_is_named_plainly() {
+        for good in [
+            r"C:\Music\ギター ソロ 🎸.wav",
+            "d:/stems/v1.2/bass.flac",
+            r"C:\.hidden\a",
+        ] {
+            assert!(local_file(good), "{good}");
+        }
+        for bad in [
+            "",
+            "a.wav",
+            r"\music\a.wav",
+            r"C:a.wav",
+            r"C:\",
+            r"\\server\share\a.wav",
+            r"\\?\C:\a.wav",
+            "/etc/passwd",
+            r"C:\Music\..\secret.wav",
+            r"C:\Music\.\a.wav",
+            r"C:\Music\\a.wav",
+            r"C:\a.wav:stream",
+            r"C:\a.wav.",
+            "C:\\a\u{202E}vaw.exe",
+            "C:\\a\n.wav",
+            "C:\\a\u{200B}.wav",
+        ] {
+            assert!(!local_file(bad), "{bad:?}");
+        }
     }
 
     #[test]

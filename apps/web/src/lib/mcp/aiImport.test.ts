@@ -1,0 +1,167 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { parseSong } from '../parseSong';
+import type { FakeFiles } from '../audioImport/fakeImports';
+import { createAiImports, desktopAiImport, type AiImports } from './aiImport';
+import { createFakeAiImport } from './fakeAiImport';
+
+const SONG = [
+  '{title: 夏の終わり}',
+  '{start_of_verse: A}',
+  '[C]a [G]b [C]c [G]d',
+  '{end_of_verse}',
+  '{start_of_chorus: サビ}',
+  '[F]a [G]b',
+  '{end_of_chorus}',
+  '{x_track: a1 | 歌 | audio}',
+  '',
+].join('\n');
+
+let running: AiImports | null = null;
+afterEach(() => running?.stop());
+
+function setUp(files: FakeFiles = {}, text = SONG) {
+  const commands = createFakeAiImport(text, files);
+  const imports = createAiImports({
+    commands,
+    unnamed: () => '音声',
+    sleep: () => Promise.resolve(),
+  });
+  running = imports;
+  imports.start();
+  return { commands, imports };
+}
+
+const asked = (imports: AiImports) =>
+  vi.waitFor(() => expect(imports.get()?.phase).toBe('asking'));
+
+describe('createAiImports', () => {
+  it('asks first, then puts the files into a draft', async () => {
+    const { commands, imports } = setUp({
+      'broken.mp3': { damage: { cutAt: 3 } },
+      'note.txt': { failed: 'unsupported' },
+    });
+    const files = ['vocal.wav', 'broken.mp3', 'note.txt', 'gt.wav'];
+    commands.ask({
+      files: files.map((name) => ({ name, folder: 'C:\\stems' })),
+      section: 'サビ',
+      bar: 2,
+    });
+    await asked(imports);
+    expect(imports.get()).toMatchObject({ place: { bar: 6, beat: 1 } });
+    expect(commands.imports.batches.size).toBe(0);
+
+    await imports.allow();
+    const leftOut = [
+      { name: 'broken.mp3', reason: 'damaged' },
+      { name: 'note.txt', reason: 'unsupported' },
+    ];
+    const imported = ['vocal.wav', 'gt.wav'];
+    expect(imports.get()).toMatchObject({ phase: 'done', imported, leftOut });
+    expect(commands.drafts).toHaveLength(1);
+    expect(commands.drafts[0]).toMatchObject({ imported, leftOut });
+    const timeline = parseSong(commands.drafts[0].text).timeline!;
+    expect(timeline.tracks.map((t) => t.name)).toEqual(['歌', 'vocal', 'gt']);
+    expect(timeline.clips.map((c) => [c.track, c.at?.label, c.bar])).toEqual([
+      ['a2', 'サビ', { bar: 6, beat: 1 }],
+      ['a3', 'サビ', { bar: 6, beat: 1 }],
+    ]);
+    imports.close();
+    expect(imports.get()).toBeNull();
+  });
+
+  it('reads nothing when the person refuses, and can be asked again', async () => {
+    const { commands, imports } = setUp();
+    const id = commands.ask();
+    await asked(imports);
+    await imports.refuse();
+    expect(imports.get()).toBeNull();
+    expect(commands.ended).toMatchObject([{ id, refused: true }]);
+    expect(commands.imports.batches.size).toBe(0);
+    commands.ask({ track: 'a1' });
+    await asked(imports);
+    await imports.allow();
+    const { tracks, clips } = parseSong(commands.drafts[0].text).timeline!;
+    expect([tracks.length, clips[0].track]).toEqual([1, 'a1']);
+  });
+
+  it('answers what cannot be done without asking the person', async () => {
+    const { commands, imports } = setUp();
+    const wrong = [
+      { section: 'C' },
+      { section: 'サビ', occurrence: 2 },
+      { section: 'サビ', bar: 3 },
+      { bar: 1, beat: 5 },
+      { track: 'a9' },
+      {
+        files: Array.from({ length: 24 }, (_, i) => ({
+          name: `${i}.wav`,
+          folder: 'C:\\',
+        })),
+      },
+    ];
+    for (const [i, over] of wrong.entries()) {
+      commands.ask(over);
+      await vi.waitFor(() => expect(commands.ended).toHaveLength(i + 1));
+      expect(commands.ended[i].refused).toBe(false);
+      expect(imports.get()).toBeNull();
+    }
+    expect(commands.ended[5].reason).toContain('room for only 23 tracks');
+  });
+
+  it('takes the question away when nobody answered in time', async () => {
+    const { commands, imports } = setUp();
+    commands.ask();
+    await asked(imports);
+    commands.expire();
+    await vi.waitFor(() => expect(imports.get()).toBeNull());
+  });
+
+  it('ends a request another page had begun', async () => {
+    const { commands, imports } = setUp();
+    commands.ask({ allowed: true });
+    await vi.waitFor(() => expect(commands.ended).toHaveLength(1));
+    expect(imports.get()).toBeNull();
+  });
+
+  it('writes on the song as it is by then', async () => {
+    const { commands, imports } = setUp();
+    commands.ask();
+    await asked(imports);
+    commands.beforeDraft = () => {
+      commands.beforeDraft = null;
+      commands.text = SONG.replace('| 歌 |', '| Vo |');
+    };
+    await imports.allow();
+    expect(commands.drafts[0].text).toContain('| Vo |');
+    expect(imports.get()?.phase).toBe('done');
+  });
+
+  it('tells why when no file could be used', async () => {
+    const { commands, imports } = setUp({
+      'vocal.wav': { failed: 'cannotOpen' },
+    });
+    commands.ask();
+    await asked(imports);
+    await imports.allow();
+    expect(imports.get()).toMatchObject({
+      phase: 'failed',
+      leftOut: [{ name: 'vocal.wav', reason: 'cannotOpen' }],
+    });
+    expect(commands.ended[0].reason).toContain('vocal.wav: cannotOpen');
+    expect(commands.drafts).toEqual([]);
+  });
+});
+
+it('names the desktop commands', async () => {
+  const invoke = vi.fn(async () => null);
+  const c = desktopAiImport(invoke);
+  await c.draft(3, { revision: 'r', text: 't', imported: [], leftOut: [] });
+  await c.end(3, true, 'no');
+  expect(invoke.mock.calls).toEqual([
+    [
+      'mcp_import_draft',
+      { id: 3, revision: 'r', text: 't', imported: [], leftOut: [] },
+    ],
+    ['mcp_import_end', { id: 3, refused: true, reason: 'no' }],
+  ]);
+});

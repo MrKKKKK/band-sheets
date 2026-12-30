@@ -600,11 +600,11 @@ pub fn import_discard(imports: Managed<'_, Arc<Imports>>, batch: u32) {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::time::{Duration, Instant};
 
-    fn engine() -> PathBuf {
+    pub fn engine() -> PathBuf {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
         std::fs::read_dir(&dir)
             .expect("run `npm run build:engine -w apps/desktop` first")
@@ -618,7 +618,7 @@ mod tests {
             .expect("binaries/ice-engine-<triple>")
     }
 
-    fn media(name: &str) -> PathBuf {
+    pub fn media(name: &str) -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../engine/tests/media")
             .join(name)

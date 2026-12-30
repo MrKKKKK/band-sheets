@@ -1,3 +1,4 @@
+mod ai_import;
 mod drops;
 mod engine;
 mod import;
@@ -33,7 +34,6 @@ pub fn run() {
             }
             app.manage(sync::state(app.handle())?);
             app.manage(midi::state(app.handle())?);
-            app.manage(mcp::state(app.handle()));
             app.manage(engine::state(
                 app.path().app_config_dir().ok(),
                 app.path().app_local_data_dir().ok(),
@@ -41,9 +41,10 @@ pub fn run() {
             app.manage(std::sync::Arc::new(plugins::state(
                 app.path().app_config_dir().ok(),
             )));
-            app.manage(std::sync::Arc::new(import::state(
-                app.path().app_local_data_dir().ok(),
-            )));
+            let imports = std::sync::Arc::new(import::state(app.path().app_local_data_dir().ok()));
+            app.manage(ai_import::Asks::new(imports.clone()));
+            app.manage(imports);
+            app.manage(mcp::state(app.handle()));
             app.manage(drops::Drops::default());
             app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
@@ -106,6 +107,12 @@ pub fn run() {
             midi::midi_kit,
             midi::midi_set_kit,
             mcp::mcp_status,
+            ai_import::mcp_import_next,
+            ai_import::mcp_import_song,
+            ai_import::mcp_import_allow,
+            ai_import::mcp_import_store,
+            ai_import::mcp_import_draft,
+            ai_import::mcp_import_end,
             engine::engine_start,
             engine::engine_restart,
             engine::engine_status,
