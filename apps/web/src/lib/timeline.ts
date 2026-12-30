@@ -6,6 +6,7 @@
  *
  * ```text
  * {x_track: t1 | 歌（録音） | audio}
+ * {x_track: m1 | ドラム | midi | sound: drums | kit: ad5}
  * {x_clip: c1 | t1 | <sha256>.wav | at: サビ#1 1.1 | bar: 33.1 | in: 0 | len: 384000}
  * ```
  *
@@ -19,6 +20,8 @@
  * - A clip's next two fields are its track's id and its blob's file name;
  *   the rest are `<key>: <value>` settings in any order. Unknown keys are
  *   kept, values that do not read count as absent.
+ * - A `midi` track's clips (D11, #340, docs/midi-design.md §2) hold a
+ *   `<sha256>.mid`; their `in` / `len` are ticks (960 a quarter), not frames.
  * - A repeated id is read too, marked `duplicate` (not played).
  * - `{x_mix: <channel> | gain: -3.5 | pan: L20 | send: rv -12, dl -18}`
  *   (D7-1) is one channel's mix; its channel (`isMixChannel`) is its id.
@@ -32,6 +35,8 @@
 export const TIMELINE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 /** A blob's file name: its SHA-256 in hex. Never open any other name. */
 export const BLOB_NAME = /^[0-9a-f]{64}\.(wav|flac)$/;
+/** A MIDI clip's blob name (D11). Never open any other name. */
+export const MIDI_NAME = /^[0-9a-f]{64}\.mid$/;
 /** A plugin state's blob name (D7-3). Never open any other name. */
 export const STATE_NAME = /^[0-9a-f]{64}\.state$/;
 
@@ -69,13 +74,25 @@ export function isTrackRole(text: string): text is TrackRole {
   return (TRACK_ROLES as readonly string[]).includes(text);
 }
 
+/** What a MIDI track's notes play on (the engine's built-in sounds). */
+export const MIDI_SOUNDS = ['drums', 'bass', 'chords', 'lead'] as const;
+export type MidiSound = (typeof MIDI_SOUNDS)[number];
+
+export function isMidiSound(text: string): text is MidiSound {
+  return (MIDI_SOUNDS as readonly string[]).includes(text);
+}
+
 export interface TimelineTrack {
   id: string;
   name: string;
-  /** `audio`, `return` (D7-1), or a kind this version does not know (kept, not played). */
+  /** `audio`, `midi` (D11), `return` (D7-1), or a kind this version does not know (kept, not played). */
   kind: string;
   /** `role: <role>` when written and known (D7-4); else guessed from the name. */
   role?: TrackRole;
+  /** A `midi` track's `sound: <sound>` (`chords` when not written or not known). */
+  sound?: MidiSound;
+  /** A `midi` track's `kit:` as written: what its drums' notes are (the core reads it). */
+  kit?: string;
   /** The line as written, without its line terminator. */
   line: string;
   /** Not the first track with this id. */
@@ -92,9 +109,9 @@ export interface TimelineClip {
   at?: ClipAt;
   /** `bar`: where it was put, from the song's start. */
   bar?: BarBeat;
-  /** Start inside the blob, in sample frames. */
+  /** Start inside the blob, in sample frames (a `.mid`: ticks). */
   in?: number;
-  /** Length in sample frames. */
+  /** Length in sample frames (a `.mid`: ticks). */
   len?: number;
   /** The blob's sample rate (written when recording). */
   rate?: number;
@@ -158,6 +175,9 @@ export interface Timeline {
   mixes: TimelineMix[];
   inserts: TimelineInsert[];
 }
+
+/** The kind of a track whose clips hold notes (D11). */
+export const MIDI_KIND = 'midi';
 
 /** The kind of a return track (D7-1): it takes sends, holds no clips. */
 export const RETURN_KIND = 'return';
@@ -308,9 +328,16 @@ export function readTrack(
     kind: (fields[2] ?? '').toLowerCase(),
     line,
   };
-  const role = settings(fields.slice(3)).find(([k]) => k === 'role')?.[1];
-  const known = role?.toLowerCase();
-  if (known !== undefined && isTrackRole(known)) track.role = known;
+  const keys = settings(fields.slice(3));
+  const setting = (key: string) => keys.find(([k]) => k === key)?.[1];
+  const role = setting('role')?.toLowerCase();
+  if (role !== undefined && isTrackRole(role)) track.role = role;
+  if (track.kind === MIDI_KIND) {
+    const sound = setting('sound')?.toLowerCase() ?? '';
+    track.sound = isMidiSound(sound) ? sound : 'chords';
+    const kit = setting('kit');
+    if (kit) track.kit = kit;
+  }
   return track;
 }
 

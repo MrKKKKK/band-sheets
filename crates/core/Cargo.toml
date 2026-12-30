@@ -24,3 +24,5 @@ serde_json = "1"
 # writes blobs, so the hash stays out of the WebAssembly.
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 sha2 = "0.11"
+# MIDI clips (#340), desktop only like the blobs. Without rayon.
+midly = { version = "0.5.3", default-features = false, features = ["std"] }

@@ -16,6 +16,7 @@
 //!   [`WebStore`], link files).
 //! - Issue #217: MIDI controls mapped to app actions ([`midi`]).
 //! - Issue #315: what is played on a MIDI instrument ([`play`]).
+//! - Issue #340: the notes of a MIDI clip and its file ([`midi_clip`]).
 //! - Issue #218: an MCP server's messages ([`mcp`]); AI drafts as layers
 //!   ([`Project::write_draft`]).
 
@@ -26,6 +27,8 @@ mod devices;
 mod library;
 pub mod mcp;
 pub mod midi;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod midi_clip;
 mod order;
 pub mod play;
 mod project;
@@ -69,8 +72,8 @@ pub enum Error {
     InvalidMessage(String),
     /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -`.
     InvalidSong(String),
-    /// A blob's name is its SHA-256 in lowercase hex + `.wav`, `.flac` or
-    /// `.state` (#242).
+    /// A blob's name is its SHA-256 in lowercase hex + `.wav`, `.flac`,
+    /// `.mid` or `.state` (#242).
     InvalidBlob(String),
     /// The store has no `project.json`.
     NoProject,
