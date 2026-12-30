@@ -32,7 +32,12 @@ function setUp(files: FakeFiles = {}, text = SONG) {
 }
 
 const asked = (imports: AiImports) =>
-  vi.waitFor(() => expect(imports.get()?.phase).toBe('asking'));
+  vi.waitFor(() => {
+    const state = imports.get();
+    if (state?.phase !== 'asking') throw new Error('not asked');
+    return state.ask.id;
+  });
+const allow = (imports: AiImports) => imports.allow(imports.get()!.ask.id);
 
 describe('createAiImports', () => {
   it('asks first, then puts the files into a draft', async () => {
@@ -50,7 +55,7 @@ describe('createAiImports', () => {
     expect(imports.get()).toMatchObject({ place: { bar: 6, beat: 1 } });
     expect(commands.imports.batches.size).toBe(0);
 
-    await imports.allow();
+    await allow(imports);
     const leftOut = [
       { name: 'broken.mp3', reason: 'damaged' },
       { name: 'note.txt', reason: 'unsupported' },
@@ -73,13 +78,13 @@ describe('createAiImports', () => {
     const { commands, imports } = setUp();
     const id = commands.ask();
     await asked(imports);
-    await imports.refuse();
+    await imports.refuse(id);
     expect(imports.get()).toBeNull();
     expect(commands.ended).toMatchObject([{ id, refused: true }]);
     expect(commands.imports.batches.size).toBe(0);
     commands.ask({ track: 'a1' });
     await asked(imports);
-    await imports.allow();
+    await allow(imports);
     const { tracks, clips } = parseSong(commands.drafts[0].text).timeline!;
     expect([tracks.length, clips[0].track]).toEqual([1, 'a1']);
   });
@@ -116,6 +121,31 @@ describe('createAiImports', () => {
     await vi.waitFor(() => expect(imports.get()).toBeNull());
   });
 
+  it('answers only the request that was seen, and asks the next one after', async () => {
+    const { commands, imports } = setUp();
+    const first = commands.ask();
+    await asked(imports);
+    commands.beforeDraft = () => {
+      commands.beforeDraft = null;
+      // The next one comes the moment the first is over.
+      queueMicrotask(() => commands.ask({ title: '次' }));
+    };
+    await imports.allow(first);
+    const second = await vi.waitFor(async () => {
+      const id = await asked(imports);
+      expect(id).not.toBe(first);
+      return id;
+    });
+    await imports.allow(first);
+    await imports.refuse(first);
+    expect(imports.get()).toMatchObject({
+      phase: 'asking',
+      ask: { id: second, title: '次' },
+    });
+    expect(commands.drafts).toHaveLength(1);
+    expect(commands.ended).toEqual([]);
+  });
+
   it('ends a request another page had begun', async () => {
     const { commands, imports } = setUp();
     commands.ask({ allowed: true });
@@ -131,7 +161,7 @@ describe('createAiImports', () => {
       commands.beforeDraft = null;
       commands.text = SONG.replace('| 歌 |', '| Vo |');
     };
-    await imports.allow();
+    await allow(imports);
     expect(commands.drafts[0].text).toContain('| Vo |');
     expect(imports.get()?.phase).toBe('done');
   });
@@ -142,7 +172,7 @@ describe('createAiImports', () => {
     });
     commands.ask();
     await asked(imports);
-    await imports.allow();
+    await allow(imports);
     expect(imports.get()).toMatchObject({
       phase: 'failed',
       leftOut: [{ name: 'vocal.wav', reason: 'cannotOpen' }],

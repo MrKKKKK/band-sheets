@@ -184,8 +184,11 @@ export function createAiImports({
   let started = false;
   /** The request seen last (the news repeat it). */
   let seen = 0;
+  /** The import being done: the next question waits for its end. */
+  let work: Promise<void> = Promise.resolve();
   const listeners = new Set<() => void>();
   const set = (next: AiImportState) => {
+    if (gone) return;
     state = next;
     for (const l of [...listeners]) l();
   };
@@ -193,9 +196,13 @@ export function createAiImports({
 
   /** A new request: shown only when it could be done. */
   const take = async (ask: AiImportAsk) => {
+    await work;
+    // Over already (the desktop says so in its next news) is no matter.
+    const end = (reason: string) =>
+      commands.end(ask.id, false, reason).catch(() => {});
     if (ask.allowed) {
       // Another page's (this one was loaded again): its work is lost.
-      await commands.end(ask.id, false, 'the app was reloaded meanwhile');
+      await end('the app was reloaded meanwhile');
       return;
     }
     try {
@@ -206,9 +213,9 @@ export function createAiImports({
         blob: ANY_BLOB,
       }));
       const { place } = withFiles(text, ask, files, unnamed());
-      if (seen === ask.id) set({ phase: 'asking', ask, place });
+      set({ phase: 'asking', ask, place });
     } catch (e) {
-      await commands.end(ask.id, false, reasonOf(e));
+      await end(reasonOf(e));
     }
   };
 
@@ -311,14 +318,16 @@ export function createAiImports({
       started = true;
       void hear();
     },
-    async allow(): Promise<void> {
-      if (state?.phase !== 'asking') return;
+    /** `id` = the request the person saw: another may have come since. */
+    async allow(id: number): Promise<void> {
+      if (state?.phase !== 'asking' || state.ask.id !== id) return;
       const { ask } = state;
       set({ phase: 'reading', ask, files: [] });
-      await run(ask);
+      work = run(ask);
+      await work;
     },
-    async refuse(): Promise<void> {
-      if (state?.phase !== 'asking') return;
+    async refuse(id: number): Promise<void> {
+      if (state?.phase !== 'asking' || state.ask.id !== id) return;
       const { ask } = state;
       set(null);
       await commands

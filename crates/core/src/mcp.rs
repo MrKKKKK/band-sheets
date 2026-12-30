@@ -170,6 +170,16 @@ pub fn local_file(path: &str) -> bool {
             || matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
                 | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{FEFF}')
     };
+    // "CON.wav" and "com1 .wav" are devices, too; Windows also reads the
+    // superscript digits as digits.
+    let device = |part: &str| {
+        let stem = part.split('.').next().unwrap_or("").trim_end();
+        let stem = stem.replace('¹', "1").replace('²', "2").replace('³', "3");
+        crate::library::reserved_on_windows(&stem)
+            || ["CONIN$", "CONOUT$"]
+                .iter()
+                .any(|name| stem.eq_ignore_ascii_case(name))
+    };
     if path.chars().count() > MAX_FILE_PLACE || path.chars().any(hidden) {
         return false;
     }
@@ -182,7 +192,7 @@ pub fn local_file(path: &str) -> bool {
         && !rest.contains([':', '*', '?', '"', '<', '>', '|'])
         && rest.split(['\\', '/']).all(|part| {
             // Windows drops dots and spaces at a name's end.
-            !part.is_empty() && !part.ends_with(['.', ' '])
+            !part.is_empty() && !part.ends_with(['.', ' ']) && !device(part)
         })
 }
 
@@ -891,6 +901,7 @@ mod tests {
             r"C:\Music\ギター ソロ 🎸.wav",
             "d:/stems/v1.2/bass.flac",
             r"C:\.hidden\a",
+            r"C:\Console\com10.wav",
         ] {
             assert!(local_file(good), "{good}");
         }
@@ -908,6 +919,9 @@ mod tests {
             r"C:\Music\\a.wav",
             r"C:\a.wav:stream",
             r"C:\a.wav.",
+            r"C:\Music\con.wav",
+            r"C:\COM¹ .x.wav",
+            r"C:\nul\a.wav",
             "C:\\a\u{202E}vaw.exe",
             "C:\\a\n.wav",
             "C:\\a\u{200B}.wav",

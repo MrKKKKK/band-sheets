@@ -315,7 +315,10 @@ impl Asks {
                 return Err(e);
             }
         }
-        self.imports.start(batch)
+        self.imports.start(batch).inspect_err(|e| {
+            // Allowed, but nothing is read: it would wait for ever.
+            let _ = self.give_up(id, false, e.clone());
+        })
     }
 
     /// Puts files that were read into `blobs/`: all of them, or none.

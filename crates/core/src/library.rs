@@ -23,7 +23,7 @@ use crate::{DocKind, Error};
 
 /// Names Windows keeps for devices, in any case (`CON`, `COM1`, …): a
 /// folder cannot have them.
-fn reserved_on_windows(name: &str) -> bool {
+pub(crate) fn reserved_on_windows(name: &str) -> bool {
     let upper = name.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ((upper.starts_with("COM") || upper.starts_with("LPT"))
