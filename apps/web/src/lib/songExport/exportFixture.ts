@@ -1,0 +1,26 @@
+/** A song with everything an export asks about, for tests and stories. */
+export const BLOB = `${'a'.repeat(64)}.wav`;
+const VST = 'vst3:0123456789ABCDEF0123456789ABCDEF';
+
+/** 4 bars at ♩=120 (8 s); the vocal's second clip ends at 9 s. */
+export const EXPORT_SONG = `{title: 夜の坂道}
+{tempo: 120}
+{start_of_verse: A}
+[C]--------|[G]--------|[Am]--------|[F]--------|
+{end_of_verse}
+{start_of_part: ドラム}
+\\instrument percussion
+\\section "A"
+:4 BD SD BD SD | BD SD BD SD | BD SD BD SD | BD SD BD SD |
+{end_of_part}
+{x_track: vo | ボーカル | audio}
+{x_track: gt | ギター | audio}
+{x_track: rv | リバーブ | return}
+{x_clip: take-1 | vo | ${BLOB} | bar: 1.1 | in: 0 | len: 96000 | rate: 48000}
+{x_clip: take-2 | vo | ${'b'.repeat(64)}.wav | bar: 4.1 | in: 0 | len: 144000 | rate: 48000}
+{x_clip: take-3 | gt | ${'c'.repeat(64)}.wav | bar: 2.1 | in: 0 | len: 48000 | rate: 48000}
+{x_mix: track:vo | gain: -3 | send: rv -12}
+{x_mix: master | gain: -2}
+{x_insert: fx1 | track:vo | ${VST} | OldComp}
+{x_insert: fx2 | master | ${VST} | Limiter}
+`;

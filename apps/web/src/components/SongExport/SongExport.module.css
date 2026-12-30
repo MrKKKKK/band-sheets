@@ -1,0 +1,496 @@
+/* The canvas' ExMix… on the frame's tokens; the dialog itself is `Dialog` `frame`. */
+.nav {
+  flex: none;
+  width: 200px;
+  padding: var(--space-4) var(--space-2);
+  box-sizing: border-box;
+  border-right: 1px solid var(--frame-border);
+  background: var(--frame-bg);
+}
+
+.navTitle {
+  margin: 0 var(--space-2) var(--space-2);
+  font-weight: 700;
+}
+
+.nav ul,
+.warn ul,
+.progress ol {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.nav button {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--frame-text-muted);
+  font: inherit;
+  text-align: left;
+}
+
+.nav small {
+  flex: none;
+}
+
+.nav button[aria-current] {
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+}
+
+.nav button:disabled {
+  cursor: not-allowed;
+}
+
+.main {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  padding: var(--space-4) var(--space-5, 24px) 0;
+  overflow: auto;
+}
+
+.main > * {
+  flex: none;
+}
+
+.head h2 {
+  margin: 0 0 var(--space-1);
+  font-size: 1.15rem;
+}
+
+.head h2:focus {
+  outline: none;
+}
+
+.head p,
+.kept,
+.problem,
+.warnHead,
+.progress p {
+  margin: 0;
+}
+
+.muted,
+.kept,
+.footNote,
+.nav small,
+.radio small {
+  color: var(--frame-text-muted);
+}
+
+.kept {
+  font-size: 12px;
+}
+
+.problem {
+  color: var(--frame-error);
+}
+
+.rows {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: var(--space-2) var(--space-3);
+  margin: 0;
+}
+
+.rows dt {
+  color: var(--frame-text-muted);
+}
+
+.rows dd {
+  margin: 0;
+}
+
+.length {
+  margin-left: var(--space-3);
+}
+
+.mine {
+  white-space: pre-wrap;
+}
+
+.path {
+  overflow-wrap: anywhere;
+}
+
+.warn {
+  padding: var(--space-3);
+  border: 1px solid var(--frame-muted-text);
+  border-radius: var(--radius-md, 8px);
+  background: var(--frame-muted-bg);
+}
+
+.warnHead {
+  margin-bottom: var(--space-2);
+  color: var(--frame-muted-text);
+  font-weight: 700;
+}
+
+.warn li {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.warn li + li {
+  margin-top: var(--space-2);
+}
+
+.mark {
+  flex: none;
+  width: 20px;
+  border-radius: var(--radius-sm);
+  background: var(--frame-muted-text);
+  color: var(--frame-bg);
+  font-weight: 700;
+  line-height: 20px;
+  text-align: center;
+}
+
+.notice {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.warn .muted {
+  color: var(--frame-text);
+}
+
+.choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.group {
+  display: grid;
+  grid-template-columns: 7rem minmax(0, 1fr);
+  gap: var(--space-3);
+  align-items: baseline;
+}
+
+.groupName {
+  color: var(--frame-text-muted);
+}
+
+.radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px var(--space-3);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+}
+
+.radio:has(input:checked) {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+}
+
+.radio input {
+  margin: 0;
+  accent-color: var(--frame-accent);
+}
+
+.later {
+  background: transparent;
+  color: var(--frame-text-muted);
+  cursor: not-allowed;
+}
+
+.place {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.placeLine {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.pathBox {
+  flex: 1;
+  min-width: 0;
+  padding: 5px var(--space-2);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+}
+
+.button {
+  flex: none;
+  padding: 5px var(--space-3);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font-size: inherit;
+}
+
+.button:hover:not(:disabled) {
+  border-color: var(--frame-accent);
+}
+
+.button:disabled {
+  color: var(--frame-text-muted);
+  cursor: not-allowed;
+}
+
+.primary:not(:disabled) {
+  border-color: var(--frame-accent);
+  background: var(--frame-accent);
+  color: var(--frame-on-accent);
+  font-weight: 700;
+}
+
+/* Always in reach while what is above scrolls. */
+.foot {
+  position: sticky;
+  bottom: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: var(--space-3) 0 var(--space-4);
+  border-top: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+}
+
+.footNote,
+.start {
+  margin-right: auto;
+}
+
+.progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.progress p {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.detail {
+  color: var(--frame-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bar {
+  height: 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--frame-bg);
+}
+
+.bar > div {
+  height: 100%;
+  border-radius: inherit;
+  background: var(--frame-accent);
+}
+
+.bar > .unknown {
+  width: 30%;
+  animation: slide 1.6s ease-in-out infinite alternate;
+}
+
+@keyframes slide {
+  to {
+    transform: translateX(233%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar > .unknown {
+    width: 100%;
+    opacity: 0.4;
+    animation: none;
+  }
+}
+
+.progress li {
+  color: var(--frame-text-muted);
+}
+
+.progress li > span {
+  display: inline-block;
+  width: 1.5em;
+}
+
+.progress .stepNow {
+  color: var(--frame-text);
+}
+
+.progress .stepDone > span {
+  color: var(--frame-good-text);
+}
+
+.box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-3);
+  border: 1px solid;
+  border-radius: var(--radius-md, 8px);
+  color: var(--frame-text);
+}
+
+.good {
+  border-color: var(--frame-progress);
+  background: var(--frame-good-bg);
+}
+
+.care {
+  border-color: var(--frame-muted-text);
+  background: var(--frame-muted-bg);
+}
+
+.bad {
+  border-color: var(--frame-error);
+  background: var(--frame-error-bg);
+}
+
+.good > strong,
+.green {
+  color: var(--frame-good-text);
+}
+
+.care > strong,
+.yellow {
+  color: var(--frame-muted-text);
+}
+
+.bad > strong,
+.red {
+  color: var(--frame-error);
+}
+
+.tiles {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.tile {
+  padding: var(--space-3);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-md, 8px);
+  background: var(--frame-raised);
+}
+
+.tile dt {
+  color: var(--frame-text-muted);
+}
+
+.tile dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--space-2);
+  margin: 0;
+}
+
+.value {
+  font-size: 1.6rem;
+  font-variant-numeric: tabular-nums;
+}
+
+/* In the workspace's top band. */
+.chip,
+.ended {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-2);
+  border: 1px solid var(--frame-accent);
+  border-radius: var(--radius-pill);
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chip {
+  padding: 4px var(--space-3);
+}
+
+.chipBar {
+  width: 48px;
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--frame-bg);
+}
+
+.chipBar > span {
+  display: block;
+  height: 100%;
+  background: var(--frame-accent);
+}
+
+.ended {
+  flex: 0 1 auto;
+  min-width: 0;
+  padding: 2px var(--space-2) 2px var(--space-3);
+}
+
+.endedText {
+  min-width: 4em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ended button {
+  flex: none;
+  padding: 2px var(--space-1);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: inherit;
+  text-decoration: underline;
+}
+
+.ended button:last-child {
+  text-decoration: none;
+}
+
+.ended.good {
+  border-color: var(--frame-progress);
+  background: var(--frame-good-bg);
+}
+
+.ended.care {
+  border-color: var(--frame-muted-text);
+  background: var(--frame-muted-bg);
+}
+
+.ended.bad {
+  border-color: var(--frame-error);
+  background: var(--frame-error-bg);
+}

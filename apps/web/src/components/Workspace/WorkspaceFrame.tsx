@@ -110,6 +110,10 @@ import {
   type WorkspaceView,
 } from '../../lib/workspace';
 import { useAudioImport } from '../../hooks/useAudioImport';
+import { useSongExport } from '../../hooks/useSongExport';
+import type { ExportCommands } from '../../lib/songExport/songExport';
+import { ExportChip } from '../SongExport/ExportChip';
+import { ExportDialog } from '../SongExport/ExportDialog';
 import type { ImportCommands } from '../../lib/audioImport/audioImport';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import styles from './WorkspaceFrame.module.css';
@@ -128,6 +132,10 @@ export type WorkspaceFrameProps = {
   plugins?: PluginCommands | null;
   /** Importing audio files (D12, the desktop app). */
   imports?: ImportCommands | null;
+  /** Writing the song to a file (#328, the desktop app). */
+  exports?: ExportCommands | null;
+  /** My changes not in the mainline; null = the song is not synced. */
+  mineCount?: number | null;
   /** The project list as a side view. */
   side: ReactNode;
   /**
@@ -193,6 +201,16 @@ const PEDAL_ACTIONS: readonly MidiAction[] = [
   'session.prevSong',
 ];
 
+/** Ctrl+E (#328). */
+const isExportShortcut = (e: KeyboardEvent) =>
+  e.ctrlKey &&
+  !e.altKey &&
+  !e.shiftKey &&
+  !e.metaKey &&
+  !e.repeat &&
+  !e.isComposing &&
+  e.code === 'KeyE';
+
 export type WorkspaceMode = 'production' | 'session';
 
 export function WorkspaceFrame({
@@ -204,6 +222,8 @@ export function WorkspaceFrame({
   inboxCount,
   plugins = null,
   imports: importCommands = null,
+  exports: exportCommands = null,
+  mineCount = null,
   side,
   onOpenSettings,
   settingsOpen = false,
@@ -323,6 +343,41 @@ export function WorkspaceFrame({
     prepare: audio.prepare,
     unnamed: t('arrange.kind.audio'),
   });
+  // Writing the song to a file (#328): followed in every mode, begun only
+  // from 制作 (a setlist plays its songs in other keys and tempos).
+  const exporting = useSongExport(engine ? exportCommands : null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportChecking, setExportChecking] = useState(false);
+  const exportable =
+    exporting !== null &&
+    !session &&
+    songText !== null &&
+    songId !== null &&
+    !isSetId(songId);
+  const openExport = () => {
+    setExportOpen(true);
+    if (!exportable || audio.recording !== null) return;
+    // The engine knows which plugins and recordings are there.
+    setExportChecking(true);
+    void audio
+      .prepare()
+      .catch(() => {})
+      .finally(() => setExportChecking(false));
+  };
+  const exportKey = useRef<(e: KeyboardEvent) => void>(() => {});
+  useLayoutEffect(() => {
+    exportKey.current = (e) => {
+      if (!exportable || !isExportShortcut(e)) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      e.preventDefault();
+      openExport();
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => exportKey.current(e);
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   // The MIX view's chosen strip (the arrange view opens one).
   const [mixStrip, setMixStrip] = useState<string | null>(null);
@@ -831,6 +886,9 @@ export function WorkspaceFrame({
             storage={storage}
           />
         ) : null}
+        {exporting && !exportOpen ? (
+          <ExportChip exports={exporting} onOpen={openExport} />
+        ) : null}
         {session ? null : <span className={styles.place}>{place}</span>}
       </header>
       {session && set ? (
@@ -1054,6 +1112,7 @@ export function WorkspaceFrame({
             insertStates={audio.insertStates}
             onOpenEditor={running ? audio.openEditor : undefined}
             onMeasure={engine ? audio.measureLoudness : null}
+            onExport={exportable ? openExport : undefined}
             storage={storage}
             songKey={songId}
           />
@@ -1084,6 +1143,37 @@ export function WorkspaceFrame({
           </span>
         ) : null}
       </footer>
+      {exporting && exportOpen ? (
+        <ExportDialog
+          key={songId}
+          exports={exporting}
+          source={
+            exportable
+              ? {
+                  songId,
+                  title,
+                  songText,
+                  project: audio.project,
+                  mix: audio,
+                  insertStates: audio.insertStates,
+                  liveInserts: running
+                    ? meters?.inserts?.[audio.project]
+                    : undefined,
+                  waitingClips: audio.waitingClips,
+                  failedClips: audio.failedClips,
+                  checking: exportChecking,
+                  mine: mineCount,
+                }
+              : null
+          }
+          recording={recording !== null}
+          onOpenMix={(master) => {
+            if (master) setMixStrip('master');
+            onView('mix');
+          }}
+          onClose={() => setExportOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

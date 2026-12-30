@@ -1,0 +1,205 @@
+import { describe, expect, it } from 'vitest';
+import { createTranslate } from '../i18n/i18n';
+import { BLOB, EXPORT_SONG } from './exportFixture';
+import {
+  exportLength,
+  exportRequest,
+  findInsert,
+  namedClips,
+  readExportSong,
+  silentStrips,
+  troubledInserts,
+  type ExportMix,
+} from './exportSong';
+import {
+  clippedLines,
+  failureLines,
+  passedBy,
+  riskyLines,
+  signedDb,
+  silentLine,
+} from './exportWords';
+import { FAKE_RESULT } from './fakeExports';
+import { levelOf, lowerBy, wholePercent, type ExportView } from './songExport';
+
+const t = createTranslate('ja');
+const PLAIN: ExportMix = {
+  mutes: {},
+  trackMutes: {},
+  solo: [],
+  returnMutes: {},
+  masterMute: false,
+};
+const from = readExportSong(EXPORT_SONG)!;
+const drums = from.engine.parts.find((p) => p.instrument === 'drums')!;
+const to = {
+  song: 's1',
+  project: 'song',
+  bits: 24 as const,
+  rate: 48000 as const,
+};
+
+describe('exportRequest', () => {
+  it('makes the calls the playing engine gets', async () => {
+    const r = await exportRequest(from, PLAIN, to);
+    const of = (m: string) => r.calls.filter((c) => c.method === m);
+    expect(r.calls[0].method).toBe('project.set');
+    expect(r.calls[0].params).toMatchObject({ id: 'song', mute: false });
+    expect(r.calls[0].params.gain).toBeCloseTo(10 ** (-2 / 20), 4);
+    expect(of('transport.tempo').at(-1)?.params).toMatchObject({ bpm: 120 });
+    expect(of('part.set')).toHaveLength(from.engine.parts.length);
+    expect(of('clip.set').map((c) => c.params.id)).toEqual([
+      'take-1',
+      'take-2',
+      'take-3',
+    ]);
+    expect(of('clip.set')[0].params.blob).toBe(BLOB);
+    expect(of('insert.set')).toHaveLength(2);
+    expect(r).toMatchObject({ endTick: from.engine.endTick, seconds: 9 });
+  });
+
+  it('leaves out what M / S silence', async () => {
+    const r = await exportRequest(
+      from,
+      {
+        ...PLAIN,
+        solo: ['track:vo'],
+        returnMutes: { rv: true },
+        masterMute: true,
+      },
+      to,
+    );
+    expect(r.calls[0].params.mute).toBe(true);
+    const clips = r.calls.filter((c) => c.method === 'clip.set');
+    expect(clips.map((c) => c.params.id)).toEqual(['take-1', 'take-2']);
+    const mix = r.calls.find((c) => c.method === 'part.mix')!.params
+      .parts as Record<string, { mute: boolean }>;
+    expect(mix[drums.id].mute).toBe(true);
+    const rv = r.calls.find(
+      (c) => c.method === 'channel.set' && c.params.id === 'rv',
+    );
+    expect(rv?.params.mute).toBe(true);
+  });
+});
+
+describe('what to know before', () => {
+  it('lasts until the later of the chart and the heard clips', () => {
+    expect(exportLength(from, PLAIN)).toEqual({ seconds: 9, until: 'clip' });
+    expect(exportLength(from, { ...PLAIN, trackMutes: { vo: true } })).toEqual({
+      seconds: 8,
+      until: 'chart',
+    });
+  });
+
+  it('names the silent channels with why', () => {
+    const silent = silentStrips(from, {
+      ...PLAIN,
+      trackMutes: { gt: true },
+      solo: ['track:vo'],
+    });
+    const line = silentLine(silent, from, t);
+    expect(line).toContain('ギター（ミュート）');
+    expect(line).toContain('ドラム（ほかのソロ）');
+    expect(line).not.toContain('ボーカル');
+    expect(silentStrips(from, PLAIN)).toEqual({ strips: [], master: false });
+  });
+
+  it('takes the meters over the last answer, and finds the plugin', () => {
+    const states = {
+      'track:vo': [{ id: 'fx1', state: 'missing' as const }],
+      master: [{ id: 'fx2', state: 'running' as const }],
+    };
+    const found = troubledInserts(from, 'song', states, {
+      master: { fx2: 'stopped' },
+    });
+    expect(found.map((i) => [i.insert, i.state])).toEqual([
+      ['fx1', 'missing'],
+      ['fx2', 'stopped'],
+    ]);
+    expect(findInsert(from, found[0])?.plugin).toBe('OldComp');
+    expect(findInsert(from, found[1])?.strip.kind).toBe('master');
+  });
+
+  it('says where the clips are', () => {
+    expect(namedClips(from, PLAIN, ['take-1', 'take-2'])).toEqual([
+      { id: 'take-1', track: 'ボーカル', first: 1, last: 1 },
+      { id: 'take-2', track: 'ボーカル', first: 4, last: 5 },
+    ]);
+    expect(
+      namedClips(from, { ...PLAIN, trackMutes: { vo: true } }, ['take-1']),
+    ).toEqual([]);
+  });
+});
+
+describe('the result', () => {
+  const over = {
+    ...FAKE_RESULT,
+    samplePeak: 2.38,
+    truePeak: 2.61,
+    overs: 14,
+    firstOver: 0,
+  };
+  it('tells a cut file from a risky one', () => {
+    expect(levelOf(FAKE_RESULT)).toBe('ok');
+    expect(levelOf(over)).toBe('clipped');
+    expect(levelOf({ ...over, bits: 32 })).toBe('risky');
+    expect(levelOf({ ...FAKE_RESULT, truePeak: 0.4 })).toBe('risky');
+    expect(lowerBy(over)).toBe(2.4);
+    expect(lowerBy({ ...FAKE_RESULT, truePeak: 0.4 })).toBe(1.4);
+    expect(clippedLines(over, t).what).toContain('14 か所（最初は 0:00');
+    expect(clippedLines(over, t).what).toContain('+2.4 dB');
+    expect(riskyLines({ ...over, bits: 32 }, t).what).toContain('float');
+  });
+
+  it('writes levels with a sign', () => {
+    expect([-1.21, 0.4, -0.04, null].map(signedDb)).toEqual([
+      '−1.2',
+      '+0.4',
+      '0.0',
+      '—',
+    ]);
+  });
+
+  it('adds the plugins that stopped meanwhile once', () => {
+    const noted = [
+      {
+        project: 'song',
+        kind: 'master' as const,
+        insert: 'fx2',
+        state: 'missing' as const,
+      },
+    ];
+    const all = passedBy(noted, {
+      ...FAKE_RESULT,
+      inserts: {
+        song: { master: { fx2: 'failed' }, 'track:vo': { fx1: 'stopped' } },
+      },
+    });
+    expect(all).toHaveLength(2);
+    expect(all[1]).toMatchObject({ kind: 'track', id: 'vo', state: 'stopped' });
+  });
+
+  it('names the plugin a run stopped in', () => {
+    const lines = failureLines(
+      {
+        reason: 'plugin',
+        message: '',
+        insert: { project: 'song', kind: 'track', id: 'vo', insert: 'fx1' },
+        short: null,
+      },
+      125,
+      from,
+      t,
+    );
+    expect(lines.what).toContain('プラグイン「OldComp」（ボーカル）');
+    expect(lines.what).toContain('（2:05）');
+  });
+});
+
+it('counts the writing as nine tenths', () => {
+  const view = (phase: ExportView['phase'], progress: number) =>
+    wholePercent({ phase, progress } as ExportView);
+  expect(view('preparing', 0.5)).toBeNull();
+  expect(view('writing', 0.5)).toBe(45);
+  expect(view('finishing', 0.5)).toBe(95);
+});

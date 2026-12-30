@@ -635,3 +635,20 @@
   opacity: 0.5;
   cursor: default;
 }
+
+/* 「書き出す…」 at the foot of the master (#328). */
+.export {
+  width: 100%;
+  padding: 4px 0;
+  border: 1px solid var(--frame-accent);
+  border-radius: var(--radius-sm);
+  background: var(--frame-active-bg);
+  color: var(--frame-text);
+  font-size: 12px;
+}
+
+.export:disabled {
+  border-color: var(--frame-border);
+  color: var(--frame-text-muted);
+  cursor: not-allowed;
+}
