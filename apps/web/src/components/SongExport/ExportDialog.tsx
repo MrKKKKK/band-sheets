@@ -258,6 +258,7 @@ export function ExportDialog(props: ExportDialogProps) {
     setPicked(true);
     // One place for both.
     setStemsPicked(false);
+    setOver(null);
     return true;
   };
   /** Where the stems' folder is made; always a new one. */
@@ -366,6 +367,7 @@ export function ExportDialog(props: ExportDialogProps) {
         rate: rate ?? stems.rate,
       };
       setStems(to);
+      setOver(null);
       const channels = was.stems.map((s) => ({ ...s, name: s.file }));
       await beginStems(exports.job?.skip ?? [], null, { channels }, to);
     });
@@ -374,12 +376,13 @@ export function ExportDialog(props: ExportDialogProps) {
       void exports.dismiss().catch(() => {});
     onClose();
   };
+  const ofThis = view === null || view.song === songId;
   /** Back to the choices the run was begun with, also after a reopening. */
   const keepChoices = () => {
     setKind(kind);
     const wrote = view?.stemsResult?.stems ?? exports.job?.stems?.channels;
     const now = readNow();
-    if (kind !== 'stems' || !wrote || !source || !now) return;
+    if (!ofThis || kind !== 'stems' || !wrote || !source || !now) return;
     const keys = new Set(wrote.map((c) => `${c.kind}:${c.id}`));
     setLeft(
       new Set(
@@ -417,7 +420,6 @@ export function ExportDialog(props: ExportDialogProps) {
     source !== null &&
     from !== null &&
     (kind === 'mix' ? target : stems) !== null;
-  const ofThis = view === null || view.song === songId;
   const beginOff =
     !canBegin ||
     busy ||

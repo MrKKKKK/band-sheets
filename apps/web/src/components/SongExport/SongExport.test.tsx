@@ -495,6 +495,25 @@ describe('writing its stems (#328)', () => {
     expect(await box('ボーカル')).toBeChecked();
   });
 
+  it("leaves the ticks alone after another song's stems", async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} />);
+    await openStems();
+    await userEvent.click(await box('ギター'));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /本を書き出す…$/ }),
+    );
+    await seen('準備しています…');
+    await press('閉じる');
+    exports.view = { ...exports.view!, song: 'another' };
+    act(() => exports.finishStems());
+    await press('結果を見る');
+    await press('ミックス・マスター');
+    await press('ステム');
+    expect(await box('ギター')).toBeChecked();
+    expect(await box('ボーカル')).toBeChecked();
+  });
+
   it('shares the place with the mix', async () => {
     const exports = createFakeExports();
     const stems = { ...exports.keptStems };
