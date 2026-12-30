@@ -145,7 +145,7 @@ export function MidiInputField({
   const t = useT();
   const id = `${useId()}-instrument`;
   // By name: two ports of one name cannot be told apart.
-  const ports = [...new Set(now?.ports)];
+  const ports = [...new Set(now?.ports)].filter((port) => port !== NONE);
   const away = device !== null && !ports.includes(device);
   return (
     <div className={arrange.inputField}>

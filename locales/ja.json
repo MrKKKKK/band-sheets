@@ -595,6 +595,7 @@
   "arrange.inspector.seconds": "{seconds} 秒",
   "arrange.length.bars": "{bars} 小節",
   "arrange.length.beats": "{beats} 拍",
+  "arrange.length.short": "1 拍より短い",
   "arrange.length.barsBeats": "{bars} 小節 {beats} 拍",
   "arrange.inspector.checkNote": "構成が変わって、セクションでの位置と小節の位置が合わなくなっています。",
   "arrange.clip.keys": "← → で 1 拍（Shift で 1 小節）動かす。M で消音、Delete で消す。端をドラッグすると長さが変わります。",

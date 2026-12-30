@@ -276,7 +276,10 @@ function musicalLength(
 ): string {
   const { bars, beats } = barsAndBeats(song, tick, ticks);
   const words = { bars: String(bars), beats: String(beats) };
-  if (bars === 0) return t('arrange.length.beats', words);
+  if (bars === 0)
+    return beats === 0
+      ? t('arrange.length.short')
+      : t('arrange.length.beats', words);
   return beats === 0
     ? t('arrange.length.bars', words)
     : t('arrange.length.barsBeats', words);
@@ -423,7 +426,7 @@ function Arrange({
       ...(selected?.kind === 'track' && !isMidi(selected.id)
         ? [selected.id]
         : []),
-      ...armed,
+      ...armed.filter((id) => !isMidi(id)),
     ]),
   ]);
   const [adding, setAdding] = useState(false);
@@ -438,8 +441,10 @@ function Arrange({
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
-  // R goes with its track (deleted here or in the editor).
-  const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
+  // R goes with its track (deleted here or in the editor, or MIDI now).
+  const armedLeft = armed.filter((id) =>
+    model.tracks.some((x) => x.id === id && x.sound === undefined),
+  );
   const armedGone = armedLeft.length < armed.length;
   const armedKey = armedLeft.join(' ');
   useEffect(() => {
@@ -762,19 +767,27 @@ function Arrange({
     }
   };
   // Written as the view is once the ports were read (a take may have begun).
-  const addMidiRef = useRef(addMidiTrack);
+  const latest = useRef<{ add: typeof addMidiTrack; songId: string | null }>(
+    null,
+  );
   useEffect(() => {
-    addMidiRef.current = addMidiTrack;
+    latest.current = { add: addMidiTrack, songId };
+    return () => {
+      latest.current = null;
+    };
   });
   const startMidiTrack = async () => {
     const now = await instruments.read();
-    addMidiRef.current(
+    // Only into the song it was asked for.
+    if (latest.current?.songId !== songId) return;
+    latest.current.add(
       now && portForNewTrack(now.ports, now.controls, now.kept),
     );
   };
   const [renaming, setRenaming] = useState<string | null>(null);
   // A take starting closes a rename (nothing is written while it runs).
   if (recording && renaming !== null) setRenaming(null);
+  if (recording && adding) setAdding(false);
   /** Renames track `id` (nothing when the name, cleaned, is empty or the same). */
   const renameTrack = (id: string, name: string) => {
     const clean = cleanTrackName(name);

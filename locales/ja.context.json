@@ -595,6 +595,7 @@
   "arrange.inspector.seconds": "Arrange view inspector: a length in seconds. {seconds} = the number.",
   "arrange.length.bars": "Arrange view: a MIDI clip's length in whole bars.",
   "arrange.length.beats": "Arrange view: a MIDI clip's length when it is shorter than a bar, in beats.",
+  "arrange.length.short": "Arrange view: a MIDI clip's length when it is shorter than one beat.",
   "arrange.length.barsBeats": "Arrange view: a MIDI clip's length in bars and beats.",
   "arrange.inspector.checkNote": "Arrange view inspector: shown for a clip marked ⚠ (要確認): the song's form changed, so its place inside the section and its bar no longer agree.",
   "arrange.clip.keys": "Hint under a chosen clip's settings in the arrange view's inspector: the keys that work on a focused clip, and that dragging its ends trims it.",

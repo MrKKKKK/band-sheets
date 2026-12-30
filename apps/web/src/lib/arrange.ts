@@ -502,8 +502,12 @@ export function trimmedShape(
 ): ClipShape {
   const shape = shapeOf(c);
   const { rate } = c;
-  const toTicks = (frames: number) => framesToTicks(frames, rate, song.tempo);
-  const toFrames = (ticks: number) => ticksToFrames(ticks, rate, song.tempo);
+  // A MIDI clip is kept in ticks: exact.
+  const toTicks = (frames: number) =>
+    c.midi ? frames : framesToTicks(frames, rate, song.tempo);
+  const toFrames = (ticks: number) =>
+    c.midi ? ticks : ticksToFrames(ticks, rate, song.tempo);
+  const slack = c.midi ? 0 : SLACK;
   if (edge === 'end') {
     const most =
       blobFrames === undefined
@@ -526,8 +530,8 @@ export function trimmedShape(
     const moved = toFrames(start - c.tick);
     const beat = toFrames(nextBeat(song, start) - start);
     return (
-      shape.in + moved >= -SLACK &&
-      shape.len - moved >= Math.min(shape.len, beat) - SLACK
+      shape.in + moved >= -slack &&
+      shape.len - moved >= Math.min(shape.len, beat) - slack
     );
   };
   let start = snapTick(song, tick);

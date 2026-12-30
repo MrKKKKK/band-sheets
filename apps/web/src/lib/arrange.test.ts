@@ -158,6 +158,22 @@ describe('arrangeModel', () => {
     );
   });
 
+  it('keeps a trimmed MIDI clip’s length exact at any tempo', () => {
+    const mid = `${'ab'.repeat(32)}.mid`;
+    const { parsed, engine } = song([
+      '{x_track: m1 | ピアノ | midi}',
+      `{x_clip: c1 | m1 | ${mid} | bar: 1.1 | in: 0 | len: ${3 * BAR}}`,
+    ]);
+    for (let tempo = 60; tempo <= 200; tempo++) {
+      const at = { ...engine, tempo };
+      const [c1] = arrangeModel(parsed, at).tracks[0].clips;
+      expect(trimmedShape(c1, at, 'end', BAR, Infinity)).toMatchObject({
+        len: BAR,
+        ticks: BAR,
+      });
+    }
+  });
+
   it('counts lengths that end early in a bar', () => {
     const { engine } = song([]);
     expect(barsAndBeats(engine, 3 * Q, 2 * Q)).toEqual({ bars: 0, beats: 2 });

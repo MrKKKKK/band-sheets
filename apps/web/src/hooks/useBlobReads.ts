@@ -44,7 +44,9 @@ export function useBlobReads<E, T extends object>(
       for (const blob of list) {
         if (cancelled) return;
         const had = entriesRef.current.get(blob)?.state;
-        if (had === 'ready' || (onlyWaiting && had !== 'waiting')) continue;
+        // A blob never asked is asked even so: the blobs may have changed in
+        // the same moment.
+        if (had === 'ready' || (onlyWaiting && had === 'failed')) continue;
         let entry: BlobEntry<T>;
         try {
           const answer = await read(engine, blob);

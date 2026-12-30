@@ -995,6 +995,32 @@ describe('ArrangeView: MIDI tracks (D11)', () => {
     expect(live()).toHaveTextContent('MIDI 1 を足しました');
   });
 
+  it('takes R off a track that became MIDI, and adds nothing to another song', async () => {
+    const onArm = vi.fn();
+    const { user, store, view, props, midi } = editable(TEXT, {
+      armed: ['a1'],
+      onArm,
+    });
+    act(() =>
+      store.set(
+        TEXT.replace('{x_track: a1 | 歌 | audio}', '{x_track: a1 | 歌 | midi}'),
+      ),
+    );
+    await waitFor(() => expect(onArm).toHaveBeenCalledWith([]));
+
+    let answer: () => void = () => {};
+    midi.inputs = () =>
+      new Promise((done) => {
+        answer = () => done({ inputs: ['aD5'] });
+      });
+    await user.click(screen.getByTestId('arrange-add-track'));
+    await user.click(screen.getByRole('button', { name: /^MIDI のトラック/ }));
+    view.rerender(<ArrangeView {...props} armed={[]} songId="s2" />);
+    const before = store.get();
+    await act(async () => answer());
+    expect(store.get()).toBe(before);
+  });
+
   it('drags a clip only onto a track of its kind', async () => {
     const { store } = editable();
     const clip = screen.getByTestId('clip-d1');

@@ -47,8 +47,11 @@ export function useTrackMidi(
   const [now, setNow] = useState<MidiPorts | null>(null);
   // Counts the choices saved: an answer from before the latest is old.
   const saves = useRef(0);
+  // The reads begun, and the latest shown: an older one never comes after.
+  const reads = useRef({ begun: 0, shown: 0 });
   const read = useCallback(async (): Promise<MidiPorts | null> => {
     if (!engine || !midi) return null;
+    const mine = ++reads.current.begun;
     try {
       const saved = saves.current;
       const [settings, { inputs }, mappings] = await Promise.all([
@@ -61,7 +64,8 @@ export function useTrackMidi(
         controls: controlPorts(mappings),
         kept: settings.trackMidi ?? [],
       };
-      if (saves.current !== saved) return next;
+      if (saves.current !== saved || mine < reads.current.shown) return next;
+      reads.current.shown = mine;
       // The same again draws nothing.
       setNow((was) =>
         JSON.stringify(was) === JSON.stringify(next) ? was : next,
@@ -91,17 +95,22 @@ export function useTrackMidi(
     async (track: string, device: string | null) => {
       if (!engine || songId === null) throw new Error('no engine');
       const save = ++saves.current;
-      const { trackMidi = [] } = await engine.setTrackMidi(
-        songId,
-        track,
-        device,
-      );
-      if (saves.current !== save) return;
-      // Also over a read that began while it was being saved.
-      saves.current++;
-      setNow((was) => was && { ...was, kept: trackMidi });
+      try {
+        const { trackMidi = [] } = await engine.setTrackMidi(
+          songId,
+          track,
+          device,
+        );
+        if (saves.current !== save) return;
+        // Also over a read that began while it was being saved.
+        saves.current++;
+        setNow((was) => was && { ...was, kept: trackMidi });
+      } finally {
+        // What is kept in the end, also when this one or the next failed.
+        void read();
+      }
     },
-    [engine, songId],
+    [engine, songId, read],
   );
   return useMemo(
     () => ({
