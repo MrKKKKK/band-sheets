@@ -86,6 +86,8 @@ export interface FakeEngine extends EngineCommands {
   parts: Record<string, Record<string, FakePart>>;
   /** Each project's clips by id: the `clip.set` params (D6-2). */
   clips: Record<string, Record<string, Record<string, unknown>>>;
+  /** Each project's MIDI tracks by id: the `midi.set` params (D11). */
+  midi: Record<string, Record<string, Record<string, unknown>>>;
   /** Each project's channels by `<kind>:<id>`: the `channel.set` params (D7-1). */
   channels: Record<string, Record<string, Record<string, unknown>>>;
   /** Each project's chains by `<kind>:<id>` / `master`: the inserts `insert.set` sent (D7-3). */
@@ -105,7 +107,7 @@ export interface FakeEngine extends EngineCommands {
   closeEditor(who: InsertEditor): void;
   /**
    * Blobs not in the sync folder yet: `clip.set` answers `{waiting: true}`
-   * for them, and `insert.set` `waiting` for an insert whose state is one,
+   * for them, `midi.set` names their clips in `waiting`, and `insert.set` `waiting` for an insert whose state is one,
    * like the desktop. Delete one to let it arrive.
    */
   missingBlobs: Set<string>;
@@ -198,6 +200,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   const calls: FakeEngine['calls'] = [];
   const parts: FakeEngine['parts'] = {};
   const clips: FakeEngine['clips'] = {};
+  const midi: FakeEngine['midi'] = {};
   const channels: FakeEngine['channels'] = {};
   const inserts: FakeEngine['inserts'] = {};
   const missingPlugins = new Set<string>();
@@ -243,6 +246,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
   return {
     parts,
     clips,
+    midi,
     channels,
     inserts,
     missingPlugins,
@@ -353,6 +357,19 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
         delete clips[project]?.[String(params?.id)];
         return { removed };
       }
+      if (method === 'midi.set') {
+        const id = String(params?.track);
+        const late = ((params?.clips ?? []) as { id: string; blob: string }[])
+          .filter((c) => missingBlobs.has(c.blob))
+          .map((c) => c.id);
+        midi[project] = {
+          ...midi[project],
+          [id]: { ...midi[project]?.[id], ...params },
+        };
+        return { waiting: late, failed: [] };
+      }
+      if (method === 'midi.remove')
+        delete midi[project]?.[String(params?.track)];
       if (method === 'channel.set' || method === 'channel.remove') {
         const key = `${String(params?.kind)}:${String(params?.id)}`;
         const was = channels[project]?.[key];
@@ -400,6 +417,7 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       }
       if (method === 'project.remove') {
         delete clips[String(params?.id)];
+        delete midi[String(params?.id)];
         delete channels[String(params?.id)];
         delete inserts[String(params?.id)];
       }

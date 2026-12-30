@@ -1,6 +1,6 @@
 /**
  * The MIX view's model (D7-1, docs/mix-design.md §1, canvas 「ICE デスクトップ
- * UI案」 › Mix): one strip per audio track, then per part of the score, then
+ * UI案」 › Mix): one strip per audio or MIDI track, then per part of the score, then
  * the returns and the master, each with the values its `{x_mix:}` line
  * gives (the first line of its channel, as `engineMix` reads them), and the
  * one edit that writes a strip's new values back into the song's text.
@@ -8,6 +8,8 @@
 import type { Song } from '../song';
 import {
   MASTER_CHANNEL,
+  isClipTrack,
+  MIDI_KIND,
   RETURN_KIND,
   channelTarget,
   formatDb,
@@ -36,7 +38,7 @@ export interface MixStrip {
   id: string;
   /** The track's name (its id when it has none); parts are named by the view. */
   name: string;
-  /** What colours it: `audio`, a part's instrument, or `return` / `master`. */
+  /** What colours it: `audio`, a part's instrument (a MIDI track's sound), or `return` / `master`. */
   tone: 'audio' | EngineInstrument | 'return' | 'master';
   /** The channel its line names. */
   channel: string;
@@ -53,7 +55,7 @@ export interface MixStrip {
 }
 
 export interface MixModel {
-  /** Audio tracks, then the score's parts. */
+  /** Audio and MIDI tracks, then the score's parts. */
   strips: MixStrip[];
   returns: MixStrip[];
   master: MixStrip;
@@ -119,13 +121,13 @@ export function mixModel(song: Song, engine: EngineSong): MixModel {
   };
   const strips: MixStrip[] = [
     ...tracks
-      .filter((t) => t.kind === 'audio')
+      .filter(isClipTrack)
       .map((t) =>
         strip(
           'track',
           t.id,
           t.name || t.id,
-          'audio',
+          t.kind === MIDI_KIND ? (t.sound ?? 'chords') : 'audio',
           trackChannel(t.id),
           `track:${t.id}`,
         ),

@@ -117,7 +117,7 @@ describe('arrangeModel', () => {
     expect(c4.ticks).toBe(BAR);
     expect(c4.rate).toBe(24000);
     expect(model.others.map((p) => [p.clip.id, p.problem])).toEqual([
-      ['c2', 'notAudio'],
+      ['c2', 'blobName'],
       ['c3', 'noPlace'],
     ]);
     // The drawing goes on to the last clip's end.

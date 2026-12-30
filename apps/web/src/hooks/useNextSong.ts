@@ -20,6 +20,7 @@ import {
 } from 'react';
 import type { EngineCommands, EngineStatus } from '../lib/engine/engine';
 import { loadInserts, type InsertState } from '../lib/engine/inserts';
+import { loadMidi, type SentMidiTrack } from '../lib/engine/midiTracks';
 import { loadChannels, masterGain } from '../lib/engine/mix';
 import type { PlayAs } from '../lib/engine/playAs';
 import { readEngineSong } from '../lib/engine/readSong';
@@ -56,6 +57,7 @@ export interface LoadedSong {
   mutes: PartMutes;
   parts: SentParts;
   clips: Map<string, string>;
+  midi: Map<string, SentMidiTrack>;
   channels: Map<string, string>;
   inserts: Map<string, string>;
   states: Map<string, InsertState[]>;
@@ -193,6 +195,7 @@ export function useNextSong({
           mutes: {},
           parts: new Map(),
           clips: new Map(),
+          midi: new Map(),
           channels: new Map(),
           inserts: new Map(),
           states: new Map(),
@@ -241,6 +244,9 @@ export function useNextSong({
         speed !== 100,
       );
       s.clips = clips.sent;
+      if (stale()) return false;
+      const midi = await loadMidi(engine, s.project, song.midi ?? [], s.midi);
+      s.midi = midi.sent;
       s.song = song;
       s.from = to;
       if (stale()) return false;
@@ -252,7 +258,9 @@ export function useNextSong({
         !inserts.waiting &&
         ![...s.states.values()].flat().some((i) => i.state === 'failed') &&
         clips.waiting.length === 0 &&
-        clips.failed.length === 0
+        clips.failed.length === 0 &&
+        midi.waiting.length === 0 &&
+        midi.failed.length === 0
       );
     };
     const run = async () => {

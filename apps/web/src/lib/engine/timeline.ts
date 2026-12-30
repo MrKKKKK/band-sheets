@@ -17,6 +17,9 @@ import {
   blobNameOk,
   formatAt,
   formatBarBeat,
+  isClipTrack,
+  MIDI_KIND,
+  MIDI_NAME,
   setClipField,
   type BarBeat,
   type ClipAt,
@@ -36,7 +39,7 @@ export type ClipProblem =
   | 'noPlace'
   /** No `in` or no `len`: which frames to play is not known (D6-2). */
   | 'noRange'
-  /** Its track is missing or not an `audio` track (D6-2). */
+  /** Its track is missing, or neither an `audio` nor a `midi` track. */
   | 'notAudio';
 
 export interface ClipPlace {
@@ -49,6 +52,8 @@ export interface ClipPlace {
   check: boolean;
   /** 「セクションに合わせてずらす」 is possible (`at` gives a place). */
   canFollow: boolean;
+  /** On a MIDI track (D11): a `.mid`, its `in` / `len` in ticks. */
+  midi?: true;
   problem?: ClipProblem;
 }
 
@@ -133,9 +138,15 @@ function same(a: BarBeat, b: BarBeat): boolean {
 /** Every clip of the song with where it is now. */
 export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
   const tracks = song.timeline?.tracks ?? [];
-  const audioTrack = (id: string) =>
-    tracks.find((t) => t.id === id && !t.duplicate)?.kind === 'audio';
   return (song.timeline?.clips ?? []).map((clip) => {
+    const track = tracks.find((t) => t.id === clip.track && !t.duplicate);
+    const plays = track !== undefined && isClipTrack(track);
+    const midi = track?.kind === MIDI_KIND;
+    const nameOk = plays
+      ? midi
+        ? MIDI_NAME.test(clip.blob)
+        : blobNameOk(clip.blob)
+      : MIDI_NAME.test(clip.blob) || blobNameOk(clip.blob);
     const atBar = clip.at && placeOfAt(engine, clip.at);
     const place = clip.bar ?? atBar;
     const check =
@@ -144,13 +155,13 @@ export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
       (atBar === undefined || !same(atBar, clip.bar));
     const problem: ClipProblem | undefined = clip.duplicate
       ? 'duplicate'
-      : !blobNameOk(clip.blob)
+      : !nameOk
         ? 'blobName'
         : place === undefined
           ? 'noPlace'
           : clip.in === undefined || clip.len === undefined || clip.len < 1
             ? 'noRange'
-            : !audioTrack(clip.track)
+            : !plays
               ? 'notAudio'
               : undefined;
     return {
@@ -159,6 +170,7 @@ export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
       ...(atBar ? { atBar } : {}),
       check,
       canFollow: atBar !== undefined,
+      ...(midi ? { midi: true as const } : {}),
       ...(problem ? { problem } : {}),
     };
   });
@@ -201,7 +213,8 @@ export interface EngineClip {
 }
 
 /**
- * The clips the engine gets: the ones that play (no `problem`). One its line
+ * The audio clips the engine gets: the ones that play (no `problem`; the
+ * MIDI ones are in `engineMidi`). One its line
  * mutes (an older take) stays out, so it takes none of the engine's room
  * for clips, and is loaded when it is turned on (#303, §2); a track's M / S
  * mutes a loaded clip (`loadClips`).
@@ -210,7 +223,7 @@ export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
   const out: EngineClip[] = [];
   for (const p of places) {
     const { clip, tick } = p;
-    if (p.problem || tick === undefined || clip.mute) continue;
+    if (p.midi || p.problem || tick === undefined || clip.mute) continue;
     if (clip.in === undefined || clip.len === undefined) continue;
     out.push({
       id: clip.id,

@@ -1292,6 +1292,21 @@ impl Engine {
         Ok(answer)
     }
 
+    /// Whether the running engine's MIDI track is as `params` (`midi.set`'s,
+    /// as notes) would make it.
+    fn has_midi(&self, params: &Map<String, Value>) -> bool {
+        let text = |key: &str| Some(params.get(key)?.as_str()?.to_string());
+        let (Some(project), Some(track)) = (text("project"), text("track")) else {
+            return false;
+        };
+        let i = self.lock();
+        i.state == EngineState::Running
+            && i.wanted
+                .midi
+                .get(&(project, track))
+                .is_some_and(|has| params.iter().all(|(k, v)| has.get(k) == Some(v)))
+    }
+
     /// The saved audio settings (the default when none are saved).
     pub fn audio_settings(&self) -> AudioSettings {
         let _held = self.settings_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2080,7 +2095,13 @@ pub fn engine_call(
             return Err("params must be an object".into());
         };
         let track = crate::midi_track::midi_track(&params, &|name| sync.blob_path(name))?;
-        let answer = engine.call(&method, Value::Object(track.params.clone()))?;
+        // Asked again for a file that still has not come: sending the same
+        // notes would cut the ones that sound.
+        let answer = if engine.has_midi(&track.params) {
+            json!({})
+        } else {
+            engine.call(&method, Value::Object(track.params.clone()))?
+        };
         return Ok(track.answer(answer));
     }
     if method == "clip.set" {
@@ -2729,6 +2750,13 @@ pub mod tests {
             "notes": [[0, 480, 40, 100]] }),
         );
         midi(json!({ "project": "song-a", "track": "m1", "mute": true }));
+        let has = |track: &str, mute: bool, key: u8| {
+            let params = json!({ "project": "song-a", "track": track, "mute": mute,
+                "instrument": "bass", "notes": [[0, 480, key, 100]] });
+            engine.has_midi(params.as_object().unwrap())
+        };
+        assert!(has("m1", true, 40));
+        assert!(!has("m1", false, 40) && !has("m1", true, 41) && !has("m3", true, 40));
         midi(json!({ "project": "song-a", "track": "m2", "instrument": "lead", "notes": [] }));
         engine
             .call("midi.remove", json!({ "project": "song-a", "track": "m2" }))

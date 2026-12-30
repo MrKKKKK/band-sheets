@@ -607,6 +607,7 @@ export function createFakeAudioEngine(
       if (method === 'clip.set' && typeof p.track === 'string')
         clipTracks.set(String(p.id), p.track);
       if (method === 'clip.remove') clipTracks.delete(String(p.id));
+      if (method === 'midi.set') return { waiting: [], failed: [] };
       if (method === 'loudness.measure') {
         const answer = loudness;
         loudness = null;

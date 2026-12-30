@@ -349,6 +349,8 @@ export type EngineMethod =
   | 'part.mix'
   | 'clip.set'
   | 'clip.remove'
+  | 'midi.set'
+  | 'midi.remove'
   | 'channel.set'
   | 'channel.remove'
   | 'insert.set'

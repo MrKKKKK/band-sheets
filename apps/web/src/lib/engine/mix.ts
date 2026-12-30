@@ -6,7 +6,12 @@
  * are not here (`part.mix`, a clip's mute).
  */
 import type { Song } from '../song';
-import { channelTarget, RETURN_KIND, type TimelineMix } from '../timeline';
+import {
+  channelTarget,
+  isClipTrack,
+  RETURN_KIND,
+  type TimelineMix,
+} from '../timeline';
 import type { EngineCommands } from './engine';
 import type { EngineSong } from './songParts';
 
@@ -45,9 +50,7 @@ const clampDb = (db: number) => Math.min(MAX_CHANNEL_DB, db);
  */
 export function engineMix(song: Song, engineSong: EngineSong): EngineMix {
   const tracks = (song.timeline?.tracks ?? []).filter((t) => !t.duplicate);
-  const audio = new Set(
-    tracks.filter((t) => t.kind === 'audio').map((t) => t.id),
-  );
+  const withClips = new Set(tracks.filter(isClipTrack).map((t) => t.id));
   const returns = tracks.filter((t) => t.kind === RETURN_KIND).map((t) => t.id);
   const returnSet = new Set(returns);
   const parts = new Set(engineSong.parts.map((p) => p.id));
@@ -95,7 +98,7 @@ export function engineMix(song: Song, engineSong: EngineSong): EngineMix {
     }
   }
   for (const [id, mix] of byTrack) {
-    if (audio.has(id)) channels.push(channelOf('track', id, mix));
+    if (withClips.has(id)) channels.push(channelOf('track', id, mix));
   }
   for (const id of returns)
     channels.push(channelOf('return', id, byTrack.get(id)));

@@ -14,6 +14,8 @@ import {
   formatAt,
   formatBarBeat,
   formatDb,
+  isClipTrack,
+  MIDI_NAME,
   newTrackNumber,
   trackLine,
   type BarBeat,
@@ -73,12 +75,14 @@ export function importLimit(
   newTracks: number,
   newClips: number,
 ): ImportLimit | null {
-  const tracks = Math.max(0, MAX_AUDIO_TRACKS - audioTracks(song).length);
+  // MIDI tracks take the same channels, their clips no room (D11).
+  const all = (song.timeline?.tracks ?? []).filter((t) => !t.duplicate);
+  const tracks = Math.max(0, MAX_AUDIO_TRACKS - all.filter(isClipTrack).length);
   if (newTracks > tracks)
     return { kind: 'tracks', left: tracks, wanted: newTracks };
   // Muted by its line = not loaded (#303).
   const loaded = (song.timeline?.clips ?? []).filter(
-    (c) => !c.duplicate && !c.mute,
+    (c) => !c.duplicate && !c.mute && !MIDI_NAME.test(c.blob),
   ).length;
   const clips = Math.max(0, MAX_SONG_CLIPS - loaded);
   if (newClips > clips) return { kind: 'clips', left: clips, wanted: newClips };
