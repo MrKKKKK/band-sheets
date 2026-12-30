@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use flac_codec::encode::FlacSampleWriter;
 
+use crate::audio::flac_error;
 use crate::loudness::TruePeak;
 use crate::measure::Cells;
 use crate::media::{self, Codec};
@@ -654,13 +655,6 @@ enum Sink {
 
 /// Each side's own noise, the same every time.
 type Noise = [Dither; 2];
-
-fn flac_error(e: flac_codec::Error) -> io::Error {
-    match e {
-        flac_codec::Error::Io(e) => e,
-        other => io::Error::other(other.to_string()),
-    }
-}
 
 impl Sink {
     fn open(rate: u32, path: &Path, format: Format, frames: u64, file: File) -> io::Result<Self> {

@@ -57,7 +57,7 @@ a duration first: `:4 C3 D3 E3 F3 | G3 A3 B3 C4` (`:1` whole ... `:16` sixteenth
 (hi-hat), HO (open hi-hat), T1, T2 (toms), FT (floor tom), CR (crash), RD (ride); \
 several at once in parentheses: `:8 (HH BD) HH (HH SD) HH`.
 - Audio lines at the end of the song: `{x_track: <id> | <name> | audio}` and `{x_clip: <id> | \
-<track id> | <file>.wav | at: <section label>#<n> <bar>.<beat> | bar: <bar>.<beat> | ...}` \
+<track id> | <file>.wav or .flac | at: <section label>#<n> <bar>.<beat> | bar: <bar>.<beat> | ...}` \
 place recorded audio. Never write, change or remove them unless asked: you cannot hear the \
 audio, and the file name must stay as it is.
 - Mix lines at the end of the song set a channel's level: `{x_mix: <channel> | gain: -3.5 | \

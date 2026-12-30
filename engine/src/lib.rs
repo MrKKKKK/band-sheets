@@ -3,6 +3,7 @@
 //! ([`server`]). A crash here (later: in a third-party plugin) never takes
 //! the app down; the app sees the pipe close and starts it again.
 //!
+//! - [`audio`]: the files clips play, WAV or FLAC (D10).
 //! - [`mix`]: the audio thread (transport, one bus per project summed into
 //!   the master, the parts' notes, meters), lock-free.
 //! - [`synth`]: the built-in sound source the parts play (D5-2).
@@ -30,6 +31,7 @@
 //! - [`plugin_files`]: the plugin files in the folders to search, found
 //!   without loading them (`--list`, D7-2).
 
+pub mod audio;
 pub mod clip;
 pub mod compensate;
 pub mod detect;

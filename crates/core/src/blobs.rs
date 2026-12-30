@@ -4,6 +4,7 @@
 //!
 //! ```text
 //! <root>/blobs/<sha256 hex>.wav
+//! <root>/blobs/<sha256 hex>.flac
 //! <root>/blobs/<sha256 hex>.state
 //! ```
 //!
@@ -32,27 +33,30 @@ pub const BLOB_DIR: &str = "blobs";
 pub enum BlobKind {
     /// A recording (`.wav`).
     Audio,
+    /// A recording, compressed (`.flac`, D10, #308).
+    Flac,
     /// A plugin's state (`.state`, D7-3b).
     State,
 }
 
 impl BlobKind {
+    const ALL: [Self; 3] = [Self::Audio, Self::Flac, Self::State];
+
     fn extension(self) -> &'static str {
         match self {
             BlobKind::Audio => ".wav",
+            BlobKind::Flac => ".flac",
             BlobKind::State => ".state",
         }
     }
 }
 
-/// A blob's name: 64 lowercase hex digits + `.wav` or `.state` (TS
+/// A blob's name: 64 lowercase hex digits + `.wav`, `.flac` or `.state` (TS
 /// `BLOB_NAME` / `STATE_NAME` in apps/web/src/lib/timeline.ts). Anything
 /// else is refused before it touches a path, so a line of the song can
 /// never point outside `blobs/`.
 pub fn validate_blob(name: &str) -> Result<(), Error> {
-    let hash = name
-        .strip_suffix(BlobKind::Audio.extension())
-        .or_else(|| name.strip_suffix(BlobKind::State.extension()));
+    let hash = (BlobKind::ALL.iter()).find_map(|kind| name.strip_suffix(kind.extension()));
     let ok = hash.is_some_and(|hash| {
         hash.len() == 64
             && hash
@@ -233,6 +237,7 @@ mod tests {
         let good = format!("{}.wav", "0a".repeat(32));
         assert!(validate_blob(&good).is_ok());
         assert!(validate_blob(&format!("{}.state", "0a".repeat(32))).is_ok());
+        assert!(validate_blob(&format!("{}.flac", "0a".repeat(32))).is_ok());
         for bad in [
             String::new(),
             ".wav".into(),
@@ -244,6 +249,8 @@ mod tests {
             format!("{good}.tmp"),
             format!("{}.State", "0a".repeat(32)),
             format!("{}.wav.state", "0a".repeat(32)),
+            format!("{}.wav.flac", "0a".repeat(32)),
+            format!("{}.FLAC", "0a".repeat(32)),
         ] {
             assert!(validate_blob(&bad).is_err(), "{bad:?}");
         }

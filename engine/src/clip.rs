@@ -1,4 +1,5 @@
-//! Audio clips (D6-2, docs/recording-design.md §2): a range of a WAV blob,
+//! Audio clips (D6-2, docs/recording-design.md §2): a range of a blob
+//! (WAV or FLAC),
 //! read and converted to the output's sample rate off the audio thread,
 //! then handed to the renderer whole.
 
@@ -7,7 +8,7 @@ use std::path::Path;
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 
-use crate::wav;
+use crate::audio;
 
 /// Clips of one project at most.
 pub const MAX_CLIPS: usize = 256;
@@ -95,7 +96,7 @@ pub fn resample(samples: &[f32], channels: usize, from: u32, to: u32) -> Result<
     Ok(out.take_data())
 }
 
-/// Frames `start..start + len` of the WAV at `path`, at `out_rate`. `budget`
+/// Frames `start..start + len` of the file at `path`, at `out_rate`. `budget`
 /// = the bytes the clip may take; a longer one is refused before it is
 /// converted.
 pub fn load(
@@ -105,7 +106,8 @@ pub fn load(
     out_rate: u32,
     budget: u64,
 ) -> Result<ClipAudio, String> {
-    let (mut file, info) = wav::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = audio::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let info = file.info;
     if start >= info.frames || len == 0 {
         return Err(format!(
             "{}: the range {start}+{len} is outside its {} frames",
@@ -117,7 +119,7 @@ pub fn load(
     if needs(len, info.sample_rate, out_rate, u64::from(info.channels)) > budget {
         return Err(too_long(path, budget));
     }
-    let samples = wav::read_frames(&mut file, &info, start, len)
+    let samples = audio::read_range(path, &mut file, start, len)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     let (samples, channels) = first_two(samples, usize::from(info.channels));
     let samples = if info.sample_rate == out_rate {
@@ -131,6 +133,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wav;
     use std::f32::consts::TAU;
 
     fn temp_wav(name: &str, rate: u32, channels: u16, samples: &[f32]) -> std::path::PathBuf {

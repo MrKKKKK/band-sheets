@@ -31,7 +31,7 @@
 /** A track's or clip's id. The Rust core checks the same pattern. */
 export const TIMELINE_ID = /^[A-Za-z0-9_-]{1,32}$/;
 /** A blob's file name: its SHA-256 in hex. Never open any other name. */
-export const BLOB_NAME = /^[0-9a-f]{64}\.wav$/;
+export const BLOB_NAME = /^[0-9a-f]{64}\.(wav|flac)$/;
 /** A plugin state's blob name (D7-3). Never open any other name. */
 export const STATE_NAME = /^[0-9a-f]{64}\.state$/;
 

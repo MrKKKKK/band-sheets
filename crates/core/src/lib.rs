@@ -69,7 +69,8 @@ pub enum Error {
     InvalidMessage(String),
     /// Song ids name folders: 1–59 of `A-Z a-z 0-9 _ -`.
     InvalidSong(String),
-    /// A blob's name is its SHA-256 in lowercase hex + `.wav` (#242).
+    /// A blob's name is its SHA-256 in lowercase hex + `.wav`, `.flac` or
+    /// `.state` (#242).
     InvalidBlob(String),
     /// The store has no `project.json`.
     NoProject,

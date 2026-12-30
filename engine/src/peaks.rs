@@ -1,4 +1,4 @@
-//! Waveform peaks of a WAV blob for the arrange view (D6-3,
+//! Waveform peaks of an audio blob for the arrange view (D6-3,
 //! docs/arrange-design.md §2): the web app never reads blobs, so the engine
 //! sums each one up as the largest swing of every [`STEP_MS`] of the whole
 //! file (the first two channels, like a clip), one byte each (0…255), and
@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use crate::wav;
+use crate::audio;
 
 /// Milliseconds a peak covers (1 minute = 6000 bytes).
 pub const STEP_MS: u32 = 10;
@@ -31,14 +31,15 @@ pub struct Peaks {
 /// Reads `path` whole, a piece at a time, and sums it up.
 pub fn compute(path: &Path) -> Result<Peaks, String> {
     let fail = |e: std::io::Error| format!("{}: {e}", path.display());
-    let (mut file, info) = wav::open(path).map_err(fail)?;
+    let mut file = audio::open(path).map_err(fail)?;
+    let info = file.info;
     let every = (u64::from(info.sample_rate) * u64::from(STEP_MS) / 1000).max(1);
     let channels = usize::from(info.channels);
     let used = channels.min(2);
     let mut data = Vec::with_capacity(info.frames.div_ceil(every) as usize);
     let mut at = 0;
     while at < info.frames {
-        let frames = wav::read_frames(&mut file, &info, at, every * PIECE).map_err(fail)?;
+        let frames = file.read(at, every * PIECE).map_err(fail)?;
         if frames.is_empty() {
             break;
         }
@@ -82,6 +83,7 @@ pub fn base64(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wav;
 
     fn write(
         dir: &Path,

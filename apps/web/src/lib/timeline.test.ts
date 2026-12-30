@@ -155,6 +155,8 @@ describe('readClip / readTrack', () => {
     expect(blobNameOk(BLOB.toUpperCase())).toBe(false);
     expect(blobNameOk(`../${BLOB}`)).toBe(false);
     expect(blobNameOk(`${'2f'.repeat(31)}.wav`)).toBe(false);
+    expect(blobNameOk(`${'2f'.repeat(32)}.flac`)).toBe(true);
+    expect(blobNameOk(`${'2f'.repeat(32)}.wav.flac`)).toBe(false);
   });
 });
 

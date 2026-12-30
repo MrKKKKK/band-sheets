@@ -18,10 +18,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::audio;
 use crate::loudness::{KWeighting, SILENCE_LUFS, lufs};
 use crate::mix::{MAX_PROJECTS, PartData, TICKS_PER_QUARTER};
 use crate::synth::{MAX_PARTS, Synth};
-use crate::wav;
 
 /// The rate parts are rendered at.
 pub const PART_RATE: f64 = 48_000.0;
@@ -208,7 +208,8 @@ pub struct ClipSource {
 /// `cells`, at `bpm`.
 pub fn read_clip(clip: &ClipSource, bpm: f64, cells: &mut Cells) -> Result<(), String> {
     let fail = |e: std::io::Error| format!("{}: {e}", clip.path.display());
-    let (mut file, info) = wav::open(&clip.path).map_err(fail)?;
+    let mut file = audio::open(&clip.path).map_err(fail)?;
+    let info = file.info;
     let channels = usize::from(info.channels);
     let start = clip.tick as f64 * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
     if start >= MAX_SECONDS {
@@ -218,7 +219,7 @@ pub fn read_clip(clip: &ClipSource, bpm: f64, cells: &mut Cells) -> Result<(), S
     let end = clip.start.saturating_add(clip.len).min(info.frames);
     let mut at = clip.start.min(end);
     while at < end {
-        let frames = wav::read_frames(&mut file, &info, at, PIECE.min(end - at)).map_err(fail)?;
+        let frames = file.read(at, PIECE.min(end - at)).map_err(fail)?;
         if frames.is_empty() {
             break;
         }
@@ -337,6 +338,7 @@ mod tests {
     use super::*;
     use crate::mix::Note;
     use crate::synth::Instrument;
+    use crate::wav;
     use std::f64::consts::TAU;
 
     fn sine(cells: &mut Cells, start: f64, seconds: f64, amplitude: f64, both: bool) {

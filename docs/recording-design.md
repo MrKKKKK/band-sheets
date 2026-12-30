@@ -9,7 +9,7 @@
 
 - D6-1（#244、docs/timeline-design.md）で決めたこと:
   - クリップとトラックは `.bandsheet` のテキストの 1 行ずつ（`{x_track:}`・`{x_clip:}`）。
-  - 音声は `<同期フォルダの根>/blobs/<SHA-256>.wav`。デスクトップ版だけが書く（`Library::put_blob`）。名前は `validate_blob` を通してからパスにする。
+  - 音声は `<同期フォルダの根>/blobs/<SHA-256>.wav`（D10、#308 から `.flac`）。デスクトップ版だけが書く（`Library::put_blob`）。名前は `validate_blob` を通してからパスにする。
   - クリップの今の位置（tick）と「要確認」は Web 版の側で求める（`lib/engine/timeline.ts` の `resolveClips`）。
 - エンジン（`engine/`）:
   - 別プロセス。JSON-RPC で動かす。音声スレッドはロック・メモリ確保・解放・入出力をしない（`rtrb` のリングで命令を受け、捨てるものはごみ箱のリングで返す）。
