@@ -123,6 +123,8 @@ describe('stems', () => {
     expect(why({ ...PLAIN, trackMutes: { vo: true } })['return:rv']).toBe(
       'empty',
     );
+    const off = EXPORT_SONG.replace('send: rv -12', 'send: rv -60');
+    expect(why(PLAIN, off)['return:rv']).toBe('empty');
     const more = `${EXPORT_SONG}{x_track: no | 空 | audio}\n`;
     expect(why(PLAIN, more)['track:no']).toBe('empty');
   });
@@ -132,11 +134,11 @@ describe('stems', () => {
       ['track:gt', 'return:rv'].includes(r.strip.key),
     );
     const channels = rows.map(({ strip }) => ({ strip, name: strip.name }));
-    const stems = { folder: '夜の坂道 ステム', overwrite: false, channels };
+    const stems = { folder: '夜の坂道 ステム', overwrite: null, channels };
     const r = await exportRequest(from, PLAIN, { ...to, stems });
     expect(r.stems).toEqual({
       folder: '夜の坂道 ステム',
-      overwrite: false,
+      overwrite: null,
       project: 'song',
       channels: [
         { kind: 'track', id: 'gt', name: 'ギター' },

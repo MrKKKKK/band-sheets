@@ -395,7 +395,7 @@ describe('writing its stems (#328)', () => {
     expect(format).toBe('flac');
     expect(stems).toMatchObject({
       folder: '夜の坂道 ステム',
-      overwrite: false,
+      overwrite: null,
     });
     expect(stems!.channels.map((c) => c.name)).toEqual([
       '01 ボーカル',
@@ -441,8 +441,13 @@ describe('writing its stems (#328)', () => {
     );
     await seen('準備しています…');
     expect(exports.picked).toBe(1);
-    expect(exports.requests[0].stems!.overwrite).toBe(true);
-    act(() => exports.finishStems());
+    expect(exports.requests[0].stems!.overwrite).toBe('C:\\x\\夜の坂道 ステム');
+    act(() => exports.finishStems({ vo: 2 }));
+    // In 32 bits it never goes over them.
+    await press('32 bit float で書き出し直す');
+    await seen('準備しています…');
+    expect(exports.requests[1].stems!.overwrite).toBeNull();
+    act(() => exports.fail({ reason: 'engine' }));
     await press('設定を変えてもう一度');
     await waitFor(() => expect(path()).toHaveTextContent('ステム (2)\\'));
     expect(
@@ -484,6 +489,29 @@ describe('writing its stems (#328)', () => {
     act(() => exports.finishStems({ vo: 1.58 }));
     expect(await screen.findByText(/^✓/)).toBeVisible();
     expect(screen.queryByRole('alert')).toBeNull();
+    // The ticks were gone with the first dialog.
+    await press('設定を変えてもう一度');
+    expect(await box('ギター')).not.toBeChecked();
+    expect(await box('ボーカル')).toBeChecked();
+  });
+
+  it('shares the place with the mix', async () => {
+    const exports = createFakeExports();
+    const stems = { ...exports.keptStems };
+    exports.pickStems = async () => {
+      exports.kept = { ...exports.kept, path: 'D:\\new\\夜の坂道.wav' };
+      return { path: stems.path, last: null };
+    };
+    render(<Frame exports={exports} />);
+    await open();
+    await press('場所を選ぶ…');
+    await button('書き出す');
+    await press('ステム');
+    await press('場所を選ぶ…');
+    await screen.findByRole('button', { name: /本を書き出す$/ });
+    await press('ミックス・マスター');
+    expect(screen.getByTestId('export-path')).toHaveTextContent('D:\\new\\');
+    expect(await button('書き出す…')).toBeEnabled();
   });
 
   it('stays with the choices when the place is refused', async () => {

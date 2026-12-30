@@ -260,8 +260,9 @@ pub struct Request {
 pub struct StemsWanted {
     /// The folder's name.
     pub folder: String,
-    /// Into the folder of that name that is there.
-    pub overwrite: bool,
+    /// Into the folder that is there, as the person was shown it
+    /// ([`export_stems_target`]'s `last`): another one is never written over.
+    pub overwrite: Option<String>,
     /// The song's in the engine.
     pub project: String,
     pub channels: Vec<StemWanted>,
@@ -445,7 +446,7 @@ impl Stems {
         }
         Ok(Self {
             project: wanted.project,
-            overwrite: wanted.overwrite,
+            overwrite: wanted.overwrite.is_some(),
             files,
         })
     }
@@ -482,32 +483,34 @@ fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
 fn replace_files(from: &Path, to: &Path, names: &[&str]) -> Result<(), (std::io::Error, bool)> {
     let old = from.join("old");
     std::fs::create_dir(&old).map_err(|e| (e, false))?;
-    let mut lost = false;
-    // The last one first; it may not have come yet.
-    let mut undo = |done: &[&str]| {
-        for name in done.iter().rev() {
-            let (there, before) = (to.join(name), old.join(name));
-            if there.exists() && !from.join(name).exists() {
-                let _ = rename(&there, &from.join(name));
-            }
-            if before.exists() && rename(&before, &there).is_err() {
-                lost = true;
-            }
-        }
-    };
-    for (n, name) in names.iter().enumerate() {
+    // What was moved: the name, and whether an old file made way for it.
+    let mut moved: Vec<(&str, bool)> = Vec::new();
+    let mut replace = |name| -> std::io::Result<()> {
         let there = to.join(name);
-        let moved = if there.exists() {
-            rename(&there, &old.join(name))
+        let was = there.try_exists()?;
+        if was {
+            rename(&there, &old.join(name))?;
+            moved.push((name, true));
+        }
+        rename(&from.join(name), &there)?;
+        if !was {
+            moved.push((name, false));
+        }
+        Ok(())
+    };
+    let Err(e) = names.iter().try_for_each(|name| replace(name)) else {
+        return Ok(());
+    };
+    let mut lost = false;
+    for (name, was) in moved.into_iter().rev() {
+        if was {
+            // Over the new one, when that came.
+            lost |= rename(&old.join(name), &to.join(name)).is_err();
         } else {
-            Ok(())
-        };
-        if let Err(e) = moved.and_then(|()| rename(&from.join(name), &there)) {
-            undo(&names[..=n]);
-            return Err((e, lost));
+            let _ = rename(&to.join(name), &from.join(name));
         }
     }
-    Ok(())
+    Err((e, lost))
 }
 
 /// The folder of that name in `place` that is not there yet, with 「(2)」
@@ -518,12 +521,13 @@ fn free_folder(place: &Path, name: &str) -> (PathBuf, Option<PathBuf>) {
     let mut n = 1;
     while path.exists() {
         n += 1;
-        last = Some(std::mem::replace(
-            &mut path,
-            place.join(format!("{name} ({n})")),
-        ));
+        let next = place.join(format!("{name} ({n})"));
+        let there = std::mem::replace(&mut path, next);
+        if there.is_dir() {
+            last = Some(there);
+        }
     }
-    (path, last.filter(|l| l.is_dir()))
+    (path, last)
 }
 
 /// What the disks lack, given what is free on each (the same one when
@@ -585,11 +589,17 @@ struct Leftovers(Vec<PathBuf>);
 impl Drop for Leftovers {
     fn drop(&mut self) {
         for made in &self.0 {
-            let _ = if made.is_dir() {
-                std::fs::remove_dir_all(made)
-            } else {
-                std::fs::remove_file(made)
-            };
+            for _ in 0..RENAME_TRIES {
+                let gone = if made.is_dir() {
+                    std::fs::remove_dir_all(made)
+                } else {
+                    std::fs::remove_file(made)
+                };
+                if gone.is_ok() || !made.exists() {
+                    break;
+                }
+                std::thread::sleep(RENAME_WAIT);
+            }
         }
     }
 }
@@ -950,7 +960,8 @@ impl Exports {
 
     /// The new folder `song`'s stems go into, and the last one of that name.
     fn stems_place(&self, song: &str, name: &str) -> (PathBuf, Option<PathBuf>) {
-        let around = self.lock().around.clone().filter(|(of, _)| of == song);
+        let around = self.lock().around.clone();
+        let around = around.filter(|(of, folder)| of == song && folder.is_dir());
         let around = around.map_or_else(|| self.folder(song), |(_, folder)| folder);
         free_folder(&around, &clean_name(name))
     }
@@ -959,7 +970,10 @@ impl Exports {
         self.change_settings(|s| {
             s.folders.insert(song.into(), folder.clone());
         });
-        self.lock().around = Some((song.into(), folder));
+        let mut inner = self.lock();
+        inner.around = Some((song.into(), folder));
+        // One place for both: the song goes there next, too.
+        inner.chosen = None;
     }
 
     fn choose(&self, song: &str, path: PathBuf) {
@@ -969,7 +983,9 @@ impl Exports {
             });
         }
         let song = song.into();
-        self.lock().chosen = Some(Chosen { song, path });
+        let mut inner = self.lock();
+        inner.chosen = Some(Chosen { song, path });
+        inner.around = None;
     }
 
     pub fn status(&self) -> Option<View> {
@@ -1151,6 +1167,9 @@ impl Exports {
             }
             other => other?,
         };
+        if self.cancelled() {
+            return Err(End::Cancelled);
+        }
         let Some(stems) = &spec.stems else {
             rename(&part, &spec.target).map_err(cannot)?;
             let size = std::fs::metadata(&spec.target).map(|m| m.len()).ok();
@@ -1159,11 +1178,12 @@ impl Exports {
         if stems.overwrite {
             let names: Vec<&str> = stems.files.iter().map(|f| f.file.as_str()).collect();
             replace_files(&part, &spec.target, &names).map_err(|(e, lost)| {
-                if lost {
-                    leftovers.0.retain(|p| *p != part);
-                    log::warn!("export: old files are left in {}", part.display());
+                if !lost {
+                    return cannot(e);
                 }
-                cannot(e)
+                leftovers.0.retain(|p| *p != part);
+                let old = part.join("old");
+                failure("other", format!("{e}; {}", old.display()))
             })?;
         } else {
             rename(&part, &spec.target).map_err(cannot)?;
@@ -1291,6 +1311,11 @@ fn within(path: &Path, root: &Path) -> bool {
         .is_some_and(|dir| real(dir).starts_with(real(root)))
 }
 
+/// `dir` is `root` or lies in it.
+fn inside(dir: &Path, root: &Path) -> bool {
+    within(&dir.join("x"), root)
+}
+
 /// What the page begins with: `{format, bits, kbps, align, lufs,
 /// rate, path}`.
 #[tauri::command(async)]
@@ -1399,7 +1424,7 @@ pub fn export_pick_stems(
     let Some(folder) = picked.and_then(|p| p.into_path().ok()) else {
         return Ok(None);
     };
-    if (sync.root()?).is_some_and(|root| within(&folder.join(&name), &root)) {
+    if (sync.root()?).is_some_and(|root| inside(&folder, &root)) {
         return Ok(Some(json!({ "refused": "syncFolder" })));
     }
     exports.choose_around(&song, folder);
@@ -1455,12 +1480,13 @@ pub fn export_start(
     }
     let (target, stems) = if let Some(wanted) = stems {
         let (new, last) = exports.stems_place(&song, &wanted.folder);
+        let shown = wanted.overwrite.clone();
+        let there = last.filter(|l| shown == Some(l.display().to_string()));
         let mut stems = Stems::new(wanted, format)?;
-        // The folder to write into went away meanwhile: a new one.
-        let there = last.filter(|_| stems.overwrite);
+        // Another folder is the last one now: a new one.
         stems.overwrite = there.is_some();
         let target = there.unwrap_or(new);
-        if (sync.root()?).is_some_and(|root| within(&target, &root)) {
+        if (sync.root()?).is_some_and(|root| within(&target, &root) || inside(&target, &root)) {
             return Err("the folder is in the sync folder".into());
         }
         let target = exports.claim(&song, target, stems.files.len())?;
@@ -1813,7 +1839,7 @@ mod tests {
     fn stems(overwrite: bool, names: &[&str]) -> Option<Stems> {
         let wanted = StemsWanted {
             folder: String::new(),
-            overwrite,
+            overwrite: overwrite.then(String::new),
             project: "song".into(),
             channels: (names.iter())
                 .map(|name| StemWanted {
@@ -1914,6 +1940,10 @@ mod tests {
         assert!(!failed.unwrap_err().1);
         assert_eq!((read("a"), read("b")), ("old".into(), "old".into()));
         assert_eq!(folder.files("out"), ["a", "b"]);
+        assert_eq!(folder.files("from"), ["old"]);
+        for name in ["a", "b"] {
+            std::fs::write(from.join(name), "new").unwrap();
+        }
         std::fs::remove_dir(from.join("old")).unwrap();
         replace_files(&from, &to, &["a", "b"]).unwrap();
         assert_eq!((read("a"), read("b")), ("new".into(), "new".into()));
@@ -1936,7 +1966,7 @@ mod tests {
         assert_eq!(folder.files("work"), [""; 0]);
         let wanted = |names: [&str; 2]| StemsWanted {
             folder: String::new(),
-            overwrite: false,
+            overwrite: None,
             project: String::new(),
             channels: (names.iter())
                 .map(|name| StemWanted {
@@ -2117,6 +2147,26 @@ mod tests {
         std::fs::write(folder.0.join("export.json"), r#"{"bits":8}"#).unwrap();
         assert_eq!(exports.settings(), Settings::default());
 
+        exports.choose_around("s1", folder.0.clone());
+        assert_eq!(
+            exports.place("s1", "夏", Kind::Wav),
+            folder.0.join("夏.wav"),
+            "one place for both"
+        );
+        exports.choose("s1", folder.0.join("out").join("x.wav"));
+        let new = |name| exports.stems_place("s1", name);
+        assert_eq!(new("夏").0, folder.0.join("out").join("夏"));
+        std::fs::create_dir(folder.0.join("out").join("夏")).unwrap();
+        std::fs::write(folder.0.join("out").join("夏 (2)"), "").unwrap();
+        assert_eq!(
+            new("夏"),
+            (
+                folder.0.join("out").join("夏 (3)"),
+                Some(folder.0.join("out").join("夏"))
+            )
+        );
+
+        assert!(inside(&folder.0, &folder.0) && !inside(&folder.0, &folder.0.join("out")));
         assert!(within(&folder.0.join("out/a.wav"), &folder.0));
         assert!(!within(&folder.0.join("a.wav"), &folder.0.join("out")));
     }

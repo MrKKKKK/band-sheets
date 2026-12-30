@@ -136,9 +136,9 @@ export function ExportDialog(props: ExportDialogProps) {
   const kind: Kind = view ? (view.stems > 0 ? 'stems' : 'mix') : chosenKind;
   const [stems, setStems] = useState<StemsTarget | null>(null);
   const [stemsPicked, setStemsPicked] = useState(false);
-  /** Into the folder that is there. */
-  const [wantsOver, setWantsOver] = useState(false);
-  const overwrite = wantsOver && stems !== null && stems.last !== null;
+  /** The folder that is there to write into; counts while it is the last. */
+  const [over, setOver] = useState<string | null>(null);
+  const overwrite = over !== null && over === stems?.last;
   /** The channels not to write, by their strips' keys. */
   const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   /** 「やめる」 was pressed here. */
@@ -256,6 +256,8 @@ export function ExportDialog(props: ExportDialogProps) {
     }
     setTarget((was) => was && { ...was, path: answer.path });
     setPicked(true);
+    // One place for both.
+    setStemsPicked(false);
     return true;
   };
   /** Where the stems' folder is made; always a new one. */
@@ -269,8 +271,13 @@ export function ExportDialog(props: ExportDialogProps) {
       return false;
     }
     setStems((was) => was && { ...was, ...answer });
-    setWantsOver(false);
+    setOver(null);
     setStemsPicked(true);
+    const mix = await commands.target(source.songId, source.title);
+    setTarget(
+      (was) => was && { ...was, path: withFormat(mix, was.format).path },
+    );
+    setPicked(false);
     return true;
   };
   /** The song as it is now. */
@@ -293,8 +300,8 @@ export function ExportDialog(props: ExportDialogProps) {
   /** `last` = the run it is again: its channels, whatever is ticked here. */
   const beginStems = async (
     skip: InsertEditor[],
-    over: boolean,
-    last: ExportStems | null = null,
+    into: string | null,
+    last: Pick<ExportStems, 'channels'> | null = null,
     to = stems,
   ) => {
     const now = readNow();
@@ -326,7 +333,7 @@ export function ExportDialog(props: ExportDialogProps) {
         lufs: DEFAULT_LUFS,
       },
       skip,
-      stems: { folder, overwrite: over, channels },
+      stems: { folder, overwrite: into, channels },
     });
     if (closed.current) return;
     await exports.start(request, source.title);
@@ -340,24 +347,50 @@ export function ExportDialog(props: ExportDialogProps) {
       }
       if (ask && !(await pickStems())) return;
       const last = view ? (exports.job?.stems ?? null) : null;
-      await beginStems(skip, !ask && (last?.overwrite ?? overwrite), last);
+      const into = last ? last.overwrite : overwrite ? over : null;
+      await beginStems(skip, ask ? null : into, last);
     });
-  /** The same stems again, in 32 bits: nothing is cut off there. */
+  /**
+   * The same stems again, in 32 bits (nothing is cut off there): into a new
+   * folder.
+   */
   const inFloat = () =>
     act(async () => {
-      if (!stems) return;
-      const to: StemsTarget = { ...stems, format: 'wav', bits: 32 };
+      const was = view?.stemsResult;
+      if (!stems || !was) return;
+      const rate = EXPORT_FORMATS.wav.rates.find((r) => r === was.rate);
+      const to: StemsTarget = {
+        ...stems,
+        format: 'wav',
+        bits: 32,
+        rate: rate ?? stems.rate,
+      };
       setStems(to);
-      const last = exports.job?.stems ?? null;
-      const skip = exports.job?.skip ?? [];
-      await beginStems(skip, last?.overwrite ?? false, last, to);
+      const channels = was.stems.map((s) => ({ ...s, name: s.file }));
+      await beginStems(exports.job?.skip ?? [], null, { channels }, to);
     });
   const close = () => {
     if (phase === 'done' || phase === 'failed')
       void exports.dismiss().catch(() => {});
     onClose();
   };
+  /** Back to the choices the run was begun with, also after a reopening. */
+  const keepChoices = () => {
+    setKind(kind);
+    const wrote = view?.stemsResult?.stems ?? exports.job?.stems?.channels;
+    const now = readNow();
+    if (kind !== 'stems' || !wrote || !source || !now) return;
+    const keys = new Set(wrote.map((c) => `${c.kind}:${c.id}`));
+    setLeft(
+      new Set(
+        stemRows(now, source.mix)
+          .filter((row) => !row.silent && !keys.has(row.strip.key))
+          .map((row) => row.strip.key),
+      ),
+    );
+  };
   const giveUp = () => {
+    keepChoices();
     setCancelled(true);
     void act(async () => {
       await exports.cancel();
@@ -366,10 +399,12 @@ export function ExportDialog(props: ExportDialogProps) {
     });
   };
   /** The file made stays: where the next one goes is asked again. */
-  const another = async () => {
+  const another = async (next: Kind = kind) => {
+    keepChoices();
+    setKind(next);
     setPicked(false);
     setStemsPicked(false);
-    setWantsOver(false);
+    setOver(null);
     await exports.dismiss();
   };
   const openMix = (master: boolean) => {
@@ -493,7 +528,7 @@ export function ExportDialog(props: ExportDialogProps) {
             busy={busy}
             onLeft={setLeft}
             onChange={setStems}
-            onOverwrite={setWantsOver}
+            onOverwrite={(on) => setOver(on ? stems.last : null)}
             onPick={() => void act(async () => void (await pickStems()))}
           />
         ) : null}
@@ -584,7 +619,7 @@ export function ExportDialog(props: ExportDialogProps) {
         {ofThis && source ? (
           <FootButton
             label={t('export.again')}
-            onClick={() => void act(another)}
+            onClick={() => void act(() => another())}
             start={fine}
             disabled={busy}
           />
@@ -620,7 +655,7 @@ export function ExportDialog(props: ExportDialogProps) {
             ) : null}
             <FootButton
               label={t('export.again')}
-              onClick={() => void act(another)}
+              onClick={() => void act(() => another())}
               start={!cut}
               disabled={busy}
             />
@@ -675,7 +710,7 @@ export function ExportDialog(props: ExportDialogProps) {
             ) : (
               <FootButton
                 label={t('export.again')}
-                onClick={() => void act(exports.dismiss)}
+                onClick={() => void act(() => another())}
                 start
                 disabled={busy}
               />
@@ -721,13 +756,16 @@ export function ExportDialog(props: ExportDialogProps) {
             <li key={k.label}>
               <button
                 type="button"
-                disabled={!k.kind || (stage === 'preparing' && k.kind !== kind)}
+                disabled={
+                  !k.kind ||
+                  ((busy || stage === 'preparing') && k.kind !== kind)
+                }
                 aria-current={k.kind === kind ? 'true' : undefined}
                 onClick={() => {
-                  if (!k.kind || k.kind === kind || busy) return;
+                  if (!k.kind || k.kind === kind) return;
                   setKind(k.kind);
                   setProblem('');
-                  if (view) void act(another);
+                  if (view) void act(() => another(k.kind));
                 }}
               >
                 {t(k.label)}

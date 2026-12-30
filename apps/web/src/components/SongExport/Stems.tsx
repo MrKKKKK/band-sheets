@@ -119,7 +119,13 @@ export function StemChoices({
             {t('export.stems.noneOf')}
           </button>
         </div>
-        <div className={styles.tableBox}>
+        {/* The rows at its end may have nothing to reach by Tab. */}
+        <div
+          className={styles.tableBox}
+          role="region"
+          aria-label={t('export.stems.channels')}
+          tabIndex={0}
+        >
           <table>
             <thead>
               <tr>

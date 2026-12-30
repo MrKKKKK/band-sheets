@@ -126,7 +126,10 @@ export function createFakeExports(): FakeExports {
       let { path } = fake.kept;
       if (stems) {
         const { last } = fake.keptStems;
-        path = (stems.overwrite && last) || fake.keptStems.path;
+        path =
+          last !== null && stems.overwrite === last
+            ? last
+            : fake.keptStems.path;
         const kept = format === 'flac' ? 'flac' : 'wav';
         fake.keptStems = { ...fake.keptStems, format: kept, bits, rate };
       } else {

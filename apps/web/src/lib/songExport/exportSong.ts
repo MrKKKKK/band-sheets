@@ -21,7 +21,7 @@ import {
   type InsertRunState,
   type InsertState,
 } from '../engine/inserts';
-import { loadChannels, masterGain } from '../engine/mix';
+import { loadChannels, masterGain, SILENT_DB } from '../engine/mix';
 import { mixModel, type MixModel, type MixStrip } from '../engine/mixView';
 import { readEngineSong } from '../engine/readSong';
 import { mixParams, secondsAt, type PartMutes } from '../engine/session';
@@ -120,7 +120,7 @@ export async function exportRequest(
     /** Its channels, a file each, in place of the song. */
     stems?: {
       folder: string;
-      overwrite: boolean;
+      overwrite: string | null;
       channels: { strip: MixStrip; name: string }[];
     };
   },
@@ -225,7 +225,7 @@ export function stemRows(from: ExportSong, mix: ExportMix): StemRow[] {
       why.get(strip.key) ??
       ((
         strip.kind === 'return'
-          ? heard.some((s) => Object.hasOwn(s.sends, strip.id))
+          ? heard.some((s) => (s.sends[strip.id] ?? SILENT_DB) > SILENT_DB)
           : sounds(strip)
       )
         ? null

@@ -195,8 +195,8 @@ export type StemKind = 'track' | 'part' | 'return';
 export interface ExportStems {
   /** The folder's name. */
   folder: string;
-  /** Into the last folder of that name. */
-  overwrite: boolean;
+  /** Into the folder that is there (`StemsTarget.last`, as it was shown). */
+  overwrite: string | null;
   project: string;
   /** `name` = the file's, without its extension. */
   channels: { kind: StemKind; id: string; name: string }[];
