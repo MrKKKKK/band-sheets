@@ -63,6 +63,9 @@
 //!   when the notes change. A track in the meters, `loudness.measure`
 //!   (whatever its `mute`), the stems and a file. Answers `{slot}`.
 //!   `midi.remove {project, track}`.
+//! - `midi.note {project, track, key, velocity}` (protocol 30): a key played
+//!   now on a track `midi.set` made (maybe without notes), with its
+//!   instrument: it sounds until `velocity` 0, also while stopped.
 //! - `channel.set {project, kind, id, gain?, pan?, mute?, sends?}`
 //!   (protocol 7, D7-1, docs/mix-design.md §2): the fader of a project's
 //!   channel, `kind` = `part` (a part's id, the channel after its
@@ -173,6 +176,16 @@
 //!   so with an `engine.recording {state: "limit" | "failed"}` notification
 //!   and in the meters (`recording.limited` / `recording.failed`); `error`
 //!   then says why, and the takes hold what all files got.
+//! - Recording MIDI (protocol 30, D11, docs/midi-design.md §1): the app
+//!   keeps what is played and asks for its places at the end.
+//!   `engine.clock {}` → `{ns}`, now on the engine's clock (its own zero).
+//!   `record.start {midi: true, takes}`: `takes` may be empty, and then no
+//!   input is opened and the count-in begins at once (answer: `{tick, takes:
+//!   []}`). `record.stop {times: [ns, …]}` adds `midi: {len, ticks}` to the
+//!   answer: how many ticks after `tick` what was heard at each time was
+//!   (before the first beat: less than 0; `len` = at the stop), see
+//!   [`crate::take_clock`]. Without takes the answer is `{tick, limited,
+//!   takes: [], midi}` or `{cancelled: true}`.
 //! - An input in exclusive mode (protocol 21) opens on its own thread:
 //!   `record.start`, `latency.measure` and `input.monitor` answer once it is
 //!   open. Until then the first two hold the transport as a take does, and
@@ -287,8 +300,9 @@ use crate::send::{
     Bridge, BridgeWant, InputWant, LiveWant, MAX_INPUTS, SendDesk, SendJob, SendMix,
 };
 use crate::synth::{Instrument, MAX_PARTS};
+use crate::take_clock::TakeClock;
 
-pub const PROTOCOL: u32 = 29;
+pub const PROTOCOL: u32 = 30;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -420,8 +434,9 @@ pub enum Reply {
         takes: Vec<TakeFile>,
         tick: u64,
     },
-    /// [`Server::end_recording`], finish the take and answer.
-    RecordStop(Value),
+    /// [`Server::end_recording`] with these times, finish the takes and
+    /// answer.
+    RecordStop(Value, Vec<u64>),
     /// Open the input, [`Server::begin_measuring`], and answer when the
     /// clicks are done ([`Server::end_measuring`]).
     Measure(Value),
@@ -651,6 +666,34 @@ fn db_gain(db: f64) -> f32 {
     }
 }
 
+/// A recording that was stopped ([`Server::end_recording`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stopped {
+    /// Where it began.
+    pub tick: u64,
+    /// The loopback offset `record.start` gave.
+    pub offset_ms: Option<f64>,
+    /// `record.stop`'s `midi`; none when nothing played yet.
+    pub midi: Option<Value>,
+    /// It had ended by itself at the longest a recording may be.
+    pub limited: bool,
+}
+
+impl Stopped {
+    /// `record.stop`'s answer without audio takes.
+    pub fn answer(self) -> Value {
+        match self.midi {
+            None => json!({ "cancelled": true }),
+            Some(midi) => json!({
+                "tick": self.tick, "limited": self.limited, "takes": [], "midi": midi,
+            }),
+        }
+    }
+}
+
+/// The most times `record.stop` takes.
+const MAX_TIMES: usize = 1_000_000;
+
 /// A part as sent, so a new output gets it back.
 #[derive(Debug, Clone)]
 struct StoredPart {
@@ -710,6 +753,8 @@ pub struct Server {
     serial: u64,
     /// The tick a take being recorded starts at.
     recording: Option<u64>,
+    /// Its buffers' times, for what was played on MIDI.
+    clock: Option<TakeClock>,
     /// The recording ended by itself (meters say so until `record.stop`).
     recording_ended: Option<Ended>,
     /// The loopback offset `record.start` gave (ms).
@@ -848,6 +893,7 @@ impl Server {
             channels_sent: [[ChannelSettings::default(); MAX_CHANNELS]; MAX_PROJECTS],
             serial: 0,
             recording: None,
+            clock: None,
             recording_ended: None,
             recording_offset: None,
             measuring: false,
@@ -1792,12 +1838,20 @@ impl Server {
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "record.stop" => {
-                if self.recording.is_some() || self.input_waits == Some(Waiting::Take) {
-                    Reply::RecordStop(id)
-                } else {
-                    Reply::Answer(error(&id, -32005, "not recording"))
+                let times = match params.get("times") {
+                    None | Some(Value::Null) => Some(Vec::new()),
+                    Some(Value::Array(list)) if list.len() <= MAX_TIMES => {
+                        list.iter().map(Value::as_u64).collect()
+                    }
+                    Some(_) => None,
+                };
+                if self.recording.is_none() && self.input_waits != Some(Waiting::Take) {
+                    return Reply::Answer(error(&id, -32005, "not recording"));
                 }
+                // It stops in any case: the times are not worth a take.
+                Reply::RecordStop(id, times.unwrap_or_default())
             }
+            "engine.clock" => Reply::Answer(result(&id, json!({ "ns": self.shared.now_ns() }))),
             "audio.open" => match AudioSettings::from_json(params) {
                 Ok(settings) => Reply::Open(id, settings),
                 Err(why) => Reply::Answer(error(&id, -32602, why)),
@@ -2167,6 +2221,26 @@ impl Server {
                 Ok(json!({ "missing": missing }))
             }
             "midi.set" => self.set_midi(p),
+            "midi.note" => {
+                let project = self.project(p)?;
+                let id = p.get("track").and_then(Value::as_str);
+                let slot = id
+                    .and_then(|id| self.track_slot(project, id))
+                    .filter(|&t| self.midi[project][t].is_some())
+                    .ok_or_else(|| invalid("no such MIDI track"))?;
+                let byte = |key: &str| {
+                    let v = p.get(key).and_then(Value::as_u64).filter(|v| *v < 0x80);
+                    v.map(|v| v as u8)
+                        .ok_or_else(|| invalid("key and velocity are 0-127"))
+                };
+                self.send(Command::Note {
+                    project,
+                    part: FIRST_TRACK + slot,
+                    key: byte("key")?,
+                    velocity: byte("velocity")?,
+                })?;
+                Ok(json!({}))
+            }
             "midi.remove" => {
                 let project = self.project(p)?;
                 let id = p.get("track").and_then(Value::as_str);
@@ -2352,7 +2426,7 @@ impl Server {
         let channel_peaks: Vec<_> = (self.shared.take_input_channels().into_iter())
             .map(round)
             .collect();
-        let input = (self.recording.is_some()
+        let input = (self.recording.is_some() && !self.recorded.is_empty()
             || self.measuring
             || self.monitoring
             || self.live_want().is_some())
@@ -2643,7 +2717,13 @@ impl Server {
     /// `record.start`'s checks: the takes, and the tick they start at (the
     /// transport's place now).
     fn record_start(&self, p: &Map<String, Value>) -> Result<(Vec<TakeFile>, u64), (i64, String)> {
-        let takes = wanted_takes(p).map_err(|why| (-32602, why))?;
+        let midi = p.get("midi").and_then(Value::as_bool) == Some(true);
+        let none = |takes: &Value| takes.as_array().is_some_and(Vec::is_empty);
+        let takes = if midi && p.get("takes").is_none_or(none) {
+            Vec::new()
+        } else {
+            wanted_takes(p).map_err(|why| (-32602, why))?
+        };
         if self.commands.is_none() {
             let why = self.info.error.clone().unwrap_or_default();
             return Err((-32001, format!("no audio output: {why}")));
@@ -2657,15 +2737,22 @@ impl Server {
         Ok((takes, (frame / tick_frames).round() as u64))
     }
 
-    /// The input is open and its `channels` are being written: arm the
-    /// transport (one bar of count-in once the input flows).
+    /// The input is open and its `channels` are being written (none: only
+    /// MIDI): arm the transport (one bar of count-in once the input flows).
     pub fn begin_recording(&mut self, tick: u64, channels: Vec<u16>) -> Result<(), (i64, String)> {
+        // What another recording left.
+        self.take_stamps();
         self.send(Command::Arm {
             count_in_beats: self.tempos[self.now].1,
         })?;
         // The audio thread dropped it too.
         self.next = None;
         self.recording = Some(tick);
+        self.clock = Some(TakeClock {
+            rate: f64::from(self.info.sample_rate),
+            bpm: self.tempos[self.now].0,
+            stamps: Vec::new(),
+        });
         self.recorded = channels;
         self.sync_cut();
         self.recording_ended = None;
@@ -2673,15 +2760,58 @@ impl Server {
         Ok(())
     }
 
-    /// Stops the transport and ends the recording; gives its tick and the
-    /// loopback offset `record.start` gave.
-    pub fn end_recording(&mut self) -> Option<(u64, Option<f64>)> {
+    /// Stops the transport and ends the recording; `times` = when things
+    /// were played on MIDI, on [`Shared::now_ns`]'s clock.
+    pub fn end_recording(&mut self, times: &[u64]) -> Option<Stopped> {
+        let midi = self.heard_at(times);
         let _ = self.send(Command::Disarm);
-        self.recording_ended = None;
+        let limited = self.recording_ended.take() == Some(Ended::Limit);
         // A cut stays on for the take's last frames.
         (self.recorded, self.cut) = (Vec::new(), None);
-        let offset = self.recording_offset.take();
-        self.recording.take().map(|tick| (tick, offset))
+        self.clock = None;
+        let offset_ms = self.recording_offset.take();
+        self.recording.take().map(|tick| Stopped {
+            tick,
+            offset_ms,
+            midi,
+            limited,
+        })
+    }
+
+    /// `record.stop`'s `midi`: until now, or until the transport stopped by
+    /// itself. None while nothing was heard of the song yet.
+    fn heard_at(&mut self, times: &[u64]) -> Option<Value> {
+        self.take_stamps();
+        let clock = self.clock.as_ref()?;
+        let buffer = f64::from(self.shared.last_frames.load(Ordering::Relaxed)) / clock.rate;
+        let ended = clock.stamps.last()?.ns + (buffer * 1e9) as u64;
+        let len = clock.ticks(&[ended.min(self.shared.now_ns())])?[0];
+        if len <= 0 {
+            return None;
+        }
+        Some(json!({ "len": len, "ticks": clock.ticks(times)? }))
+    }
+
+    /// Keeps the audio thread's stamps while recording.
+    fn take_stamps(&mut self) {
+        if let Some(c) = self.commands.as_mut() {
+            let stamps = c.take_stamps();
+            match &mut self.clock {
+                Some(clock) => clock.stamps.extend(stamps),
+                None => stamps.for_each(drop),
+            }
+        }
+    }
+
+    /// Only MIDI is recorded, and for as long as a recording may be (a
+    /// take's writer sees to it otherwise).
+    pub fn over_limit(&self) -> bool {
+        self.recorded.is_empty()
+            && self.recording_ended.is_none()
+            && self
+                .clock
+                .as_ref()
+                .is_some_and(|c| c.frames() as f64 >= crate::record::MAX_SECONDS as f64 * c.rate)
     }
 
     /// The input is open: play the loopback clicks (every half second)
@@ -3456,14 +3586,15 @@ impl Server {
     }
 
     /// Takes back what the audio thread is done with (the inserts it took
-    /// out go, so their plugins can close) and notes the inserts it
-    /// stopped. The meters do it too; the main loop also, for when they
+    /// out go, so their plugins can close), keeps its stamps and notes the
+    /// inserts it stopped. The meters do it too; the main loop also, for when they
     /// are off.
     pub fn empty_trash(&mut self) {
         if let Some(c) = self.commands.as_mut() {
             let stopped = c.empty_trash();
             self.mark_stopped(&stopped);
         }
+        self.take_stamps();
     }
 
     /// Every serial [`Server::is_live`] holds.
@@ -4156,7 +4287,7 @@ mod tests {
         // Another channel is recorded: nothing to cut.
         s.begin_recording(0, vec![1, 3, 4]).unwrap();
         assert!(cuts(&s).is_empty());
-        s.end_recording();
+        s.end_recording(&[]);
         // One of these, already open: silent from the start.
         s.begin_recording(0, vec![1, 2]).unwrap();
         assert_eq!(cuts(&s), [(2, true)]);
@@ -4175,7 +4306,7 @@ mod tests {
         // The bridge taken off shuts it.
         set(&mut s, json!({ "plugin": null }));
         assert_eq!(cuts(&s), [(1, false)]);
-        s.end_recording();
+        s.end_recording(&[]);
         assert_eq!(talk(&mut s, true), false);
         assert!(cuts(&s).is_empty());
     }
@@ -4931,9 +5062,11 @@ mod tests {
         assert_eq!(s.recording_ended(Ended::Limit), None, "said once");
         assert!(matches!(
             s.handle(&line("record.stop", json!({}))),
-            Reply::RecordStop(_)
+            Reply::RecordStop(..)
         ));
-        assert_eq!(s.end_recording(), Some((3_840, None)));
+        let stopped = s.end_recording(&[]).unwrap();
+        assert_eq!((stopped.tick, stopped.offset_ms), (3_840, None));
+        assert!(stopped.limited);
         assert!(s.meters(Instant::now())["params"]["recording"].is_null());
         assert_eq!(s.recording_ended(Ended::Failed), None, "stopped");
         // A file that cannot be written on, the same way.
@@ -4945,7 +5078,7 @@ mod tests {
             (&recording["failed"], &recording["limited"]),
             (&json!(true), &json!(false))
         );
-        s.end_recording();
+        s.end_recording(&[]);
         match s.handle(&line("record.stop", json!({}))) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),
@@ -5126,7 +5259,7 @@ mod tests {
         // Stopped before it began.
         assert_eq!(
             s.handle(&line("record.stop", json!({}))),
-            Reply::RecordStop(json!(1))
+            Reply::RecordStop(json!(1), Vec::new())
         );
         s.set_waiting(Some(Waiting::Measurement));
         for method in ["record.stop", "send.set"] {
@@ -5244,7 +5377,7 @@ mod tests {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32005),
             other => panic!("{other:?}"),
         }
-        assert_eq!(s.end_recording(), Some((0, None)));
+        assert_eq!(s.end_recording(&[]).unwrap().tick, 0);
         assert!(s.meters(Instant::now())["params"]["input"].is_null());
         match s.handle(&line("input.monitor", json!({}))) {
             Reply::Answer(v) => assert_eq!(v["error"]["code"], -32602),
@@ -5517,6 +5650,113 @@ mod tests {
             json!({ "project": "p", "kind": "track", "id": "m1" }),
         );
         assert!(s.tracks[0].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn midi_is_recorded_without_an_input_and_its_times_become_ticks() {
+        let (mut s, mut r) = engine();
+        let line = |method: &str, p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": p }).to_string()
+        };
+        for p in [json!({ "takes": [] }), json!({ "midi": false })] {
+            let answer = s.handle(&line("record.start", p));
+            assert!(matches!(answer, Reply::Answer(_)), "an input or MIDI");
+        }
+        let start = |s: &mut Server| {
+            let answer = s.handle(&line("record.start", json!({ "midi": true })));
+            assert!(
+                matches!(&answer, Reply::RecordStart { takes, .. } if takes.is_empty()),
+                "{answer:?}"
+            );
+            s.shared.reset_recording();
+            s.shared.input_flowing.store(true, Ordering::Relaxed);
+            s.begin_recording(0, Vec::new()).unwrap();
+        };
+        // 120 bpm at 48 kHz: the count-in is 96 000 frames.
+        let run = |r: &mut Renderer, frames: usize| {
+            for _ in 0..frames / 480 {
+                r.render(&mut [0.0; 960]);
+            }
+        };
+        start(&mut s);
+        assert!(s.meters(Instant::now())["params"]["input"].is_null());
+        run(&mut r, 48_000);
+        let stopped = s.end_recording(&[1]).unwrap();
+        assert_eq!(stopped.answer(), json!({ "cancelled": true }));
+
+        start(&mut s);
+        run(&mut r, 96_000 + 48_000);
+        s.empty_trash();
+        assert!(!s.over_limit());
+        // The test renders faster than it would play: only the order of
+        // things is real here, the arithmetic is `take_clock`'s.
+        let stamps = s.clock.as_ref().unwrap().stamps.clone();
+        assert_eq!(stamps.len(), 299);
+        assert_eq!(stamps.last().unwrap().frame, 48_000 - 480 - 1);
+        let clock = s.clock.as_mut().unwrap();
+        for (i, stamp) in clock.stamps.iter_mut().enumerate() {
+            stamp.ns = i as u64 * 10_000_000;
+        }
+        let first_beat = 199 * 10_000_000_u64;
+        // `end_recording` never counts past now.
+        while s.shared.now_ns() < 3_000_000_000 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let times = match s.handle(&line(
+            "record.stop",
+            json!({ "times": [first_beat, first_beat + 500_000_000, 0] }),
+        )) {
+            Reply::RecordStop(_, times) => times,
+            other => panic!("{other:?}"),
+        };
+        let answer = s.end_recording(&times).unwrap().answer();
+        assert_eq!(
+            answer,
+            json!({ "tick": 0, "limited": false, "takes": [],
+                    "midi": { "len": 1_920, "ticks": [0, 960, -3_821] } })
+        );
+        assert!(s.clock.is_none());
+        run(&mut r, 480);
+
+        // An hour at most.
+        start(&mut s);
+        s.clock
+            .as_mut()
+            .unwrap()
+            .stamps
+            .push(crate::take_clock::Stamp {
+                ns: 1,
+                frame: 48_000 * 3_600,
+            });
+        assert!(s.over_limit());
+        assert!(s.recording_ended(Ended::Limit).is_some());
+        assert!(!s.over_limit(), "said once");
+        assert!(s.end_recording(&[]).unwrap().limited);
+    }
+
+    #[test]
+    fn a_key_played_now_sounds_on_its_track_while_stopped() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "project.set", json!({ "id": "p" }));
+        let mut note = |s: &mut Server, velocity: u32| {
+            let p = json!({ "project": "p", "track": "m1", "key": 60, "velocity": velocity });
+            let answer = call(s, "midi.note", p);
+            let mut out = vec![0.0; 24_000];
+            r.render(&mut out);
+            s.meters(Instant::now());
+            r.render(&mut out);
+            let meters = s.meters(Instant::now());
+            let peak = meters["params"]["channels"]["p"]["track"]["m1"][0].as_f64();
+            (answer["error"]["code"].as_i64(), peak.unwrap_or(0.0))
+        };
+        assert_eq!(note(&mut s, 100), (Some(-32602), 0.0), "no such track");
+        let set = json!({ "project": "p", "track": "m1", "instrument": "lead", "notes": [] });
+        call(&mut s, "midi.set", set);
+        assert_eq!(note(&mut s, 128).0, Some(-32602));
+        let (fault, peak) = note(&mut s, 100);
+        assert!(fault.is_none() && peak > 0.02, "{fault:?} {peak}");
+        let (_, peak) = note(&mut s, 0);
+        assert!(peak < 1e-3, "let go of: {peak}");
     }
 
     #[test]

@@ -92,7 +92,8 @@ use crate::detect::CLICKS;
 use crate::live::LiveReader;
 use crate::loudness::{ShortTerm, TruePeak};
 use crate::send::{Bridge, SendBus, SendSettings};
-use crate::synth::{Instrument, MAX_PARTS, Synth};
+use crate::synth::{HELD, Instrument, MAX_PARTS, Synth};
+use crate::take_clock::Stamp;
 
 /// Ticks per quarter note of the parts' events.
 pub const TICKS_PER_QUARTER: u32 = 960;
@@ -413,6 +414,14 @@ pub enum Command {
         project: usize,
         parts: [Option<PartMix>; SOURCES],
     },
+    /// A key played now on a part or MIDI track that has notes set (maybe
+    /// none): it sounds until `velocity` 0 (D11).
+    Note {
+        project: usize,
+        part: usize,
+        key: u8,
+        velocity: u8,
+    },
     /// Put a clip's samples (at the output's rate) in a slot, sounding at
     /// `place` (None = empty it).
     Clip {
@@ -512,9 +521,19 @@ pub struct Full;
 pub struct Controls {
     commands: rtrb::Producer<Command>,
     trash: rtrb::Consumer<Trash>,
+    stamps: rtrb::Consumer<Stamp>,
 }
 
+/// Stamps the audio thread leaves for the main one: 5 s of the smallest
+/// buffers.
+const STAMPS: usize = 4_096;
+
 impl Controls {
+    /// The buffers stamped since the last call (only while recording).
+    pub fn take_stamps(&mut self) -> impl Iterator<Item = Stamp> {
+        std::iter::from_fn(|| self.stamps.pop().ok())
+    }
+
     /// Sends a command; [`Full`] when the audio thread has not taken the
     /// earlier ones yet (the command is dropped here).
     pub fn push(&mut self, command: Command) -> Result<(), Full> {
@@ -538,20 +557,24 @@ impl Controls {
 pub struct Feed {
     commands: rtrb::Consumer<Command>,
     trash: rtrb::Producer<Trash>,
+    stamps: rtrb::Producer<Stamp>,
 }
 
 /// A link between the main thread and a new renderer.
 pub fn channel(capacity: usize) -> (Controls, Feed) {
     let (tx, rx) = rtrb::RingBuffer::new(capacity);
     let (trash_tx, trash_rx) = rtrb::RingBuffer::new(capacity);
+    let (stamps_tx, stamps_rx) = rtrb::RingBuffer::new(STAMPS);
     (
         Controls {
             commands: tx,
             trash: trash_rx,
+            stamps: stamps_rx,
         },
         Feed {
             commands: rx,
             trash: trash_tx,
+            stamps: stamps_tx,
         },
     )
 }
@@ -1760,6 +1783,23 @@ impl Renderer {
                     self.discard(Trash::Part(data));
                 }
             }
+            Command::Note {
+                project,
+                part,
+                key,
+                velocity,
+            } => {
+                if project < MAX_PROJECTS && part < SOURCES {
+                    // Pressed again without being let go of, too.
+                    self.synth.note_off(project, part, key);
+                    if velocity > 0
+                        && let Some(data) = &self.parts[project][part].data
+                    {
+                        self.synth
+                            .note_on(project, part, data.instrument, key, velocity, HELD);
+                    }
+                }
+            }
             Command::Clip {
                 project,
                 clip,
@@ -2004,6 +2044,31 @@ impl Renderer {
         }
     }
 
+    /// While recording: which frame, counted from the first beat, is heard
+    /// as this buffer begins (at `ns`).
+    fn stamp(&mut self, ns: u64) {
+        let Some(Arm {
+            beats,
+            counted: Some(counted),
+        }) = self.arm
+        else {
+            return;
+        };
+        let deck = &self.decks[self.now];
+        let made = if deck.playing {
+            let start = self.shared.record_start_frame.load(Ordering::Relaxed);
+            deck.frame as i64 - start as i64
+        } else {
+            let total = f64::from(beats) * deck.beat_frames(self.sample_rate);
+            counted as i64 - total.round() as i64
+        };
+        // Heard the click's delay later (the song's latency).
+        let late = self.click_delays[self.now].as_ref();
+        let frame = made - late.map_or(0, |d| d.frames()) as i64;
+        // Full: nobody listens.
+        let _ = self.feed.stamps.push(Stamp { ns, frame });
+    }
+
     /// One frame of an armed recording before the transport moves: waits
     /// for the input, then counts in (clicks whether the click is on or
     /// not), then starts playing and says where and when. `index` = the
@@ -2083,6 +2148,7 @@ impl Renderer {
     pub fn render(&mut self, out: &mut [f32]) {
         let began = self.shared.now_ns();
         self.take_commands();
+        self.stamp(began);
         let frames = out.len() / self.channels;
         let mut peaks = [[0.0f32; 2]; MAX_PROJECTS + 1];
         let mut true_peak = 0.0f32;
@@ -3597,6 +3663,11 @@ mod tests {
             );
         }
         assert_eq!(shared.frame.load(Ordering::Relaxed), 96_000, "still");
+        assert_eq!(
+            tx.take_stamps().count(),
+            0,
+            "it counted from its first frame on"
+        );
         assert!(!shared.record_started.load(Ordering::Relaxed));
 
         let before = shared.now_ns();
@@ -3613,6 +3684,11 @@ mod tests {
         let mut long = vec![0.0; 2 * 96_000];
         r.render(&mut long);
         assert!(shared.frame.load(Ordering::Relaxed) > 3 * 96_000);
+        let stamps: Vec<_> = tx.take_stamps().collect();
+        let frames: Vec<i64> = stamps.iter().map(|s| s.frame).collect();
+        // The count's last frame, then from the first beat on.
+        assert_eq!(frames, [-1, 99]);
+        assert!(stamps[0].ns >= before && stamps[1].ns > stamps[0].ns);
 
         tx.push(Command::Disarm).unwrap();
         r.render(&mut out[..10]);

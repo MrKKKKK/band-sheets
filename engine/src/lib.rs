@@ -60,4 +60,5 @@ pub mod server;
 #[cfg(all(feature = "crumbs", windows))]
 pub mod shared;
 pub mod synth;
+pub mod take_clock;
 pub mod wav;

@@ -556,6 +556,16 @@ impl Sync {
         lib.put_blob_file_as(take, kind).map_err(err)
     }
 
+    /// Stores a MIDI clip's file (D11) as a `.mid` blob.
+    pub fn put_midi(&self, clip: &[u8]) -> Result<String, String> {
+        let lib = {
+            let inner = self.lock()?;
+            self.library(&inner)?
+        };
+        lib.put_blob_as(clip, band_sheets_core::BlobKind::Midi)
+            .map_err(err)
+    }
+
     /// Stores a plugin's state the engine wrote (D7-3b) as a `.state` blob.
     pub fn put_state_file(&self, state: &Path) -> Result<String, String> {
         let lib = {
