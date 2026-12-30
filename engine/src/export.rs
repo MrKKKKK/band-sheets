@@ -8,11 +8,16 @@
 //! was). Only the first pass is slow. With a target loudness the song is
 //! measured in between, and the second pass gives it the gain that takes
 //! ([`Aligned`]).
+//!
+//! Or its stems ([`render_stems`]): what each chosen channel gives after its
+//! fader, a file each, all equally long; together they are the mix before
+//! the master. One first pass keeps them all.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, BufWriter, Read, Write};
+use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 
 use flac_codec::encode::FlacSampleWriter;
 
@@ -34,10 +39,12 @@ const MAX_RING_SECONDS: f64 = 10.0;
 const FADE_SECONDS: f64 = 0.5;
 /// Samples over 0 dBFS this close together are one place.
 const OVER_APART_SECONDS: f64 = 0.1;
-/// The share of the progress the first pass is, and up to where the song
-/// is measured when it gets a target loudness.
+/// The share of the progress the first pass is.
 const FIRST_PASS: f64 = 0.9;
-const MEASURED: f64 = 0.95;
+/// The first pass's share with stems, which take longer to write.
+const STEMS_FIRST_PASS: f64 = 0.75;
+/// Stems written at once at most.
+const STEM_THREADS: usize = 4;
 /// A target loudness never takes the true peak over this (−1 dBTP): there
 /// is no limiter, the gain stops there.
 const CEILING_DB: f64 = -1.0;
@@ -139,6 +146,62 @@ pub struct Spec {
     pub latency: u64,
 }
 
+/// The stems to write.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StemsSpec {
+    /// At least one.
+    pub stems: Vec<Stem>,
+    /// As [`Spec::temp`], but 8 bytes a frame for each stem.
+    pub temp: PathBuf,
+    pub end_tick: u64,
+    /// Not a lossy one: those add silence, and the stems must line up.
+    pub format: Format,
+}
+
+/// One channel's file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stem {
+    /// `part`, `track` or `return`, and its id: for the answer.
+    pub kind: String,
+    pub id: String,
+    pub project: usize,
+    pub channel: usize,
+    /// Must not exist yet.
+    pub path: PathBuf,
+    /// How late the channel leaves its fader.
+    pub latency: u64,
+}
+
+/// One `render.start`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Job {
+    Song(Spec),
+    Stems(StemsSpec),
+}
+
+impl Job {
+    pub fn run(&self, renderer: &mut Renderer, rate: u32, watch: &Watch) -> Result<Written, Fault> {
+        match self {
+            Self::Song(spec) => render(renderer, rate, spec, watch).map(Written::Song),
+            Self::Stems(spec) => render_stems(renderer, rate, spec, watch).map(Written::Stems),
+        }
+    }
+}
+
+/// What a [`Job`] wrote.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Written {
+    Song(Done),
+    /// In the job's order.
+    Stems(Vec<(Stem, Done)>),
+}
+
+impl From<Done> for Written {
+    fn from(done: Done) -> Self {
+        Self::Song(done)
+    }
+}
+
 /// Shared with who waits for it.
 #[derive(Debug, Default)]
 pub struct Watch {
@@ -154,7 +217,7 @@ impl Watch {
 
     fn set(&self, progress: f64) {
         let v = (progress.clamp(0.0, 1.0) * WHOLE) as u32;
-        self.progress.store(v, Ordering::Relaxed);
+        self.progress.fetch_max(v, Ordering::Relaxed);
     }
 
     fn check(&self) -> Result<(), Fault> {
@@ -301,76 +364,272 @@ pub fn render(
     }
     // Closed before it is removed, also when it fails (Windows).
     let (temp, file) = Made::create(&spec.temp)?;
-    let length = play_into(renderer, rate, spec, watch, file)?;
+    let to = First {
+        temp: &spec.temp,
+        end_tick: spec.end_tick,
+        format: spec.format,
+        latencies: &[spec.latency],
+        share: FIRST_PASS,
+    };
+    let length = to.play(renderer, rate, watch, file, |_, mix, _, i| {
+        [mix[2 * i], mix[2 * i + 1]]
+    })?;
     let (mut made, out) = Made::create(&spec.path)?;
-    let done = convert(rate, spec, &length, watch, out)?;
+    let second = Second {
+        rate,
+        path: &spec.path,
+        format: spec.format,
+        lufs: spec.lufs,
+        length: &length,
+        kept: Kept {
+            temp: &spec.temp,
+            sounds: 1,
+            at: 0,
+            latency: spec.latency,
+        },
+    };
+    let done = second.convert(out, &|part| {
+        watch.check()?;
+        watch.set(FIRST_PASS + (1.0 - FIRST_PASS) * part);
+        Ok(())
+    })?;
     made.keep = true;
     drop(temp);
     watch.set(1.0);
     Ok(done)
 }
 
+/// Writes a file per channel. All or none: what is not finished is removed.
+pub fn render_stems(
+    renderer: &mut Renderer,
+    rate: u32,
+    spec: &StemsSpec,
+    watch: &Watch,
+) -> Result<Vec<(Stem, Done)>, Fault> {
+    let (temp, file) = Made::create(&spec.temp)?;
+    // Made at once, so a place that cannot be written is known at the start.
+    // The files after them: closed before one is removed.
+    let mut made = Vec::new();
+    let mut files = Vec::new();
+    for stem in &spec.stems {
+        let (its, file) = Made::create(&stem.path)?;
+        made.push(its);
+        files.push(Mutex::new(Some(file)));
+    }
+    renderer.tap(spec.stems.iter().map(|s| (s.project, s.channel)).collect());
+    let latencies: Vec<u64> = spec.stems.iter().map(|s| s.latency).collect();
+    let to = First {
+        temp: &spec.temp,
+        end_tick: spec.end_tick,
+        format: spec.format,
+        latencies: &latencies,
+        share: STEMS_FIRST_PASS,
+    };
+    let length = to.play(renderer, rate, watch, file, |renderer, _, stem, i| {
+        renderer.tapped(stem).map(|side| side[i])
+    })?;
+
+    let count = spec.stems.len();
+    let next = AtomicUsize::new(0);
+    let parts: Vec<AtomicU32> = (0..count).map(|_| AtomicU32::new(0)).collect();
+    let fault = Mutex::new(None);
+    let results: Vec<Mutex<Option<Done>>> = (0..count).map(|_| Mutex::new(None)).collect();
+    let failed = AtomicBool::new(false);
+    let write = |n: usize| {
+        let stem = &spec.stems[n];
+        let file = files[n].lock().unwrap().take().expect("once each");
+        let second = Second {
+            rate,
+            path: &stem.path,
+            format: spec.format,
+            lufs: None,
+            length: &length,
+            kept: Kept {
+                temp: &spec.temp,
+                sounds: count,
+                at: n,
+                latency: stem.latency,
+            },
+        };
+        second.convert(file, &|part| {
+            watch.check()?;
+            if failed.load(Ordering::Relaxed) {
+                return Err(Fault::Cancelled);
+            }
+            parts[n].store((part * WHOLE) as u32, Ordering::Relaxed);
+            let sum: u32 = parts.iter().map(|p| p.load(Ordering::Relaxed)).sum();
+            let part = f64::from(sum) / WHOLE / count as f64;
+            watch.set(STEMS_FIRST_PASS + (1.0 - STEMS_FIRST_PASS) * part);
+            Ok(())
+        })
+    };
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let threads = (cores - 1).clamp(1, STEM_THREADS).min(count);
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| {
+                while !failed.load(Ordering::Relaxed) {
+                    let n = next.fetch_add(1, Ordering::Relaxed);
+                    if n >= count {
+                        return;
+                    }
+                    match write(n) {
+                        Ok(done) => *results[n].lock().unwrap() = Some(done),
+                        Err(why) => {
+                            // The first says why; the others only stopped.
+                            fault.lock().unwrap().get_or_insert(why);
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                    }
+                }
+            });
+        }
+    });
+    if let Some(why) = fault.into_inner().unwrap() {
+        return Err(why);
+    }
+    for made in &mut made {
+        made.keep = true;
+    }
+    drop(temp);
+    watch.set(1.0);
+    let done = results.into_iter().map(|d| d.into_inner().unwrap());
+    let done = done.map(|d| d.expect("written"));
+    Ok(spec.stems.iter().cloned().zip(done).collect())
+}
+
 fn seconds(rate: u32, seconds: f64) -> u64 {
     (seconds * f64::from(rate)).round() as u64
 }
 
-/// The first pass: the song from its first frame until it has rung out.
-fn play_into(
-    renderer: &mut Renderer,
-    rate: u32,
-    spec: &Spec,
-    watch: &Watch,
-    file: File,
-) -> Result<Length, Fault> {
-    let failed = io_fault(&spec.temp);
-    let mut out = BufWriter::with_capacity(1 << 20, file);
-    let mut block = [0.0f32; BLOCK * 2];
-    renderer.settle();
-    for _ in 0..seconds(rate, SETTLE_SECONDS).div_ceil(BLOCK as u64) {
-        watch.check()?;
-        renderer.render(&mut block);
-    }
-    let end = renderer.song_end(spec.end_tick);
-    if end == 0 {
-        return Err(Fault::Empty);
-    }
-    fits(end, spec.format)?;
-    renderer.play_from_start();
-    let quiet = seconds(rate, QUIET_SECONDS);
-    let longest = end + seconds(rate, MAX_RING_SECONDS);
-    let mut skip = spec.latency;
-    // Frames written, and up to the last one that is heard.
-    let mut written = 0u64;
-    let mut heard = 0u64;
-    let mut bytes = Vec::with_capacity(BLOCK * 8);
-    loop {
-        watch.check()?;
-        renderer.render(&mut block);
-        let late = skip.min(BLOCK as u64);
-        skip -= late;
-        bytes.clear();
-        for frame in block.as_chunks::<2>().0.iter().skip(late as usize) {
-            // A damaged clip may hold a NaN.
-            let frame = frame.map(|v| if v.is_finite() { v } else { 0.0 });
-            written += 1;
-            if frame.iter().any(|v| v.abs() >= QUIET) {
-                heard = written;
-            }
-            for v in frame {
-                bytes.extend_from_slice(&v.to_le_bytes());
-            }
+/// The first pass: the song from its first frame until it has rung out,
+/// into one file. That holds one or more sounds (the mix, or each stem) as
+/// they come, a [`BLOCK`] of the first, one of the next, …
+struct First<'a> {
+    temp: &'a Path,
+    end_tick: u64,
+    format: Format,
+    /// How late each sound comes.
+    latencies: &'a [u64],
+    /// Of the progress.
+    share: f64,
+}
+
+/// Frame `i` of a block's sound `n`: from what the renderer gave.
+type Pick = fn(&Renderer, &[f32], usize, usize) -> [f32; 2];
+
+impl First<'_> {
+    fn play(
+        &self,
+        renderer: &mut Renderer,
+        rate: u32,
+        watch: &Watch,
+        file: File,
+        pick: Pick,
+    ) -> Result<Length, Fault> {
+        let failed = io_fault(self.temp);
+        let mut out = BufWriter::with_capacity(1 << 20, file);
+        let mut block = [0.0f32; BLOCK * 2];
+        renderer.settle();
+        for _ in 0..seconds(rate, SETTLE_SECONDS).div_ceil(BLOCK as u64) {
+            watch.check()?;
+            renderer.render(&mut block);
         }
-        out.write_all(&bytes).map_err(&failed)?;
-        watch.set(FIRST_PASS * (written as f64 / end as f64).min(1.0));
-        let over = heard.max(end);
-        if written >= over + quiet || written >= longest {
-            out.flush().map_err(&failed)?;
-            let cut = written < over + quiet;
-            return Ok(Length {
-                frames: if cut { longest } else { over },
-                cut,
+        let end = renderer.song_end(self.end_tick);
+        if end == 0 {
+            return Err(Fault::Empty);
+        }
+        fits(end, self.format)?;
+        renderer.play_from_start();
+        let quiet = seconds(rate, QUIET_SECONDS);
+        let longest = end + seconds(rate, MAX_RING_SECONDS);
+        let latest = self.latencies.iter().copied().max().unwrap_or(0);
+        // Frames kept, and of the song up to the last one that is heard.
+        let mut kept = 0u64;
+        let mut heard = 0u64;
+        // What an earlier sound gives past what there is of every sound:
+        // counted once the others are there too.
+        let mut ahead: Vec<u64> = Vec::new();
+        let mut bytes = Vec::with_capacity(BLOCK * 8);
+        loop {
+            watch.check()?;
+            renderer.render(&mut block);
+            for (n, latency) in self.latencies.iter().enumerate() {
+                bytes.clear();
+                // The first and the last frame that is heard: the first is
+                // counted when `written` ends between them.
+                let mut sounds = None;
+                for i in 0..BLOCK {
+                    // A damaged clip may hold a NaN.
+                    let frame = pick(renderer, &block, n, i);
+                    let frame = frame.map(|v| if v.is_finite() { v } else { 0.0 });
+                    if frame.iter().any(|v| v.abs() >= QUIET) {
+                        let at = (kept + i as u64 + 1).saturating_sub(*latency);
+                        sounds = Some((sounds.map_or(at, |(first, _)| first), at));
+                    }
+                    for v in frame {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+                out.write_all(&bytes).map_err(&failed)?;
+                if let Some((first, last)) = sounds {
+                    ahead.extend([first, last]);
+                }
+            }
+            kept += BLOCK as u64;
+            // What there is of every sound.
+            let written = kept.saturating_sub(latest);
+            ahead.retain(|&at| {
+                if at <= written {
+                    heard = heard.max(at);
+                }
+                at > written
             });
+            watch.set(self.share * (written as f64 / end as f64).min(1.0));
+            let over = heard.max(end);
+            if written >= over + quiet || written >= longest {
+                out.flush().map_err(&failed)?;
+                let cut = written < over + quiet;
+                return Ok(Length {
+                    frames: if cut { longest } else { over },
+                    cut,
+                });
+            }
         }
+    }
+}
+
+/// One sound in the first pass's file.
+struct Kept<'a> {
+    temp: &'a Path,
+    /// How many it holds, and which this is.
+    sounds: usize,
+    at: usize,
+    latency: u64,
+}
+
+impl Kept<'_> {
+    /// The sound in time, from its first frame.
+    fn read(&self) -> io::Result<impl FnMut() -> io::Result<[f32; 2]> + use<>> {
+        const BYTES: usize = BLOCK * 8;
+        let mut file = File::open(self.temp)?;
+        let stride = (self.sounds * BYTES) as u64;
+        let mut from = self.latency / BLOCK as u64 * stride + (self.at * BYTES) as u64;
+        let mut bytes = vec![0u8; BYTES];
+        let mut i = (self.latency % BLOCK as u64) as usize;
+        file.seek(SeekFrom::Start(from))?;
+        file.read_exact(&mut bytes)?;
+        Ok(move || {
+            if i == BLOCK {
+                from += stride;
+                file.seek(SeekFrom::Start(from))?;
+                file.read_exact(&mut bytes)?;
+                i = 0;
+            }
+            let (sides, _) = bytes[i * 8..i * 8 + 8].as_chunks::<4>();
+            i += 1;
+            Ok([f32::from_le_bytes(sides[0]), f32::from_le_bytes(sides[1])])
+        })
     }
 }
 
@@ -404,9 +663,9 @@ fn flac_error(e: flac_codec::Error) -> io::Error {
 }
 
 impl Sink {
-    fn open(rate: u32, spec: &Spec, frames: u64, file: File) -> io::Result<Self> {
+    fn open(rate: u32, path: &Path, format: Format, frames: u64, file: File) -> io::Result<Self> {
         let buffered = |file| BufWriter::with_capacity(1 << 20, file);
-        Ok(match spec.format {
+        Ok(match format {
             Format::Wav(sample) => {
                 let mut out = buffered(file);
                 out.write_all(&match sample {
@@ -431,7 +690,7 @@ impl Sink {
             Format::Lossy(codec, kbps) => {
                 // Opened again by Windows.
                 drop(file);
-                let encoder = media::Encoder::create(&spec.path, codec, kbps, rate)?;
+                let encoder = media::Encoder::create(path, codec, kbps, rate)?;
                 Self::Lossy(encoder, Vec::new())
             }
         })
@@ -487,44 +746,53 @@ impl Sink {
     }
 }
 
-/// The second pass: `spec.temp`'s first frames as the file asked for.
-fn convert(
+/// Told how far a pass is (0–1), now and then; a fault ends it.
+type Tick<'a> = dyn Fn(f64) -> Result<(), Fault> + 'a;
+
+/// The second pass: a sound of the first one's as the file asked for.
+struct Second<'a> {
     rate: u32,
-    spec: &Spec,
-    length: &Length,
-    watch: &Watch,
-    file: File,
-) -> Result<Done, Fault> {
-    let frames = length.frames;
-    fits(frames, spec.format)?;
-    let write = io_fault(&spec.path);
-    let mut out = Sink::open(rate, spec, frames, file).map_err(&write)?;
-    let mut noise = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
-    let mut from = FIRST_PASS;
-    let mut aligned = None;
-    if let Some(lufs) = spec.lufs {
-        let steps = (from, MEASURED);
-        let measured = read_through(rate, spec, length, watch, steps, 1.0, &mut |_| Ok(()))?;
-        aligned = Aligned::new(lufs, &measured);
-        from = MEASURED;
+    path: &'a Path,
+    format: Format,
+    lufs: Option<f64>,
+    length: &'a Length,
+    kept: Kept<'a>,
+}
+
+impl Second<'_> {
+    /// `file` = the new one at `path`.
+    fn convert(&self, file: File, tick: &Tick) -> Result<Done, Fault> {
+        let (rate, path, frames) = (self.rate, self.path, self.length.frames);
+        fits(frames, self.format)?;
+        let write = io_fault(path);
+        let mut out = Sink::open(rate, path, self.format, frames, file).map_err(&write)?;
+        let mut noise = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
+        let mut aligned = None;
+        let mut from = 0.0;
+        if let Some(lufs) = self.lufs {
+            from = 0.5;
+            let measured = self.read_through(1.0, &|part| tick(part * from), &mut |_| Ok(()))?;
+            aligned = Aligned::new(lufs, &measured);
+        }
+        let gain = aligned.map_or(1.0, |a| 10f64.powf(a.gain_db / 20.0) as f32);
+        let tick = |part| tick(from + (1.0 - from) * part);
+        let measured = self.read_through(gain, &tick, &mut |block| {
+            out.write(block, &mut noise).map_err(&write)
+        })?;
+        out.finish(path).map_err(&write)?;
+        Ok(Done {
+            frames,
+            rate,
+            format: self.format,
+            loudness: measured.loudness,
+            sample_peak: measured.sample_peak,
+            true_peak: measured.true_peak,
+            overs: measured.overs,
+            first_over: measured.first_over,
+            lufs: self.lufs,
+            aligned,
+        })
     }
-    let gain = aligned.map_or(1.0, |a| 10f64.powf(a.gain_db / 20.0) as f32);
-    let measured = read_through(rate, spec, length, watch, (from, 1.0), gain, &mut |block| {
-        out.write(block, &mut noise).map_err(&write)
-    })?;
-    out.finish(&spec.path).map_err(&write)?;
-    Ok(Done {
-        frames,
-        rate,
-        format: spec.format,
-        loudness: measured.loudness,
-        sample_peak: measured.sample_peak,
-        true_peak: measured.true_peak,
-        overs: measured.overs,
-        first_over: measured.first_over,
-        lufs: spec.lufs,
-        aligned,
-    })
 }
 
 /// The song's levels, as in [`Done`].
@@ -539,76 +807,68 @@ struct Measured {
 /// What takes the song block by block.
 type Each<'a> = dyn FnMut(&[[f32; 2]]) -> Result<(), Fault> + 'a;
 
-/// Reads `spec.temp`'s song at `gain`, its end faded when it was cut, and
-/// measures it; `each` gets every block. `steps` = the progress before and
-/// after.
-fn read_through(
-    rate: u32,
-    spec: &Spec,
-    length: &Length,
-    watch: &Watch,
-    steps: (f64, f64),
-    gain: f32,
-    each: &mut Each<'_>,
-) -> Result<Measured, Fault> {
-    let frames = length.frames;
-    let read = io_fault(&spec.temp);
-    let mut input = BufReader::with_capacity(1 << 20, File::open(&spec.temp).map_err(&read)?);
-    let fade = if length.cut {
-        seconds(rate, FADE_SECONDS)
-    } else {
-        0
-    };
-    let mut cells = Cells::default();
-    let mut feed = cells.feed(0.0, f64::from(rate), 1.0);
-    let mut points = TruePeak::new();
-    let mut sample_peak = 0.0f32;
-    let mut true_peak = 0.0f32;
-    let apart = seconds(rate, OVER_APART_SECONDS);
-    let mut overs = 0u64;
-    let mut first_over = None;
-    let mut last_over: Option<u64> = None;
-    let mut block = Vec::with_capacity(BLOCK);
-    let mut at = 0u64;
-    while at < frames {
-        watch.check()?;
-        let n = (frames - at).min(BLOCK as u64);
-        block.clear();
-        for i in at..at + n {
-            let mut raw = [[0u8; 4]; 2];
-            input.read_exact(raw.as_flattened_mut()).map_err(&read)?;
-            let left = frames - i;
-            let gain = if left < fade {
-                gain * (left as f32 / fade as f32)
-            } else {
-                gain
-            };
-            let frame = raw.map(|b| f32::from_le_bytes(b) * gain);
-            feed.push(frame[0], frame[1]);
-            true_peak = true_peak.max(points.push(frame[0], frame[1]));
-            if frame.iter().any(|v| v.abs() > 1.0) {
-                if last_over.is_none_or(|last| i - last > apart) {
-                    overs += 1;
+impl Second<'_> {
+    /// Reads the sound at `gain`, its end faded when it was cut, and
+    /// measures it; `each` gets every block.
+    fn read_through(&self, gain: f32, tick: &Tick, each: &mut Each<'_>) -> Result<Measured, Fault> {
+        let (rate, length) = (self.rate, self.length);
+        let frames = length.frames;
+        let read = io_fault(self.kept.temp);
+        let mut next = self.kept.read().map_err(&read)?;
+        let fade = if length.cut {
+            seconds(rate, FADE_SECONDS)
+        } else {
+            0
+        };
+        let mut cells = Cells::default();
+        let mut feed = cells.feed(0.0, f64::from(rate), 1.0);
+        let mut points = TruePeak::new();
+        let mut sample_peak = 0.0f32;
+        let mut true_peak = 0.0f32;
+        let apart = seconds(rate, OVER_APART_SECONDS);
+        let mut overs = 0u64;
+        let mut first_over = None;
+        let mut last_over: Option<u64> = None;
+        let mut block = Vec::with_capacity(BLOCK);
+        let mut at = 0u64;
+        while at < frames {
+            tick(at as f64 / frames as f64)?;
+            let n = (frames - at).min(BLOCK as u64);
+            block.clear();
+            for i in at..at + n {
+                let left = frames - i;
+                let gain = if left < fade {
+                    gain * (left as f32 / fade as f32)
+                } else {
+                    gain
+                };
+                let frame = next().map_err(&read)?.map(|v| v * gain);
+                feed.push(frame[0], frame[1]);
+                true_peak = true_peak.max(points.push(frame[0], frame[1]));
+                if frame.iter().any(|v| v.abs() > 1.0) {
+                    if last_over.is_none_or(|last| i - last > apart) {
+                        overs += 1;
+                    }
+                    first_over.get_or_insert(i);
+                    last_over = Some(i);
                 }
-                first_over.get_or_insert(i);
-                last_over = Some(i);
+                sample_peak = frame.iter().fold(sample_peak, |p, v| p.max(v.abs()));
+                block.push(frame);
             }
-            sample_peak = frame.iter().fold(sample_peak, |p, v| p.max(v.abs()));
-            block.push(frame);
+            each(&block)?;
+            at += n;
         }
-        each(&block)?;
-        at += n;
-        watch.set(steps.0 + (steps.1 - steps.0) * at as f64 / frames as f64);
+        tick(1.0)?;
+        Ok(Measured {
+            loudness: cells.integrated(),
+            sample_peak,
+            // The points between samples also pass through the samples, within
+            // the filter's error.
+            true_peak: true_peak.max(sample_peak),
+            overs,
+            first_over,
+        })
     }
-    Ok(Measured {
-        loudness: cells.integrated(),
-        sample_peak,
-        // The points between samples also pass through the samples, within
-        // the filter's error.
-        true_peak: true_peak.max(sample_peak),
-        overs,
-        first_over,
-    })
 }
 
 /// Triangular noise of ±1 step (xorshift64*), so what is rounded away
@@ -765,7 +1025,7 @@ mod tests {
             let params = json!({ "path": path, "temp": temp, "endTick": end_tick,
                 "format": "wav", "bits": bits });
             match self.reply("render.start", params) {
-                Reply::Render(_, spec) => spec,
+                Reply::Render(_, Job::Song(spec)) => spec,
                 other => panic!("{other:?}"),
             }
         }
@@ -1074,7 +1334,7 @@ mod tests {
             ..e.spec("out.m4a", BAR, 24)
         };
         let (made, file) = Made::create(&spec.path).unwrap();
-        let mut sink = Sink::open(RATE, &spec, 48_000, file).unwrap();
+        let mut sink = Sink::open(RATE, &spec.path, spec.format, 48_000, file).unwrap();
         let mut noise = [Dither(1), Dither(2)];
         sink.write(&[[0.5; 2]; 4_800], &mut noise).unwrap();
         drop(sink);
@@ -1152,6 +1412,250 @@ mod tests {
             (&answer["gain"], &answer["lufs"], &answer["capped"]),
             (&Value::Null, &Value::Null, &json!(false))
         );
+    }
+
+    /// Two tracks, one with a late plugin and a send to a late return, a
+    /// part, a muted track; a master that would spoil the sum.
+    fn band(name: &str) -> Engine {
+        let mut e = Engine::new(name);
+        e.clip("c", &tone(96_000, 0.25), json!({}));
+        e.clip("d", &tone(60_000, 0.125), json!({ "track": "plain" }));
+        e.clip("m", &tone(60_000, 0.5), json!({ "track": "quiet" }));
+        let note = json!([[960, 480, 40, 100]]);
+        e.call(
+            "part.set",
+            json!({ "project": "s", "id": "p", "instrument": "bass", "notes": note }),
+        );
+        for channel in [
+            json!({ "kind": "return", "id": "rv", "gain": -3 }),
+            json!({ "kind": "track", "id": "t", "pan": -0.5, "sends": { "rv": -6 } }),
+            json!({ "kind": "part", "id": "p", "gain": -2 }),
+            json!({ "kind": "track", "id": "quiet", "mute": true }),
+        ] {
+            let mut channel = channel;
+            channel["project"] = json!("s");
+            assert!(e.call("channel.set", channel).get("error").is_none());
+        }
+        for (kind, id) in [("track", "t"), ("return", "rv")] {
+            e.insert(kind, json!(id), || {
+                (Box::new(Late(vec![[0.0; 2]; LATE].into())), LATE as u32)
+            });
+        }
+        e
+    }
+
+    fn stems(e: &mut Engine, ids: &[(&str, &str)], more: Value) -> Reply {
+        let stems: Vec<Value> = (ids.iter())
+            .map(|(kind, id)| {
+                let path = e.folder.0.join(format!("{kind}-{id}.wav"));
+                json!({ "kind": kind, "id": id, "path": path })
+            })
+            .collect();
+        let mut params = json!({ "project": "s", "stems": stems, "endTick": BAR,
+            "temp": e.folder.0.join("stems.tmp"), "format": "wav", "bits": 32 });
+        for (k, v) in more.as_object().unwrap() {
+            params[k] = v.clone();
+        }
+        e.reply("render.start", params)
+    }
+
+    const ALL: [(&str, &str); 4] = [
+        ("part", "p"),
+        ("track", "t"),
+        ("track", "plain"),
+        ("return", "rv"),
+    ];
+
+    #[test]
+    fn the_stems_together_are_the_mix_before_the_master() {
+        let mix = band("mix").render(BAR, 32).1;
+        let mut e = band("stems");
+        // The master leaves no mark on them.
+        e.call("project.set", json!({ "id": "s", "gain": 0.25 }));
+        e.insert("master", Value::Null, || (Box::new(Hum), 33));
+        let Reply::Render(_, job) = stems(&mut e, &ALL, json!({})) else {
+            panic!("a job")
+        };
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        assert_eq!(e.watch.progress(), 1.0);
+        let answer = e.server.render_done(&json!(1), done)["result"].clone();
+        assert_eq!(e.folder.left().len(), ALL.len(), "nothing else is left");
+        assert_eq!(answer["frames"], mix.len());
+        assert_eq!(answer.get("kbps"), None);
+        let mut sum = vec![[0.0f32; 2]; mix.len()];
+        for (n, (kind, id)) in ALL.iter().enumerate() {
+            let its = &answer["stems"][n];
+            assert_eq!((&its["kind"], &its["id"]), (&json!(kind), &json!(id)));
+            let path = e.folder.0.join(format!("{kind}-{id}.wav"));
+            let (mut file, info) = wav::open(&path).unwrap();
+            let out = wav::read_frames(&mut file, &info, 0, info.frames).unwrap();
+            let peak = out.iter().fold(0.0f32, |p, v| p.max(v.abs()));
+            assert!(peak > 0.01, "{kind} {id} sounds");
+            let said = its["samplePeak"].as_f64().unwrap();
+            assert!((said - 20.0 * f64::from(peak).log10()).abs() < 0.006);
+            assert_eq!(its["over"], false);
+            assert_eq!(out.len(), 2 * mix.len(), "equally long");
+            for (s, v) in sum.iter_mut().zip(out.as_chunks::<2>().0) {
+                *s = [s[0] + v[0], s[1] + v[1]];
+            }
+        }
+        for (i, (s, m)) in sum.iter().zip(&mix).enumerate() {
+            for side in 0..2 {
+                let off = (s[side] - m[side]).abs();
+                assert!(off < 1e-6, "{i}: {s:?} {m:?}");
+            }
+        }
+    }
+
+    /// Sounds again long after what it was given, for these frames.
+    struct Echo(u32, std::ops::Range<u32>);
+
+    impl Effect for Echo {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
+            for i in 0..input[0].len() {
+                self.0 += u32::from(playing);
+                let v = if self.1.contains(&self.0) { 0.5 } else { 0.0 };
+                output[0][i] = v;
+                output[1][i] = v;
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_return_does_not_make_the_stems_longer() {
+        // The echo comes more than a second after bar 1 (96 000 frames), so
+        // it is not kept, though the track gives it before the return, half a
+        // second late, has given that second.
+        let mut e = Engine::new("echo");
+        e.clip("c", &tone(1_000, 0.25), json!({}));
+        e.call(
+            "channel.set",
+            json!({ "project": "s", "kind": "return", "id": "rv" }),
+        );
+        e.insert("track", json!("t"), || {
+            (Box::new(Echo(0, 150_000..150_001)), 0)
+        });
+        e.insert("return", json!("rv"), || (Box::new(Hush), 24_000));
+        let ids = [("track", "t"), ("return", "rv")];
+        let Reply::Render(_, job) = stems(&mut e, &ids, json!({})) else {
+            panic!("a job")
+        };
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        assert_eq!(answer["result"]["frames"], 96_000, "{answer}");
+    }
+
+    #[test]
+    fn a_stem_that_sounds_again_just_in_time_is_not_cut() {
+        // From the last frame of the second of silence on; the return is
+        // late by no whole number of blocks.
+        let mut e = Engine::new("in-time");
+        e.clip("c", &tone(1_000, 0.25), json!({}));
+        let rv = json!({ "project": "s", "kind": "return", "id": "rv" });
+        e.call("channel.set", rv);
+        e.insert("track", json!("t"), || {
+            (Box::new(Echo(0, 143_950..160_000)), 0)
+        });
+        e.insert("return", json!("rv"), || (Box::new(Hush), 24_100));
+        let Reply::Render(_, job) = stems(&mut e, &[("track", "t"), ("return", "rv")], json!({}))
+        else {
+            panic!("a job")
+        };
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        // `Echo` counts its first frame as 1.
+        assert_eq!(answer["result"]["frames"], 159_999, "{answer}");
+    }
+
+    struct Hush;
+
+    impl Effect for Hush {
+        fn process(&mut self, _: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
+            for o in output {
+                o.fill(0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_stems_own_plugins_can_be_too_late() {
+        for (kind, id, late) in [
+            ("master", Value::Null, false),
+            ("return", json!("rv"), false),
+            ("track", json!("t"), true),
+        ] {
+            let mut e = Engine::new(&format!("capped-{kind}"));
+            e.clip("c", &tone(1_000, 0.25), json!({}));
+            e.clip("d", &tone(1_000, 0.25), json!({ "track": "plain" }));
+            let rv = json!({ "project": "s", "kind": "return", "id": "rv" });
+            e.call("channel.set", rv);
+            // Longer than a delay goes: the others cannot wait for it.
+            e.insert(kind, id, || (Box::new(Hush), RATE * 3));
+            let Reply::Render(_, job) = stems(&mut e, &ALL[1..], json!({})) else {
+                panic!("a job")
+            };
+            let done = job.run(&mut e.renderer, RATE, &e.watch);
+            let answer = e.server.render_done(&json!(1), done);
+            assert_eq!(answer["result"]["latencyCapped"], late, "{kind}");
+        }
+    }
+
+    #[test]
+    fn stems_are_all_written_or_none() {
+        // One of the files is there already: left as it is.
+        let mut e = band("taken");
+        let Reply::Render(_, job) = stems(&mut e, &ALL, json!({})) else {
+            panic!("a job")
+        };
+        let taken = e.folder.0.join("track-plain.wav");
+        std::fs::write(&taken, "mine").unwrap();
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        assert_eq!(done.unwrap_err().reason(), "other");
+        assert_eq!(e.folder.left(), ["track-plain.wav"]);
+        assert_eq!(std::fs::read(&taken).unwrap(), b"mine");
+
+        // Given up while the files are written.
+        let mut e = band("given-up");
+        let Reply::Render(_, job) = stems(&mut e, &ALL, json!({})) else {
+            panic!("a job")
+        };
+        let watch = e.watch.clone();
+        let stop = std::thread::spawn(move || {
+            while watch.progress() < STEMS_FIRST_PASS {
+                std::thread::yield_now();
+            }
+            watch.cancel.store(true, Ordering::Relaxed);
+        });
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        stop.join().unwrap();
+        // It may have been quicker than the other thread.
+        match done {
+            Err(why) => {
+                assert_eq!(why, Fault::Cancelled);
+                assert_eq!(e.folder.left(), [""; 0]);
+            }
+            Ok(_) => assert_eq!(e.folder.left().len(), ALL.len()),
+        }
+    }
+
+    #[test]
+    fn stems_that_make_no_sense_are_refused() {
+        let mut e = band("bad");
+        let bad: [(&[(&str, &str)], Value); 7] = [
+            (&[], json!({})),
+            (&[("track", "gone")], json!({})),
+            (&[("master", "s")], json!({})),
+            (&[("track", "t"), ("track", "t")], json!({})),
+            (&ALL, json!({ "format": "mp3", "kbps": 320 })),
+            (&ALL, json!({ "lufs": -14 })),
+            (&ALL, json!({ "project": "other" })),
+        ];
+        for (ids, more) in bad {
+            let Reply::Answer(answer) = stems(&mut e, ids, more) else {
+                panic!("{ids:?}")
+            };
+            assert_eq!(answer["error"]["code"], -32602, "{answer}");
+        }
     }
 
     #[test]

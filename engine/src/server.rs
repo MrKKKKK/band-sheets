@@ -241,6 +241,15 @@
 //!   `noEncoder` = this PC cannot write that format / `other`). Meanwhile
 //!   only `render.cancel` and `engine.*` are taken, and the meters carry
 //!   `render` (0–1).
+//!   With `{project, stems: [{kind: part|track|return, id, path}]}` in
+//!   place of `path` (protocol 28) it writes the project's channels
+//!   instead, each as it leaves its fader (inserts, fader, pan; a return
+//!   with what is sent to it): together they are the mix before the
+//!   `master` inserts and gain, which leave no mark on them. All begin at
+//!   bar 1 and are equally long. `wav` or `flac`, no `lufs`; all files or
+//!   none. Answers `{frames, rate, format, bits, stems, latencyCapped,
+//!   inserts}`, `stems` in the order asked for: `{kind, id, loudness,
+//!   samplePeak, truePeak, over, overs, firstOver}`.
 //!
 //! Notifications: `engine.meters` (see [`Server::meters`]),
 //! `engine.device` (the new `engine.hello` after the engine reopened a lost
@@ -256,7 +265,7 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
-use crate::export::{Done, Fault, Format, Spec, Watch};
+use crate::export::{Done, Fault, Format, Job, Spec, Stem, StemsSpec, Watch, Written};
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, DECKS, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Next,
@@ -270,7 +279,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 27;
+pub const PROTOCOL: u32 = 28;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -448,9 +457,9 @@ pub enum Reply {
     /// ([`crate::measure::Job::run`]), answer with [`loudness_answer`],
     /// then [`Server::loudness_done`].
     Loudness(Value, crate::measure::Job),
-    /// Write the song on the render thread ([`crate::export::render`]),
+    /// Write the song on the render thread ([`Job::run`]),
     /// answer with [`Server::render_done`].
-    Render(Value, crate::export::Spec),
+    Render(Value, Job),
 }
 
 /// A clip to read off the main thread.
@@ -1176,7 +1185,7 @@ impl Server {
         self.loudness_jobs = self.loudness_jobs.saturating_sub(1);
     }
 
-    fn render_start(&mut self, p: &Map<String, Value>) -> Result<Spec, (i64, String)> {
+    fn render_start(&mut self, p: &Map<String, Value>) -> Result<Job, (i64, String)> {
         let path = |key: &str| {
             p.get(key)
                 .and_then(Value::as_str)
@@ -1202,7 +1211,20 @@ impl Server {
                     .ok_or_else(|| (-32602, "lufs must be -70 to 0".to_string()))?,
             ),
         };
-        let (path, temp) = (path("path")?, path("temp")?);
+        let temp = path("temp")?;
+        let stems = match p.get("stems") {
+            None | Some(Value::Null) => None,
+            Some(stems) => {
+                if format.kbps().is_some() || lufs.is_some() {
+                    return Err((-32602, "stems are wav or flac, without lufs".into()));
+                }
+                Some(self.stems(self.project(p)?, stems)?)
+            }
+        };
+        let song = match stems {
+            None => path("path")?,
+            Some(_) => PathBuf::new(),
+        };
         if self.render != Render::NotYet {
             return Err((-32005, "one file per engine: start another".into()));
         }
@@ -1217,23 +1239,81 @@ impl Server {
             return Err((-32002, "the engine is busy: try again".into()));
         }
         self.render = Render::Running;
-        Ok(Spec {
-            path,
+        if let Some(mut stems) = stems {
+            for stem in &mut stems {
+                let project = projects[stem.project].as_ref();
+                let (channels, returns) = project.map_or((0, 0), |p| p.channels_and_returns());
+                stem.latency = channels
+                    + if stem.channel < FIRST_RETURN {
+                        0
+                    } else {
+                        returns
+                    };
+            }
+            return Ok(Job::Stems(StemsSpec {
+                stems,
+                temp,
+                end_tick,
+                format,
+            }));
+        }
+        Ok(Job::Song(Spec {
+            path: song,
             temp,
             end_tick,
             format,
             lufs,
             latency: self.latency(),
-        })
+        }))
+    }
+
+    /// `render.start`'s `stems`; how late each is comes later.
+    fn stems(&self, project: usize, stems: &Value) -> Result<Vec<Stem>, (i64, String)> {
+        let bad = |why: String| (-32602, why);
+        let mut out: Vec<Stem> = Vec::new();
+        for stem in stems.as_array().into_iter().flatten() {
+            let text = |key: &str| {
+                let text = stem.get(key).and_then(Value::as_str);
+                text.filter(|s| !s.is_empty())
+                    .ok_or_else(|| bad(format!("a stem's {key} is required")))
+            };
+            let (kind, id, path) = (text("kind")?, text("id")?, PathBuf::from(text("path")?));
+            let among = |ids: &[Option<String>], first: usize| {
+                let slot = ids.iter().position(|s| s.as_deref() == Some(id));
+                slot.map(|slot| first + slot)
+            };
+            let channel = match kind {
+                "part" => self.part_slot(project, id),
+                "track" => among(&self.tracks[project], FIRST_TRACK),
+                "return" => among(&self.returns[project], FIRST_RETURN),
+                _ => None,
+            }
+            .ok_or_else(|| bad(format!("no such channel: {kind} {id}")))?;
+            if out.iter().any(|s| s.channel == channel || s.path == path) {
+                return Err(bad(format!("twice: {kind} {id}")));
+            }
+            out.push(Stem {
+                kind: kind.into(),
+                id: id.into(),
+                project,
+                channel,
+                path,
+                latency: 0,
+            });
+        }
+        if out.is_empty() {
+            return Err(bad("stems must name a channel".into()));
+        }
+        Ok(out)
     }
 
     /// The render ended: the answer to its `render.start`.
-    pub fn render_done(&mut self, id: &Value, done: Result<Done, Fault>) -> Value {
+    pub fn render_done(&mut self, id: &Value, done: Result<impl Into<Written>, Fault>) -> Value {
         // An insert it stopped (NaN) is among the troubled ones.
         self.empty_trash();
         self.render = Render::Done;
-        let done = match done {
-            Ok(done) => done,
+        let written = match done {
+            Ok(done) => done.into(),
             Err(why) => {
                 return json!({ "jsonrpc": "2.0", "id": id, "error": {
                     "code": -32008,
@@ -1253,38 +1333,71 @@ impl Server {
                 }
             }
         }
-        result(
-            id,
+        let levels = |done: &Done| {
             json!({
-                "frames": done.frames,
-                "rate": done.rate,
-                "format": done.format.name(),
-                "bits": done.format.bits(),
-                "kbps": done.format.kbps(),
                 "loudness": done.loudness.and_then(|v| rounded(v, 10.0)),
                 "samplePeak": peak(done.sample_peak),
                 "truePeak": peak(done.true_peak),
                 "over": done.sample_peak > 1.0,
                 "overs": done.overs,
                 "firstOver": done.first_over,
-                "lufs": done.lufs,
-                "gain": done.aligned.and_then(|a| rounded(a.gain_db, 100.0)),
-                "capped": done.aligned.is_some_and(|a| a.capped),
-                "latencyCapped": self.latency_capped(),
+            })
+        };
+        let file = |done: &Done| {
+            json!({
+                "frames": done.frames,
+                "rate": done.rate,
+                "format": done.format.name(),
+                "bits": done.format.bits(),
+                "latencyCapped": self.latency_capped(matches!(written, Written::Stems(_))),
                 "inserts": inserts,
-            }),
-        )
+            })
+        };
+        let join = |mut a: Value, b: Value| {
+            if let (Some(a), Value::Object(b)) = (a.as_object_mut(), b) {
+                a.extend(b);
+            }
+            a
+        };
+        let answer = match &written {
+            Written::Song(done) => join(
+                join(file(done), levels(done)),
+                json!({
+                    "kbps": done.format.kbps(),
+                    "lufs": done.lufs,
+                    "gain": done.aligned.and_then(|a| rounded(a.gain_db, 100.0)),
+                    "capped": done.aligned.is_some_and(|a| a.capped),
+                }),
+            ),
+            Written::Stems(stems) => {
+                let each = stems.iter().map(|(stem, done)| {
+                    join(json!({ "kind": stem.kind, "id": stem.id }), levels(done))
+                });
+                let each: Vec<Value> = each.collect();
+                let first = stems.first().map_or(json!({}), |(_, done)| file(done));
+                join(first, json!({ "stems": each }))
+            }
+        };
+        result(id, answer)
     }
 
-    /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]).
-    fn latency_capped(&self) -> bool {
+    /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]);
+    /// for `stems` only their own count, not what comes after the faders.
+    fn latency_capped(&self, stems: bool) -> bool {
         let projects = self.latencies_of_projects();
         let cap = self.delay_cap();
         compensate::plan(&projects, &self.decks, u64::MAX)
             .0
             .iter()
-            // The click is not in the file.
-            .any(|(at, frames)| *frames > cap && !matches!(at, DelayAt::Click(_)))
+            .any(|(at, frames)| {
+                *frames > cap
+                    && match at {
+                        // The click is not in the file.
+                        DelayAt::Click(_) => false,
+                        DelayAt::Chain { chain, .. } => !stems || *chain < MAX_CHANNELS,
+                        _ => !stems,
+                    }
+            })
     }
 
     fn latencies_of_projects(&self) -> [Option<ProjectLatency>; MAX_PROJECTS] {
@@ -1561,7 +1674,7 @@ impl Server {
                 Reply::Answer(error(&id, -32601, "not in an engine that writes a file"))
             }
             "render.start" => match self.render_start(params) {
-                Ok(spec) => Reply::Render(id, spec),
+                Ok(job) => Reply::Render(id, job),
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "engine.devices" => Reply::Devices(id),
@@ -4463,10 +4576,10 @@ mod tests {
         run(&mut s, read);
         r.take_commands();
         match s.handle(&start) {
-            Reply::Render(_, spec) => assert_eq!(spec.latency, 120_000),
+            Reply::Render(_, Job::Song(spec)) => assert_eq!(spec.latency, 120_000),
             other => panic!("{other:?}"),
         }
-        assert!(!s.latency_capped());
+        assert!(!s.latency_capped(false));
         std::fs::remove_file(path).unwrap();
     }
 

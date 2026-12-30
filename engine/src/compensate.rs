@@ -57,7 +57,9 @@ impl ProjectLatency {
         a + r + self.chains[BUS_CHAIN].full
     }
 
-    fn channels_and_returns(&self) -> (u64, u64) {
+    /// How late the channels come out of their faders, and how much later
+    /// the returns.
+    pub fn channels_and_returns(&self) -> (u64, u64) {
         let latest = |range: std::ops::Range<usize>| {
             range
                 .filter(|c| self.present & (1 << c) != 0)
