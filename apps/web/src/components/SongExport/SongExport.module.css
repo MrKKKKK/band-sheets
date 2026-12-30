@@ -450,6 +450,105 @@
   font-variant-numeric: tabular-nums;
 }
 
+.stems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.stemsHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.stemsHead h3 {
+  margin: 0;
+  font-size: inherit;
+}
+
+.stemsHead > .muted {
+  margin-right: auto;
+}
+
+/* Up to 48 channels: only the table scrolls. */
+.tableBox {
+  position: relative;
+  max-height: 260px;
+  overflow: auto;
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-md, 8px);
+}
+
+.tableBox table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.tableBox th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--frame-bg);
+  color: var(--frame-text-muted);
+  font-size: 12px;
+  font-weight: 400;
+  text-align: left;
+}
+
+.tableBox :is(th, td) {
+  padding: 6px var(--space-3);
+}
+
+.tableBox td {
+  border-top: 1px solid var(--frame-border);
+  font-variant-numeric: tabular-nums;
+}
+
+.tableBox input {
+  margin: 0;
+  accent-color: var(--frame-accent);
+}
+
+.dot {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  margin-right: var(--space-2);
+  border-radius: 3px;
+  background: var(--frame-text-muted);
+}
+
+.dot[data-tone='audio'] {
+  background: var(--arrange-audio-edge);
+}
+
+.dot[data-tone='drums'] {
+  background: var(--arrange-drums-edge);
+}
+
+.dot[data-tone='bass'] {
+  background: var(--arrange-bass-edge);
+}
+
+.dot[data-tone='chords'] {
+  background: var(--arrange-chords-edge);
+}
+
+.dot[data-tone='lead'] {
+  background: var(--arrange-lead-edge);
+}
+
+.link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--frame-text);
+  font: inherit;
+  text-decoration: underline;
+}
+
 /* In the workspace's top band. */
 .chip,
 .ended {

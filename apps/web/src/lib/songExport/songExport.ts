@@ -1,7 +1,8 @@
 /**
  * Writing the song to an audio file (#328, docs/export-design.md): the
  * desktop's `export_*` commands. One file at a time; where it goes is
- * chosen in the desktop's own dialog, the page never names a path.
+ * chosen in the desktop's own dialog, the page never names a path. Or its
+ * stems (§9): a file per channel in a folder of their own.
  */
 import type { EngineMethod, InsertEditor } from '../engine/engine';
 import type { DesktopInvoke } from '../sync/desktopSync';
@@ -50,6 +51,20 @@ export const EXPORT_FORMATS: Record<
 /** What was chosen last, and where the file would go. */
 export interface ExportTarget extends ExportChoice {
   path: string;
+}
+
+/** What stems can be: the others begin with a silence of their own. */
+export const STEM_FORMATS = ['wav', 'flac'] as const;
+
+/** What stems were written as last, and where they would go. */
+export interface StemsTarget {
+  format: (typeof STEM_FORMATS)[number];
+  bits: ExportBits;
+  rate: ExportRate;
+  /** The new folder, with 「(2)」 when there is one of its name. */
+  path: string;
+  /** The last folder of that name that is there. */
+  last: string | null;
 }
 
 /** Another format: what it lacks becomes the nearest it has. */
@@ -103,6 +118,24 @@ export interface ExportResult {
   inserts: Record<string, Record<string, Record<string, string>>>;
 }
 
+/** One channel's file. */
+export interface ExportStem extends Pick<
+  ExportResult,
+  'loudness' | 'samplePeak' | 'truePeak' | 'overs' | 'firstOver'
+> {
+  kind: StemKind;
+  id: string;
+  file: string;
+  size: number;
+}
+
+export interface ExportStemsResult extends Pick<
+  ExportResult,
+  'frames' | 'rate' | 'format' | 'bits' | 'size' | 'latencyCapped' | 'inserts'
+> {
+  stems: ExportStem[];
+}
+
 export type ExportInsertState = 'missing' | 'waiting' | 'stopped' | 'failed';
 
 /** An insert that is passed by. */
@@ -130,7 +163,10 @@ export interface ExportView {
   id: number;
   /** The song's id. */
   song: string;
+  /** The file, or the stems' folder. */
   path: string;
+  /** How many stems it is; 0 = one file. */
+  stems: number;
   phase: ExportPhase;
   /** 0–1 of the phase. */
   progress: number;
@@ -142,13 +178,28 @@ export interface ExportView {
     inserts: ExportInsert[];
     clips: { id: string; state: 'waiting' | 'failed' }[];
   };
+  /** One of the two once it is done. */
   result: ExportResult | null;
+  stemsResult: ExportStemsResult | null;
   failure: ExportFailure | null;
 }
 
 export interface ExportCall {
   method: EngineMethod;
   params: Record<string, unknown>;
+}
+
+export type StemKind = 'track' | 'part' | 'return';
+
+/** The channels to write, a file each. */
+export interface ExportStems {
+  /** The folder's name. */
+  folder: string;
+  /** Into the folder that is there (`StemsTarget.last`, as it was shown). */
+  overwrite: string | null;
+  project: string;
+  /** `name` = the file's, without its extension. */
+  channels: { kind: StemKind; id: string; name: string }[];
 }
 
 export interface ExportRequest extends ExportChoice {
@@ -161,10 +212,14 @@ export interface ExportRequest extends ExportChoice {
   calls: ExportCall[];
   /** Inserts to pass by. */
   skip: InsertEditor[];
+  stems?: ExportStems;
 }
 
 export type ExportPicked =
   { path: string } | { refused: 'syncFolder' | 'exists' };
+
+export type StemsPicked =
+  Pick<StemsTarget, 'path' | 'last'> | { refused: 'syncFolder' };
 
 export interface ExportCommands {
   target(song: string, title: string): Promise<ExportTarget>;
@@ -174,6 +229,10 @@ export interface ExportCommands {
     title: string,
     format: ExportFormat,
   ): Promise<ExportPicked | null>;
+  /** `name` = the folder's. */
+  stemsTarget(song: string, name: string): Promise<StemsTarget>;
+  /** Where the stems' folder is made; null when it was closed. */
+  pickStems(song: string, name: string): Promise<StemsPicked | null>;
   /** Writes to the place picked last. */
   start(request: ExportRequest): Promise<ExportView>;
   /** The file being written, or the last one until `dismiss`. */
@@ -194,6 +253,13 @@ export function desktopExports(invoke: DesktopInvoke): ExportCommands {
         title,
         format,
       }) as Promise<ExportPicked | null>,
+    stemsTarget: (song, name) =>
+      invoke('export_stems_target', { song, name }) as Promise<StemsTarget>,
+    pickStems: (song, name) =>
+      invoke('export_pick_stems', {
+        song,
+        name,
+      }) as Promise<StemsPicked | null>,
     start: (request) =>
       invoke('export_start', { request }) as Promise<ExportView>,
     status: () => invoke('export_status', {}) as Promise<ExportView | null>,
@@ -207,16 +273,15 @@ export const isOver = (phase: ExportPhase) =>
   phase === 'done' || phase === 'failed' || phase === 'cancelled';
 
 /** The writing's share of the whole, as the taskbar counts it. */
-const WRITING_SHARE = 0.9;
+const writingShare = (view: ExportView) => (view.stems > 0 ? 0.75 : 0.9);
 
 /** How far the whole file is, in %; null while it is being prepared. */
 export function wholePercent(view: ExportView): number | null {
+  const writing = writingShare(view);
   if (view.phase === 'writing')
-    return Math.round(view.progress * WRITING_SHARE * 100);
+    return Math.round(view.progress * writing * 100);
   if (view.phase === 'finishing')
-    return Math.round(
-      (WRITING_SHARE + view.progress * (1 - WRITING_SHARE)) * 100,
-    );
+    return Math.round((writing + view.progress * (1 - writing)) * 100);
   return null;
 }
 
@@ -230,6 +295,19 @@ export function levelOf(result: ExportResult): 'ok' | 'risky' | 'clipped' {
   return 'ok';
 }
 
+/** The stems whose samples were cut off (32 bits keep them). */
+export const clippedStems = (result: ExportStemsResult): ExportStem[] =>
+  result.bits === 32 ? [] : result.stems.filter((s) => s.overs > 0);
+
+/** `levelOf` whatever was written; null = it is not done. */
+export function levelOfView(
+  view: ExportView,
+): ReturnType<typeof levelOf> | null {
+  if (view.stemsResult)
+    return clippedStems(view.stemsResult).length > 0 ? 'clipped' : 'ok';
+  return view.result && levelOf(view.result);
+}
+
 /** How much quieter than its target the file is, in LU; 0 = it is met. */
 export function shortBy(result: ExportResult): number {
   if (!result.capped || result.lufs === null || result.loudness === null)
@@ -237,11 +315,18 @@ export function shortBy(result: ExportResult): number {
   return Math.max(0, Math.round((result.lufs - result.loudness) * 10) / 10);
 }
 
+/** 0.1 dB steps, up. */
+const upTo01 = (db: number) =>
+  Math.max(0.1, Math.ceil(Math.round(db * 100) / 10) / 10);
+
+/** What a stem's fader has to come down by. */
+export const lowerStemBy = (stem: ExportStem) => upTo01(stem.samplePeak ?? 0);
+
 /** What the master has to come down by, in dB, rounded up to 0.1. */
 export function lowerBy(result: ExportResult): number {
   const over =
     levelOf(result) === 'clipped'
       ? (result.samplePeak ?? 0)
       : (result.truePeak ?? result.samplePeak ?? 0) + 1;
-  return Math.max(0.1, Math.ceil(Math.round(over * 100) / 10) / 10);
+  return upTo01(over);
 }

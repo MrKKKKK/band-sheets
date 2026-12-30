@@ -8,6 +8,7 @@ import {
   namedClips,
   readExportSong,
   silentStrips,
+  stemRows,
   troubledInserts,
   type ExportMix,
 } from './exportSong';
@@ -95,6 +96,63 @@ describe('exportRequest', () => {
       (c) => c.method === 'channel.set' && c.params.id === 'rv',
     );
     expect(rv?.params.mute).toBe(true);
+  });
+});
+
+describe('stems', () => {
+  const why = (mix: ExportMix, text = EXPORT_SONG) =>
+    Object.fromEntries(
+      stemRows(readExportSong(text)!, mix).map((r) => [r.strip.key, r.silent]),
+    );
+
+  it('numbers every channel as the MIX view has them, and says why not', () => {
+    const rows = stemRows(from, PLAIN);
+    expect(rows.map((r) => r.number)).toEqual(rows.map((_, i) => i + 1));
+    expect(rows[0].strip.key).toBe('track:vo');
+    expect(rows.at(-1)!.strip.key).toBe('return:rv');
+    expect(rows.every((r) => r.silent === null)).toBe(true);
+    expect(
+      why({ ...PLAIN, trackMutes: { gt: true }, solo: ['track:vo'] }),
+    ).toMatchObject({
+      'track:vo': null,
+      'track:gt': 'mute',
+      [`part:${drums.id}`]: 'solo',
+      'return:rv': null,
+    });
+    // Only the vocal sends to it.
+    expect(why({ ...PLAIN, trackMutes: { vo: true } })['return:rv']).toBe(
+      'empty',
+    );
+    const off = EXPORT_SONG.replace('send: rv -12', 'send: rv -60');
+    expect(why(PLAIN, off)['return:rv']).toBe('empty');
+    const more = `${EXPORT_SONG}{x_track: no | 空 | audio}\n`;
+    expect(why(PLAIN, more)['track:no']).toBe('empty');
+  });
+
+  it('asks for the channels, without the master', async () => {
+    const rows = stemRows(from, PLAIN).filter((r) =>
+      ['track:gt', 'return:rv'].includes(r.strip.key),
+    );
+    const channels = rows.map(({ strip }) => ({ strip, name: strip.name }));
+    const stems = { folder: '夜の坂道 ステム', overwrite: null, channels };
+    const r = await exportRequest(from, PLAIN, { ...to, stems });
+    expect(r.stems).toEqual({
+      folder: '夜の坂道 ステム',
+      overwrite: null,
+      project: 'song',
+      channels: [
+        { kind: 'track', id: 'gt', name: 'ギター' },
+        { kind: 'return', id: 'rv', name: 'リバーブ' },
+      ],
+    });
+    // What is not written still sends to the return.
+    expect(r.calls.filter((c) => c.method === 'clip.set')).toHaveLength(3);
+    const chains = r.calls.filter((c) => c.method === 'insert.set');
+    expect(chains.map((c) => c.params.kind)).toEqual(['track']);
+    // It has no mix line, and its clips may not have come.
+    const set = r.calls.filter((c) => c.method === 'channel.set');
+    expect(set.filter((c) => c.params.id === 'gt')).toHaveLength(1);
+    expect(set.filter((c) => c.params.id === 'rv')).toHaveLength(1);
   });
 });
 

@@ -6,7 +6,11 @@
 import { useT } from '../../hooks/useT';
 import type { SongExport } from '../../hooks/useSongExport';
 import { fileName } from '../../lib/songExport/exportWords';
-import { isOver, levelOf, wholePercent } from '../../lib/songExport/songExport';
+import {
+  isOver,
+  levelOfView,
+  wholePercent,
+} from '../../lib/songExport/songExport';
 import styles from './SongExport.module.css';
 
 export function ExportChip({
@@ -26,7 +30,7 @@ export function ExportChip({
   const { view, commands } = exports;
   if (!view) return null;
   const over = isOver(view.phase);
-  const level = view.result ? levelOf(view.result) : 'clipped';
+  const level = levelOfView(view) ?? 'clipped';
   const text =
     view.phase === 'failed'
       ? t('export.chip.failed')

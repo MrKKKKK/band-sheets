@@ -8,8 +8,11 @@ import {
   type ExportPicked,
   type ExportRequest,
   type ExportResult,
+  type ExportStemsResult,
   type ExportTarget,
   type ExportView,
+  type StemsPicked,
+  type StemsTarget,
 } from './songExport';
 
 export const FAKE_RESULT: ExportResult = {
@@ -35,6 +38,9 @@ export interface FakeExports extends ExportCommands {
   view: ExportView | null;
   /** What `target` answers. */
   kept: ExportTarget;
+  keptStems: StemsTarget;
+  /** The folder picker's next answers; then the kept folder. */
+  stemPicks: (StemsPicked | null)[];
   /** The save dialog's next answers; then the kept path. */
   picks: (ExportPicked | null)[];
   readonly picked: number;
@@ -44,6 +50,8 @@ export interface FakeExports extends ExportCommands {
   failStart: string | null;
   set(change: Partial<ExportView>): void;
   finish(result?: Partial<ExportResult>): void;
+  /** `peaks` = dBFS by the channel's id, −6 for the others. */
+  finishStems(peaks?: Record<string, number>): void;
   fail(failure: Partial<ExportFailure>): void;
 }
 
@@ -64,6 +72,14 @@ export function createFakeExports(): FakeExports {
       path: 'C:\\Users\\me\\Music\\夜の坂道.wav',
     },
     picks: [],
+    keptStems: {
+      format: 'wav',
+      bits: 24,
+      rate: 48000,
+      path: 'C:\\Users\\me\\Music\\夜の坂道 ステム',
+      last: null,
+    },
+    stemPicks: [],
     requests,
     failStart: null,
     get picked() {
@@ -81,6 +97,16 @@ export function createFakeExports(): FakeExports {
       if (answer && 'path' in answer) fake.kept.path = answer.path;
       return answer;
     },
+    stemsTarget: async () => ({ ...fake.keptStems }),
+    pickStems: async () => {
+      picked += 1;
+      const next = fake.stemPicks.shift();
+      const { path, last } = fake.keptStems;
+      const answer = next === undefined ? { path, last } : next;
+      if (answer && 'path' in answer)
+        fake.keptStems = { ...fake.keptStems, ...answer };
+      return answer;
+    },
     start: async (request) => {
       if (fake.failStart) {
         const why = fake.failStart;
@@ -89,18 +115,33 @@ export function createFakeExports(): FakeExports {
       }
       if (fake.view && !isOver(fake.view.phase))
         throw new Error('another file is being written');
+      const { stems } = request;
+      if (stems && stems.channels.length === 0)
+        throw new Error('not stems to write');
       requests.push(request);
       last += 1;
       const of = (method: string) =>
         request.calls.filter((c) => c.method === method);
       const { format, bits, kbps, rate, align, lufs } = request;
-      if (withFormat(fake.kept, format).path !== fake.kept.path)
-        throw new Error('no place was chosen');
-      fake.kept = { ...fake.kept, format, bits, kbps, rate, align, lufs };
+      let { path } = fake.kept;
+      if (stems) {
+        const { last } = fake.keptStems;
+        path =
+          last !== null && stems.overwrite === last
+            ? last
+            : fake.keptStems.path;
+        const kept = format === 'flac' ? 'flac' : 'wav';
+        fake.keptStems = { ...fake.keptStems, format: kept, bits, rate };
+      } else {
+        if (withFormat(fake.kept, format).path !== path)
+          throw new Error('no place was chosen');
+        fake.kept = { ...fake.kept, format, bits, kbps, rate, align, lufs };
+      }
       fake.view = {
         id: last,
         song: request.song,
-        path: fake.kept.path,
+        path,
+        stems: stems?.channels.length ?? 0,
         phase: 'preparing',
         progress: 0,
         elapsedMs: 0,
@@ -111,6 +152,7 @@ export function createFakeExports(): FakeExports {
         clips: of('clip.set').length,
         notes: { inserts: [], clips: [] },
         result: null,
+        stemsResult: null,
         failure: null,
       };
       return { ...fake.view };
@@ -146,6 +188,45 @@ export function createFakeExports(): FakeExports {
           ...result,
         },
       });
+    },
+    finishStems: (peaks = {}) => {
+      const { format, bits, rate } = fake.keptStems;
+      const channels = requests.at(-1)?.stems?.channels ?? [];
+      const { extension } = EXPORT_FORMATS[format];
+      const size = 72_576_044;
+      const { frames, latencyCapped, inserts } = FAKE_RESULT;
+      const stemsResult: ExportStemsResult = {
+        frames,
+        rate,
+        format,
+        bits,
+        size: size * channels.length,
+        latencyCapped,
+        inserts,
+        stems: channels.map(({ kind, id, name }) => {
+          const peak = peaks[id] ?? -6;
+          return {
+            kind,
+            id,
+            file: `${name}.${extension}`,
+            size,
+            loudness: peak - 12,
+            samplePeak: peak,
+            truePeak: peak + 0.3,
+            overs: peak > 0 ? 2 : 0,
+            firstOver: peak > 0 ? rate * 10 : null,
+          };
+        }),
+      };
+      fake.set({ phase: 'done', progress: 1, elapsedMs: 14_000, stemsResult });
+      // There now: the next folder is another one.
+      const { path } = fake.keptStems;
+      if (fake.view?.path === path) {
+        const n = Number(/ \((\d+)\)$/.exec(path)?.[1] ?? 1) + 1;
+        const base = path.replace(/ \(\d+\)$/, '');
+        fake.keptStems.last = path;
+        fake.keptStems.path = `${base} (${n})`;
+      }
     },
     fail: (failure) =>
       fake.set({

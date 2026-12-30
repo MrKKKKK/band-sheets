@@ -1,5 +1,5 @@
 /** What the export's screen says (#328): notices, results and faults. */
-import type { Translate } from '../i18n/i18n';
+import type { MessageKey, Translate } from '../i18n/i18n';
 import { formatClock, formatFileSize } from '../import/format';
 import { partLabel } from '../engine/session';
 import type { MixStrip } from '../engine/mixView';
@@ -11,13 +11,17 @@ import {
 } from './exportSong';
 import type { InsertEditor } from '../engine/engine';
 import {
+  clippedStems,
   lowerBy,
+  lowerStemBy,
   shortBy,
   type ExportFailure,
   type ExportFormat,
   type ExportInsert,
   type ExportInsertState,
   type ExportResult,
+  type ExportStem,
+  type ExportStemsResult,
 } from './songExport';
 
 /** 「−13.8」, 「+2.4」 (a real minus); 「—」 for silence. */
@@ -136,7 +140,7 @@ export function clipNames(clips: readonly ExportClip[], t: Translate): string {
 /** The inserts passed by in a file, also those that stopped meanwhile. */
 export function passedBy(
   noted: readonly ExportInsert[],
-  result: ExportResult | null,
+  result: Pick<ExportResult, 'inserts'> | null,
 ): ExportInsert[] {
   const out = [...noted];
   for (const [project, chains] of Object.entries(result?.inserts ?? {})) {
@@ -178,6 +182,60 @@ export function contentLine(result: ExportResult, t: Translate): string {
     formatClock(result.frames / result.rate),
     formatFileSize(result.size),
   ].join(' · ');
+}
+
+/** A stem's file, without its extension: 「01 ドラム」. */
+export const stemName = (number: number, name: string) =>
+  `${String(number).padStart(2, '0')} ${name}`;
+
+export function stemsLine(result: ExportStemsResult, t: Translate): string {
+  return t('export.stems.content', {
+    count: String(result.stems.length),
+    format: [
+      formatLabel(result.format, t),
+      ...(result.bits === null ? [] : [bitsLabel(result.bits, t)]),
+      rateLabel(result.rate),
+    ].join(' '),
+    time: formatClock(result.frames / result.rate),
+    size: formatFileSize(result.size),
+  });
+}
+
+/** The strong notice about stems that were cut off; null = none was. */
+export function clippedStemLines(
+  result: ExportStemsResult,
+  from: ExportSong | null,
+  t: Translate,
+): { title: string; what: string; help: string } | null {
+  const stems = clippedStems(result);
+  if (stems.length === 0) return null;
+  const join = t('export.warn.join');
+  const name = (stem: ExportStem) => {
+    const strip = [
+      ...(from?.strips.strips ?? []),
+      ...(from?.strips.returns ?? []),
+    ].find((s) => s.kind === stem.kind && s.id === stem.id);
+    return strip && from
+      ? stripName(strip, from, t)
+      : stem.file.replace(/^\d+ /, '').replace(/\.[^.]*$/, '');
+  };
+  const each = (key: MessageKey, db: (stem: ExportStem) => string) =>
+    stems.map((s) => t(key, { name: name(s), db: db(s) })).join(join);
+  return {
+    title: t('export.stems.clipped.title', {
+      count: String(stems.length),
+      names: stems.map(name).join(join),
+    }),
+    what: t('export.stems.clipped.what', {
+      bits: result.bits === null ? '' : bitsLabel(result.bits, t),
+      peaks: each('export.stems.clipped.peak', (s) => signedDb(s.samplePeak)),
+    }),
+    help: t('export.stems.clipped.help', {
+      faders: each('export.stems.clipped.fader', (s) =>
+        lowerStemBy(s).toFixed(1),
+      ),
+    }),
+  };
 }
 
 /** The strong notice's lines: samples were cut off. */

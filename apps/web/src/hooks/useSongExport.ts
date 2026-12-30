@@ -9,6 +9,7 @@ import {
   isOver,
   type ExportCommands,
   type ExportRequest,
+  type ExportStems,
   type ExportView,
 } from '../lib/songExport/songExport';
 
@@ -22,6 +23,7 @@ export interface ExportJob {
   seconds: number;
   /** The plugins it passes by because a run stopped in them. */
   skip: InsertEditor[];
+  stems: ExportStems | null;
 }
 
 export interface SongExport {
@@ -128,6 +130,7 @@ export function useSongExport(
         title,
         seconds: request.seconds,
         skip: request.skip,
+        stems: request.stems ?? null,
       });
       take(next);
     },

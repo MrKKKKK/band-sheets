@@ -21,7 +21,7 @@ import {
   type InsertRunState,
   type InsertState,
 } from '../engine/inserts';
-import { loadChannels, masterGain } from '../engine/mix';
+import { loadChannels, masterGain, SILENT_DB } from '../engine/mix';
 import { mixModel, type MixModel, type MixStrip } from '../engine/mixView';
 import { readEngineSong } from '../engine/readSong';
 import { mixParams, secondsAt, type PartMutes } from '../engine/session';
@@ -37,6 +37,7 @@ import {
   type ExportInsert,
   type ExportInsertState,
   type ExportRequest,
+  type StemKind,
 } from './songExport';
 
 /** The MIX view's M / S (this device's). */
@@ -116,6 +117,12 @@ export async function exportRequest(
     project: string;
     choice: ExportChoice;
     skip?: InsertEditor[];
+    /** Its channels, a file each, in place of the song. */
+    stems?: {
+      folder: string;
+      overwrite: string | null;
+      channels: { strip: MixStrip; name: string }[];
+    };
   },
 ): Promise<ExportRequest> {
   const calls: ExportCall[] = [];
@@ -146,8 +153,25 @@ export async function exportRequest(
   const muted = Object.keys(mix.returnMutes).filter((k) => mix.returnMutes[k]);
   const channels = song.mix?.channels ?? [];
   await loadChannels(engine, project, channels, new Map(), new Set(muted));
-  await loadInserts(engine, project, song.inserts ?? [], new Map());
+  // Stems leave before the master.
+  const chains = (song.inserts ?? []).filter(
+    (chain) => !to.stems || chain.kind !== 'master',
+  );
+  await loadInserts(engine, project, chains, new Map());
   await loadClips(engine, project, heardClips(from, mix), new Map(), false);
+  const stems = to.stems?.channels.map(({ strip, name }) => ({
+    kind: strip.kind as StemKind,
+    id: strip.id,
+    name,
+  }));
+  // A track without a mix line is no channel yet when its clips are missing.
+  for (const { kind, id } of stems ?? []) {
+    if (
+      kind === 'track' &&
+      !channels.some((c) => c.kind === kind && c.id === id)
+    )
+      await engine.call('channel.set', { project, kind, id });
+  }
   return {
     song: to.song,
     format: to.choice.format,
@@ -161,7 +185,52 @@ export async function exportRequest(
     seconds: exportLength(from, mix).seconds,
     calls,
     skip: to.skip ?? [],
+    ...(to.stems && stems
+      ? {
+          stems: {
+            folder: to.stems.folder,
+            overwrite: to.stems.overwrite,
+            project,
+            channels: stems,
+          },
+        }
+      : {}),
   };
+}
+
+/** A channel as a stem. */
+export interface StemRow {
+  strip: MixStrip;
+  /** Its place in the MIX view, from 1. */
+  number: number;
+  /** Why it has nothing to write. */
+  silent: 'mute' | 'solo' | 'empty' | null;
+}
+
+/** Every channel in the MIX view's order, the returns last. */
+export function stemRows(from: ExportSong, mix: ExportMix): StemRow[] {
+  const why = new Map(
+    silentStrips(from, mix).strips.map((s) => [s.strip.key, s.why]),
+  );
+  const sounds = (strip: MixStrip) =>
+    strip.kind === 'track'
+      ? Boolean(from.engine.clips?.some((c) => c.track === strip.id))
+      : from.engine.parts.some((p) => p.id === strip.id && p.notes.length > 0);
+  const { strips, returns } = from.strips;
+  const heard = strips.filter((s) => sounds(s) && !why.has(s.key));
+  return [...strips, ...returns].map((strip, i) => ({
+    strip,
+    number: i + 1,
+    silent:
+      why.get(strip.key) ??
+      ((
+        strip.kind === 'return'
+          ? heard.some((s) => (s.sends[strip.id] ?? SILENT_DB) > SILENT_DB)
+          : sounds(strip)
+      )
+        ? null
+        : 'empty'),
+  }));
 }
 
 /** A channel that is not heard. */

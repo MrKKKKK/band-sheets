@@ -363,3 +363,188 @@ describe('writing the song to a file (#328)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('no');
   });
 });
+
+describe('writing its stems (#328)', () => {
+  const openStems = async () => {
+    await open();
+    await press('ステム');
+    return screen.findByRole('dialog', { name: 'ステムを書き出す' });
+  };
+  const box = (name: string) => screen.findByRole('checkbox', { name });
+
+  it('writes the ticked channels into a new folder', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} initialView="arrange" />);
+    await userEvent.click(
+      screen.getByRole('button', { name: /ギター.*ミュート/ }),
+    );
+    const dialog = await openStems();
+    expect(await box('ギター')).toBeDisabled();
+    expect(await box('ギター')).toHaveAccessibleDescription(/ミュート中/);
+    expect(dialog).toHaveTextContent('鳴らない 1 本は選べません');
+    expect(screen.queryByRole('radio', { name: 'MP3' })).toBeNull();
+    await press('全部外す');
+    expect(await button('0 本を書き出す…')).toBeDisabled();
+    await userEvent.click(await box('ボーカル'));
+    await userEvent.click(await box('リバーブ'));
+    await userEvent.click(await screen.findByRole('radio', { name: 'FLAC' }));
+    await press('2 本を書き出す…');
+    await seen('準備しています…');
+    expect(exports.picked).toBe(1);
+    const { stems, format } = exports.requests[0];
+    expect(format).toBe('flac');
+    expect(stems).toMatchObject({
+      folder: '夜の坂道 ステム',
+      overwrite: null,
+    });
+    expect(stems!.channels.map((c) => c.name)).toEqual([
+      '01 ボーカル',
+      expect.stringMatching(/^\d\d リバーブ$/),
+    ]);
+    expect(
+      await screen.findByText(/2 本をいっしょに書いています/),
+    ).toBeVisible();
+    expect(await button('ミックス・マスター')).toBeDisabled();
+    act(() => exports.finishStems());
+    expect(
+      await screen.findByText('✓ 2 本を書き出しました（14 秒）'),
+    ).toBeVisible();
+    expect(screen.getByTestId('export-stem-files')).toHaveTextContent(
+      '01 ボーカル.flac−6.0',
+    );
+    await press('ミックス・マスター');
+    expect(
+      await screen.findByRole('radio', { name: 'MP3' }),
+    ).toBeInTheDocument();
+    expect(exports.view).toBeNull();
+  });
+
+  it('overwrites only when told to', async () => {
+    const exports = createFakeExports();
+    exports.keptStems = {
+      ...exports.keptStems,
+      path: 'C:\\x\\夜の坂道 ステム (2)',
+      last: 'C:\\x\\夜の坂道 ステム',
+    };
+    render(<Frame exports={exports} />);
+    await openStems();
+    const path = () => screen.getByTestId('export-path');
+    await waitFor(() => expect(path()).toHaveTextContent('ステム (2)\\'));
+    await press('前のフォルダーに上書きする');
+    expect(path()).toHaveTextContent('夜の坂道 ステム\\');
+    // Another place: a new folder again.
+    await press('場所を選ぶ…');
+    await waitFor(() => expect(path()).toHaveTextContent('ステム (2)\\'));
+    await press('前のフォルダーに上書きする');
+    await userEvent.click(
+      await screen.findByRole('button', { name: /本を書き出す$/ }),
+    );
+    await seen('準備しています…');
+    expect(exports.picked).toBe(1);
+    expect(exports.requests[0].stems!.overwrite).toBe('C:\\x\\夜の坂道 ステム');
+    act(() => exports.finishStems({ vo: 2 }));
+    // In 32 bits it never goes over them.
+    await press('32 bit float で書き出し直す');
+    await seen('準備しています…');
+    expect(exports.requests[1].stems!.overwrite).toBeNull();
+    act(() => exports.fail({ reason: 'engine' }));
+    await press('設定を変えてもう一度');
+    await waitFor(() => expect(path()).toHaveTextContent('ステム (2)\\'));
+    expect(
+      await screen.findByRole('button', { name: /本を書き出す…$/ }),
+    ).toBeEnabled();
+  });
+
+  it('names the clipped stems and writes them again in 32 bits', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} />);
+    await openStems();
+    await userEvent.click(await box('ギター'));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /本を書き出す…$/ }),
+    );
+    await seen('準備しています…');
+    // Seen in the top band while the dialog is closed.
+    await press('閉じる');
+    act(() => exports.finishStems({ vo: 1.58 }));
+    await waitFor(() =>
+      expect(screen.getByTestId('export-chip')).toHaveTextContent(
+        '夜の坂道 ステム を書き出しました（音が割れています）',
+      ),
+    );
+    await press('結果を見る');
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent(
+      '1 本のステムの音が割れています（ボーカル）',
+    );
+    expect(alert).toHaveTextContent('ボーカルが +1.6 dB');
+    expect(alert).toHaveTextContent('ボーカルはあと 1.6 dB');
+    await press('32 bit float で書き出し直す');
+    await seen('準備しています…');
+    const [first, again] = exports.requests;
+    expect(again).toMatchObject({ format: 'wav', bits: 32 });
+    // The same channels, in a folder of their own.
+    expect(again.stems).toEqual(first.stems);
+    expect(exports.view!.path).toContain('(2)');
+    act(() => exports.finishStems({ vo: 1.58 }));
+    expect(await screen.findByText(/^✓/)).toBeVisible();
+    expect(screen.queryByRole('alert')).toBeNull();
+    // The ticks were gone with the first dialog.
+    await press('設定を変えてもう一度');
+    expect(await box('ギター')).not.toBeChecked();
+    expect(await box('ボーカル')).toBeChecked();
+  });
+
+  it("leaves the ticks alone after another song's stems", async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} />);
+    await openStems();
+    await userEvent.click(await box('ギター'));
+    await userEvent.click(
+      await screen.findByRole('button', { name: /本を書き出す…$/ }),
+    );
+    await seen('準備しています…');
+    await press('閉じる');
+    exports.view = { ...exports.view!, song: 'another' };
+    act(() => exports.finishStems());
+    await press('結果を見る');
+    await press('ミックス・マスター');
+    await press('ステム');
+    expect(await box('ギター')).toBeChecked();
+    expect(await box('ボーカル')).toBeChecked();
+  });
+
+  it('shares the place with the mix', async () => {
+    const exports = createFakeExports();
+    const stems = { ...exports.keptStems };
+    exports.pickStems = async () => {
+      exports.kept = { ...exports.kept, path: 'D:\\new\\夜の坂道.wav' };
+      return { path: stems.path, last: null };
+    };
+    render(<Frame exports={exports} />);
+    await open();
+    await press('場所を選ぶ…');
+    await button('書き出す');
+    await press('ステム');
+    await press('場所を選ぶ…');
+    await screen.findByRole('button', { name: /本を書き出す$/ });
+    await press('ミックス・マスター');
+    expect(screen.getByTestId('export-path')).toHaveTextContent('D:\\new\\');
+    expect(await button('書き出す…')).toBeEnabled();
+  });
+
+  it('stays with the choices when the place is refused', async () => {
+    const exports = createFakeExports();
+    exports.stemPicks = [null, { refused: 'syncFolder' }];
+    render(<Frame exports={exports} />);
+    await openStems();
+    const go = async () =>
+      userEvent.click(
+        await screen.findByRole('button', { name: /本を書き出す…$/ }),
+      );
+    await go();
+    await go();
+    expect(await screen.findByRole('alert')).toHaveTextContent('同期フォルダ');
+    expect(exports.requests).toHaveLength(0);
+  });
+});
