@@ -13,8 +13,11 @@ use std::io::{self, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
+use flac_codec::encode::FlacSampleWriter;
+
 use crate::loudness::TruePeak;
 use crate::measure::Cells;
+use crate::media::{self, Codec};
 use crate::mix::{BLOCK, Renderer};
 use crate::wav;
 
@@ -64,6 +67,54 @@ impl Sample {
     }
 }
 
+/// The kind of file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    Wav(Sample),
+    /// 16 or 24 bits.
+    Flac(Sample),
+    /// By the encoders Windows has, from 16 bits, at so many kbps.
+    Lossy(Codec, u32),
+}
+
+impl Format {
+    /// From the protocol's `format`, `bits` and `kbps`.
+    pub fn new(name: &str, bits: Option<u64>, kbps: Option<u64>) -> Option<Self> {
+        let sample = bits.and_then(Sample::from_bits);
+        let kbps = kbps.and_then(|v| u32::try_from(v).ok().filter(|v| (1..=320).contains(v)));
+        match name {
+            "wav" => sample.map(Self::Wav),
+            "flac" => sample.filter(|s| *s != Sample::Float32).map(Self::Flac),
+            "mp3" => kbps.map(|v| Self::Lossy(Codec::Mp3, v)),
+            "aac" => kbps.map(|v| Self::Lossy(Codec::Aac, v)),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wav(_) => "wav",
+            Self::Flac(_) => "flac",
+            Self::Lossy(Codec::Mp3, _) => "mp3",
+            Self::Lossy(Codec::Aac, _) => "aac",
+        }
+    }
+
+    pub fn bits(self) -> Option<u32> {
+        match self {
+            Self::Wav(sample) | Self::Flac(sample) => Some(sample.bits().into()),
+            Self::Lossy(..) => None,
+        }
+    }
+
+    pub fn kbps(self) -> Option<u32> {
+        match self {
+            Self::Lossy(_, kbps) => Some(kbps),
+            _ => None,
+        }
+    }
+}
+
 /// What to write.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Spec {
@@ -74,7 +125,7 @@ pub struct Spec {
     pub temp: PathBuf,
     /// The chart's end; a clip heard past it goes on to its own.
     pub end_tick: u64,
-    pub sample: Sample,
+    pub format: Format,
     /// How late the song leaves the renderer (latency compensation): left
     /// out at the front, made up for at the end.
     pub latency: u64,
@@ -116,6 +167,8 @@ pub enum Fault {
     TooLong,
     /// The disk is full.
     Full,
+    /// This PC has no encoder for the format at this rate and kbps.
+    NoEncoder,
     Other(String),
 }
 
@@ -126,6 +179,7 @@ impl Fault {
             Self::Empty => "empty",
             Self::TooLong => "tooLong",
             Self::Full => "full",
+            Self::NoEncoder => "noEncoder",
             Self::Other(_) => "other",
         }
     }
@@ -138,6 +192,7 @@ impl std::fmt::Display for Fault {
             Self::Empty => f.write_str("the song has no length"),
             Self::TooLong => f.write_str("longer than a WAV file can hold"),
             Self::Full => f.write_str("the disk is full"),
+            Self::NoEncoder => f.write_str("this PC has no encoder for it"),
             Self::Other(why) => f.write_str(why),
         }
     }
@@ -146,6 +201,7 @@ impl std::fmt::Display for Fault {
 fn io_fault(path: &Path) -> impl Fn(io::Error) -> Fault + '_ {
     move |e| match e.kind() {
         io::ErrorKind::StorageFull => Fault::Full,
+        io::ErrorKind::Unsupported => Fault::NoEncoder,
         _ => Fault::Other(format!("{}: {e}", path.display())),
     }
 }
@@ -155,7 +211,7 @@ fn io_fault(path: &Path) -> impl Fn(io::Error) -> Fault + '_ {
 pub struct Done {
     pub frames: u64,
     pub rate: u32,
-    pub sample: Sample,
+    pub format: Format,
     /// The integrated loudness (LUFS), none for silence.
     pub loudness: Option<f64>,
     /// The highest sample and the highest point between samples (linear),
@@ -205,6 +261,12 @@ pub fn render(
     spec: &Spec,
     watch: &Watch,
 ) -> Result<Done, Fault> {
+    if let Format::Lossy(codec, kbps) = spec.format
+        && !media::offers(codec, kbps, rate)
+    {
+        // Said at once, not after the whole song was played.
+        return Err(Fault::NoEncoder);
+    }
     // Closed before it is removed, also when it fails (Windows).
     let (temp, file) = Made::create(&spec.temp)?;
     let length = play_into(renderer, rate, spec, watch, file)?;
@@ -240,7 +302,7 @@ fn play_into(
     if end == 0 {
         return Err(Fault::Empty);
     }
-    fits(end, spec.sample)?;
+    fits(end, spec.format)?;
     renderer.play_from_start();
     let quiet = seconds(rate, QUIET_SECONDS);
     let longest = end + seconds(rate, MAX_RING_SECONDS);
@@ -280,13 +342,117 @@ fn play_into(
     }
 }
 
-fn fits(frames: u64, sample: Sample) -> Result<(), Fault> {
+fn fits(frames: u64, format: Format) -> Result<(), Fault> {
+    let Format::Wav(sample) = format else {
+        return Ok(());
+    };
     // 37 = what `RIFF` counts besides the data.
     let data = frames.saturating_mul(2 * u64::from(sample.bits() / 8));
     if data > u64::from(u32::MAX - 37) {
         return Err(Fault::TooLong);
     }
     Ok(())
+}
+
+/// The file asked for, open.
+enum Sink {
+    Wav(BufWriter<File>, Sample, Vec<u8>),
+    Flac(Box<FlacSampleWriter<BufWriter<File>>>, Sample, Vec<i32>),
+    Lossy(media::Encoder, Vec<i16>),
+}
+
+/// Each side's own noise, the same every time.
+type Noise = [Dither; 2];
+
+fn flac_error(e: flac_codec::Error) -> io::Error {
+    match e {
+        flac_codec::Error::Io(e) => e,
+        other => io::Error::other(other.to_string()),
+    }
+}
+
+impl Sink {
+    fn open(rate: u32, spec: &Spec, frames: u64, file: File) -> io::Result<Self> {
+        let buffered = |file| BufWriter::with_capacity(1 << 20, file);
+        Ok(match spec.format {
+            Format::Wav(sample) => {
+                let mut out = buffered(file);
+                out.write_all(&match sample {
+                    Sample::Pcm16 => wav::header_pcm16(rate, 2, frames),
+                    Sample::Pcm24 => wav::header_pcm24(rate, 2, frames),
+                    Sample::Float32 => wav::header_f32(rate, 2, frames),
+                })?;
+                Self::Wav(out, sample, Vec::new())
+            }
+            Format::Flac(sample) => {
+                let out = FlacSampleWriter::new(
+                    buffered(file),
+                    flac_codec::encode::Options::default(),
+                    rate,
+                    sample.bits().into(),
+                    2,
+                    // Of both sides together.
+                    Some(frames * 2),
+                );
+                Self::Flac(Box::new(out.map_err(flac_error)?), sample, Vec::new())
+            }
+            Format::Lossy(codec, kbps) => {
+                // Opened again by Windows.
+                drop(file);
+                let encoder = media::Encoder::create(&spec.path, codec, kbps, rate)?;
+                Self::Lossy(encoder, Vec::new())
+            }
+        })
+    }
+
+    fn write(&mut self, frames: &[[f32; 2]], noise: &mut Noise) -> io::Result<()> {
+        let mut each = |put: &mut dyn FnMut(f32, &mut Dither)| {
+            for frame in frames {
+                for (v, noise) in frame.iter().zip(noise.iter_mut()) {
+                    put(*v, noise);
+                }
+            }
+        };
+        match self {
+            Self::Wav(out, sample, bytes) => {
+                bytes.clear();
+                match sample {
+                    Sample::Pcm16 => each(&mut |v, noise| {
+                        bytes.extend_from_slice(&noise.pcm16(v).to_le_bytes());
+                    }),
+                    Sample::Pcm24 => each(&mut |v, _| {
+                        bytes.extend_from_slice(&wav::pcm24(v));
+                    }),
+                    Sample::Float32 => each(&mut |v, _| {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    }),
+                }
+                out.write_all(bytes)
+            }
+            Self::Flac(out, sample, whole) => {
+                whole.clear();
+                match sample {
+                    Sample::Pcm16 => each(&mut |v, noise| whole.push(noise.pcm16(v).into())),
+                    _ => each(&mut |v, _| whole.push(wav::int24(v))),
+                }
+                out.write(whole).map_err(flac_error)
+            }
+            Self::Lossy(out, whole) => {
+                whole.clear();
+                each(&mut |v, noise| whole.push(noise.pcm16(v)));
+                out.write(whole)
+            }
+        }
+    }
+
+    fn finish(self, path: &Path) -> io::Result<()> {
+        match self {
+            Self::Wav(mut out, ..) => out.flush()?,
+            Self::Flac(out, ..) => out.finalize().map_err(flac_error)?,
+            Self::Lossy(out, _) => out.finish()?,
+        }
+        OpenOptions::new().write(true).open(path)?.sync_all()
+    }
 }
 
 /// The second pass: `spec.temp`'s first frames as the file asked for.
@@ -298,17 +464,11 @@ fn convert(
     file: File,
 ) -> Result<Done, Fault> {
     let frames = length.frames;
-    fits(frames, spec.sample)?;
+    fits(frames, spec.format)?;
     let read = io_fault(&spec.temp);
     let write = io_fault(&spec.path);
     let mut input = BufReader::with_capacity(1 << 20, File::open(&spec.temp).map_err(&read)?);
-    let mut out = BufWriter::with_capacity(1 << 20, file);
-    out.write_all(&match spec.sample {
-        Sample::Pcm16 => wav::header_pcm16(rate, 2, frames),
-        Sample::Pcm24 => wav::header_pcm24(rate, 2, frames),
-        Sample::Float32 => wav::header_f32(rate, 2, frames),
-    })
-    .map_err(&write)?;
+    let mut out = Sink::open(rate, spec, frames, file).map_err(&write)?;
 
     let fade = if length.cut {
         seconds(rate, FADE_SECONDS)
@@ -324,14 +484,13 @@ fn convert(
     let mut overs = 0u64;
     let mut first_over = None;
     let mut last_over: Option<u64> = None;
-    // Each side its own noise, the same every time.
-    let mut dither = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
-    let mut bytes = Vec::with_capacity(BLOCK * 8);
+    let mut noise = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
+    let mut block = Vec::with_capacity(BLOCK);
     let mut at = 0u64;
     while at < frames {
         watch.check()?;
         let n = (frames - at).min(BLOCK as u64);
-        bytes.clear();
+        block.clear();
         for i in at..at + n {
             let mut raw = [[0u8; 4]; 2];
             input.read_exact(raw.as_flattened_mut()).map_err(&read)?;
@@ -351,27 +510,18 @@ fn convert(
                 first_over.get_or_insert(i);
                 last_over = Some(i);
             }
-            for (v, dither) in frame.into_iter().zip(&mut dither) {
-                sample_peak = sample_peak.max(v.abs());
-                match spec.sample {
-                    Sample::Pcm16 => bytes.extend_from_slice(&dither.pcm16(v)),
-                    Sample::Pcm24 => bytes.extend_from_slice(&wav::pcm24(v)),
-                    Sample::Float32 => bytes.extend_from_slice(&v.to_le_bytes()),
-                }
-            }
+            sample_peak = frame.iter().fold(sample_peak, |p, v| p.max(v.abs()));
+            block.push(frame);
         }
-        out.write_all(&bytes).map_err(&write)?;
+        out.write(&block, &mut noise).map_err(&write)?;
         at += n;
         watch.set(FIRST_PASS + (1.0 - FIRST_PASS) * at as f64 / frames as f64);
     }
-    out.into_inner()
-        .map_err(|e| write(e.into_error()))?
-        .sync_all()
-        .map_err(&write)?;
+    out.finish(&spec.path).map_err(&write)?;
     Ok(Done {
         frames,
         rate,
-        sample: spec.sample,
+        format: spec.format,
         loudness: cells.integrated(),
         sample_peak,
         // The points between samples also pass through the samples, within
@@ -396,9 +546,9 @@ impl Dither {
         v as f64 / 4_294_967_296.0 - 0.5
     }
 
-    fn pcm16(&mut self, v: f32) -> [u8; 2] {
+    fn pcm16(&mut self, v: f32) -> i16 {
         let v = f64::from(v) * 32_768.0 + self.next() + self.next();
-        (v.round().clamp(-32_768.0, 32_767.0) as i16).to_le_bytes()
+        v.round().clamp(-32_768.0, 32_767.0) as i16
     }
 }
 
@@ -533,7 +683,8 @@ mod tests {
         fn spec(&mut self, name: &str, end_tick: u64, bits: u32) -> Spec {
             let path = self.folder.0.join(name);
             let temp = self.folder.0.join(format!("{name}.tmp"));
-            let params = json!({ "path": path, "temp": temp, "endTick": end_tick, "bits": bits });
+            let params = json!({ "path": path, "temp": temp, "endTick": end_tick,
+                "format": "wav", "bits": bits });
             match self.reply("render.start", params) {
                 Reply::Render(_, spec) => spec,
                 other => panic!("{other:?}"),
@@ -750,6 +901,108 @@ mod tests {
         }
     }
 
+    /// Written as `format` under a name a URL would read another way, and
+    /// read again: the engine's answer, what the importer says, the samples.
+    #[cfg(feature = "import")]
+    fn again(name: &str, format: Format, sound: &[[f32; 2]]) -> (Value, Value, Vec<[f32; 2]>) {
+        let mut e = Engine::new(name);
+        e.clip("c", sound, json!({}));
+        let mut spec = e.spec("夜 #1 %20.wav.part", BAR / 2, 24);
+        spec.format = format;
+        let done = render(&mut e.renderer, RATE, &spec, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        assert!(answer.get("error").is_none(), "{answer}");
+        assert_eq!(e.folder.left(), ["夜 #1 %20.wav.part"]);
+        let back = e.folder.0.join("back.wav");
+        let read = crate::import::import(&spec.path, &back, &mut |_| true).unwrap();
+        let (mut file, info) = wav::open(&back).unwrap();
+        let samples = wav::read_frames(&mut file, &info, 0, info.frames).unwrap();
+        (
+            answer["result"].clone(),
+            read.to_json(),
+            samples.as_chunks::<2>().0.to_vec(),
+        )
+    }
+
+    #[cfg(feature = "import")]
+    #[test]
+    fn a_flac_holds_what_a_wav_would() {
+        let sound = tone(48_000, 0.5);
+        let (answer, _, out) = again("flac24", Format::Flac(Sample::Pcm24), &sound);
+        assert!(out == sound, "to the last bit");
+        assert_eq!(
+            (&answer["format"], &answer["bits"], &answer["kbps"]),
+            (&json!("flac"), &json!(24), &Value::Null)
+        );
+        // Dithered the same way as a WAV.
+        let (_, _, out) = again("flac16", Format::Flac(Sample::Pcm16), &sound);
+        let mut e = Engine::new("wav16");
+        e.clip("c", &sound, json!({}));
+        assert!(e.render(BAR / 2, 16).1 == out);
+    }
+
+    #[cfg(all(windows, feature = "media", feature = "import"))]
+    #[test]
+    fn windows_writes_mp3_and_aac() {
+        // A burst half a second in, and the song ends with another.
+        let mut sound = vec![[0.0; 2]; 48_000];
+        for from in [24_000, 47_520] {
+            for (i, frame) in sound[from..][..480].iter_mut().enumerate() {
+                let turns = 1_000.0 * i as f32 / 48_000.0;
+                *frame = [0.5 * (std::f32::consts::TAU * turns).sin(); 2];
+            }
+        }
+        // An MP3 begins with what its encoder and decoder add.
+        for (codec, late) in [(Codec::Aac, 0), (Codec::Mp3, 1_201)] {
+            for kbps in [128, 192, 256, 320] {
+                let format = Format::Lossy(codec, kbps);
+                let (answer, _, out) = again(&format!("{codec:?}-{kbps}"), format, &sound);
+                assert_eq!(answer["format"], format.name());
+                assert_eq!(
+                    (&answer["bits"], &answer["kbps"]),
+                    (&Value::Null, &json!(kbps))
+                );
+                assert_eq!(answer["frames"], 48_000);
+                let loud = |f: &[f32; 2]| f[0].abs() > 0.2;
+                let first = out.iter().position(loud).unwrap();
+                let last = out.iter().rposition(loud).unwrap();
+                let what = format!("{codec:?} {kbps}: {first} {last} {}", out.len());
+                assert!(first.abs_diff(24_000 + late) < 50, "{what}");
+                assert!(last.abs_diff(47_990 + late) < 50, "{what}");
+                assert!((48_000..58_000).contains(&out.len()), "{what}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_format_nobody_can_write_is_said_at_once() {
+        let mut e = Engine::new("none");
+        let mut spec = e.spec("out.mp3", BAR, 24);
+        spec.format = Format::Lossy(Codec::Mp3, 77);
+        let done = render(&mut e.renderer, RATE, &spec, &e.watch);
+        assert_eq!(done, Err(Fault::NoEncoder));
+        assert_eq!(e.folder.left(), [""; 0]);
+        let answer = e.server.render_done(&json!(1), done);
+        assert_eq!(answer["error"]["data"]["reason"], "noEncoder");
+    }
+
+    #[cfg(all(windows, feature = "media"))]
+    #[test]
+    fn a_lossy_file_given_up_is_removed() {
+        let mut e = Engine::new("lossy-cancel");
+        let spec = Spec {
+            format: Format::Lossy(Codec::Aac, 192),
+            ..e.spec("out.m4a", BAR, 24)
+        };
+        let (made, file) = Made::create(&spec.path).unwrap();
+        let mut sink = Sink::open(RATE, &spec, 48_000, file).unwrap();
+        let mut noise = [Dither(1), Dither(2)];
+        sink.write(&[[0.5; 2]; 4_800], &mut noise).unwrap();
+        drop(sink);
+        drop(made);
+        assert_eq!(e.folder.left(), [""; 0]);
+    }
+
     #[test]
     fn what_is_not_finished_is_removed() {
         let mut e = Engine::new("cancel");
@@ -767,7 +1020,8 @@ mod tests {
         assert_eq!(answer["error"]["code"], -32008);
         assert_eq!(answer["error"]["data"]["reason"], "cancelled");
         // One file per engine.
-        let again = json!({ "path": "a", "temp": "b", "endTick": 1, "bits": 24 });
+        let again = json!({ "path": "a", "temp": "b", "endTick": 1,
+            "format": "wav", "bits": 24 });
         assert_eq!(e.call("render.start", again)["error"]["code"], -32005);
     }
 
@@ -802,8 +1056,19 @@ mod tests {
     fn only_an_engine_for_it_writes_and_it_does_nothing_else() {
         let mut e = Engine::new("only");
         assert_eq!(e.call("audio.open", json!({}))["error"]["code"], -32601);
-        let bad = json!({ "path": "a", "temp": "b", "endTick": 1, "bits": 8 });
-        assert_eq!(e.call("render.start", bad)["error"]["code"], -32602);
+        for bad in [
+            json!({ "format": "wav", "bits": 8 }),
+            json!({ "format": "flac", "bits": 32 }),
+            json!({ "format": "mp3", "bits": 16 }),
+            json!({ "format": "aac", "kbps": 999 }),
+            json!({ "bits": 24 }),
+        ] {
+            let mut params = json!({ "path": "a", "temp": "b", "endTick": 1 });
+            for (k, v) in bad.as_object().unwrap() {
+                params[k] = v.clone();
+            }
+            assert_eq!(e.call("render.start", params)["error"]["code"], -32602);
+        }
 
         let mut playing = Server::new(None, Arc::default(), DeviceInfo::default());
         let line = r#"{"jsonrpc":"2.0","id":1,"method":"render.start","params":{}}"#;

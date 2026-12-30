@@ -77,6 +77,15 @@ export const Choices: Story = {
   },
 };
 
+export const Mp3Choices: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    await userEvent.click(await d.findByRole('radio', { name: 'MP3' }));
+    await expect(await d.findByTestId('export-path')).toHaveTextContent('.mp3');
+    await expect(d.getByRole('radio', { name: '320 kbps' })).toBeVisible();
+  },
+};
+
 export const Preparing: Story = {
   play: async ({ canvasElement }) => {
     await begin(canvasElement);

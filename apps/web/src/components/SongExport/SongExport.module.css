@@ -211,12 +211,6 @@
   accent-color: var(--frame-accent);
 }
 
-.later {
-  background: transparent;
-  color: var(--frame-text-muted);
-  cursor: not-allowed;
-}
-
 .place {
   display: flex;
   flex-direction: column;

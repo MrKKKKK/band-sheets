@@ -73,8 +73,8 @@ impl Phase {
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Failure {
-    /// `plugin`, `engine`, `full`, `cannotWrite`, `empty`, `tooLong` or
-    /// `other`.
+    /// `plugin`, `engine`, `full`, `cannotWrite`, `empty`, `tooLong`,
+    /// `noEncoder` or `other`.
     pub reason: String,
     pub message: String,
     /// The insert that took the engine down (`{project, kind, id?, insert}`).
@@ -117,13 +117,81 @@ pub struct View {
 /// One call to the engine that writes.
 pub type Call = (String, Map<String, Value>);
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Kind {
+    #[default]
+    Wav,
+    Flac,
+    Mp3,
+    Aac,
+}
+
+impl Kind {
+    /// The file's extension, and what the dialog calls it.
+    fn file(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Wav => ("wav", "WAV"),
+            Self::Flac => ("flac", "FLAC"),
+            Self::Mp3 => ("mp3", "MP3"),
+            Self::Aac => ("m4a", "AAC"),
+        }
+    }
+
+    fn lossy(self) -> bool {
+        matches!(self, Self::Mp3 | Self::Aac)
+    }
+}
+
+/// The kind of file. Both numbers are kept, whichever the format uses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Format {
+    #[serde(rename = "format")]
+    pub kind: Kind,
+    pub bits: u16,
+    pub kbps: u16,
+}
+
+impl Default for Format {
+    fn default() -> Self {
+        Self {
+            kind: Kind::Wav,
+            bits: 24,
+            kbps: 320,
+        }
+    }
+}
+
+impl Format {
+    fn check(self, rate: u32) -> bool {
+        let rates: &[u32] = match self.kind {
+            Kind::Wav | Kind::Flac => &[44_100, 48_000, 96_000],
+            Kind::Mp3 | Kind::Aac => &[44_100, 48_000],
+        };
+        let bits = [16, 24].contains(&self.bits) || (self.bits == 32 && self.kind != Kind::Flac);
+        bits && [128, 192, 256, 320].contains(&self.kbps) && rates.contains(&rate)
+    }
+
+    /// Bytes of so many frames at most (a FLAC is smaller).
+    fn bytes(self, frames: u64, rate: u32) -> u64 {
+        if self.kind.lossy() {
+            // A second more: what the encoder adds, and the file's own.
+            (frames / u64::from(rate) + 1) * u64::from(self.kbps) * 125
+        } else {
+            frames * 2 * u64::from(self.bits / 8)
+        }
+    }
+}
+
 /// What the page asks for.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Request {
     /// What the song's folder is kept by.
     pub song: String,
-    pub bits: u16,
+    #[serde(flatten)]
+    pub format: Format,
     pub rate: u32,
     /// The chart's end in the engine's ticks.
     pub end_tick: u64,
@@ -263,7 +331,7 @@ impl Song {
 #[derive(Clone, Debug)]
 pub struct Spec {
     pub target: PathBuf,
-    pub bits: u16,
+    pub format: Format,
     pub rate: u32,
     pub end_tick: u64,
     pub seconds: f64,
@@ -272,9 +340,8 @@ pub struct Spec {
 impl Spec {
     /// Bytes the engine's first pass and the file take.
     fn needs(&self) -> (u64, u64) {
-        // The engine refuses what is longer than a WAV can be.
         let frames = (self.seconds.clamp(0.0, 1e6) * f64::from(self.rate)) as u64;
-        (frames * 8, frames * 2 * u64::from(self.bits / 8))
+        (frames * 8, self.format.bytes(frames, self.rate))
     }
 }
 
@@ -506,7 +573,7 @@ fn fault(error: &Value) -> End {
     let message = error["message"].as_str().unwrap_or("error");
     match error.pointer("/data/reason").and_then(Value::as_str) {
         Some("cancelled") => End::Cancelled,
-        Some(reason @ ("empty" | "tooLong" | "full")) => failure(reason, message),
+        Some(reason @ ("empty" | "tooLong" | "full" | "noEncoder")) => failure(reason, message),
         _ => failure("other", message),
     }
 }
@@ -528,7 +595,8 @@ struct Inner {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    pub bits: u16,
+    #[serde(flatten)]
+    pub format: Format,
     pub rate: u32,
     /// Each song's last folder.
     pub folders: BTreeMap<String, PathBuf>,
@@ -537,15 +605,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            bits: 24,
+            format: Format::default(),
             rate: 48_000,
             folders: BTreeMap::new(),
         }
     }
-}
-
-fn check(bits: u16, rate: u32) -> bool {
-    [16, 24, 32].contains(&bits) && [44_100, 48_000, 96_000].contains(&rate)
 }
 
 pub struct Exports {
@@ -575,7 +639,7 @@ pub fn state(config_dir: Option<PathBuf>, local_dir: Option<PathBuf>) -> Exports
 }
 
 /// A song's title as a file's name.
-fn file_name(title: &str) -> String {
+fn file_name(title: &str, kind: Kind) -> String {
     let clean: String = title
         .chars()
         .map(|c| {
@@ -588,11 +652,8 @@ fn file_name(title: &str) -> String {
         .take(100)
         .collect();
     let clean = clean.trim().trim_end_matches(['.', ' ']);
-    if clean.is_empty() {
-        "song.wav".into()
-    } else {
-        format!("{clean}.wav")
-    }
+    let name = if clean.is_empty() { "song" } else { clean };
+    format!("{name}.{}", kind.file().0)
 }
 
 impl Exports {
@@ -624,7 +685,7 @@ impl Exports {
             .as_ref()
             .and_then(read)
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
-            .filter(|s| check(s.bits, s.rate))
+            .filter(|s| s.format.check(s.rate))
             .unwrap_or_default()
     }
 
@@ -649,9 +710,10 @@ impl Exports {
 
     /// Where `song` goes: the place chosen, else its last folder (at first
     /// the person's music) and its title.
-    fn place(&self, song: &str, title: &str) -> PathBuf {
+    fn place(&self, song: &str, title: &str, kind: Kind) -> PathBuf {
         if let Some(chosen) = &self.lock().chosen
             && chosen.song == song
+            && is_a(&chosen.path, kind)
         {
             return chosen.path.clone();
         }
@@ -659,7 +721,7 @@ impl Exports {
         kept.or_else(dirs::audio_dir)
             .or_else(dirs::home_dir)
             .unwrap_or_default()
-            .join(file_name(title))
+            .join(file_name(title, kind))
     }
 
     fn choose(&self, song: &str, path: PathBuf) {
@@ -706,13 +768,13 @@ impl Exports {
     }
 
     /// Takes the one place there is for a run; its file.
-    fn begin(&self, song: &str) -> Result<PathBuf, String> {
+    fn begin(&self, song: &str, kind: Kind) -> Result<PathBuf, String> {
         let mut inner = self.lock();
         if (inner.view.as_ref()).is_some_and(|(v, _)| !v.phase.over()) {
             return Err("another file is being written".into());
         }
         let path = match &inner.chosen {
-            Some(chosen) if chosen.song == song => chosen.path.clone(),
+            Some(chosen) if chosen.song == song && is_a(&chosen.path, kind) => chosen.path.clone(),
             _ => return Err("no place was chosen".into()),
         };
         inner.last += 1;
@@ -908,7 +970,9 @@ impl Exports {
             ("path".into(), path(part)?),
             ("temp".into(), path(temp)?),
             ("endTick".into(), spec.end_tick.into()),
-            ("bits".into(), spec.bits.into()),
+            ("format".into(), json!(spec.format.kind)),
+            ("bits".into(), spec.format.bits.into()),
+            ("kbps".into(), spec.format.kbps.into()),
         ]);
         self.change(|view| view.phase = Phase::Writing);
         let mut last = -1.0;
@@ -934,6 +998,11 @@ impl Exports {
     }
 }
 
+/// `path` is named as a file of this kind.
+fn is_a(path: &Path, kind: Kind) -> bool {
+    (path.extension()).is_some_and(|e| e.eq_ignore_ascii_case(kind.file().0))
+}
+
 /// `path` lies in `root`.
 fn within(path: &Path, root: &Path) -> bool {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
@@ -941,12 +1010,13 @@ fn within(path: &Path, root: &Path) -> bool {
         .is_some_and(|dir| real(dir).starts_with(real(root)))
 }
 
-/// What the page begins with: `{bits, rate, path}`.
+/// What the page begins with: `{format, bits, kbps, rate, path}`.
 #[tauri::command(async)]
 pub fn export_target(exports: Managed<'_, Arc<Exports>>, song: String, title: String) -> Value {
-    let Settings { bits, rate, .. } = exports.settings();
-    let path = exports.place(&song, &title);
-    json!({ "bits": bits, "rate": rate, "path": path.display().to_string() })
+    let Settings { format, rate, .. } = exports.settings();
+    let path = exports.place(&song, &title, format.kind);
+    json!({ "format": format.kind, "bits": format.bits, "kbps": format.kbps, "rate": rate,
+        "path": path.display().to_string() })
 }
 
 /// 「名前を付けて保存」: `{path}` chosen, `{refused: "syncFolder" | "exists"}`,
@@ -958,15 +1028,17 @@ pub fn export_pick(
     sync: Managed<'_, crate::sync::Sync>,
     song: String,
     title: String,
+    format: Kind,
 ) -> Result<Option<Value>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let place = exports.place(&song, &title);
+    let place = exports.place(&song, &title, format);
+    let (extension, name) = format.file();
     let mut dialog = app
         .dialog()
         .file()
         .set_title("名前を付けて保存")
-        .add_filter("WAV", &["wav"])
-        .set_file_name(file_name(&title));
+        .add_filter(name, &[extension])
+        .set_file_name(file_name(&title, format));
     if let Some(folder) = place.parent() {
         dialog = dialog.set_directory(folder);
     }
@@ -976,8 +1048,8 @@ pub fn export_pick(
     let Some(mut path) = dialog.blocking_save_file().and_then(|p| p.into_path().ok()) else {
         return Ok(None);
     };
-    if !(path.extension()).is_some_and(|e| e.eq_ignore_ascii_case("wav")) {
-        path.as_mut_os_string().push(".wav");
+    if !is_a(&path, format) {
+        path.as_mut_os_string().push(format!(".{extension}"));
         // The dialog asked about another name.
         if path.exists() {
             return Ok(Some(json!({ "refused": "exists" })));
@@ -1024,24 +1096,24 @@ pub fn export_start(
 ) -> Result<View, String> {
     let Request {
         song,
-        bits,
+        format,
         rate,
         end_tick,
         seconds,
         calls,
         mut skip,
     } = request;
-    if !check(bits, rate) || !seconds.is_finite() {
+    if !format.check(rate) || !seconds.is_finite() {
         return Err("not a format to write".into());
     }
-    let target = exports.begin(&song)?;
-    exports.change_settings(|s| (s.bits, s.rate) = (bits, rate));
+    let target = exports.begin(&song, format.kind)?;
+    exports.change_settings(|s| (s.format, s.rate) = (format, rate));
     let exports = exports.inner().clone();
     let view = exports.status().ok_or("nothing is written")?;
     let id = view.id;
     let spec = Spec {
         target,
-        bits,
+        format,
         rate,
         end_tick,
         seconds,
@@ -1193,7 +1265,10 @@ mod tests {
         fn spec(&self, bits: u16) -> Spec {
             Spec {
                 target: self.0.join("out").join("夜の坂道.wav"),
-                bits,
+                format: Format {
+                    bits,
+                    ..Format::default()
+                },
                 rate: 48_000,
                 end_tick: 7_680,
                 seconds: 4.0,
@@ -1209,7 +1284,7 @@ mod tests {
 
     fn run(exports: &Exports, spec: &Spec, calls: Vec<Call>, who: HashMap<u32, Value>) -> View {
         exports.choose("s1", spec.target.clone());
-        exports.begin("s1").unwrap();
+        exports.begin("s1", spec.format.kind).unwrap();
         exports.run(spec, |states| {
             std::fs::write(states.with_extension("1.state"), "x").unwrap();
             Ok(Song {
@@ -1307,6 +1382,42 @@ mod tests {
     }
 
     #[test]
+    fn every_format_is_written() {
+        let folder = Folder::new("formats");
+        let exports = folder.exports();
+        for (kind, begins, at) in [
+            (Kind::Flac, &b"fLaC"[..], 0),
+            (Kind::Mp3, b"ID3", 0),
+            (Kind::Aac, b"ftyp", 4),
+        ] {
+            let mut spec = folder.spec(24);
+            spec.format.kind = kind;
+            spec.target.set_extension(kind.file().0);
+            let calls = names(bars(), &[]).unwrap().calls;
+            let view = run(&exports, &spec, calls, HashMap::new());
+            assert_eq!(view.phase, Phase::Done, "{view:?}");
+            let result = view.result.unwrap();
+            assert_eq!(result["format"], json!(kind));
+            let written = std::fs::read(&spec.target).unwrap();
+            assert!(written[at..].starts_with(begins), "{kind:?}");
+            assert_eq!(result["size"], written.len());
+            exports.dismiss();
+        }
+        assert_eq!(
+            folder.files("out"),
+            ["夜の坂道.flac", "夜の坂道.m4a", "夜の坂道.mp3"]
+        );
+        let format = |kind, bits| Format {
+            kind,
+            bits,
+            ..Format::default()
+        };
+        assert!(format(Kind::Wav, 32).check(96_000));
+        assert!(!format(Kind::Flac, 32).check(48_000));
+        assert!(!format(Kind::Mp3, 16).check(96_000));
+    }
+
+    #[test]
     fn a_plugin_that_crashes_is_named_and_the_old_file_stays() {
         let folder = Folder::new("crash");
         let exports = folder.exports();
@@ -1360,7 +1471,7 @@ mod tests {
                     assert!(Instant::now() < until);
                     std::thread::sleep(Duration::from_millis(5));
                 }
-                assert!(exports.begin("s1").is_err(), "one at a time");
+                assert!(exports.begin("s1", Kind::Wav).is_err(), "one at a time");
                 exports.cancel();
             })
         };
@@ -1379,18 +1490,18 @@ mod tests {
         let exports = folder.exports();
         let spec = folder.spec(24);
         exports.choose("s1", spec.target.clone());
-        exports.begin("s1").unwrap();
+        exports.begin("s1", Kind::Wav).unwrap();
         exports.run(&spec, |_| panic!("on purpose"));
         assert_eq!(exports.status().unwrap().phase, Phase::Failed);
         assert_eq!(folder.files("out"), [""; 0]);
-        assert!(exports.begin("s1").is_ok());
+        assert!(exports.begin("s1", Kind::Wav).is_ok());
     }
 
     #[test]
     fn a_place_that_cannot_be_written_is_said_at_once() {
         let folder = Folder::new("place");
         let exports = folder.exports();
-        assert!(exports.begin("s1").is_err(), "no place chosen");
+        assert!(exports.begin("s1", Kind::Wav).is_err(), "no place chosen");
         let mut spec = folder.spec(24);
         spec.target = folder.0.join("none").join("a.wav");
         let view = run(&exports, &spec, Vec::new(), HashMap::new());
@@ -1403,6 +1514,9 @@ mod tests {
         let spec = Folder::new("room").spec(24);
         let (work, file) = spec.needs();
         assert_eq!((work, file), (192_000 * 8, 192_000 * 6));
+        let mut lossy = spec.clone();
+        lossy.format.kind = Kind::Mp3;
+        assert_eq!(lossy.needs(), (work, 5 * 40_000));
         let mut long = spec.clone();
         long.seconds = 1e20;
         assert!(long.needs().1 > file);
@@ -1420,20 +1534,39 @@ mod tests {
         let folder = Folder::new("kept");
         let exports = folder.exports();
         assert_eq!(exports.settings(), Settings::default());
-        let named = exports.place("s1", "A/B: \"夏\"...");
+        let named = exports.place("s1", "A/B: \"夏\"...", Kind::Wav);
         assert_eq!(named.file_name().unwrap(), "A_B_ _夏_.wav");
-        assert_eq!(file_name(" .. "), "song.wav");
+        assert_eq!(file_name(" .. ", Kind::Aac), "song.m4a");
         exports.choose("s1", folder.0.join("out").join("x.wav"));
+        assert!(exports.begin("s1", Kind::Mp3).is_err(), "chosen as a WAV");
+        assert_eq!(
+            exports.place("s1", "夏", Kind::Mp3),
+            folder.0.join("out").join("夏.mp3")
+        );
+        // As an app of before other formats wrote it.
+        let file = folder.0.join("export.json");
+        let old = std::fs::read_to_string(&file).unwrap();
+        let mut old: Map<String, Value> = serde_json::from_str(&old).unwrap();
+        old.retain(|k, _| k != "format" && k != "kbps");
+        old.insert("bits".into(), 16.into());
+        std::fs::write(&file, Value::Object(old).to_string()).unwrap();
+        assert_eq!(
+            exports.settings().format,
+            Format {
+                bits: 16,
+                ..Format::default()
+            }
+        );
         exports.change_settings(|s| s.rate = 96_000);
         // The next start of the app.
         let exports = folder.exports();
         assert_eq!(exports.settings().rate, 96_000);
         assert_eq!(
-            exports.place("s1", "夏"),
+            exports.place("s1", "夏", Kind::Wav),
             folder.0.join("out").join("夏.wav")
         );
         assert_ne!(
-            exports.place("s2", "夏").parent(),
+            exports.place("s2", "夏", Kind::Wav).parent(),
             Some(&*folder.0.join("out"))
         );
         std::fs::write(folder.0.join("export.json"), r#"{"bits":8}"#).unwrap();

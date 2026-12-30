@@ -1,6 +1,8 @@
 /** The desktop's `export_*` commands in memory, for tests and stories. */
 import {
+  EXPORT_FORMATS,
   isOver,
+  withFormat,
   type ExportCommands,
   type ExportFailure,
   type ExportPicked,
@@ -13,7 +15,9 @@ import {
 export const FAKE_RESULT: ExportResult = {
   frames: 48000 * 252,
   rate: 48000,
+  format: 'wav',
   bits: 24,
+  kbps: null,
   size: 72_576_044,
   loudness: -13.8,
   samplePeak: -1.62,
@@ -48,7 +52,9 @@ export function createFakeExports(): FakeExports {
   const fake: FakeExports = {
     view: null,
     kept: {
+      format: 'wav',
       bits: 24,
+      kbps: 320,
       rate: 48000,
       path: 'C:\\Users\\me\\Music\\夜の坂道.wav',
     },
@@ -62,8 +68,9 @@ export function createFakeExports(): FakeExports {
       return revealed;
     },
     target: async () => ({ ...fake.kept }),
-    pick: async () => {
+    pick: async (_song, _title, format) => {
       picked += 1;
+      fake.kept = withFormat(fake.kept, format);
       const next = fake.picks.shift();
       const answer = next === undefined ? { path: fake.kept.path } : next;
       if (answer && 'path' in answer) fake.kept.path = answer.path;
@@ -81,7 +88,10 @@ export function createFakeExports(): FakeExports {
       last += 1;
       const of = (method: string) =>
         request.calls.filter((c) => c.method === method);
-      fake.kept = { ...fake.kept, bits: request.bits, rate: request.rate };
+      const { format, bits, kbps, rate } = request;
+      if (withFormat(fake.kept, format).path !== fake.kept.path)
+        throw new Error('no place was chosen');
+      fake.kept = { ...fake.kept, format, bits, kbps, rate };
       fake.view = {
         id: last,
         song: request.song,
@@ -114,13 +124,23 @@ export function createFakeExports(): FakeExports {
     set: (change) => {
       if (fake.view) fake.view = { ...fake.view, ...change };
     },
-    finish: (result = {}) =>
+    finish: (result = {}) => {
+      const { format, bits, kbps, rate } = fake.kept;
+      const whole = EXPORT_FORMATS[format].bits !== undefined;
       fake.set({
         phase: 'done',
         progress: 1,
         elapsedMs: 11_000,
-        result: { ...FAKE_RESULT, ...result },
-      }),
+        result: {
+          ...FAKE_RESULT,
+          format,
+          bits: whole ? bits : null,
+          kbps: whole ? null : kbps,
+          rate,
+          ...result,
+        },
+      });
+    },
     fail: (failure) =>
       fake.set({
         phase: 'failed',

@@ -224,10 +224,15 @@ fn header(tag: u16, bits: u16, sample_rate: u32, channels: u16, frames: u64) -> 
 /// A sample as 24-bit little endian: what is out of range stops at its end,
 /// a NaN is silence.
 pub fn pcm24(v: f32) -> [u8; PCM24] {
+    let b = int24(v).to_le_bytes();
+    [b[0], b[1], b[2]]
+}
+
+/// A sample as a 24-bit whole number.
+pub fn int24(v: f32) -> i32 {
     // Clamped as f64: f32 has no 8 388 607 / 8 388 608 to clamp to.
     let v = (f64::from(v) * 8_388_608.0).round();
-    let b = (v.clamp(-8_388_608.0, 8_388_607.0) as i32).to_le_bytes();
-    [b[0], b[1], b[2]]
+    v.clamp(-8_388_608.0, 8_388_607.0) as i32
 }
 
 #[cfg(test)]

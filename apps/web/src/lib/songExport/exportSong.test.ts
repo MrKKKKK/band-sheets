@@ -13,6 +13,7 @@ import {
 } from './exportSong';
 import {
   clippedLines,
+  contentLine,
   failureLines,
   passedBy,
   riskyLines,
@@ -20,7 +21,13 @@ import {
   silentLine,
 } from './exportWords';
 import { FAKE_RESULT } from './fakeExports';
-import { levelOf, lowerBy, wholePercent, type ExportView } from './songExport';
+import {
+  levelOf,
+  lowerBy,
+  wholePercent,
+  withFormat,
+  type ExportView,
+} from './songExport';
 
 const t = createTranslate('ja');
 const PLAIN: ExportMix = {
@@ -35,8 +42,12 @@ const drums = from.engine.parts.find((p) => p.instrument === 'drums')!;
 const to = {
   song: 's1',
   project: 'song',
-  bits: 24 as const,
-  rate: 48000 as const,
+  choice: {
+    format: 'wav' as const,
+    bits: 24 as const,
+    kbps: 320 as const,
+    rate: 48000 as const,
+  },
 };
 
 describe('exportRequest', () => {
@@ -149,6 +160,43 @@ describe('the result', () => {
     expect(clippedLines(over, t).what).toContain('14 か所（最初は 0:00');
     expect(clippedLines(over, t).what).toContain('+2.4 dB');
     expect(riskyLines({ ...over, bits: 32 }, t).what).toContain('float');
+  });
+
+  it('says what kind of file it is', () => {
+    const mp3 = {
+      ...over,
+      format: 'mp3' as const,
+      bits: null,
+      kbps: 192,
+      size: 6_000_000,
+    };
+    expect(contentLine(mp3, t)).toContain('MP3 · 192 kbps · 48 kHz');
+    expect(contentLine(FAKE_RESULT, t)).toContain('WAV · 24 bit · 48 kHz');
+    expect(levelOf(mp3)).toBe('clipped');
+    expect(clippedLines(mp3, t).what).toContain('MP3 のファイル');
+    expect(riskyLines({ ...mp3, overs: 0 }, t).what).toContain('MP3 は再生');
+  });
+
+  it('changes the format with what goes with it', () => {
+    const wav = {
+      format: 'wav' as const,
+      bits: 32 as const,
+      kbps: 192 as const,
+      rate: 96000 as const,
+      path: 'C:\\a.b\\v1.2 夏.wav',
+    };
+    expect(withFormat(wav, 'flac')).toEqual({
+      ...wav,
+      format: 'flac',
+      bits: 24,
+      path: 'C:\\a.b\\v1.2 夏.flac',
+    });
+    expect(withFormat(wav, 'aac')).toEqual({
+      ...wav,
+      format: 'aac',
+      rate: 48000,
+      path: 'C:\\a.b\\v1.2 夏.m4a',
+    });
   });
 
   it('writes levels with a sign', () => {

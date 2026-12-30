@@ -13,6 +13,7 @@ import type { InsertEditor } from '../engine/engine';
 import {
   lowerBy,
   type ExportFailure,
+  type ExportFormat,
   type ExportInsert,
   type ExportInsertState,
   type ExportResult,
@@ -33,6 +34,17 @@ export function bitsLabel(bits: number, t: Translate): string {
     ? t('export.bits.float')
     : t('export.bits.int', { bits: String(bits) });
 }
+
+/** 「WAV」, 「AAC（.m4a）」. */
+export const formatLabel = (format: ExportFormat, t: Translate) =>
+  t(FORMAT_LABEL[format]);
+
+const FORMAT_LABEL = {
+  wav: 'export.format.wav',
+  flac: 'export.format.flac',
+  mp3: 'export.format.mp3',
+  aac: 'export.format.aac',
+} as const;
 
 /** `C:\…\夜の坂道.wav` → 「夜の坂道.wav」. */
 export const fileName = (path: string) => path.split(/[\\/]/).at(-1) ?? path;
@@ -156,8 +168,10 @@ export function passedBy(
 
 export function contentLine(result: ExportResult, t: Translate): string {
   return [
-    'WAV',
-    bitsLabel(result.bits, t),
+    formatLabel(result.format, t),
+    result.bits === null
+      ? t('export.kbps.value', { kbps: String(result.kbps) })
+      : bitsLabel(result.bits, t),
     rateLabel(result.rate),
     t('export.stereo'),
     formatClock(result.frames / result.rate),
@@ -176,7 +190,10 @@ export function clippedLines(
       {
         count: String(result.overs),
         at: formatClock((result.firstOver ?? 0) / result.rate),
-        format: `${bitsLabel(result.bits, t)}`,
+        format:
+          result.bits === null
+            ? formatLabel(result.format, t)
+            : bitsLabel(result.bits, t),
         peak: signedDb(result.samplePeak),
       },
     ),
@@ -189,9 +206,17 @@ export function riskyLines(
   t: Translate,
 ): { what: string; help: string } {
   return {
-    what: t(result.overs > 0 ? 'export.risky.float' : 'export.risky.peak', {
-      peak: signedDb(result.truePeak),
-    }),
+    what: t(
+      result.overs > 0
+        ? 'export.risky.float'
+        : result.bits === null
+          ? 'export.risky.lossy'
+          : 'export.risky.peak',
+      {
+        peak: signedDb(result.truePeak),
+        format: formatLabel(result.format, t),
+      },
+    ),
     help: t('export.risky.help', { db: lowerBy(result).toFixed(1) }),
   };
 }
@@ -250,6 +275,11 @@ export function failureLines(
       return {
         what: t('export.fail.tooLong'),
         help: t('export.fail.tooLong.help'),
+      };
+    case 'noEncoder':
+      return {
+        what: t('export.fail.noEncoder'),
+        help: t('export.fail.noEncoder.help'),
       };
     default:
       return {

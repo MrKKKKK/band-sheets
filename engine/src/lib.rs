@@ -46,6 +46,7 @@ pub mod limiter;
 pub mod live;
 pub mod loudness;
 pub mod measure;
+pub mod media;
 pub mod mix;
 pub mod peaks;
 #[cfg(all(feature = "plugins", windows))]

@@ -38,6 +38,7 @@ import {
   contentLine,
   failureLines,
   fileName,
+  formatLabel,
   insertLines,
   passedBy,
   rateLabel,
@@ -46,9 +47,10 @@ import {
   silentLine,
 } from '../../lib/songExport/exportWords';
 import {
-  EXPORT_BITS,
-  EXPORT_RATES,
+  EXPORT_FORMATS,
   levelOf,
+  withFormat,
+  type ExportFormat,
   type ExportTarget,
   type ExportView,
 } from '../../lib/songExport/songExport';
@@ -64,11 +66,7 @@ const KINDS: readonly { label: MessageKey; here?: boolean }[] = [
   { label: 'export.kind.bandsheet' },
 ];
 
-const LATER_FORMATS: readonly MessageKey[] = [
-  'export.format.flac',
-  'export.format.mp3',
-  'export.format.aac',
-];
+const FORMATS: readonly ExportFormat[] = ['wav', 'flac', 'mp3', 'aac'];
 
 /** The open song, as the frame's engine has it. */
 export interface ExportSource {
@@ -170,8 +168,12 @@ export function ExportDialog(props: ExportDialogProps) {
   };
   /** 「名前を付けて保存」; whether a place was chosen. */
   const pick = async () => {
-    if (!source) return false;
-    const answer = await commands.pick(source.songId, source.title);
+    if (!source || !target) return false;
+    const answer = await commands.pick(
+      source.songId,
+      source.title,
+      target.format,
+    );
     if (!answer) return false;
     if ('refused' in answer) {
       setPicked(false);
@@ -195,8 +197,7 @@ export function ExportDialog(props: ExportDialogProps) {
     const request = await exportRequest(now, source.mix, {
       song: source.songId,
       project: source.project,
-      bits: target.bits,
-      rate: target.rate,
+      choice: target,
       skip: left,
     });
     if (closed.current) return;
@@ -322,7 +323,11 @@ export function ExportDialog(props: ExportDialogProps) {
             target={target}
             picked={picked}
             busy={busy}
-            onChange={setTarget}
+            onChange={(next) => {
+              // The place was given for a file of the other kind.
+              if (next.format !== target.format) setPicked(false);
+              setTarget(next);
+            }}
             onPick={() => void act(async () => void (await pick()))}
           />
         ) : null}
@@ -645,21 +650,17 @@ function Choices({
     name: string,
     label: string,
     checked: boolean,
-    choose?: () => void,
+    choose: () => void,
   ) => (
-    <label
-      key={label}
-      className={`${styles.radio} ${choose ? '' : styles.later}`}
-    >
+    <label key={label} className={styles.radio}>
       <input
         type="radio"
         name={`${id}-${name}`}
         checked={checked}
-        disabled={!choose}
-        onChange={() => choose?.()}
+        disabled={busy}
+        onChange={choose}
       />
       {label}
-      {choose ? null : <small>{t('export.later')}</small>}
     </label>
   );
   const group = (label: string, radios: ReactNode) => (
@@ -670,26 +671,46 @@ function Choices({
       <div className={styles.radios}>{radios}</div>
     </div>
   );
+  const offers = EXPORT_FORMATS[target.format];
   return (
     <div className={styles.choices}>
       {group(
         t('export.format'),
-        <>
-          {radio('format', 'WAV', true, () => {})}
-          {LATER_FORMATS.map((key) => radio('format', t(key), false))}
-        </>,
-      )}
-      {group(
-        t('export.bits'),
-        EXPORT_BITS.map((bits) =>
-          radio('bits', bitsLabel(bits, t), target.bits === bits, () =>
-            onChange({ ...target, bits }),
+        FORMATS.map((format) =>
+          radio(
+            'format',
+            formatLabel(format, t),
+            target.format === format,
+            () => onChange(withFormat(target, format)),
           ),
         ),
       )}
+      {offers.bits
+        ? group(
+            t('export.bits'),
+            offers.bits.map((bits) =>
+              radio('bits', bitsLabel(bits, t), target.bits === bits, () =>
+                onChange({ ...target, bits }),
+              ),
+            ),
+          )
+        : null}
+      {offers.kbps
+        ? group(
+            t('export.kbps'),
+            offers.kbps.map((kbps) =>
+              radio(
+                'kbps',
+                t('export.kbps.value', { kbps: String(kbps) }),
+                target.kbps === kbps,
+                () => onChange({ ...target, kbps }),
+              ),
+            ),
+          )
+        : null}
       {group(
         t('export.rate'),
-        EXPORT_RATES.map((rate) =>
+        offers.rates.map((rate) =>
           radio('rate', rateLabel(rate), target.rate === rate, () =>
             onChange({ ...target, rate }),
           ),
