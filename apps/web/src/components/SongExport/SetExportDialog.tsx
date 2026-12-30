@@ -225,10 +225,13 @@ export function SetExportDialog({
     return song ? [song] : [];
   });
   const close = () => {
-    if (asking) return setAsking(false);
     if (phase === 'done' || phase === 'failed')
       void exports.dismiss().catch(() => {});
     onClose();
+  };
+  const stay = () => {
+    setAsking(false);
+    heading.current?.focus();
   };
   const another = () =>
     act(async () => {
@@ -372,16 +375,7 @@ export function SetExportDialog({
       <>
         <SetPlace view={view} />
         <SetRunning view={view} />
-        {asking ? (
-          <GiveUp
-            view={view}
-            onStay={() => {
-              setAsking(false);
-              heading.current?.focus();
-            }}
-            onGiveUp={giveUp}
-          />
-        ) : null}
+        {asking ? <GiveUp view={view} onStay={stay} onGiveUp={giveUp} /> : null}
       </>
     );
     footer = (
@@ -463,7 +457,8 @@ export function SetExportDialog({
     <Dialog
       open
       frame
-      onClose={close}
+      // Esc answers the question first.
+      onClose={asking ? stay : close}
       title={t('export.set.heading')}
       initialFocusRef={heading}
     >

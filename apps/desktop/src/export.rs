@@ -523,6 +523,8 @@ pub struct Spec {
     pub seconds: f64,
     /// `target` is their folder.
     pub stems: Option<Stems>,
+    /// A file at `target` is somebody else's: never replaced.
+    pub fresh: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -573,6 +575,15 @@ impl Spec {
             frames * 8 * files,
             self.format.bytes(frames, self.rate) * files,
         )
+    }
+}
+
+impl Spec {
+    fn free(&self) -> std::io::Result<()> {
+        if self.fresh && self.target.try_exists()? {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        Ok(())
     }
 }
 
@@ -1224,7 +1235,7 @@ impl Exports {
         let mut songs = Vec::new();
         let path = if request.again {
             let last = self.status().filter(|v| v.song == *song);
-            let last = last.filter(|v| v.phase.over() && !v.songs.is_empty());
+            let last = last.filter(|v| v.phase == Phase::Done && !v.songs.is_empty());
             let last = last.ok_or("there is no last run")?;
             songs = last.songs;
             for song in &mut songs {
@@ -1287,15 +1298,13 @@ impl Exports {
                 view.notes = Notes::default();
                 view.songs[n].state = SongState::Writing;
             });
-            // Nothing of this name was there: it is somebody else's.
-            let end = if spec.target.exists() {
-                Err(Some(Failure {
+            let end = match spec.free() {
+                Ok(()) => self.write_one(&spec, |_| make(calls)),
+                Err(e) => Err(Some(Failure {
                     reason: "cannotWrite".into(),
-                    message: "a file of this name is there".into(),
+                    message: e.to_string(),
                     ..Failure::default()
-                }))
-            } else {
-                self.write_one(&spec, |_| make(calls))
+                })),
             };
             self.change(|view| {
                 let song = &mut view.songs[n];
@@ -1319,9 +1328,12 @@ impl Exports {
                 }
             });
         }
-        let given_up = self.cancelled();
-        if given_up && self.lock().remove {
-            let view = self.status();
+        let view = self.status();
+        let waits = |v: &View| v.songs.iter().any(|s| s.state == SongState::Waiting);
+        let remove = self.cancelled() && self.lock().remove;
+        // Too late to give up once the last song is there.
+        let given_up = remove || (self.cancelled() && view.as_ref().is_some_and(waits));
+        if remove {
             let songs = view.iter().flat_map(|v| &v.songs);
             let mine = songs.filter(|s| s.state == SongState::Done && !s.kept);
             drop(Leftovers(mine.map(|s| folder.join(&s.file)).collect()));
@@ -1421,6 +1433,7 @@ impl Exports {
             return Err(End::Cancelled);
         }
         let Some(stems) = &spec.stems else {
+            spec.free().map_err(cannot)?;
             rename(&part, &spec.target).map_err(cannot)?;
             let size = std::fs::metadata(&spec.target).map(|m| m.len()).ok();
             return Ok(with(answer, "size", size));
@@ -1781,6 +1794,7 @@ pub fn export_start(
         end_tick,
         seconds,
         stems,
+        fresh: false,
     };
     follow(app.clone(), exports.clone(), id);
     std::thread::spawn(move || {
@@ -1893,6 +1907,7 @@ pub fn export_start_set(
                 end_tick: song.end_tick,
                 seconds: song.seconds,
                 stems: None,
+                fresh: true,
             };
             (n, spec, song.calls)
         })
@@ -2032,6 +2047,7 @@ mod tests {
                 end_tick: 7_680,
                 seconds: 4.0,
                 stems: None,
+                fresh: false,
             }
         }
     }
@@ -2096,6 +2112,7 @@ mod tests {
                     end_tick: song.end_tick,
                     seconds: song.seconds,
                     stems: None,
+                    fresh: true,
                 };
                 (n, spec, song.calls)
             })
@@ -2160,6 +2177,28 @@ mod tests {
                 .claim_set(&set(false, &[(1, "a"), (1, "b")]))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_setlists_file_never_takes_the_place_of_another() {
+        let folder = Folder::new("set-fresh");
+        let exports = folder.exports();
+        exports.choose_around("set-1", folder.0.join("out"));
+        let there = folder.0.join("out/冬_ライブ/01 a.wav");
+        // It comes while the song is written.
+        let view = run_set(&exports, set(false, &[(1, "a"), (2, "b")]), |n| {
+            if n == 1 {
+                std::fs::write(&there, "mine").unwrap();
+            } else {
+                exports.cancel(false);
+            }
+            Ok(())
+        });
+        assert_eq!(view.phase, Phase::Cancelled);
+        assert_eq!(view.songs[0].state, SongState::Failed);
+        assert_eq!(std::fs::read_to_string(&there).unwrap(), "mine");
+        // What was given up is not gone on with.
+        assert!(exports.claim_set(&set(true, &[(1, "a")])).is_err());
     }
 
     #[test]

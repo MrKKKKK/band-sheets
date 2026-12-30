@@ -199,6 +199,7 @@ describe('writing a setlist to files (#328)', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('alertdialog')).toBeNull();
     expect(screen.getByTestId('export-progress')).toBeVisible();
+    expect(screen.getByRole('heading', { name: NAME })).toHaveFocus();
     await press('やめる');
     await userEvent.click(
       screen.getByRole('checkbox', { name: '書き終えた 1 曲も消す' }),
