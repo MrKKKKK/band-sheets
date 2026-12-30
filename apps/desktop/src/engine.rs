@@ -2102,6 +2102,10 @@ pub mod tests {
     /// The engine `npm run build:engine -w apps/desktop` put in `binaries/`
     /// (tauri-build needs it there anyway).
     pub fn engine() -> Engine {
+        engine_with(None)
+    }
+
+    pub fn engine_with(settings: Option<PathBuf>) -> Engine {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
         let file = std::fs::read_dir(&dir)
             .expect("run `npm run build:engine -w apps/desktop` first")
@@ -2115,7 +2119,7 @@ pub mod tests {
             .expect("binaries/ice-engine-<triple>");
         Engine::new(
             file,
-            None,
+            settings,
             Some(std::env::temp_dir().join("band-sheets-engine-takes")),
         )
     }
