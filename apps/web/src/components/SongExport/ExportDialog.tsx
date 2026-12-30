@@ -32,6 +32,7 @@ import {
   type ExportSong,
 } from '../../lib/songExport/exportSong';
 import {
+  alignedLine,
   bitsLabel,
   clipNames,
   clippedLines,
@@ -42,13 +43,20 @@ import {
   insertLines,
   passedBy,
   rateLabel,
+  lufsText,
   riskyLines,
+  shortLines,
   signedDb,
   silentLine,
 } from '../../lib/songExport/exportWords';
 import {
   EXPORT_FORMATS,
+  EXPORT_LUFS,
+  MAX_LUFS,
+  MIN_LUFS,
   levelOf,
+  lufsOk,
+  shortBy,
   withFormat,
   type ExportFormat,
   type ExportTarget,
@@ -248,7 +256,8 @@ export function ExportDialog(props: ExportDialogProps) {
 
   const canBegin = source !== null && from !== null && target !== null;
   const ofThis = view === null || view.song === songId;
-  const beginOff = !canBegin || busy || recording;
+  const beginOff =
+    !canBegin || busy || recording || (target.align && !lufsOk(target.lufs));
 
   const said = stageSaid(view, cancelled && exports.gaveUp);
 
@@ -396,11 +405,12 @@ export function ExportDialog(props: ExportDialogProps) {
       </>
     );
   } else if (view.phase === 'done' && view.result) {
-    const level = levelOf(view.result);
+    // Something to do at the master.
+    const fine = levelOf(view.result) === 'ok' && shortBy(view.result) === 0;
     content = <Result view={view} from={ofThis ? from : null} />;
     footer = (
       <>
-        {level !== 'ok' && ofThis && source ? (
+        {!fine && ofThis && source ? (
           <FootButton
             label={t('export.openMaster')}
             onClick={() => openMix(true)}
@@ -411,7 +421,7 @@ export function ExportDialog(props: ExportDialogProps) {
           <FootButton
             label={t('export.again')}
             onClick={() => void act(another)}
-            start={level === 'ok'}
+            start={fine}
             disabled={busy}
           />
         ) : null}
@@ -730,6 +740,24 @@ function Choices({
           ),
         ),
       )}
+      {group(
+        t('export.level'),
+        <>
+          {radio('level', t('export.level.asIs'), !target.align, () =>
+            onChange({ ...target, align: false }),
+          )}
+          {radio('level', t('export.level.align'), target.align, () =>
+            onChange({ ...target, align: true }),
+          )}
+        </>,
+      )}
+      {target.align ? (
+        <Lufs
+          lufs={target.lufs}
+          busy={busy}
+          onChange={(lufs) => onChange({ ...target, lufs })}
+        />
+      ) : null}
       <div className={styles.group}>
         <span className={styles.groupName}>{t('export.row.place')}</span>
         <div className={styles.place}>
@@ -758,6 +786,88 @@ function Choices({
   );
 }
 
+/** The target loudness: one of the usual ones, or a number typed. */
+function Lufs({
+  lufs,
+  busy,
+  onChange,
+}: {
+  lufs: number;
+  busy: boolean;
+  /** NaN = what is typed is no number yet. */
+  onChange(lufs: number): void;
+}) {
+  const t = useT();
+  const id = useId();
+  const [typed, setTyped] = useState<string | null>(
+    EXPORT_LUFS.includes(lufs) ? null : Number.isNaN(lufs) ? '' : String(lufs),
+  );
+  const wrong = !lufsOk(lufs);
+  const NAMES: Record<number, MessageKey> = {
+    [-14]: 'export.level.streaming',
+    [-9]: 'export.level.loud',
+  };
+  return (
+    <div className={styles.group}>
+      <span />
+      <div className={styles.lufs}>
+        <span className={styles.lufsLine}>
+          <label>
+            {t('export.level.target')}
+            <select
+              value={typed === null ? lufs : 'typed'}
+              disabled={busy}
+              onChange={(e) => {
+                const typing = e.target.value === 'typed';
+                setTyped(typing ? String(lufs) : null);
+                if (!typing) onChange(Number(e.target.value));
+              }}
+            >
+              {EXPORT_LUFS.map((v) => (
+                <option key={v} value={v}>
+                  {t(NAMES[v] ?? 'export.level.lufs', { lufs: lufsText(v) })}
+                </option>
+              ))}
+              <option value="typed">{t('export.level.typed')}</option>
+            </select>
+          </label>
+          {typed === null ? null : (
+            <label>
+              <input
+                type="number"
+                aria-label={t('export.level.number')}
+                aria-invalid={wrong}
+                aria-describedby={wrong ? `${id}-wrong` : undefined}
+                min={MIN_LUFS}
+                max={MAX_LUFS}
+                step="any"
+                value={typed}
+                disabled={busy}
+                onChange={(e) => {
+                  setTyped(e.target.value);
+                  onChange(
+                    e.target.value === '' ? NaN : Number(e.target.value),
+                  );
+                }}
+              />
+              LUFS
+            </label>
+          )}
+        </span>
+        {wrong ? (
+          <span id={`${id}-wrong`} className={styles.wrong}>
+            {t('export.level.wrong', {
+              min: lufsText(MIN_LUFS),
+              max: lufsText(MAX_LUFS),
+            })}
+          </span>
+        ) : null}
+        <span className={styles.muted}>{t('export.level.note')}</span>
+      </div>
+    </div>
+  );
+}
+
 const phaseLabel = (view: ExportView): MessageKey =>
   view.phase === 'preparing'
     ? 'export.progress.preparing'
@@ -774,11 +884,11 @@ function stageSaid(
   if (view.phase === 'failed') return null;
   if (view.phase !== 'done') return phaseLabel(view);
   const level = view.result ? levelOf(view.result) : 'ok';
-  return level === 'clipped'
-    ? null
-    : level === 'risky'
-      ? 'export.risky.title'
-      : 'export.said.done';
+  if (level === 'clipped') return null;
+  if (level === 'risky') return 'export.risky.title';
+  return view.result && shortBy(view.result) > 0
+    ? 'export.short.title'
+    : 'export.said.done';
 }
 
 function Progress({
@@ -869,6 +979,9 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
   const level = levelOf(result);
   const clipped = level === 'clipped' ? clippedLines(result, t) : null;
   const risky = level === 'risky' ? riskyLines(result, t) : null;
+  const short =
+    level === 'ok' && shortBy(result) > 0 ? shortLines(result, t) : null;
+  const aligned = alignedLine(result, t);
   const passed = passedBy(view.notes.inserts, result);
   const silent = view.notes.clips;
   const tone =
@@ -899,6 +1012,12 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
           <span>{risky.what}</span>
           <span>{risky.help}</span>
         </div>
+      ) : short ? (
+        <div className={`${styles.box} ${styles.care}`}>
+          <strong>{t('export.short.title')}</strong>
+          <span>{short.what}</span>
+          <span>{short.help}</span>
+        </div>
       ) : (
         <div className={`${styles.box} ${styles.good}`}>
           <strong>
@@ -913,6 +1032,12 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
         <dd className={styles.path}>{view.path}</dd>
         <dt>{t('export.row.content')}</dt>
         <dd>{contentLine(result, t)}</dd>
+        {aligned ? (
+          <>
+            <dt>{t('export.level')}</dt>
+            <dd>{aligned}</dd>
+          </>
+        ) : null}
       </dl>
       <dl className={styles.tiles} data-testid="export-levels">
         {tile(t('export.loudness'), signedLufs(result.loudness), 'LUFS')}

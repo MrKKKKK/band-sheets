@@ -24,6 +24,9 @@ export const FAKE_RESULT: ExportResult = {
   truePeak: -1.21,
   overs: 0,
   firstOver: null,
+  lufs: null,
+  gain: null,
+  capped: false,
   latencyCapped: false,
   inserts: {},
 };
@@ -56,6 +59,8 @@ export function createFakeExports(): FakeExports {
       bits: 24,
       kbps: 320,
       rate: 48000,
+      align: false,
+      lufs: -14,
       path: 'C:\\Users\\me\\Music\\夜の坂道.wav',
     },
     picks: [],
@@ -88,10 +93,10 @@ export function createFakeExports(): FakeExports {
       last += 1;
       const of = (method: string) =>
         request.calls.filter((c) => c.method === method);
-      const { format, bits, kbps, rate } = request;
+      const { format, bits, kbps, rate, align, lufs } = request;
       if (withFormat(fake.kept, format).path !== fake.kept.path)
         throw new Error('no place was chosen');
-      fake.kept = { ...fake.kept, format, bits, kbps, rate };
+      fake.kept = { ...fake.kept, format, bits, kbps, rate, align, lufs };
       fake.view = {
         id: last,
         song: request.song,
@@ -125,7 +130,7 @@ export function createFakeExports(): FakeExports {
       if (fake.view) fake.view = { ...fake.view, ...change };
     },
     finish: (result = {}) => {
-      const { format, bits, kbps, rate } = fake.kept;
+      const { format, bits, kbps, rate, align, lufs } = fake.kept;
       const whole = EXPORT_FORMATS[format].bits !== undefined;
       fake.set({
         phase: 'done',
@@ -137,6 +142,7 @@ export function createFakeExports(): FakeExports {
           bits: whole ? bits : null,
           kbps: whole ? null : kbps,
           rate,
+          ...(align ? { lufs, gain: lufs - -13.8, loudness: lufs } : {}),
           ...result,
         },
       });

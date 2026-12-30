@@ -12,6 +12,7 @@ import {
 import type { InsertEditor } from '../engine/engine';
 import {
   lowerBy,
+  shortBy,
   type ExportFailure,
   type ExportFormat,
   type ExportInsert,
@@ -218,6 +219,34 @@ export function riskyLines(
       },
     ),
     help: t('export.risky.help', { db: lowerBy(result).toFixed(1) }),
+  };
+}
+
+/** 「−14」, 「−13.5」. */
+export const lufsText = (lufs: number) =>
+  String(Math.round(lufs * 10) / 10).replace('-', '−');
+
+/** What the target loudness did; null = none was asked for. */
+export function alignedLine(result: ExportResult, t: Translate): string | null {
+  if (result.lufs === null) return null;
+  if (result.gain === null) return t('export.level.silent');
+  return t(shortBy(result) > 0 ? 'export.level.partly' : 'export.level.met', {
+    lufs: lufsText(result.lufs),
+    gain: signedDb(result.gain),
+  });
+}
+
+/** Quieter than its target: the peaks were in the way. */
+export function shortLines(
+  result: ExportResult,
+  t: Translate,
+): { what: string; help: string } {
+  return {
+    what: t('export.short.what', {
+      lufs: lufsText(result.lufs ?? 0),
+      short: shortBy(result).toFixed(1),
+    }),
+    help: t('export.short.help'),
   };
 }
 

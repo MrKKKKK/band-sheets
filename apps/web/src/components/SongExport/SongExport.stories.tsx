@@ -83,6 +83,11 @@ export const Mp3Choices: Story = {
     await userEvent.click(await d.findByRole('radio', { name: 'MP3' }));
     await expect(await d.findByTestId('export-path')).toHaveTextContent('.mp3');
     await expect(d.getByRole('radio', { name: '320 kbps' })).toBeVisible();
+    await userEvent.click(
+      d.getByRole('radio', { name: '目標のラウドネスにそろえる' }),
+    );
+    await userEvent.selectOptions(d.getByLabelText('目標'), '数値を入れる');
+    await userEvent.clear(d.getByLabelText('目標のラウドネス（LUFS）'));
   },
 };
 
@@ -166,6 +171,14 @@ export const Done: Story = {
     await expect(await d.findByTestId('export-levels')).toHaveTextContent(
       '−13.8',
     );
+  },
+};
+
+export const Short: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await begin(canvasElement);
+    exports.finish({ lufs: -14, gain: 1.2, loudness: -16.3, capped: true });
+    await d.findByText(/2.3 LU/);
   },
 };
 

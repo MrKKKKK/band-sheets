@@ -153,6 +153,39 @@ describe('writing the song to a file (#328)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Windows');
   });
 
+  it('takes the song to a target loudness, or says how far it came', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} />);
+    await open();
+    expect(screen.queryByLabelText('目標')).toBeNull();
+    await userEvent.click(
+      await screen.findByRole('radio', { name: '目標のラウドネスにそろえる' }),
+    );
+    const target = screen.getByLabelText('目標');
+    expect(target).toHaveValue('-14');
+    await userEvent.selectOptions(target, '数値を入れる');
+    const number = screen.getByLabelText('目標のラウドネス（LUFS）');
+    await userEvent.clear(number);
+    expect(await button('書き出す…')).toBeDisabled();
+    await userEvent.type(number, '-3');
+    expect(number).toHaveAccessibleDescription(/−40〜−5/);
+    await userEvent.clear(number);
+    await userEvent.type(number, '-12.5');
+    await press('書き出す…');
+    await seen('準備しています…');
+    expect(exports.requests[0]).toMatchObject({ align: true, lufs: -12.5 });
+    act(() => exports.finish({ loudness: -14.8, capped: true, gain: 1.2 }));
+    expect(await seen(/−12.5 LUFS より 2.3 LU/)).toBeVisible();
+    expect(await button('MIX のマスターを開く')).toBeVisible();
+    await press('設定を変えてもう一度');
+    await press('書き出す…');
+    await seen('準備しています…');
+    act(() => exports.finish());
+    expect(
+      await screen.findByText(/目標の −12.5 LUFS にそろえました/),
+    ).toBeVisible();
+  });
+
   it('goes on when closed, and says the end in the top band', async () => {
     const exports = createFakeExports();
     render(<Frame exports={exports} />);
@@ -301,6 +334,8 @@ describe('writing the song to a file (#328)', () => {
       bits: 24,
       kbps: 320,
       rate: 48000,
+      align: false,
+      lufs: -14,
       endTick: 0,
       seconds: 1,
       calls: [],

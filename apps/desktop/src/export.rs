@@ -184,6 +184,31 @@ impl Format {
     }
 }
 
+/// How loud the file gets.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Level {
+    /// To the target loudness; else as it is.
+    pub align: bool,
+    /// The target, kept while it is not used (LUFS).
+    pub lufs: f64,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self {
+            align: false,
+            lufs: -14.0,
+        }
+    }
+}
+
+impl Level {
+    fn check(self) -> bool {
+        (-40.0..=-5.0).contains(&self.lufs)
+    }
+}
+
 /// What the page asks for.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -192,6 +217,8 @@ pub struct Request {
     pub song: String,
     #[serde(flatten)]
     pub format: Format,
+    #[serde(flatten)]
+    pub level: Level,
     pub rate: u32,
     /// The chart's end in the engine's ticks.
     pub end_tick: u64,
@@ -332,6 +359,7 @@ impl Song {
 pub struct Spec {
     pub target: PathBuf,
     pub format: Format,
+    pub level: Level,
     pub rate: u32,
     pub end_tick: u64,
     pub seconds: f64,
@@ -597,6 +625,8 @@ struct Inner {
 pub struct Settings {
     #[serde(flatten)]
     pub format: Format,
+    #[serde(flatten)]
+    pub level: Level,
     pub rate: u32,
     /// Each song's last folder.
     pub folders: BTreeMap<String, PathBuf>,
@@ -606,6 +636,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             format: Format::default(),
+            level: Level::default(),
             rate: 48_000,
             folders: BTreeMap::new(),
         }
@@ -685,7 +716,7 @@ impl Exports {
             .as_ref()
             .and_then(read)
             .and_then(|text| serde_json::from_str::<Settings>(&text).ok())
-            .filter(|s| s.format.check(s.rate))
+            .filter(|s| s.format.check(s.rate) && s.level.check())
             .unwrap_or_default()
     }
 
@@ -973,6 +1004,10 @@ impl Exports {
             ("format".into(), json!(spec.format.kind)),
             ("bits".into(), spec.format.bits.into()),
             ("kbps".into(), spec.format.kbps.into()),
+            (
+                "lufs".into(),
+                json!(spec.level.align.then_some(spec.level.lufs)),
+            ),
         ]);
         self.change(|view| view.phase = Phase::Writing);
         let mut last = -1.0;
@@ -1010,12 +1045,19 @@ fn within(path: &Path, root: &Path) -> bool {
         .is_some_and(|dir| real(dir).starts_with(real(root)))
 }
 
-/// What the page begins with: `{format, bits, kbps, rate, path}`.
+/// What the page begins with: `{format, bits, kbps, align, lufs,
+/// rate, path}`.
 #[tauri::command(async)]
 pub fn export_target(exports: Managed<'_, Arc<Exports>>, song: String, title: String) -> Value {
-    let Settings { format, rate, .. } = exports.settings();
+    let Settings {
+        format,
+        level,
+        rate,
+        ..
+    } = exports.settings();
     let path = exports.place(&song, &title, format.kind);
-    json!({ "format": format.kind, "bits": format.bits, "kbps": format.kbps, "rate": rate,
+    json!({ "format": format.kind, "bits": format.bits, "kbps": format.kbps,
+        "align": level.align, "lufs": level.lufs, "rate": rate,
         "path": path.display().to_string() })
 }
 
@@ -1097,23 +1139,25 @@ pub fn export_start(
     let Request {
         song,
         format,
+        level,
         rate,
         end_tick,
         seconds,
         calls,
         mut skip,
     } = request;
-    if !format.check(rate) || !seconds.is_finite() {
+    if !format.check(rate) || !level.check() || !seconds.is_finite() {
         return Err("not a format to write".into());
     }
     let target = exports.begin(&song, format.kind)?;
-    exports.change_settings(|s| (s.format, s.rate) = (format, rate));
+    exports.change_settings(|s| (s.format, s.level, s.rate) = (format, level, rate));
     let exports = exports.inner().clone();
     let view = exports.status().ok_or("nothing is written")?;
     let id = view.id;
     let spec = Spec {
         target,
         format,
+        level,
         rate,
         end_tick,
         seconds,
@@ -1269,6 +1313,7 @@ mod tests {
                     bits,
                     ..Format::default()
                 },
+                level: Level::default(),
                 rate: 48_000,
                 end_tick: 7_680,
                 seconds: 4.0,
@@ -1418,6 +1463,27 @@ mod tests {
     }
 
     #[test]
+    fn a_target_loudness_reaches_the_engine() {
+        let folder = Folder::new("loudness");
+        let exports = folder.exports();
+        let mut spec = folder.spec(24);
+        spec.level = Level {
+            align: true,
+            lufs: -30.0,
+        };
+        let calls = names(bars(), &[]).unwrap().calls;
+        let view = run(&exports, &spec, calls, HashMap::new());
+        let result = view.result.unwrap();
+        assert_eq!(
+            (&result["lufs"], &result["loudness"], &result["capped"]),
+            (&json!(-30.0), &json!(-30.0), &json!(false))
+        );
+        let level = |lufs| Level { align: true, lufs };
+        assert!(level(-14.0).check());
+        assert!(!level(-3.0).check() && !level(f64::NAN).check());
+    }
+
+    #[test]
     fn a_plugin_that_crashes_is_named_and_the_old_file_stays() {
         let folder = Folder::new("crash");
         let exports = folder.exports();
@@ -1547,7 +1613,7 @@ mod tests {
         let file = folder.0.join("export.json");
         let old = std::fs::read_to_string(&file).unwrap();
         let mut old: Map<String, Value> = serde_json::from_str(&old).unwrap();
-        old.retain(|k, _| k != "format" && k != "kbps");
+        old.retain(|k, _| !["format", "kbps", "align", "lufs"].contains(&k.as_str()));
         old.insert("bits".into(), 16.into());
         std::fs::write(&file, Value::Object(old).to_string()).unwrap();
         assert_eq!(
@@ -1557,10 +1623,15 @@ mod tests {
                 ..Format::default()
             }
         );
-        exports.change_settings(|s| s.rate = 96_000);
+        assert_eq!(exports.settings().level, Level::default());
+        exports.change_settings(|s| {
+            s.rate = 96_000;
+            s.level.align = true;
+        });
         // The next start of the app.
         let exports = folder.exports();
         assert_eq!(exports.settings().rate, 96_000);
+        assert!(exports.settings().level.align);
         assert_eq!(
             exports.place("s1", "夏", Kind::Wav),
             folder.0.join("out").join("夏.wav")
