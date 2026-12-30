@@ -10,6 +10,7 @@
 import type { Song } from '../song';
 import { parseSong } from '../parseSong';
 import {
+  isClipTrack,
   RETURN_KIND,
   channelTarget,
   formatPluginRef,
@@ -94,7 +95,7 @@ export function insertsByChannel(
 }
 
 /**
- * The chains the engine gets: every channel the song has (an audio track,
+ * The chains the engine gets: every channel the song has (an audio or MIDI track,
  * a return, a part of the score, the master) with an insert whose plugin
  * reads, at most {@link MAX_INSERTS} each.
  */
@@ -120,7 +121,7 @@ export function engineInserts(
   };
   for (const t of song.timeline?.tracks ?? []) {
     if (t.duplicate) continue;
-    if (t.kind === 'audio') add('track', t.id, `track:${t.id}`);
+    if (isClipTrack(t)) add('track', t.id, `track:${t.id}`);
     else if (t.kind === RETURN_KIND) add('return', t.id, `track:${t.id}`);
   }
   for (const p of engineSong.parts) add('part', p.id, `part:${p.id}`);

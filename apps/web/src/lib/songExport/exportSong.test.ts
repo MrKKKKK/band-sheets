@@ -75,6 +75,40 @@ describe('exportRequest', () => {
     expect(r).toMatchObject({ endTick: from.engine.endTick, seconds: 9 });
   });
 
+  it('has the MIDI tracks as tracks', async () => {
+    const mid = `${'5'.repeat(64)}.mid`;
+    const song = readExportSong(
+      `${EXPORT_SONG}
+{x_track: m1 | ピアノ | midi | sound: lead}
+{x_track: m2 | 空 | midi}
+{x_clip: k1 | m1 | ${mid} | bar: 4.1 | in: 0 | len: 38400}
+{x_clip: k2 | m1 | ${mid} | bar: 1.1 | in: 0 | len: 960 | mute: 1}
+`,
+    )!;
+    const sent = async (mix: ExportMix) =>
+      (await exportRequest(song, mix, to)).calls
+        .filter((c) => c.method === 'midi.set')
+        .map((c) => c.params);
+    const [m1, ...more] = await sent(PLAIN);
+    expect(more).toEqual([]);
+    expect(m1).toMatchObject({ track: 'm1', sound: 'lead', mute: false });
+    expect(m1.clips).toEqual([
+      { id: 'k1', blob: mid, tick: 3 * 3840, in: 0, len: 38400 },
+    ]);
+    // Bar 4 and ten bars more, at 120.
+    expect(exportLength(song, PLAIN)).toEqual({ seconds: 26, until: 'clip' });
+    expect(namedClips(song, PLAIN, ['k1'])).toEqual([
+      { id: 'k1', track: 'ピアノ', first: 4, last: 13 },
+    ]);
+    const muted = { ...PLAIN, trackMutes: { m1: true } };
+    expect(await sent(muted)).toEqual([]);
+    expect(silentStrips(song, muted).strips.map((s) => s.strip.id)).toEqual([
+      'm1',
+    ]);
+    const why = stemRows(song, PLAIN).map((r) => [r.strip.id, r.silent]);
+    expect(Object.fromEntries(why)).toMatchObject({ m1: null, m2: 'empty' });
+  });
+
   it('leaves out what M / S silence', async () => {
     const r = await exportRequest(
       from,

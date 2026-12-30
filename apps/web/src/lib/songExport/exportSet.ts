@@ -6,6 +6,7 @@
  */
 import type { Bandset } from '../bandset';
 import { playAs, playsAltered, type PlayAs } from '../engine/playAs';
+import type { EngineSong } from '../engine/songParts';
 import {
   exportLength,
   exportRequest,
@@ -113,12 +114,18 @@ export function playedAs(
 export const setSongSeconds = (from: ExportSong) =>
   exportLength(from, NO_MIX).seconds;
 
+/** The audio and the MIDI clips. */
+const clipsOf = ({ clips = [], midi = [] }: EngineSong) => [
+  ...clips,
+  ...midi.flatMap((m) => m.clips),
+];
+
 /** The plugins and files the songs need. */
 export function setNeeds(songs: readonly ExportSong[]): ExportLacks {
   const plugins = new Set<string>();
   const blobs = new Set<string>();
   for (const { engine } of songs) {
-    for (const clip of engine.clips ?? []) blobs.add(clip.blob);
+    for (const clip of clipsOf(engine)) blobs.add(clip.blob);
     for (const { inserts } of engine.inserts ?? [])
       for (const { plugin, state } of inserts) {
         plugins.add(plugin);
@@ -152,7 +159,7 @@ export function setTroubles(
       ];
     }),
   );
-  const late = (from.engine.clips ?? [])
+  const late = clipsOf(from.engine)
     .filter((c) => lacks.blobs.includes(c.blob))
     .map((c) => c.id);
   return { inserts, clips: namedClips(from, NO_MIX, late) };

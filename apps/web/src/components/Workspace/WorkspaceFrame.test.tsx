@@ -976,6 +976,66 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
   });
 });
 
+describe('WorkspaceFrame and MIDI tracks (#340 D11)', () => {
+  const MID = `${'5'.repeat(64)}.mid`;
+  const midiCalls = (engine: ReturnType<typeof createFakeAudioEngine>) =>
+    engine.calls.filter((c) => c.method.startsWith('midi.'));
+
+  it('sends them with the song, a late file again, and takes them out', async () => {
+    const engine = createFakeAudioEngine();
+    let late = true;
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      const answer = await call(method, params);
+      return method === 'midi.set'
+        ? { waiting: late ? ['k1'] : [], failed: [] }
+        : answer;
+    };
+    const text = createSongTextStore();
+    text.set(`{title: 帰り道}
+{x_track: m1 | ピアノ | midi}
+{x_clip: k1 | m1 | ${MID} | bar: 2.1 | in: 0 | len: 960}
+`);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(frame(engine, text));
+      fireEvent.click(screen.getByRole('button', { name: '再生' }));
+      await waitFor(() =>
+        expect(engine.calls.map((c) => c.method)).toContain('transport.play'),
+      );
+      expect(midiCalls(engine)[0].params).toEqual({
+        project: SONG_PROJECT,
+        track: 'm1',
+        sound: 'chords',
+        clips: [{ id: 'k1', blob: MID, tick: 3840, in: 0, len: 960 }],
+        mute: false,
+      });
+      const pass = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      engine.calls.length = 0;
+      late = false;
+      await pass(WAITING_CLIPS_EVERY_MS + 100);
+      expect(midiCalls(engine)).toHaveLength(1);
+      engine.calls.length = 0;
+      await pass(WAITING_CLIPS_EVERY_MS * 2);
+      expect(midiCalls(engine)).toEqual([]);
+
+      act(() => text.set('{title: 帰り道}\n'));
+      await pass(LOAD_AFTER_MS + 100);
+      expect(midiCalls(engine)).toEqual([
+        {
+          method: 'midi.remove',
+          params: { project: SONG_PROJECT, track: 'm1' },
+        },
+      ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('WorkspaceFrame and audio clips that cannot play (#242 D6-2)', () => {
   const ONLY_CLIPS = `{title: 帰り道}
 {x_track: t1 | 録音 | audio}

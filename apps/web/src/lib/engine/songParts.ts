@@ -26,6 +26,7 @@
  *   (`section` '').
  */
 import type { EngineChain } from './inserts';
+import type { EngineMidiTrack } from './midiTracks';
 import type { EngineMix } from './mix';
 import { DEFAULT_TEMPO, estimateChartBars } from '../autoScroll';
 import { isDashLine, meterOf, parseDashLine } from '../dashChart';
@@ -98,7 +99,9 @@ export interface EngineSong {
    * `engineClips`), added by the reader that has the song; none = no clips.
    */
   clips?: EngineClip[];
-  /** The song's audio tracks' ids (added with `clips`; their M / S, D6-3). */
+  /** The MIDI tracks (D11; `lib/engine/midiTracks.ts`), added with `clips`. */
+  midi?: EngineMidiTrack[];
+  /** The audio and MIDI tracks' ids (added with `clips`; their M / S, D6-3). */
   trackIds?: string[];
   /** The song's mix (D7-1; `lib/engine/mix.ts` `engineMix`), added with `clips`. */
   mix?: EngineMix;

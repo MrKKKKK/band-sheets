@@ -21,6 +21,7 @@ import {
   type InsertRunState,
   type InsertState,
 } from '../engine/inserts';
+import { loadMidi } from '../engine/midiTracks';
 import { loadChannels, masterGain, SILENT_DB } from '../engine/mix';
 import { mixModel, type MixModel, type MixStrip } from '../engine/mixView';
 import { readEngineSong } from '../engine/readSong';
@@ -81,8 +82,43 @@ function heardClips(from: ExportSong, mix: ExportMix) {
   return clips.filter((c) => !silent.has(c.track));
 }
 
+/** The MIDI tracks that are heard, each with its clips. */
+function heardMidi(from: ExportSong, mix: ExportMix) {
+  const tracks = (from.engine.midi ?? []).filter((m) => m.clips.length > 0);
+  const silent = silentTracks(
+    tracks.map((m) => m.id),
+    mix.trackMutes,
+    soloOf(from, mix),
+  );
+  return tracks.filter((m) => !silent.has(m.id));
+}
+
+/** Whether a track has something to play. */
+const trackPlays = ({ engine }: ExportSong, track: string): boolean =>
+  Boolean(
+    engine.clips?.some((c) => c.track === track) ||
+    engine.midi?.some((m) => m.id === track && m.clips.length > 0),
+  );
+
+/** Every clip that is heard, on audio and MIDI tracks: where it plays. */
+function heardPlaces(
+  from: ExportSong,
+  mix: ExportMix,
+): { id: string; track: string; tick: number }[] {
+  return [
+    ...heardClips(from, mix),
+    ...heardMidi(from, mix).flatMap((m) =>
+      m.clips.map((c) => ({ id: c.id, track: m.id, tick: c.tick })),
+    ),
+  ];
+}
+
 /** Where a clip ends, in ticks. */
 function clipEnd(from: ExportSong, id: string): number {
+  const midi = from.engine.midi
+    ?.flatMap((m) => m.clips)
+    .find((c) => c.id === id);
+  if (midi) return midi.tick + midi.len;
   const clip = from.engine.clips?.find((c) => c.id === id);
   if (!clip) return 0;
   const rate = from.song.timeline?.clips.find(
@@ -99,7 +135,7 @@ export function exportLength(
 ): { seconds: number; until: 'chart' | 'clip' } {
   const last = Math.max(
     0,
-    ...heardClips(from, mix).map((c) => clipEnd(from, c.id)),
+    ...heardPlaces(from, mix).map((c) => clipEnd(from, c.id)),
   );
   const { bpm } = tempoParams(from.engine);
   return {
@@ -159,6 +195,7 @@ export async function exportRequest(
   );
   await loadInserts(engine, project, chains, new Map());
   await loadClips(engine, project, heardClips(from, mix), new Map(), false);
+  await loadMidi(engine, project, heardMidi(from, mix), new Map());
   const stems = to.stems?.channels.map(({ strip, name }) => ({
     kind: strip.kind as StemKind,
     id: strip.id,
@@ -214,7 +251,7 @@ export function stemRows(from: ExportSong, mix: ExportMix): StemRow[] {
   );
   const sounds = (strip: MixStrip) =>
     strip.kind === 'track'
-      ? Boolean(from.engine.clips?.some((c) => c.track === strip.id))
+      ? trackPlays(from, strip.id)
       : from.engine.parts.some((p) => p.id === strip.id && p.notes.length > 0);
   const { strips, returns } = from.strips;
   const heard = strips.filter((s) => sounds(s) && !why.has(s.key));
@@ -252,7 +289,7 @@ export function silentStrips(
   };
   for (const strip of from.strips.strips) {
     if (strip.kind === 'track') {
-      if (from.engine.clips?.some((c) => c.track === strip.id))
+      if (trackPlays(from, strip.id))
         add(strip, trackKey(strip.id), Boolean(mix.trackMutes[strip.id]));
     } else if (
       from.engine.parts.some((p) => p.id === strip.id && p.notes.length > 0)
@@ -333,7 +370,7 @@ export function namedClips(
   mix: ExportMix,
   ids: readonly string[],
 ): ExportClip[] {
-  return heardClips(from, mix)
+  return heardPlaces(from, mix)
     .filter((c) => ids.includes(c.id))
     .map((c) => {
       const track = from.strips.strips.find(

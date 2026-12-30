@@ -20,7 +20,8 @@
  * Audio clips (D6-2): each load also sends the song's clips that changed
  * (`loadClips`); clips whose file has not come into the sync folder yet are
  * sent again every {@link WAITING_CLIPS_EVERY_MS}. At a practice speed
- * other than 100 % every clip is muted (they are not stretched).
+ * other than 100 % every clip is muted (they are not stretched). The MIDI
+ * tracks (D11) go the same way (`loadMidi`), and play at any speed.
  *
  * The arrange view (D6-3a, docs/arrange-design.md §5) adds the audio
  * tracks' mutes and the solos (rows of either kind): a part the solos leave
@@ -98,6 +99,12 @@ import {
   masterGain,
   type EngineChannel,
 } from '../lib/engine/mix';
+import {
+  forgetMidi,
+  loadMidi,
+  removeGoneMidi,
+  type SentMidiTrack,
+} from '../lib/engine/midiTracks';
 import { addTakes, isCancelled, isStored } from '../lib/engine/takes';
 import {
   chainKey,
@@ -414,6 +421,8 @@ export function useWorkspaceEngine(
   const partsSent = useRef<SentParts>(new Map());
   // The clips as last sent (by id), and whether some wait for their file.
   const clipsSent = useRef<Map<string, string>>(new Map());
+  // The MIDI tracks as last sent (D11), by id.
+  const midiSent = useRef<Map<string, SentMidiTrack>>(new Map());
   // The channels as last sent (D7-1), like the clips.
   const channelsSent = useRef<Map<string, string>>(new Map());
   // The inserts' chains as last sent (D7-3), and how they run.
@@ -449,6 +458,7 @@ export function useWorkspaceEngine(
     unsavedRef.current = [];
     partsSent.current = next.parts;
     clipsSent.current = next.clips;
+    midiSent.current = next.midi;
     channelsSent.current = next.channels;
     insertsSent.current = next.inserts;
     setInsertStates(Object.fromEntries(next.states));
@@ -606,41 +616,49 @@ export function useWorkspaceEngine(
   const clipFailure = useRef('');
   // Why a channel was refused at the last load (D7-1), kept the same way.
   const channelFailure = useRef('');
-  /** Sends the clips of `of` that changed (inside the queue). */
+  /** Sends the clips and MIDI tracks of `of` that changed (inside the queue). */
   const sendClips = useCallback(
     async (of: EngineSong) => {
       if (!engine) return;
       const clips = of.clips ?? [];
+      const midi = of.midi ?? [];
       const at = projectRef.current;
+      const silent = silentTracks(
+        [...new Set([...clips.map((c) => c.track), ...midi.map((m) => m.id)])],
+        trackMutesRef.current,
+        soloOf(of),
+      );
       const result = await loadClips(
         engine,
         projectRef.current,
         clips,
         clipsSent.current,
         speedRef.current !== 100,
-        silentTracks(
-          [...new Set(clips.map((c) => c.track))],
-          trackMutesRef.current,
-          soloOf(of),
-        ),
+        silent,
       );
       // The next song went on meanwhile (#240): its own were sent already.
       // Or the engine stopped, or another song opened: all is sent again.
       if (projectRef.current !== at || loaded.current.song !== of) return;
       clipsSent.current = result.sent;
-      setWaitingClips((was) =>
-        was.join() === result.waiting.join() ? was : result.waiting,
-      );
+      const notes = await loadMidi(engine, at, midi, midiSent.current, silent);
+      if (projectRef.current !== at || loaded.current.song !== of) return;
+      midiSent.current = notes.sent;
+      const waiting = [...result.waiting, ...notes.waiting];
+      setWaitingClips((was) => (was.join() === waiting.join() ? was : waiting));
       // One that failed counts as sent, so it is told only once.
+      const played = new Set([...notes.sent.values()].map((m) => m.notes));
       setFailedClips((was) => {
         const now = new Map(
-          [...was].filter(([id, sent]) => result.sent.get(id) === sent),
+          [...was].filter(
+            ([id, sent]) => result.sent.get(id) === sent || played.has(sent),
+          ),
         );
         for (const { id } of result.failed)
           now.set(id, result.sent.get(id) ?? '');
+        for (const { id, notes: sent } of notes.failed) now.set(id, sent);
         return now.size === 0 && was.size === 0 ? was : now;
       });
-      const failed = result.failed[0];
+      const failed = result.failed[0] ?? notes.failed[0];
       clipFailure.current = failed
         ? t('audio.clipFailed', { clip: failed.id, error: failed.error })
         : '';
@@ -727,6 +745,7 @@ export function useWorkspaceEngine(
             s?.meters ? { ...s, meters: { ...s.meters, unsaved: {} } } : s,
           );
           clipsSent.current = new Map();
+          midiSent.current = new Map();
           channelsSent.current = new Map();
           insertsSent.current = new Map();
           setInsertStates({});
@@ -764,6 +783,14 @@ export function useWorkspaceEngine(
         );
         if (gone()) return;
         clipsSent.current = kept;
+        const midi = await removeGoneMidi(
+          engine,
+          projectRef.current,
+          next.midi ?? [],
+          midiSent.current,
+        );
+        if (gone()) return;
+        midiSent.current = midi;
         const channels = await loadChannels(
           engine,
           projectRef.current,
@@ -825,6 +852,7 @@ export function useWorkspaceEngine(
       clipsSent.current = new Map(
         [...clipsSent.current.keys()].map((id) => [id, '']),
       );
+      midiSent.current = forgetMidi(midiSent.current);
       channelsSent.current = new Map(
         [...channelsSent.current.keys()].map((key) => [key, '']),
       );
@@ -878,6 +906,7 @@ export function useWorkspaceEngine(
       if (
         partsSent.current.size > 0 ||
         clipsSent.current.size > 0 ||
+        midiSent.current.size > 0 ||
         channelsSent.current.size > 0 ||
         insertsSent.current.size > 0
       ) {

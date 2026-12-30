@@ -179,6 +179,11 @@ export interface Timeline {
 /** The kind of a track whose clips hold notes (D11). */
 export const MIDI_KIND = 'midi';
 
+/** Whether a track of this kind holds clips that play: audio or MIDI. */
+export function isClipTrack(track: Pick<TimelineTrack, 'kind'>): boolean {
+  return track.kind === 'audio' || track.kind === MIDI_KIND;
+}
+
 /** The kind of a return track (D7-1): it takes sends, holds no clips. */
 export const RETURN_KIND = 'return';
 

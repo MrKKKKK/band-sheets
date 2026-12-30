@@ -117,6 +117,14 @@ describe('addImports', () => {
     );
     const limit = { kind: 'tracks', left: 1, wanted: 2 };
     expect(importLimit(parseSong(text(...tracks)), 2, 2)).toEqual(limit);
+    // A MIDI track takes one of the same channels (D11).
+    tracks.push('{x_track: m1 | ピアノ | midi}');
+    expect(importLimit(parseSong(text(...tracks)), 1, 1)).toEqual({
+      ...limit,
+      left: 0,
+      wanted: 1,
+    });
+    tracks.pop();
     expect(
       addImports(text(...tracks), [file('a.wav'), file('b.wav')], at, '音声'),
     ).toEqual(limit);

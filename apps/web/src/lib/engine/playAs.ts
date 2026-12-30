@@ -55,5 +55,9 @@ export function playAs(
     ...(song.clips
       ? { clips: song.clips.map((c) => ({ ...c, mute: true })) }
       : {}),
+    // Notes follow both; drums stay as they are.
+    ...(song.midi && by !== 0
+      ? { midi: song.midi.map((m) => ({ ...m, transpose: by })) }
+      : {}),
   };
 }

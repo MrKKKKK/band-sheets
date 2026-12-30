@@ -17,6 +17,7 @@ import {
 const Q = 960;
 const BAR = 4 * Q;
 const BLOB = `${'ab'.repeat(32)}.wav`;
+const MID = `${'ab'.repeat(32)}.mid`;
 
 /** A (2 bars), サビ (3 bars), A (2 bars), then the clips. */
 function song(clips: string[], time = '4/4') {
@@ -202,7 +203,10 @@ describe('the clips the engine plays (D6-2)', () => {
       clip('off', 'bar: 2.1 | mute: 1'),
       `{x_clip: no-len | t1 | ${BLOB} | bar: 1.1 | in: 0}`,
       `{x_clip: no-in | t1 | ${BLOB} | bar: 1.1 | len: 10}`,
-      `{x_clip: midi | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
+      // A MIDI track plays `.mid`s (D11), an audio track the others.
+      `{x_clip: wav | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
+      clip('mid', 'bar: 1.1', MID),
+      `{x_clip: midi | m1 | ${MID} | bar: 1.1 | in: 0 | len: 10}`,
       `{x_clip: lost | t9 | ${BLOB} | bar: 1.1 | in: 0 | len: 10}`,
       clip('nowhere', 'gain: 1'),
     ]);
@@ -212,7 +216,9 @@ describe('the clips the engine plays (D6-2)', () => {
       undefined,
       'noRange',
       'noRange',
-      'notAudio',
+      'blobName',
+      'blobName',
+      undefined,
       'notAudio',
       'noPlace',
     ]);

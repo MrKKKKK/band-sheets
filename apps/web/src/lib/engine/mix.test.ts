@@ -20,7 +20,7 @@ const SONG = [
   '{x_track: a1 | 歌 | audio}',
   '{x_track: rv | リバーブ | return}',
   '{x_track: dl | ディレイ | return}',
-  '{x_track: m1 | 未来 | midi}',
+  '{x_track: m1 | 未来 | hologram}',
   '{x_mix: master | gain: -2}',
   '{x_mix: track:a1 | gain: 20 | pan: L50 | send: rv -12, nope -3, rv -1}',
   '{x_mix: track:a1 | gain: -40}',
