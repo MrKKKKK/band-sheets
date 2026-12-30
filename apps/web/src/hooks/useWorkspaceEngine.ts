@@ -640,23 +640,17 @@ export function useWorkspaceEngine(
       // Or the engine stopped, or another song opened: all is sent again.
       if (projectRef.current !== at || loaded.current.song !== of) return;
       clipsSent.current = result.sent;
-      const before = midiSent.current;
-      const notes = await loadMidi(engine, at, midi, before, silent);
+      const notes = await loadMidi(engine, at, midi, midiSent.current, silent);
       if (projectRef.current !== at || loaded.current.song !== of) return;
       midiSent.current = notes.sent;
       const waiting = [...result.waiting, ...notes.waiting];
       setWaitingClips((was) => (was.join() === waiting.join() ? was : waiting));
       // One that failed counts as sent, so it is told only once.
-      // A MIDI track that was sent again just now said anew what failed.
-      const played = new Set(
-        [...notes.sent]
-          .filter(([id, m]) => before.get(id)?.notes === m.notes)
-          .map(([, m]) => m.notes),
-      );
       setFailedClips((was) => {
         const now = new Map(
           [...was].filter(
-            ([id, sent]) => result.sent.get(id) === sent || played.has(sent),
+            ([id, sent]) =>
+              result.sent.get(id) === sent || notes.kept.has(sent),
           ),
         );
         for (const { id } of result.failed)

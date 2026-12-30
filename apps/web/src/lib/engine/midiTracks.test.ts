@@ -128,6 +128,7 @@ describe('loadMidi', () => {
     expect(first.sent.get('m1')?.notes).toBe(first.failed[0].notes);
     const second = await loadMidi(engine, 'p', tracks(), first.sent);
     expect(calls).toEqual(['m1', 'm2']);
+    expect([...second.kept]).toEqual(first.failed.map((f) => f.notes));
     expect(second.failed).toEqual([]);
     // A refused track has nothing to mute.
     const silent = new Set(['m1', 'm2']);
@@ -155,6 +156,7 @@ describe('loadMidi', () => {
     const silent = new Set(['m1']);
     const second = await loadMidi(engine, 'p', [m1], first.sent, silent);
     expect(second.failed).toEqual([]);
+    expect([...second.kept]).toEqual([]);
     expect(fake.midi.p.m1).toMatchObject({ mute: true });
 
     fail.all = true;

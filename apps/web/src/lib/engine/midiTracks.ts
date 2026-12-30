@@ -107,6 +107,8 @@ export interface MidiLoaded {
    * `notes` = what was sent then: it holds until that changes.
    */
   failed: { id: string; error: string; notes: string }[];
+  /** The `notes` not sent again: what failed of them then still does. */
+  kept: Set<string>;
 }
 
 /**
@@ -125,18 +127,23 @@ export async function loadMidi(
   const next = await removeGoneMidi(engine, project, tracks, sent);
   const waiting: string[] = [];
   const failed: MidiLoaded['failed'] = [];
+  const kept = new Set<string>();
   for (const { id: track, ...rest } of tracks) {
     const mute = silentTracks.has(track);
     const params = { project, track, ...rest };
     const notes = JSON.stringify(params);
     const was = next.get(track);
     if (was?.notes === notes) {
-      if (was.mute === mute) continue;
+      if (was.mute === mute) {
+        kept.add(notes);
+        continue;
+      }
       try {
         // A track the engine refused has nothing to mute.
         if (!was.refused)
           await engine.call('midi.set', { project, track, mute });
         next.set(track, { ...was, mute });
+        kept.add(notes);
         continue;
       } catch {
         // The whole track is sent, which says why when that fails too.
@@ -159,5 +166,5 @@ export async function loadMidi(
       next.set(track, { notes, mute, refused: true });
     }
   }
-  return { sent: next, waiting, failed };
+  return { sent: next, waiting, failed, kept };
 }
