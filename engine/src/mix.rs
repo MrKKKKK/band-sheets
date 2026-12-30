@@ -976,6 +976,31 @@ impl Blocks {
     }
 }
 
+/// What chosen channels gave after their faders, a block of at most
+/// [`BLOCK`] frames: what goes into the bus and, by the sends, into the
+/// returns. For the stems of a song written to files.
+struct Taps {
+    /// Project and channel.
+    places: Vec<(usize, usize)>,
+    /// Each place's left side, then its right.
+    sound: Vec<f32>,
+    /// Frames of this call mixed before this block.
+    at: usize,
+}
+
+impl Taps {
+    fn take(&mut self, project: usize, channel: usize, faded: &[[f32; BLOCK]; 2], n: usize) {
+        for (i, place) in self.places.iter().enumerate() {
+            if *place == (project, channel) {
+                for (side, faded) in faded.iter().enumerate() {
+                    let at = (2 * i + side) * BLOCK + self.at;
+                    self.sound[at..at + n].copy_from_slice(&faded[..n]);
+                }
+            }
+        }
+    }
+}
+
 /// A recording's count-in: `None` while the input has not flowed yet.
 #[derive(Debug, Clone, Copy)]
 struct Arm {
@@ -1133,6 +1158,8 @@ pub struct Renderer {
     synth: Synth,
     /// Writing a file, not playing ([`Renderer::to_file`]).
     file: bool,
+    /// Only while writing stems.
+    taps: Option<Taps>,
     feed: Feed,
     shared: Arc<Shared>,
 }
@@ -1187,6 +1214,7 @@ impl Renderer {
             probe: None,
             synth: Synth::new(f64::from(sample_rate)),
             file: false,
+            taps: None,
             feed,
             shared,
         }
@@ -1197,6 +1225,24 @@ impl Renderer {
     pub fn to_file(mut self) -> Self {
         self.file = true;
         self
+    }
+
+    /// Keeps what these channels (project, channel) give from now on
+    /// ([`Renderer::tapped`]). Then no call asks for more than [`BLOCK`]
+    /// frames.
+    pub fn tap(&mut self, places: Vec<(usize, usize)>) {
+        self.taps = Some(Taps {
+            sound: vec![0.0; places.len() * 2 * BLOCK],
+            places,
+            at: 0,
+        });
+    }
+
+    /// Both sides of what the `i`th channel of [`Renderer::tap`] gave in the
+    /// last call.
+    pub fn tapped(&self, i: usize) -> [&[f32]; 2] {
+        let sound = self.taps.as_ref().map_or(&[][..], |t| &t.sound);
+        [0, 1].map(|side| &sound[(2 * i + side) * BLOCK..][..BLOCK])
     }
 
     /// Takes what was sent, making no sound: between lines while nothing is
@@ -2028,8 +2074,15 @@ impl Renderer {
         let mut true_peak = 0.0f32;
         let mut short_term = None;
         let mut done = 0;
+        if let Some(taps) = &mut self.taps {
+            debug_assert!(frames <= BLOCK);
+            taps.sound.fill(0.0);
+        }
         while done < frames {
             let n = self.up_to_next((frames - done).min(BLOCK));
+            if let Some(taps) = &mut self.taps {
+                taps.at = done;
+            }
             let ahead = self.ahead();
             self.sounding = std::array::from_fn(|p| self.sounds(p));
             let block = &mut out[done * self.channels..(done + n) * self.channels];
@@ -2373,6 +2426,9 @@ impl Renderer {
                     }
                 }
                 strip.gains = gains;
+                if let Some(taps) = &mut self.taps {
+                    taps.take(slot, c, &b.faded, n);
+                }
                 let held = &self.shared.channel_peaks[slot][c];
                 hold_peak(&held[0], peak[0]);
                 hold_peak(&held[1], peak[1]);

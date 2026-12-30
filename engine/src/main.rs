@@ -39,7 +39,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ice_engine::exclusive::Exclusive;
-use ice_engine::export::{Done, Fault, Spec, Watch};
+use ice_engine::export::{Fault, Job, Watch, Written};
 use ice_engine::host::{Host, run_loads};
 use ice_engine::input::{InputControls, InputFault, InputInfo};
 use ice_engine::mix::{Controls, Renderer, Shared};
@@ -251,25 +251,23 @@ const TAKE_EVERY: Duration = Duration::from_millis(2);
 /// one file. Dropped, it stops (what is not finished is removed).
 struct Offline {
     watch: Arc<Watch>,
-    specs: Option<mpsc::Sender<Spec>>,
-    done: mpsc::Receiver<Result<Done, Fault>>,
+    jobs: Option<mpsc::Sender<Job>>,
+    done: mpsc::Receiver<Result<Written, Fault>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl Offline {
     fn start(rate: u32, shared: Arc<Shared>, watch: Arc<Watch>) -> (Self, Controls, DeviceInfo) {
         let (tx, rx) = ice_engine::mix::channel(RING);
-        let (specs, wanted) = mpsc::channel::<Spec>();
+        let (jobs, wanted) = mpsc::channel::<Job>();
         let (say_done, done) = mpsc::channel();
         let its_watch = watch.clone();
         let thread = std::thread::spawn(move || {
             let mut renderer = Renderer::new(rate, 2, rx, shared).to_file();
             loop {
                 match wanted.recv_timeout(TAKE_EVERY) {
-                    Ok(spec) => {
-                        let done =
-                            ice_engine::export::render(&mut renderer, rate, &spec, &its_watch);
-                        let _ = say_done.send(done);
+                    Ok(job) => {
+                        let _ = say_done.send(job.run(&mut renderer, rate, &its_watch));
                     }
                     Err(mpsc::RecvTimeoutError::Timeout) => renderer.take_commands(),
                     Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -286,7 +284,7 @@ impl Offline {
         };
         let offline = Self {
             watch,
-            specs: Some(specs),
+            jobs: Some(jobs),
             done,
             thread: Some(thread),
         };
@@ -297,7 +295,7 @@ impl Offline {
 impl Drop for Offline {
     fn drop(&mut self) {
         self.watch.cancel.store(true, Ordering::Relaxed);
-        self.specs = None;
+        self.jobs = None;
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -1045,9 +1043,9 @@ fn main() {
                 Reply::Loudness(id, job) => {
                     let _ = loudness.send((id, job));
                 }
-                Reply::Render(id, spec) => {
-                    let specs = output.offline.as_ref().and_then(|o| o.specs.as_ref());
-                    if specs.is_some_and(|s| s.send(spec).is_ok()) {
+                Reply::Render(id, job) => {
+                    let jobs = output.offline.as_ref().and_then(|o| o.jobs.as_ref());
+                    if jobs.is_some_and(|j| j.send(job).is_ok()) {
                         rendering = Some(id);
                     }
                 }
