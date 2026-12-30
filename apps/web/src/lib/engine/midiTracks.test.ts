@@ -134,4 +134,33 @@ describe('loadMidi', () => {
     await loadMidi(engine, 'p', tracks(), second.sent, silent);
     expect(calls).toEqual(['m1', 'm2', 'm1']);
   });
+
+  it('sends the whole track when its mute fails, and stops a refused one', async () => {
+    const fake = createFakeEngine({ state: 'running' });
+    const fail = { mute: false, all: false };
+    const engine = {
+      call: async (
+        method: Parameters<typeof fake.call>[0],
+        params?: Record<string, unknown>,
+      ) => {
+        const whole = 'clips' in params!;
+        if (method === 'midi.set' && (fail.all || (fail.mute && !whole)))
+          throw new Error('no');
+        return fake.call(method, params);
+      },
+    };
+    const [m1] = tracks();
+    const first = await loadMidi(engine, 'p', [m1], new Map());
+    fail.mute = true;
+    const silent = new Set(['m1']);
+    const second = await loadMidi(engine, 'p', [m1], first.sent, silent);
+    expect(second.failed).toEqual([]);
+    expect(fake.midi.p.m1).toMatchObject({ mute: true });
+
+    fail.all = true;
+    const bass: EngineMidiTrack = { ...m1, sound: 'bass' };
+    const third = await loadMidi(engine, 'p', [bass], second.sent, silent);
+    expect(third.failed.map((f) => f.id)).toEqual(['m1']);
+    expect(fake.midi.p.m1).toBeUndefined();
+  });
 });

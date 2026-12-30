@@ -2,6 +2,7 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
 } from '@testing-library/react';
@@ -23,6 +24,7 @@ import {
   LOAD_AFTER_MS,
   SONG_PROJECT,
   WAITING_CLIPS_EVERY_MS,
+  useWorkspaceEngine,
 } from '../../hooks/useWorkspaceEngine';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { MidiProvider } from '../MidiProvider/MidiProvider';
@@ -1030,6 +1032,48 @@ describe('WorkspaceFrame and MIDI tracks (#340 D11)', () => {
           params: { project: SONG_PROJECT, track: 'm1' },
         },
       ]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+const NO_SONG = {};
+
+describe('WorkspaceFrame and a MIDI clip that could not be read (#340 D11)', () => {
+  it('forgets the failure once the track was sent again', async () => {
+    const engine = createFakeAudioEngine();
+    let bad = true;
+    const call = engine.call;
+    engine.call = async (method, params) => {
+      const answer = await call(method, params);
+      return method === 'midi.set'
+        ? {
+            waiting: bad ? ['k2'] : [],
+            failed: bad ? [{ id: 'k1', error: 'not MIDI' }] : [],
+          }
+        : answer;
+    };
+    const text = createSongTextStore();
+    text.set(`{title: 帰り道}
+{x_track: m1 | ピアノ | midi}
+{x_clip: k1 | m1 | ${'5'.repeat(64)}.mid | bar: 2.1 | in: 0 | len: 960}
+{x_clip: k2 | m1 | ${'6'.repeat(64)}.mid | bar: 3.1 | in: 0 | len: 960}
+`);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const { result } = renderHook(() =>
+        useWorkspaceEngine(engine, NO_SONG, text, 's1'),
+      );
+      await act(async () => {
+        await result.current.prepare();
+      });
+      expect(result.current.failedClips).toEqual(['k1']);
+      bad = false;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(WAITING_CLIPS_EVERY_MS + 600);
+      });
+      expect(result.current.failedClips).toEqual([]);
     } finally {
       vi.useRealTimers();
     }

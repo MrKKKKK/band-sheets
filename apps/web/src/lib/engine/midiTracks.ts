@@ -132,10 +132,15 @@ export async function loadMidi(
     const was = next.get(track);
     if (was?.notes === notes) {
       if (was.mute === mute) continue;
-      // A track the engine refused has nothing to mute.
-      if (!was.refused) await engine.call('midi.set', { project, track, mute });
-      next.set(track, { ...was, mute });
-      continue;
+      try {
+        // A track the engine refused has nothing to mute.
+        if (!was.refused)
+          await engine.call('midi.set', { project, track, mute });
+        next.set(track, { ...was, mute });
+        continue;
+      } catch {
+        // The whole track is sent, which says why when that fails too.
+      }
     }
     try {
       const answer = (await engine.call('midi.set', { ...params, mute })) as {
@@ -148,6 +153,9 @@ export async function loadMidi(
       next.set(track, { notes: late.length > 0 ? '' : notes, mute });
     } catch (e) {
       failed.push({ id: track, error: String(e), notes });
+      // What it played before is not the song any more, nor can be muted.
+      if (was && !was.refused)
+        await engine.call('midi.remove', { project, track }).catch(() => {});
       next.set(track, { notes, mute, refused: true });
     }
   }
