@@ -556,31 +556,34 @@ impl First<'_> {
             renderer.render(&mut block);
             for (n, latency) in self.latencies.iter().enumerate() {
                 bytes.clear();
-                let mut last = 0;
+                // The first and the last frame that is heard: the first is
+                // counted when `written` ends between them.
+                let mut sounds = None;
                 for i in 0..BLOCK {
                     // A damaged clip may hold a NaN.
                     let frame = pick(renderer, &block, n, i);
                     let frame = frame.map(|v| if v.is_finite() { v } else { 0.0 });
                     if frame.iter().any(|v| v.abs() >= QUIET) {
-                        last = (kept + i as u64 + 1).saturating_sub(*latency);
+                        let at = (kept + i as u64 + 1).saturating_sub(*latency);
+                        sounds = Some((sounds.map_or(at, |(first, _)| first), at));
                     }
                     for v in frame {
                         bytes.extend_from_slice(&v.to_le_bytes());
                     }
                 }
                 out.write_all(&bytes).map_err(&failed)?;
-                if last > 0 {
-                    ahead.push(last);
+                if let Some((first, last)) = sounds {
+                    ahead.extend([first, last]);
                 }
             }
             kept += BLOCK as u64;
             // What there is of every sound.
             let written = kept.saturating_sub(latest);
-            ahead.retain(|&last| {
-                if last <= written {
-                    heard = heard.max(last);
+            ahead.retain(|&at| {
+                if at <= written {
+                    heard = heard.max(at);
                 }
-                last > written
+                at > written
             });
             watch.set(self.share * (written as f64 / end as f64).min(1.0));
             let over = heard.max(end);
@@ -1504,14 +1507,14 @@ mod tests {
         }
     }
 
-    /// Sounds again long after what it was given.
-    struct Echo(u32);
+    /// Sounds again long after what it was given, for these frames.
+    struct Echo(u32, std::ops::Range<u32>);
 
     impl Effect for Echo {
         fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
             for i in 0..input[0].len() {
                 self.0 += u32::from(playing);
-                let v = if self.0 == 150_000 { 0.5 } else { 0.0 };
+                let v = if self.1.contains(&self.0) { 0.5 } else { 0.0 };
                 output[0][i] = v;
                 output[1][i] = v;
             }
@@ -1529,7 +1532,9 @@ mod tests {
             "channel.set",
             json!({ "project": "s", "kind": "return", "id": "rv" }),
         );
-        e.insert("track", json!("t"), || (Box::new(Echo(0)), 0));
+        e.insert("track", json!("t"), || {
+            (Box::new(Echo(0, 150_000..150_001)), 0)
+        });
         e.insert("return", json!("rv"), || (Box::new(Hush), 24_000));
         let ids = [("track", "t"), ("return", "rv")];
         let Reply::Render(_, job) = stems(&mut e, &ids, json!({})) else {
@@ -1538,6 +1543,28 @@ mod tests {
         let done = job.run(&mut e.renderer, RATE, &e.watch);
         let answer = e.server.render_done(&json!(1), done);
         assert_eq!(answer["result"]["frames"], 96_000, "{answer}");
+    }
+
+    #[test]
+    fn a_stem_that_sounds_again_just_in_time_is_not_cut() {
+        // From the last frame of the second of silence on; the return is
+        // late by no whole number of blocks.
+        let mut e = Engine::new("in-time");
+        e.clip("c", &tone(1_000, 0.25), json!({}));
+        let rv = json!({ "project": "s", "kind": "return", "id": "rv" });
+        e.call("channel.set", rv);
+        e.insert("track", json!("t"), || {
+            (Box::new(Echo(0, 143_950..160_000)), 0)
+        });
+        e.insert("return", json!("rv"), || (Box::new(Hush), 24_100));
+        let Reply::Render(_, job) = stems(&mut e, &[("track", "t"), ("return", "rv")], json!({}))
+        else {
+            panic!("a job")
+        };
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        // `Echo` counts its first frame as 1.
+        assert_eq!(answer["result"]["frames"], 159_999, "{answer}");
     }
 
     struct Hush;
