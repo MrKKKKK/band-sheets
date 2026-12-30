@@ -1013,7 +1013,13 @@ fn main() {
                     };
                     write_line(&out, &answer);
                 }
-                Reply::State { id, serial, path } => {
+                Reply::State {
+                    id,
+                    serial,
+                    path,
+                    keep,
+                } => {
+                    let unsaved = keep && host.unsaved().contains(&serial);
                     let answer = match host
                         .save_state(serial)
                         .map(|bytes| write_state(&path, &bytes))
@@ -1030,6 +1036,9 @@ fn main() {
                         }
                         Err(why) => failure(&id, why),
                     };
+                    if unsaved {
+                        host.mark_unsaved(serial);
+                    }
                     write_line(&out, &answer);
                 }
                 Reply::Peaks(id, path) => {

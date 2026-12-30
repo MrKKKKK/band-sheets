@@ -1,6 +1,7 @@
 mod ai_import;
 mod drops;
 mod engine;
+mod export;
 mod import;
 mod mcp;
 mod midi;
@@ -45,6 +46,10 @@ pub fn run() {
             app.manage(ai_import::Asks::new(imports.clone()));
             app.manage(imports);
             app.manage(mcp::state(app.handle()));
+            app.manage(std::sync::Arc::new(export::state(
+                app.path().app_config_dir().ok(),
+                app.path().app_local_data_dir().ok(),
+            )));
             app.manage(drops::Drops::default());
             app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
@@ -137,6 +142,13 @@ pub fn run() {
             import::import_cancel,
             import::import_store,
             import::import_discard,
+            export::export_target,
+            export::export_pick,
+            export::export_start,
+            export::export_status,
+            export::export_cancel,
+            export::export_dismiss,
+            export::export_reveal,
             plugins::plugins_status,
             plugins::plugins_scan,
             plugins::plugins_retry,

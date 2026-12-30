@@ -117,7 +117,9 @@
 //!   D7-3b): writes a running insert's state (the plugin's own bytes, at
 //!   most [`MAX_STATE_BYTES`]) to the file at `path` ([`Reply::State`], on
 //!   the main thread); answers `{bytes}`. The desktop stores it as a
-//!   `<sha256>.state` blob the insert's line names.
+//!   `<sha256>.state` blob the insert's line names. With `keep: true`
+//!   (protocol 25, for a file written of the song) a state not saved yet
+//!   stays so.
 //! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
@@ -223,7 +225,9 @@
 //!   plugin sent is loaded ([`Reply::Render`]). Answers `{frames, rate,
 //!   bits, loudness, samplePeak, truePeak, over, latencyCapped, inserts}`:
 //!   LUFS to 0.1, dBFS / dBTP to 0.01 (null for silence), `over` = a sample
-//!   past 0 dBFS (cut off in 16 / 24 bits), `latencyCapped` = plugins too
+//!   past 0 dBFS (cut off in 16 / 24 bits), with `overs` = in how many
+//!   places and `firstOver` = the first one's frame (protocol 25; null for
+//!   none), `latencyCapped` = plugins too
 //!   late to line up, `inserts` = as in the meters. A fault is -32008 with
 //!   `data.reason` (`cancelled` / `empty` / `tooLong` / `full` / `other`).
 //!   Meanwhile only `render.cancel` and `engine.*` are taken, and the
@@ -257,7 +261,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 24;
+pub const PROTOCOL: u32 = 25;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -424,6 +428,8 @@ pub enum Reply {
         id: Value,
         serial: u64,
         path: PathBuf,
+        /// A state not saved yet stays so.
+        keep: bool,
     },
     /// Read the peaks of the file at the path on the peaks thread
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
@@ -1238,6 +1244,8 @@ impl Server {
                 "samplePeak": peak(done.sample_peak),
                 "truePeak": peak(done.true_peak),
                 "over": done.sample_peak > 1.0,
+                "overs": done.overs,
+                "firstOver": done.first_over,
                 "latencyCapped": self.latency_capped(),
                 "inserts": inserts,
             }),
@@ -1651,7 +1659,12 @@ impl Server {
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "insert.state" => match self.insert_state(params) {
-                Ok((serial, path)) => Reply::State { id, serial, path },
+                Ok((serial, path)) => Reply::State {
+                    id,
+                    serial,
+                    path,
+                    keep: params.get("keep") == Some(&Value::Bool(true)),
+                },
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
             "insert.editor" => match self.editor(params) {
@@ -6031,6 +6044,7 @@ mod tests {
                 id: json!(6),
                 serial,
                 path: PathBuf::from("C:/t/s.bin"),
+                keep: false,
             }
         );
         for bad in [

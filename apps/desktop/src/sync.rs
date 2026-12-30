@@ -531,6 +531,11 @@ impl Sync {
         Ok(path.is_file().then_some(path))
     }
 
+    /// The sync root chosen.
+    pub fn root(&self) -> Result<Option<PathBuf>, String> {
+        Ok(self.lock()?.settings.root.clone())
+    }
+
     /// Whether a sync root is chosen (a take needs `blobs/` to go to).
     pub fn has_root(&self) -> Result<bool, String> {
         Ok(self.lock()?.settings.root.is_some())

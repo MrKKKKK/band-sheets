@@ -1472,6 +1472,41 @@ impl Engine {
         stored
     }
 
+    /// Writes the state of insert `who` as it runs now to `file` (#328),
+    /// without counting it as saved; false when it does not run here as
+    /// `insert` (`path` and `plugin`) says.
+    pub fn live_state(&self, who: &Value, insert: &Map<String, Value>, file: &Path) -> bool {
+        let Some(path) = file.to_str() else {
+            return false;
+        };
+        let text = |key: &str| who[key].as_str().unwrap_or_default().to_string();
+        let same = {
+            let i = self.lock();
+            let key = (text("project"), text("kind"), text("id"));
+            let given = i.wanted.inserts.get(&key).and_then(|p| p.get("inserts"));
+            let given = given.and_then(Value::as_array).into_iter().flatten();
+            i.state == EngineState::Running
+                && !i.without_plugins
+                && given
+                    .into_iter()
+                    .find(|g| g["id"] == who["insert"])
+                    .is_some_and(|g| {
+                        ["path", "plugin"]
+                            .iter()
+                            .all(|k| g.get(k) == insert.get(*k))
+                    })
+        };
+        if !same {
+            return false;
+        }
+        let mut params = who.clone();
+        params["path"] = json!(path);
+        params["keep"] = json!(true);
+        self.request("insert.state", params, CLIP_TIMEOUT)
+            .inspect_err(|e| log::warn!("export: a plugin's state was not read: {e}"))
+            .is_ok()
+    }
+
     /// Stops the recording and stores its takes one by one with `put` (→
     /// the blob's name), removing each take's file once it is stored.
     /// Answers `{rate, in, len, tick, dropped, limited, measured, takes:
@@ -1779,7 +1814,7 @@ fn audio_stuck(i: &mut Inner) -> bool {
 
 /// The channel `insert.set`'s params name, as an insert's `who` lacking
 /// its `insert`.
-fn channel_who(params: &Map<String, Value>) -> Value {
+pub fn channel_who(params: &Map<String, Value>) -> Value {
     let text = |key: &str| params.get(key).cloned().unwrap_or(Value::Null);
     editor_of(&Value::Object(Map::from_iter([
         ("project".into(), text("project")),
@@ -1999,7 +2034,7 @@ pub fn engine_call(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
 
     /// The engine `npm run build:engine -w apps/desktop` put in `binaries/`
@@ -2105,7 +2140,7 @@ mod tests {
 
     /// The engine's test CLAP plugin, built with cargo; a copy for each
     /// test (one an engine has open cannot be written over).
-    fn test_clap() -> PathBuf {
+    pub fn test_clap() -> PathBuf {
         let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
         let status = Command::new(cargo)
             .args(["build", "-p", "ice-test-clap"])
@@ -2129,7 +2164,7 @@ mod tests {
 
     /// A state file for the test plugin: gain 1 and `fault` (1 = crash in
     /// `process`, 2 = hang there).
-    fn fault_state(fault: u8) -> PathBuf {
+    pub fn fault_state(fault: u8) -> PathBuf {
         let mut bytes = b"ICET\x01".to_vec();
         bytes.extend_from_slice(&1.0f32.to_le_bytes());
         bytes.push(fault);
@@ -2157,6 +2192,28 @@ mod tests {
 
     fn fx1() -> Value {
         json!({ "project": "song", "kind": "master", "insert": "fx1" })
+    }
+
+    #[test]
+    fn a_running_inserts_state_is_read_for_a_file() {
+        let engine = engine();
+        let clap = test_clap();
+        let file = clap.with_file_name("now.state");
+        let mut insert = Map::new();
+        insert.insert("path".into(), json!(clap.display().to_string()));
+        assert!(!engine.live_state(&fx1(), &insert, &file), "not running");
+        engine.start().unwrap();
+        engine.call("project.set", json!({ "id": "song" })).unwrap();
+        faulty_master(&engine, &clap, &fault_state(0));
+        assert!(engine.live_state(&fx1(), &insert, &file));
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            std::fs::read(fault_state(0)).unwrap()
+        );
+        // The line names another plugin by now.
+        insert.insert("path".into(), json!("C:/other.clap"));
+        assert!(!engine.live_state(&fx1(), &insert, &file));
+        engine.shutdown();
     }
 
     #[test]
