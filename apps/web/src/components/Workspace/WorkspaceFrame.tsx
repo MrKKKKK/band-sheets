@@ -179,6 +179,10 @@ export type WorkspaceFrameProps = {
   /** The performance panel is in its own window (Root's state). */
   poppedOut?: boolean;
   onPoppedOut?(open: boolean): void;
+  /** Whether a take is being recorded; stable. */
+  onRecording?(recording: boolean): void;
+  /** In the top band: a label of the app's, not of the song. */
+  notice?: ReactNode;
   /** Tests: the channels between the windows. */
   popoutChannels?: ChannelFactory;
   children: ReactNode;
@@ -243,6 +247,8 @@ export function WorkspaceFrame({
   poppedOut = false,
   onPoppedOut,
   popoutChannels,
+  onRecording,
+  notice = null,
   children,
 }: WorkspaceFrameProps) {
   const t = useT();
@@ -343,6 +349,12 @@ export function WorkspaceFrame({
     prepare: audio.prepare,
     unnamed: t('arrange.kind.audio'),
   });
+  const taking = audio.recording !== null;
+  useEffect(() => {
+    if (!taking || !onRecording) return;
+    onRecording(true);
+    return () => onRecording(false);
+  }, [taking, onRecording]);
   // Writing the song to a file (#328): followed in every mode, begun only
   // from 制作 (a setlist plays its songs in other keys and tempos).
   const exporting = useSongExport(engine ? exportCommands : null);
@@ -893,6 +905,7 @@ export function WorkspaceFrame({
             onOpen={openExport}
           />
         ) : null}
+        {notice}
         {session ? null : <span className={styles.place}>{place}</span>}
       </header>
       {session && set ? (

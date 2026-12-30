@@ -465,9 +465,7 @@ describe('useDeviceSync in the desktop app (#156)', () => {
     await waitFor(() =>
       expect(loadBase(a.storage, 'song-1')?.text).toBe(fromA),
     );
-    act(() => {
-      window.dispatchEvent(new Event('focus'));
-    });
+    act(() => b.hook.result.current.readNew());
     await waitFor(() => expect(b.incoming).toEqual([fromA]));
     a.hook.unmount();
     b.hook.unmount();

@@ -7,7 +7,6 @@
  */
 import type { ReactNode } from 'react';
 import { useT } from '../../hooks/useT';
-import type { ImportDamage } from '../../lib/audioImport/audioImport';
 import {
   notesOf,
   type ImportNote,
@@ -16,9 +15,11 @@ import {
   type ImportState,
 } from '../../lib/audioImport/importer';
 import {
+  damageWords,
   gb,
   importCounts,
   importWords,
+  reasonWords,
   refusalWords,
   type Ghost,
   type ImportRefusal,
@@ -269,34 +270,6 @@ export function ImportBand({
   );
 }
 
-const REASONS: Record<string, MessageKey> = {
-  unsupported: 'arrange.import.reason.unsupported',
-  damaged: 'arrange.import.reason.damaged',
-  cannotOpen: 'arrange.import.reason.cannotOpen',
-  empty: 'arrange.import.reason.empty',
-  tooLong: 'arrange.import.reason.tooLong',
-  noSpace: 'arrange.import.reason.noSpace',
-  folder: 'arrange.import.refuse.folder',
-  notWritten: 'arrange.import.reason.notWritten',
-};
-
-/** Seconds → 「2:13」. */
-function clock(seconds: number): string {
-  const s = Math.floor(seconds);
-  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-}
-
-function damageWords(damage: ImportDamage, t: Translate): string[] {
-  const lines: [number | undefined, MessageKey][] = [
-    [damage.shiftedAt, 'arrange.import.damage.shifted'],
-    [damage.holeAt, 'arrange.import.damage.hole'],
-    [damage.cutAt, 'arrange.import.damage.cut'],
-  ];
-  return lines.flatMap(([at, key]) =>
-    at === undefined || at === null ? [] : [t(key, { time: clock(at) })],
-  );
-}
-
 const NOTES: Record<ImportNote, MessageKey> = {
   channels: 'arrange.import.note.channels',
   delay: 'arrange.import.note.delay',
@@ -304,16 +277,8 @@ const NOTES: Record<ImportNote, MessageKey> = {
 };
 
 function rowWords(row: ImportRow, t: Translate): string[] {
-  if (row.state === 'failed') {
-    const key = REASONS[row.reason ?? ''];
-    return [
-      key
-        ? t(key)
-        : t('arrange.import.failed', {
-            error: row.message || (row.reason ?? ''),
-          }),
-    ];
-  }
+  if (row.state === 'failed')
+    return [reasonWords(row.reason ?? '', row.message ?? '', t)];
   if (row.state !== 'placed') return damageWords(row.info?.damage ?? {}, t);
   const notes = notesOf(row.info).map((n) =>
     t(NOTES[n], { count: String(row.info?.sourceChannels ?? 0) }),

@@ -20,7 +20,7 @@ use band_sheets_core::mcp::{
     DraftRequest, ImportAnswer, ImportRequest, ImportState, LeftOutFile, SongRead,
 };
 use serde::Serialize;
-use tauri::State as Managed;
+use tauri::{AppHandle, Manager, State as Managed, UserAttentionType};
 
 use crate::import::{Batch, Imports, Stored};
 use crate::mcp::{Mcp, now_ms};
@@ -70,9 +70,12 @@ pub struct Ask {
 
 /// What [`Asks::next`] answers.
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct News {
     pub seq: u64,
     pub ask: Option<Ask>,
+    /// How long the question still stands; none once it is answered.
+    pub left_ms: Option<u64>,
 }
 
 struct Current {
@@ -282,6 +285,11 @@ impl Asks {
         News {
             seq: inner.seq,
             ask: inner.current.as_ref().map(|c| c.ask.clone()),
+            left_ms: inner
+                .current
+                .as_ref()
+                .filter(|c| !c.ask.allowed)
+                .map(|c| ANSWER_IN.saturating_sub(c.since.elapsed()).as_millis() as u64),
         }
     }
 
@@ -315,10 +323,8 @@ impl Asks {
                 return Err(e);
             }
         }
-        self.imports.start(batch).inspect_err(|e| {
-            // Allowed, but nothing is read: it would wait for ever.
-            let _ = self.give_up(id, false, e.clone());
-        })
+        // When it cannot begin the page ends the request, which is noted.
+        self.imports.start(batch)
     }
 
     /// Puts files that were read into `blobs/`: all of them, or none.
@@ -358,7 +364,8 @@ impl Asks {
         Ok(ask)
     }
 
-    /// The person says no (`refused`), or it cannot be done.
+    /// The person says no (`refused`; also while the files are read), or it
+    /// cannot be done.
     fn give_up(&self, id: u32, refused: bool, reason: String) -> Result<Ask, String> {
         let mut inner = self.lock();
         let ask = match &inner.current {
@@ -442,8 +449,19 @@ pub fn mcp_import_draft(
     Ok(())
 }
 
-/// The person refuses (`refused`), or the import cannot be done; `reason`
-/// is told to the AI.
+/// Has the main window's taskbar button flash while the question stands and
+/// the person is somewhere else.
+#[tauri::command(async)]
+pub fn mcp_import_attention(app: AppHandle, on: bool) {
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let away = !window.is_focused().unwrap_or(false);
+    let _ = window.request_user_attention((on && away).then_some(UserAttentionType::Informational));
+}
+
+/// The person refuses or stops it (`refused`), or the import cannot be
+/// done; `reason` is told to the AI.
 #[tauri::command(async)]
 pub fn mcp_import_end(
     asks: Managed<'_, Asks>,
@@ -455,7 +473,9 @@ pub fn mcp_import_end(
     let why = reason.clone();
     let ask = asks.give_up(id, refused, reason)?;
     let name = song_name(&ask.song_title, &ask.song);
-    let text = if refused {
+    let text = if refused && ask.allowed {
+        format!("「{name}」への音声ファイルの読み込みは途中でやめられました")
+    } else if refused {
         format!("「{name}」への音声ファイルの読み込みは許可されませんでした")
     } else {
         format!("「{name}」に音声ファイルを読み込めませんでした：{why}")
@@ -511,6 +531,8 @@ mod tests {
         let shown: Vec<_> = ask.files.iter().map(|f| (&*f.folder, &*f.name)).collect();
         assert_eq!(shown, [(r"C:\Music", "ギター.wav"), ("D:/", "a.mp3")]);
         assert!(!ask.allowed);
+        let left = news.left_ms.expect("still asked");
+        assert!(left > 590_000 && left <= 600_000, "{left}");
 
         // One at a time; the AI hears that the person has not answered.
         assert!(asks.ask("other", "曲A", &files).is_err());
@@ -538,6 +560,7 @@ mod tests {
         let files = request(&[burst.to_str().unwrap(), r"C:\no\such\file.wav"]);
         let id = asks.ask("", "曲A", &files).unwrap();
         let batch = asks.allow(id).unwrap().batch;
+        assert_eq!(asks.next(None, SOON).left_ms, None);
         assert!(asks.allow(id).is_err(), "once");
         assert_eq!(asks.wait(id, SOON).unwrap().state, ImportState::Reading);
         let until = Instant::now() + Duration::from_secs(20);
@@ -574,6 +597,23 @@ mod tests {
         assert_eq!(asks.wait(id, SOON).unwrap().state, done);
         assert!(asks.imports.status(batch).is_err(), "forgotten");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_person_can_stop_it_while_it_reads() {
+        let (asks, dir) = asks("stop");
+        asks.next(None, SOON);
+        let burst = media("burst.ogg");
+        let id = asks
+            .ask("ai", "曲A", &request(&[burst.to_str().unwrap()]))
+            .unwrap();
+        let batch = asks.allow(id).unwrap().batch;
+        assert!(asks.give_up(id, true, "stopped".into()).unwrap().allowed);
+        assert!(asks.imports.status(batch).is_err(), "given up");
+        assert!(asks.store(id, &[0], |_| unreachable!()).is_err());
+        let state = asks.wait(id, SOON).unwrap().state;
+        assert!(matches!(state, ImportState::Refused { reason } if reason == "stopped"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

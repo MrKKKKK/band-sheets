@@ -9,6 +9,7 @@
 import type {
   ImportBatch,
   ImportCommands,
+  ImportDamage,
   ImportFile,
   ImportStored,
 } from '../audioImport/audioImport';
@@ -42,6 +43,8 @@ export interface AiImportAsk {
 export interface AiImportNews {
   seq: number;
   ask: AiImportAsk | null;
+  /** How long the question still stands; null once it is answered. */
+  leftMs: number | null;
 }
 
 export interface LeftOutFile {
@@ -69,6 +72,8 @@ export interface AiImportCommands {
   ): Promise<void>;
   /** `reason` is told to the AI. */
   end(id: number, refused: boolean, reason: string): Promise<void>;
+  /** The app's taskbar button flashes when the person is somewhere else. */
+  attention(on: boolean): Promise<void>;
 }
 
 export function desktopAiImport(invoke: DesktopInvoke): AiImportCommands {
@@ -89,11 +94,24 @@ export function desktopAiImport(invoke: DesktopInvoke): AiImportCommands {
       invoke('mcp_import_draft', { id, ...draft }) as Promise<void>,
     end: (id, refused, reason) =>
       invoke('mcp_import_end', { id, refused, reason }) as Promise<void>,
+    attention: (on) => invoke('mcp_import_attention', { on }) as Promise<void>,
   };
 }
 
+/** What the person is told when nothing went in; `files` = see each file. */
+export type AiImportCause = 'files' | 'song' | 'place' | 'store' | 'other';
+
 /** Why it cannot be done, in English for the AI. */
-class Impossible extends Error {}
+class Impossible extends Error {
+  readonly why: AiImportCause;
+  constructor(message: string, why: AiImportCause = 'place') {
+    super(message);
+    this.why = why;
+  }
+}
+
+/** The person stopped it. */
+class Stopped extends Error {}
 
 /** `text` with the files where the AI wants them. */
 function withFiles(
@@ -101,7 +119,7 @@ function withFiles(
   ask: AiImportAsk,
   files: readonly Omit<PlacedImport, 'track'>[],
   unnamed: string,
-): { text: string; place: BarBeat } {
+): { text: string; place: BarBeat; trackName: string | null } {
   const song = parseSong(text);
   const engine = songToEngine(song);
   const { section, occurrence, bar, beat, track } = ask;
@@ -116,7 +134,7 @@ function withFiles(
   const size = engine.barSizes[place.bar - 1] ?? engine.barSizes.at(-1);
   if (beat > (size?.num ?? 4))
     throw new Impossible(`bar ${bar} has no beat ${beat}`);
-  const audio = song.timeline?.tracks.some(
+  const audio = song.timeline?.tracks.find(
     (t) => t.id === track && t.kind === 'audio' && !t.duplicate,
   );
   if (track !== null && !audio)
@@ -131,28 +149,46 @@ function withFiles(
     throw new Impossible('the song text has a section that is not closed');
   if (typeof out !== 'string')
     throw new Impossible(`the song has room for only ${out.left} ${out.kind}`);
-  return { text: out, place };
+  return { text: out, place, trackName: audio?.name ?? null };
+}
+
+/** What became of a file; `reason` null = it is in the draft. */
+export interface AiImportResult {
+  name: string;
+  /** The desktop's (`unsupported`, …) or `damaged`. */
+  reason: string | null;
+  message: string;
+  damage: ImportDamage | null;
 }
 
 export type AiImportState =
   | null
-  /** `place` = bar.beat from the song's start. */
-  | { phase: 'asking'; ask: AiImportAsk; place: BarBeat }
-  | { phase: 'reading' | 'writing'; ask: AiImportAsk; files: ImportFile[] }
   | {
-      phase: 'done';
+      phase: 'asking';
       ask: AiImportAsk;
-      imported: string[];
-      leftOut: LeftOutFile[];
+      /** bar.beat from the song's start. */
+      place: BarBeat;
+      /** The track it goes to; null = a new one each. */
+      trackName: string | null;
+      /** When it counts as refused (`now`'s clock). */
+      until: number;
     }
+  /** Nobody answered in time. */
+  | { phase: 'expired'; ask: AiImportAsk }
+  | { phase: 'reading' | 'writing'; ask: AiImportAsk; files: ImportFile[] }
+  | { phase: 'done'; ask: AiImportAsk; files: AiImportResult[] }
   | {
       phase: 'failed';
       ask: AiImportAsk;
-      reason: string;
-      leftOut: LeftOutFile[];
+      cause: AiImportCause;
+      /** The error behind it, for `store` and `other`. */
+      detail: string;
+      files: AiImportResult[];
     };
 
 const STATUS_EVERY_MS = 150;
+/** The desktop's clock and the page's need not agree to the second. */
+const LATE_BY_MS = 5000;
 /** The song can change while the draft is written. */
 const DRAFT_TRIES = 3;
 const ANY_BLOB = `${'0'.repeat(64)}.wav`;
@@ -171,32 +207,40 @@ export type AiImports = ReturnType<typeof createAiImports>;
 
 export function createAiImports({
   commands,
-  unnamed,
   sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+  now = Date.now,
 }: {
   commands: AiImportCommands;
-  /** A track's name for a file without one. */
-  unnamed: () => string;
   sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
 }) {
   let state: AiImportState = null;
-  let gone = false;
-  let started = false;
+  /** A track's name for a file without one. */
+  let unnamed = '';
+  /** Which `start` listens; null = none. */
+  let listening: object | null = null;
+  /** The request the person stopped while its files were read. */
+  let stopped = 0;
   /** The request seen last (the news repeat it). */
   let seen = 0;
   /** The import being done: the next question waits for its end. */
   let work: Promise<void> = Promise.resolve();
   const listeners = new Set<() => void>();
   const set = (next: AiImportState) => {
-    if (gone) return;
+    const asked = state?.phase === 'asking';
     state = next;
+    if (asked !== (next?.phase === 'asking'))
+      void commands.attention(!asked).catch(() => {});
     for (const l of [...listeners]) l();
   };
   const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   /** A new request: shown only when it could be done. */
-  const take = async (ask: AiImportAsk) => {
+  const take = async (ask: AiImportAsk, leftMs: number | null, me: object) => {
+    const until = now() + (leftMs ?? 0);
     await work;
+    // Stopped meanwhile: who listens now takes it.
+    if (listening !== me) return;
     // Over already (the desktop says so in its next news) is no matter.
     const end = (reason: string) =>
       commands.end(ask.id, false, reason).catch(() => {});
@@ -212,26 +256,33 @@ export function createAiImports({
         info: ANY_INFO,
         blob: ANY_BLOB,
       }));
-      const { place } = withFiles(text, ask, files, unnamed());
-      set({ phase: 'asking', ask, place });
+      const { place, trackName } = withFiles(text, ask, files, unnamed);
+      if (listening !== me) return;
+      set({ phase: 'asking', ask, place, trackName, until });
     } catch (e) {
+      if (listening !== me) return;
       await end(reasonOf(e));
     }
   };
 
-  const hear = async () => {
+  const hear = async (me: object) => {
     let after: number | null = null;
-    while (!gone) {
+    while (listening === me) {
       try {
         const news: AiImportNews = await commands.next(after);
-        if (gone) return;
+        if (listening !== me) return;
         after = news.seq;
         const { ask } = news;
-        // Nobody answered in time: the question goes.
-        if (state?.phase === 'asking' && state.ask.id !== ask?.id) set(null);
+        // It ended without the person: in time, or the app was not heard.
+        if (state?.phase === 'asking' && state.ask.id !== ask?.id)
+          set(
+            now() >= state.until - LATE_BY_MS
+              ? { phase: 'expired', ask: state.ask }
+              : null,
+          );
         if (ask && ask.id !== seen) {
           seen = ask.id;
-          await take(ask);
+          await take(ask, news.leftMs, me);
         } else if (!ask) seen = 0;
       } catch {
         await sleep(1000);
@@ -240,43 +291,58 @@ export function createAiImports({
   };
 
   const run = async (ask: AiImportAsk) => {
-    let leftOut: LeftOutFile[] = [];
+    let results: AiImportResult[] = [];
+    const step = (files: ImportFile[], phase: 'reading' | 'writing') => {
+      if (stopped === ask.id) throw new Stopped();
+      set({ phase, ask, files });
+    };
+    const as = <T>(why: AiImportCause, work: Promise<T>): Promise<T> =>
+      work.catch((e: unknown) => {
+        throw new Impossible(reasonOf(e), why);
+      });
     try {
-      const update = (files: ImportFile[], phase: 'reading' | 'writing') =>
-        set({ phase, ask, files });
       let batch = await commands.allow(ask.id);
-      update(batch.files, 'reading');
+      step(batch.files, 'reading');
       while (
         batch.files.some((f) => f.state === 'waiting' || f.state === 'reading')
       ) {
         await sleep(STATUS_EVERY_MS);
         batch = await commands.status(batch.batch);
-        update(batch.files, 'reading');
+        step(batch.files, 'reading');
       }
       const good = batch.files.filter(
         (f) => f.state === 'read' && !f.info.damage,
       );
-      leftOut = batch.files.flatMap((f) =>
-        good.includes(f)
-          ? []
-          : [
-              {
-                name: f.name,
-                reason: f.state === 'failed' ? f.reason : 'damaged',
-              },
-            ],
+      results = batch.files.map((f) => ({
+        name: f.name,
+        reason: good.includes(f)
+          ? null
+          : f.state === 'failed'
+            ? f.reason
+            : 'damaged',
+        message: f.state === 'failed' ? f.message : '',
+        damage: f.state === 'read' ? f.info.damage : null,
+      }));
+      const leftOut = results.flatMap(({ name, reason }) =>
+        reason === null ? [] : [{ name, reason }],
       );
       if (good.length === 0) {
         const why = leftOut.map((f) => `${f.name}: ${f.reason}`).join(', ');
-        throw new Impossible(`no file could be used (${why})`);
+        throw new Impossible(`no file could be used (${why})`, 'files');
       }
-      update(batch.files, 'writing');
-      const stored = await commands.store(
-        ask.id,
-        good.map((f) => f.id),
+      step(batch.files, 'writing');
+      const stored = await as(
+        'store',
+        commands.store(
+          ask.id,
+          good.map((f) => f.id),
+        ),
       );
       if ('over' in stored)
-        throw new Impossible('the files are too large for the PC’s memory');
+        throw new Impossible(
+          'the files are too large for the PC’s memory',
+          'store',
+        );
       const files = stored.files.flatMap((f) =>
         f.state === 'stored'
           ? [{ name: f.name, info: f.info, blob: f.blob }]
@@ -284,8 +350,8 @@ export function createAiImports({
       );
       const imported = files.map((f) => f.name);
       for (let n = 1; ; n++) {
-        const { revision, text } = await commands.song(ask.song);
-        const next = withFiles(text, ask, files, unnamed()).text;
+        const { revision, text } = await as('song', commands.song(ask.song));
+        const next = withFiles(text, ask, files, unnamed).text;
         try {
           await commands.draft(ask.id, {
             revision,
@@ -298,11 +364,18 @@ export function createAiImports({
           if (n === DRAFT_TRIES) throw e;
         }
       }
-      set({ phase: 'done', ask, imported, leftOut });
+      set({ phase: 'done', ask, files: results });
     } catch (e) {
+      if (stopped === ask.id) return;
       const reason = reasonOf(e);
       await commands.end(ask.id, false, reason).catch(() => {});
-      set({ phase: 'failed', ask, reason, leftOut });
+      set({
+        phase: 'failed',
+        ask,
+        cause: e instanceof Impossible ? e.why : 'other',
+        detail: reason,
+        files: results,
+      });
     }
   };
 
@@ -312,11 +385,17 @@ export function createAiImports({
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    /** Begins to listen: from now on AIs are offered the tool. */
-    start(): void {
-      if (started) return;
-      started = true;
-      void hear();
+    /**
+     * Begins to listen: from now on AIs are offered the tool. `name` = a
+     * track's for a file without one.
+     */
+    start(name: string): void {
+      unnamed = name;
+      if (listening) return;
+      // One that was being looked up when it stopped is looked up again.
+      seen = state?.ask.id ?? 0;
+      listening = {};
+      void hear(listening);
     },
     /** `id` = the request the person saw: another may have come since. */
     async allow(id: number): Promise<void> {
@@ -334,12 +413,24 @@ export function createAiImports({
         .end(ask.id, true, 'the person did not allow it')
         .catch(() => {});
     },
+    /** 「やめる」 while the files are read: nothing is stored yet. */
+    async cancel(id: number): Promise<void> {
+      if (state?.phase !== 'reading' || state.ask.id !== id) return;
+      stopped = id;
+      set(null);
+      await commands.end(id, true, 'the person stopped it').catch(() => {});
+    },
     /** The result was seen. */
     close(): void {
-      if (state?.phase === 'done' || state?.phase === 'failed') set(null);
+      const phase = state?.phase;
+      if (phase === 'done' || phase === 'failed' || phase === 'expired')
+        set(null);
     },
+    /** No longer listens (`start` begins again); an import goes on. */
     stop(): void {
-      gone = true;
+      listening = null;
+      if (state?.phase === 'asking')
+        void commands.attention(false).catch(() => {});
     },
   };
 }

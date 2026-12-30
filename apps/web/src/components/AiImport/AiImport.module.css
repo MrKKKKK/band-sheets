@@ -1,0 +1,324 @@
+/* The canvas' Ai… on the frame's tokens; over popovers, under dialogs. */
+.place {
+  position: fixed;
+  top: calc(var(--frame-top-h) + var(--space-2));
+  right: var(--space-4);
+  z-index: calc(var(--z-popover) + 5);
+  width: min(440px, calc(100vw - 2 * var(--space-4)));
+  max-height: calc(100dvh - var(--frame-top-h) - 2 * var(--space-4));
+  overflow: auto;
+  border-radius: var(--radius-lg);
+  box-shadow: 0 16px 40px var(--import-shadow);
+  color: var(--frame-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+.place:focus {
+  outline: none;
+}
+
+.place :focus-visible {
+  outline: var(--focus-ring-width) solid var(--frame-focus);
+  outline-offset: 1px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: var(--space-4);
+  border: 2px solid var(--frame-accent);
+  border-radius: inherit;
+  background: var(--frame-surface);
+}
+
+.card p,
+.card dl,
+.card ul {
+  margin: 0;
+}
+
+.card ul {
+  padding: 0;
+  list-style: none;
+}
+
+.asking,
+.partly {
+  border-color: var(--frame-muted-text);
+}
+
+.done {
+  border-color: var(--frame-good-text);
+}
+
+.failed {
+  border-color: var(--frame-error);
+}
+
+/* Most files are read at once: the progress shows only when it takes a while. */
+.reading {
+  animation: appear 0s 300ms both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+
+  to {
+    visibility: visible;
+  }
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.tag,
+.from {
+  max-width: 100%;
+  padding: 2px 8px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tag {
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+  font-weight: 700;
+}
+
+.from {
+  background: var(--frame-raised);
+  color: var(--frame-text-muted);
+}
+
+.left {
+  margin-left: auto;
+  color: var(--frame-text-muted);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.reading .title {
+  color: var(--frame-accent);
+}
+
+.done .title {
+  color: var(--frame-good-text);
+}
+
+.partly .title {
+  color: var(--frame-muted-text);
+}
+
+.failed .title {
+  color: var(--frame-error);
+}
+
+.small,
+.muted {
+  color: var(--frame-text-muted);
+}
+
+.small {
+  font-size: 11px;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: 80px minmax(0, 1fr);
+  gap: 4px 10px;
+}
+
+.facts dt {
+  color: var(--frame-text-muted);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.care {
+  margin-left: var(--space-2);
+  color: var(--frame-muted-text);
+  font-size: 12px;
+}
+
+.files {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.files li {
+  padding: 6px 0;
+  border-top: 1px solid var(--frame-border);
+}
+
+.folder,
+.name {
+  display: block;
+  font-family: var(--font-chord);
+  overflow-wrap: anywhere;
+}
+
+.folder {
+  color: var(--frame-text-muted);
+  font-size: 11px;
+}
+
+.files .name {
+  padding: 2px 0 0 18px;
+  font-size: 12px;
+}
+
+.details {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.means {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--frame-muted-bg);
+}
+
+.buttons {
+  display: flex;
+  order: 1;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+
+.end {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.card button {
+  min-height: 36px;
+  padding: 0 14px;
+  border: 1px solid var(--frame-border);
+  border-radius: 8px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.card button.more {
+  min-height: 28px;
+}
+
+.card button.primary {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+  font-weight: 500;
+}
+
+.card button:disabled {
+  opacity: 0.6;
+}
+
+.bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--frame-border);
+}
+
+.bar > span {
+  display: block;
+  height: 100%;
+  background: var(--frame-accent);
+}
+
+.results {
+  max-height: 280px;
+  overflow: auto;
+}
+
+.results li {
+  display: grid;
+  grid-template-columns: 18px 120px minmax(0, 1fr);
+  gap: var(--space-2);
+  padding: 6px 0;
+  border-top: 1px solid var(--frame-border);
+}
+
+.results .name {
+  font-size: 12px;
+}
+
+.good {
+  color: var(--frame-good-text);
+  font-weight: 700;
+}
+
+.bad,
+.cause {
+  color: var(--frame-error);
+}
+
+.bad {
+  font-weight: 700;
+}
+
+.cause {
+  overflow-wrap: anywhere;
+}
+
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-muted-text);
+  border-radius: var(--radius-pill);
+  background: var(--frame-muted-bg);
+  color: var(--frame-muted-text);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Without a band to sit in (the song list). */
+.loose {
+  position: fixed;
+  top: calc(var(--frame-top-h) + var(--space-2));
+  right: var(--space-4);
+  z-index: calc(var(--z-popover) + 5);
+}
+
+.live {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

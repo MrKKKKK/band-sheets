@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { useT } from '../../hooks/useT';
 import { Button } from '../Button/Button';
 import {
   MCP_PERMISSIONS,
@@ -28,6 +29,7 @@ const clipboard = (text: string) => navigator.clipboard.writeText(text);
  * (#216); it reads the status every few seconds while shown.
  */
 export function AiSettingsPage({ mcp, copy = clipboard }: AiSettingsPageProps) {
+  const t = useT();
   const id = useId();
   const [status, setStatus] = useState<McpStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -165,9 +167,17 @@ export function AiSettingsPage({ mcp, copy = clipboard }: AiSettingsPageProps) {
             <tbody>
               {MCP_PERMISSIONS.map((p) => (
                 <tr key={p.label}>
-                  <td>{p.label}</td>
                   <td>
-                    <span className={styles.on}>{p.allowed}</span>
+                    {t(p.label)}
+                    {p.note ? <p className={styles.hint}>{t(p.note)}</p> : null}
+                  </td>
+                  <td>
+                    <span className={p.asks ? styles.asks : styles.on}>
+                      {t(p.asks ? 'ai.permission.ask' : 'ai.permission.always')}
+                    </span>
+                    {p.asks ? (
+                      <p className={styles.hint}>{t('ai.permission.fixed')}</p>
+                    ) : null}
                   </td>
                 </tr>
               ))}

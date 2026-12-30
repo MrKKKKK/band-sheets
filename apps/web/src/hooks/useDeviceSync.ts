@@ -83,6 +83,8 @@ export interface DeviceSyncView {
   flush(): void;
   /** Imports and saves what was typed, if anything waits (no-op else). */
   catchUp(): void;
+  /** Reads what is new now (a draft an AI just wrote), not in 30 s. */
+  readNew(): void;
   /**
    * Settles conflict `id` to `text`, one of its candidates (the picker,
    * #149): the editor gets the new view through `onIncoming` at once.
@@ -244,6 +246,7 @@ export function useDeviceSync(
   const actNow = useRef<(op: ProposalOp) => Promise<void>>(async () => {});
   /** Set while sync runs (or starts) for this song (#175). */
   const promoteNow = useRef<(() => Promise<void>) | null>(null);
+  const pullNow = useRef<() => void>(() => {});
 
   useEffect(() => {
     if (active && !wanted) log('waiting for the first edit', songId);
@@ -433,6 +436,8 @@ export function useDeviceSync(
         .catch(fail);
     };
 
+    pullNow.current = pull;
+
     const start = () => {
       starting ??= (async () => {
         let s: EditorSync;
@@ -581,6 +586,7 @@ export function useDeviceSync(
       chooseNow.current = async () => 'stale';
       actNow.current = async () => {};
       promoteNow.current = null;
+      pullNow.current = () => {};
     };
   }, [wanted, client, storage, songId, loadCore, desktop]);
 
@@ -603,6 +609,7 @@ export function useDeviceSync(
   );
 
   const flush = useCallback(() => flushNow.current(), []);
+  const readNew = useCallback(() => pullNow.current(), []);
   const catchUp = useCallback(() => {
     const cadence = cadenceRef.current;
     if (cadence?.pending) cadence.flush();
@@ -650,6 +657,7 @@ export function useDeviceSync(
     noteEdit,
     flush,
     catchUp,
+    readNew,
     choose,
     proposals: state.proposals,
     sketch: state.sketch,

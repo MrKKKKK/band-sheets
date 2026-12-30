@@ -118,6 +118,7 @@ pub fn run() {
             ai_import::mcp_import_store,
             ai_import::mcp_import_draft,
             ai_import::mcp_import_end,
+            ai_import::mcp_import_attention,
             engine::engine_start,
             engine::engine_restart,
             engine::engine_status,
