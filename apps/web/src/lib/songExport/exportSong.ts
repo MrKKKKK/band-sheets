@@ -30,11 +30,10 @@ import { loadClips, placeOfTick } from '../engine/timeline';
 import { parseSong } from '../parseSong';
 import type { Song } from '../song';
 import type {
-  ExportBits,
   ExportCall,
   ExportInsert,
   ExportInsertState,
-  ExportRate,
+  ExportChoice,
   ExportRequest,
 } from './songExport';
 
@@ -113,8 +112,7 @@ export async function exportRequest(
   to: {
     song: string;
     project: string;
-    bits: ExportBits;
-    rate: ExportRate;
+    choice: ExportChoice;
     skip?: InsertEditor[];
   },
 ): Promise<ExportRequest> {
@@ -150,8 +148,10 @@ export async function exportRequest(
   await loadClips(engine, project, heardClips(from, mix), new Map(), false);
   return {
     song: to.song,
-    bits: to.bits,
-    rate: to.rate,
+    format: to.choice.format,
+    bits: to.choice.bits,
+    kbps: to.choice.kbps,
+    rate: to.choice.rate,
     endTick: song.endTick,
     seconds: exportLength(from, mix).seconds,
     calls,

@@ -8,14 +8,51 @@ import type { DesktopInvoke } from '../sync/desktopSync';
 
 export type ExportBits = 16 | 24 | 32;
 export type ExportRate = 44100 | 48000 | 96000;
-export const EXPORT_BITS: readonly ExportBits[] = [16, 24, 32];
-export const EXPORT_RATES: readonly ExportRate[] = [44100, 48000, 96000];
+export type ExportFormat = 'wav' | 'flac' | 'mp3' | 'aac';
+export type ExportKbps = 128 | 192 | 256 | 320;
+
+/** The kind of file. Both numbers are kept, whichever the format uses. */
+export interface ExportChoice {
+  format: ExportFormat;
+  bits: ExportBits;
+  kbps: ExportKbps;
+  rate: ExportRate;
+}
+
+/** What each format offers; `bits` or `kbps`, never both. */
+export const EXPORT_FORMATS: Record<
+  ExportFormat,
+  {
+    extension: string;
+    bits?: readonly ExportBits[];
+    kbps?: readonly ExportKbps[];
+    rates: readonly ExportRate[];
+  }
+> = {
+  wav: { extension: 'wav', bits: [16, 24, 32], rates: [44100, 48000, 96000] },
+  flac: { extension: 'flac', bits: [16, 24], rates: [44100, 48000, 96000] },
+  mp3: { extension: 'mp3', kbps: [128, 192, 256, 320], rates: [44100, 48000] },
+  aac: { extension: 'm4a', kbps: [128, 192, 256, 320], rates: [44100, 48000] },
+};
 
 /** What was chosen last, and where the file would go. */
-export interface ExportTarget {
-  bits: ExportBits;
-  rate: ExportRate;
+export interface ExportTarget extends ExportChoice {
   path: string;
+}
+
+/** Another format: what it lacks becomes the nearest it has. */
+export function withFormat(
+  target: ExportTarget,
+  format: ExportFormat,
+): ExportTarget {
+  const { extension, bits, rates } = EXPORT_FORMATS[format];
+  return {
+    ...target,
+    format,
+    bits: !bits || bits.includes(target.bits) ? target.bits : 24,
+    rate: rates.includes(target.rate) ? target.rate : 48000,
+    path: target.path.replace(/\.[^.\\/]*$/, '') + `.${extension}`,
+  };
 }
 
 export type ExportPhase =
@@ -30,10 +67,13 @@ export type ExportPhase =
 export interface ExportResult {
   frames: number;
   rate: number;
-  bits: number;
+  format: ExportFormat;
+  /** One of the two, as the format has it. */
+  bits: number | null;
+  kbps: number | null;
   /** Bytes. */
   size: number;
-  /** LUFS, dBFS and dBTP before rounding to `bits`; null = silence. */
+  /** LUFS, dBFS and dBTP before the file was made; null = silence. */
   loudness: number | null;
   samplePeak: number | null;
   truePeak: number | null;
@@ -59,6 +99,8 @@ export interface ExportFailure {
     | 'cannotWrite'
     | 'empty'
     | 'tooLong'
+    /** This PC cannot write the format. */
+    | 'noEncoder'
     | 'other';
   message: string;
   insert: InsertEditor | null;
@@ -92,10 +134,8 @@ export interface ExportCall {
   params: Record<string, unknown>;
 }
 
-export interface ExportRequest {
+export interface ExportRequest extends ExportChoice {
   song: string;
-  bits: ExportBits;
-  rate: ExportRate;
   /** The chart's end in ticks. */
   endTick: number;
   /** About how long the song is (for the room it takes). */
@@ -112,7 +152,11 @@ export type ExportPicked =
 export interface ExportCommands {
   target(song: string, title: string): Promise<ExportTarget>;
   /** 「名前を付けて保存」; null when it was closed. */
-  pick(song: string, title: string): Promise<ExportPicked | null>;
+  pick(
+    song: string,
+    title: string,
+    format: ExportFormat,
+  ): Promise<ExportPicked | null>;
   /** Writes to the place picked last. */
   start(request: ExportRequest): Promise<ExportView>;
   /** The file being written, or the last one until `dismiss`. */
@@ -127,8 +171,12 @@ export function desktopExports(invoke: DesktopInvoke): ExportCommands {
   return {
     target: (song, title) =>
       invoke('export_target', { song, title }) as Promise<ExportTarget>,
-    pick: (song, title) =>
-      invoke('export_pick', { song, title }) as Promise<ExportPicked | null>,
+    pick: (song, title, format) =>
+      invoke('export_pick', {
+        song,
+        title,
+        format,
+      }) as Promise<ExportPicked | null>,
     start: (request) =>
       invoke('export_start', { request }) as Promise<ExportView>,
     status: () => invoke('export_status', {}) as Promise<ExportView | null>,

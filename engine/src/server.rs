@@ -216,23 +216,26 @@
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
 //!   process at once: how a crashed plugin looks to the app) and
 //!   `debug.hang` (stops answering and sending meters, a hung plugin).
-//! - `render.start {path, temp, endTick, bits}` (protocol 23, #328,
-//!   docs/export-design.md; only in an engine started with `--render
-//!   <rate>`, which has no sound card): writes the song as a stereo WAV at
-//!   that rate, 16-bit (dithered), 24-bit or 32-bit float (`bits` 32), from
-//!   bar 1 to `endTick` (or the end of the last clip heard after it) and
-//!   until it has rung out, faster than it plays. `temp` = a file for the
-//!   first pass; neither may exist. Once per engine, when every clip and
-//!   plugin sent is loaded ([`Reply::Render`]). Answers `{frames, rate,
-//!   bits, loudness, samplePeak, truePeak, over, latencyCapped, inserts}`:
-//!   LUFS to 0.1, dBFS / dBTP to 0.01 (null for silence), `over` = a sample
-//!   past 0 dBFS (cut off in 16 / 24 bits), with `overs` = in how many
-//!   places and `firstOver` = the first one's frame (protocol 25; null for
-//!   none), `latencyCapped` = plugins too
-//!   late to line up, `inserts` = as in the meters. A fault is -32008 with
-//!   `data.reason` (`cancelled` / `empty` / `tooLong` / `full` / `other`).
-//!   Meanwhile only `render.cancel` and `engine.*` are taken, and the
-//!   meters carry `render` (0–1).
+//! - `render.start {path, temp, endTick, format, bits?, kbps?}` (protocol
+//!   23, #328, docs/export-design.md; only in an engine started with
+//!   `--render <rate>`, which has no sound card): writes the song as a
+//!   stereo file at that rate: `format` (protocol 26) `wav` (`bits` 16,
+//!   dithered, 24 or 32 = float), `flac` (`bits` 16 or 24), `mp3` or `aac`
+//!   (in an MP4 file; `kbps`, by Windows' encoders from dithered 16 bits,
+//!   whatever this PC's offer), from bar 1 to `endTick` (or the end of the
+//!   last clip heard after it) and until it has rung out, faster than it
+//!   plays. `temp` = a file for the first pass; neither may exist. Once per
+//!   engine, when every clip and plugin sent is loaded ([`Reply::Render`]).
+//!   Answers `{frames, rate, format, bits, kbps, loudness, samplePeak,
+//!   truePeak, over, latencyCapped, inserts}`: LUFS to 0.1, dBFS / dBTP to
+//!   0.01 (null for silence), `over` = a sample past 0 dBFS (cut off except
+//!   in 32 bits), with `overs` = in how many places and `firstOver` = the
+//!   first one's frame (protocol 25; null for none), `latencyCapped` =
+//!   plugins too late to line up, `inserts` = as in the meters. A fault is
+//!   -32008 with `data.reason` (`cancelled` / `empty` / `tooLong` / `full` /
+//!   `noEncoder` = this PC cannot write that format / `other`). Meanwhile
+//!   only `render.cancel` and `engine.*` are taken, and the meters carry
+//!   `render` (0–1).
 //!
 //! Notifications: `engine.meters` (see [`Server::meters`]),
 //! `engine.device` (the new `engine.hello` after the engine reopened a lost
@@ -248,7 +251,7 @@ use serde_json::{Map, Value, json};
 
 use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
 use crate::compensate::{self, ProjectLatency};
-use crate::export::{Done, Fault, Sample, Spec, Watch};
+use crate::export::{Done, Fault, Format, Spec, Watch};
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, DECKS, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Next,
@@ -262,7 +265,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 25;
+pub const PROTOCOL: u32 = 26;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -1180,11 +1183,12 @@ impl Server {
             .get("endTick")
             .and_then(Value::as_u64)
             .ok_or_else(|| (-32602, "endTick must be a number of ticks".to_string()))?;
-        let sample = p
-            .get("bits")
-            .and_then(Value::as_u64)
-            .and_then(Sample::from_bits)
-            .ok_or_else(|| (-32602, "bits must be 16, 24 or 32".to_string()))?;
+        let number = |key: &str| p.get(key).and_then(Value::as_u64);
+        let format = p
+            .get("format")
+            .and_then(Value::as_str)
+            .and_then(|name| Format::new(name, number("bits"), number("kbps")))
+            .ok_or_else(|| (-32602, "no such format, bits or kbps".to_string()))?;
         let (path, temp) = (path("path")?, path("temp")?);
         if self.render != Render::NotYet {
             return Err((-32005, "one file per engine: start another".into()));
@@ -1204,7 +1208,7 @@ impl Server {
             path,
             temp,
             end_tick,
-            sample,
+            format,
             latency: self.latency(),
         })
     }
@@ -1240,7 +1244,9 @@ impl Server {
             json!({
                 "frames": done.frames,
                 "rate": done.rate,
-                "bits": done.sample.bits(),
+                "format": done.format.name(),
+                "bits": done.format.bits(),
+                "kbps": done.format.kbps(),
                 "loudness": done.loudness.and_then(|v| rounded(v, 10.0)),
                 "samplePeak": peak(done.sample_peak),
                 "truePeak": peak(done.true_peak),
@@ -4430,7 +4436,7 @@ mod tests {
             set_inserts(&mut s, p, &mut late);
         }
         let start = json!({ "jsonrpc": "2.0", "id": 1, "method": "render.start", "params": {
-            "path": "C:/x.wav", "temp": "C:/x.tmp", "endTick": 960, "bits": 24 } })
+            "path": "C:/x.wav", "temp": "C:/x.tmp", "endTick": 960, "format": "wav", "bits": 24 } })
         .to_string();
 
         // Another range of a clip that plays already is being read.

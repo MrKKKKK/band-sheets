@@ -77,6 +77,32 @@ export const Choices: Story = {
   },
 };
 
+export const Mp3Choices: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    await userEvent.click(await d.findByRole('radio', { name: 'MP3' }));
+    await expect(await d.findByTestId('export-path')).toHaveTextContent('.mp3');
+    await expect(d.getByRole('radio', { name: '320 kbps' })).toBeVisible();
+  },
+};
+
+/** The save dialog takes a while: its button has the focus again after it. */
+export const FocusStaysAfterPicking: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    const pick = exports.pick;
+    exports.pick = async (...of) => {
+      await new Promise((r) => setTimeout(r, 200));
+      return pick(...of);
+    };
+    const place = await d.findByRole('button', { name: '場所を選ぶ…' });
+    await userEvent.click(place);
+    await waitFor(() => expect(place).toBeDisabled());
+    await d.findByText('この場所に書き出します。');
+    await waitFor(() => expect(place).toHaveFocus());
+  },
+};
+
 export const Preparing: Story = {
   play: async ({ canvasElement }) => {
     await begin(canvasElement);

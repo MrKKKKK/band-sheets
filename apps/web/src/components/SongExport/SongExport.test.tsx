@@ -117,6 +117,42 @@ describe('writing the song to a file (#328)', () => {
     expect(exports.picked).toBe(3);
   });
 
+  it('offers what each format has, and asks for its own place', async () => {
+    const exports = createFakeExports();
+    exports.kept = { ...exports.kept, bits: 32, rate: 96000 };
+    render(<Frame exports={exports} />);
+    await open();
+    await press('場所を選ぶ…');
+    await button('書き出す');
+    const radio = (name: string) => screen.findByRole('radio', { name });
+    await userEvent.click(await radio('MP3'));
+    expect(screen.getByTestId('export-path')).toHaveTextContent('夜の坂道.mp3');
+    expect(screen.queryByRole('radio', { name: '24 bit' })).toBeNull();
+    expect(screen.queryByRole('radio', { name: '96 kHz' })).toBeNull();
+    expect(await radio('320 kbps')).toBeChecked();
+    expect(await radio('48 kHz')).toBeChecked();
+    await userEvent.click(await radio('192 kbps'));
+    // The place was for a WAV.
+    await press('書き出す…');
+    await seen('準備しています…');
+    expect(exports.picked).toBe(2);
+    expect(exports.requests[0]).toMatchObject({
+      format: 'mp3',
+      kbps: 192,
+      rate: 48000,
+    });
+    act(() => exports.finish());
+    expect(await screen.findByText(/MP3 · 192 kbps · 48 kHz/)).toBeVisible();
+    await press('設定を変えてもう一度');
+    await userEvent.click(await radio('FLAC'));
+    expect(await radio('24 bit')).toBeChecked();
+    expect(screen.queryByRole('radio', { name: '32 bit float' })).toBeNull();
+    await press('書き出す…');
+    await seen('準備しています…');
+    act(() => exports.fail({ reason: 'noEncoder' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('Windows');
+  });
+
   it('goes on when closed, and says the end in the top band', async () => {
     const exports = createFakeExports();
     render(<Frame exports={exports} />);
@@ -261,7 +297,9 @@ describe('writing the song to a file (#328)', () => {
     exports.kept = { ...exports.kept, path: 'C:\\x\\別の曲.wav' };
     await exports.start({
       song: 'other',
+      format: 'wav',
       bits: 24,
+      kbps: 320,
       rate: 48000,
       endTick: 0,
       seconds: 1,
