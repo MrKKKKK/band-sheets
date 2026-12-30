@@ -154,9 +154,22 @@ export function ExportDialog(props: ExportDialogProps) {
     heading.current?.focus();
   }, [stage]);
 
+  // A button that was off for a while has lost the focus.
+  const pressed = useRef<Element | null>(null);
+  useEffect(() => {
+    if (busy) return;
+    const button = pressed.current;
+    pressed.current = null;
+    if (
+      document.activeElement === document.body &&
+      button instanceof HTMLElement
+    )
+      button.focus();
+  }, [busy]);
+
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
-    const pressed = document.activeElement;
+    pressed.current = document.activeElement;
     setBusy(true);
     setProblem('');
     try {
@@ -165,14 +178,6 @@ export function ExportDialog(props: ExportDialogProps) {
       setProblem(t('export.problem', { message: String(e) }));
     } finally {
       setBusy(false);
-      // A button that was off for a while has lost the focus.
-      requestAnimationFrame(() => {
-        if (
-          document.activeElement === document.body &&
-          pressed instanceof HTMLElement
-        )
-          pressed.focus();
-      });
     }
   };
   /** 「名前を付けて保存」; whether a place was chosen. */
