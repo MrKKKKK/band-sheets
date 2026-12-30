@@ -1,6 +1,6 @@
 /** What the arrange view says and shows about an import (D12): pure. */
-import type { Translate } from '../i18n/i18n';
-import type { ImportFile } from './audioImport';
+import type { MessageKey, Translate } from '../i18n/i18n';
+import type { ImportDamage, ImportFile } from './audioImport';
 import type {
   ImportJob,
   ImportNotice,
@@ -217,4 +217,45 @@ export function importWords(state: ImportState, t: Translate): string | null {
   }
   if (notice) return noticeWords(notice, t);
   return resultWords(rows, t) || null;
+}
+
+const REASONS: Record<string, MessageKey> = {
+  unsupported: 'arrange.import.reason.unsupported',
+  damaged: 'arrange.import.reason.damaged',
+  cannotOpen: 'arrange.import.reason.cannotOpen',
+  empty: 'arrange.import.reason.empty',
+  tooLong: 'arrange.import.reason.tooLong',
+  noSpace: 'arrange.import.reason.noSpace',
+  folder: 'arrange.import.refuse.folder',
+  notWritten: 'arrange.import.reason.notWritten',
+};
+
+/** Why a file could not be used. */
+export function reasonWords(
+  reason: string,
+  message: string,
+  t: Translate,
+): string {
+  const key = REASONS[reason];
+  return key
+    ? t(key)
+    : t('arrange.import.failed', { error: message || reason });
+}
+
+/** Seconds → 「2:13」. */
+export function clock(seconds: number): string {
+  const s = Math.floor(seconds);
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+}
+
+/** Where a file is damaged, a line for each kind. */
+export function damageWords(damage: ImportDamage, t: Translate): string[] {
+  const lines: [number | undefined, MessageKey][] = [
+    [damage.shiftedAt, 'arrange.import.damage.shifted'],
+    [damage.holeAt, 'arrange.import.damage.hole'],
+    [damage.cutAt, 'arrange.import.damage.cut'],
+  ];
+  return lines.flatMap(([at, key]) =>
+    at === undefined || at === null ? [] : [t(key, { time: clock(at) })],
+  );
 }

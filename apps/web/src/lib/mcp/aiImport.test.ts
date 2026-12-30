@@ -19,15 +19,18 @@ const SONG = [
 let running: AiImports | null = null;
 afterEach(() => running?.stop());
 
-function setUp(files: FakeFiles = {}, text = SONG) {
-  const commands = createFakeAiImport(text, files);
+let clock = 0;
+
+function setUp(files: FakeFiles = {}, options = {}) {
+  clock = 1000;
+  const commands = createFakeAiImport(SONG, files, options);
   const imports = createAiImports({
     commands,
-    unnamed: () => '音声',
-    sleep: () => Promise.resolve(),
+    sleep: () => new Promise((r) => setTimeout(r)),
+    now: () => clock,
   });
   running = imports;
-  imports.start();
+  imports.start('音声');
   return { commands, imports };
 }
 
@@ -52,7 +55,12 @@ describe('createAiImports', () => {
       bar: 2,
     });
     await asked(imports);
-    expect(imports.get()).toMatchObject({ place: { bar: 6, beat: 1 } });
+    expect(imports.get()).toMatchObject({
+      place: { bar: 6, beat: 1 },
+      trackName: null,
+      until: 601_000,
+    });
+    expect(commands.flashes).toEqual([true]);
     expect(commands.imports.batches.size).toBe(0);
 
     await allow(imports);
@@ -61,7 +69,15 @@ describe('createAiImports', () => {
       { name: 'note.txt', reason: 'unsupported' },
     ];
     const imported = ['vocal.wav', 'gt.wav'];
-    expect(imports.get()).toMatchObject({ phase: 'done', imported, leftOut });
+    expect(imports.get()).toMatchObject({
+      phase: 'done',
+      files: [
+        { name: 'vocal.wav', reason: null },
+        { ...leftOut[0], damage: { cutAt: 3 } },
+        leftOut[1],
+        { name: 'gt.wav', reason: null },
+      ],
+    });
     expect(commands.drafts).toHaveLength(1);
     expect(commands.drafts[0]).toMatchObject({ imported, leftOut });
     const timeline = parseSong(commands.drafts[0].text).timeline!;
@@ -84,6 +100,8 @@ describe('createAiImports', () => {
     expect(commands.imports.batches.size).toBe(0);
     commands.ask({ track: 'a1' });
     await asked(imports);
+    expect(imports.get()).toMatchObject({ trackName: '歌' });
+    expect(commands.flashes).toEqual([true, false, true]);
     await allow(imports);
     const { tracks, clips } = parseSong(commands.drafts[0].text).timeline!;
     expect([tracks.length, clips[0].track]).toEqual([1, 'a1']);
@@ -117,8 +135,69 @@ describe('createAiImports', () => {
     const { commands, imports } = setUp();
     commands.ask();
     await asked(imports);
+    clock += 600_000;
+    commands.expire();
+    await vi.waitFor(() => expect(imports.get()?.phase).toBe('expired'));
+    expect(commands.flashes).toEqual([true, false]);
+    imports.close();
+    expect(imports.get()).toBeNull();
+
+    // Taken away earlier (the app was not heard): nothing to say.
+    commands.ask();
+    await asked(imports);
     commands.expire();
     await vi.waitFor(() => expect(imports.get()).toBeNull());
+  });
+
+  it('stops while the files are read, and stores nothing', async () => {
+    const { commands, imports } = setUp({}, { auto: false });
+    const id = commands.ask();
+    await asked(imports);
+    const work = imports.allow(id);
+    await vi.waitFor(() =>
+      expect(imports.get()).toMatchObject({
+        phase: 'reading',
+        files: [{ state: 'reading' }],
+      }),
+    );
+    await imports.cancel(id);
+    await work;
+    expect(imports.get()).toBeNull();
+    expect(commands.ended).toMatchObject([{ id, refused: true }]);
+    expect(commands.imports.batches.size).toBe(0);
+    expect(commands.imports.stored).toEqual([]);
+    commands.ask();
+    await asked(imports);
+  });
+
+  it('says what stood in the way after it was allowed', async () => {
+    const { commands, imports } = setUp();
+    commands.ask({ section: 'サビ' });
+    await asked(imports);
+    commands.text = '{title: 夏の終わり}\n';
+    await allow(imports);
+    expect(imports.get()).toMatchObject({ phase: 'failed', cause: 'place' });
+
+    commands.ask({ section: null });
+    await asked(imports);
+    commands.store = async () => {
+      throw new Error('disk full');
+    };
+    await allow(imports);
+    expect(imports.get()).toMatchObject({
+      phase: 'failed',
+      cause: 'store',
+      detail: 'disk full',
+    });
+  });
+
+  it('listens again after a stop', async () => {
+    const { commands, imports } = setUp();
+    imports.stop();
+    imports.start('音声');
+    commands.ask();
+    await asked(imports);
+    expect(commands.flashes).toEqual([true]);
   });
 
   it('answers only the request that was seen, and asks the next one after', async () => {
@@ -175,7 +254,8 @@ describe('createAiImports', () => {
     await allow(imports);
     expect(imports.get()).toMatchObject({
       phase: 'failed',
-      leftOut: [{ name: 'vocal.wav', reason: 'cannotOpen' }],
+      cause: 'files',
+      files: [{ name: 'vocal.wav', reason: 'cannotOpen' }],
     });
     expect(commands.ended[0].reason).toContain('vocal.wav: cannotOpen');
     expect(commands.drafts).toEqual([]);

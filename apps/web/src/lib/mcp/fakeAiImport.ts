@@ -11,6 +11,8 @@ export interface FakeAiImport extends AiImportCommands {
   ask(over?: Partial<AiImportAsk>): number;
   /** The question was not answered in time. */
   expire(): void;
+  /** What `attention` was asked for. */
+  readonly flashes: boolean[];
   /** The song's text now (each change is a new revision). */
   text: string;
   /** Runs before a draft is written. */
@@ -27,13 +29,15 @@ export interface FakeAiImport extends AiImportCommands {
 export function createFakeAiImport(
   text: string,
   files: FakeFiles = {},
+  /** `auto` false = files are read by `imports.finish`; `leftMs` = how long a question stands. */
+  { leftMs = 600_000, ...options }: { auto?: boolean; leftMs?: number } = {},
 ): FakeAiImport {
   let seq = 0;
   let last = 0;
   let current: AiImportAsk | null = null;
   let batch: number | null = null;
   let waiting: (() => void)[] = [];
-  const imports = createFakeImports(files);
+  const imports = createFakeImports(files, options);
   const news = () => {
     seq += 1;
     const all = waiting;
@@ -55,6 +59,7 @@ export function createFakeAiImport(
     imports,
     drafts: [],
     ended: [],
+    flashes: [],
     ask: (given = {}) => {
       last += 1;
       current = {
@@ -78,7 +83,11 @@ export function createFakeAiImport(
     expire: over,
     next: async (after) => {
       if (after === seq) await new Promise<void>((r) => waiting.push(r));
-      return { seq, ask: current && { ...current } };
+      return {
+        seq,
+        ask: current && { ...current },
+        leftMs: current && !current.allowed ? leftMs : null,
+      };
     },
     song: async () => ({ revision: fake.text, text: fake.text }),
     allow: async (id) => {
@@ -105,7 +114,12 @@ export function createFakeAiImport(
     end: async (id, refused, reason) => {
       if (current?.id !== id) throw new Error('this request is over');
       fake.ended.push({ id, refused, reason });
+      if (batch !== null) await imports.discard(batch);
+      batch = null;
       over();
+    },
+    attention: async (on) => {
+      fake.flashes.push(on);
     },
   };
   return fake;

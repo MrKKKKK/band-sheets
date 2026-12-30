@@ -120,6 +120,8 @@ export type EditorScreenProps = {
   onSongEditor?: (editor: SongEditor | null) => void;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
+  /** An AI's import that just brought this song a draft (D12). */
+  newDraft?: number | null;
   /** My changes not in the mainline (#328); null = the song is not synced. */
   onMineCount?: (count: number | null) => void;
 };
@@ -154,6 +156,7 @@ export function EditorScreen({
   onSongText,
   onSongEditor,
   onInboxCount,
+  newDraft = null,
   onMineCount,
 }: EditorScreenProps) {
   const doc = useSongDocument(session, songId, { now, newId });
@@ -194,6 +197,10 @@ export function EditorScreen({
         : [],
     [isSet, storage],
   );
+  const { readNew } = sync;
+  useEffect(() => {
+    if (newDraft !== null) readNew();
+  }, [newDraft, readNew]);
   const proposals = sync.active && !isSet ? sync.proposals : null;
   const waiting = proposals?.isMainline
     ? proposals.inbox.reduce((n, e) => n + e.blocks.length, 0)

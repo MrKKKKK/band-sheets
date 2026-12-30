@@ -59,6 +59,8 @@ export type SongListProps = {
   notice?: ReactNode;
   /** Songs received from a desktop, not opened here yet: 「デスクトップから」. */
   fromDesktop?: ReadonlySet<string>;
+  /** The song an AI wants to put audio files into (D12). */
+  aiAsksFor?: string | null;
   /**
    * The cross-song inbox (#198, signed in with device sync, not in the
    * desktop app): 「受信箱（N）」 in the top bar, N = the last scan's
@@ -306,6 +308,7 @@ export function SongList({
   inbox,
   notice,
   fromDesktop,
+  aiAsksFor = null,
   sketches,
   tab: tabProp,
   onTabChange,
@@ -522,6 +525,11 @@ export function SongList({
                     <div className={styles.title}>{s.title}</div>
                     {s.parts ? (
                       <div className={styles.sub}>{s.parts}</div>
+                    ) : null}
+                    {s.songId === aiAsksFor ? (
+                      <div className={styles.sub}>
+                        {t('ai.import.listChip')}
+                      </div>
                     ) : null}
                   </td>
                   {rowOf ? (

@@ -105,6 +105,10 @@ import { MidiProvider } from './components/MidiProvider/MidiProvider';
 import { desktopMidi, type MidiCommands } from './lib/midi/midi';
 import { AiSettingsPage } from './components/AiSettings/AiSettingsPage';
 import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
+import { desktopAiImport, type AiImportCommands } from './lib/mcp/aiImport';
+import { useAiImport } from './hooks/useAiImport';
+import { AiImportCard, AiImportChip } from './components/AiImport/AiImportCard';
+import aiStyles from './components/AiImport/AiImport.module.css';
 import { PluginSettingsPage } from './components/PluginSettings/PluginSettingsPage';
 import { desktopPlugins, type PluginCommands } from './lib/plugins/plugins';
 import {
@@ -180,6 +184,8 @@ export type RootProps = {
   midi?: MidiCommands | null;
   /** The desktop app's MCP server (#218). Default: Tauri's in the desktop app, else none. */
   mcp?: McpCommands | null;
+  /** Audio files AIs want in a song (D12). Default: Tauri's in the desktop app, else none. */
+  aiImport?: AiImportCommands | null;
   /** The desktop app's plugin search (D7-2). Default: Tauri's in the desktop app, else none. */
   plugins?: PluginCommands | null;
   /** Importing audio files (D12). Default: Tauri's in the desktop app, else none. */
@@ -361,6 +367,7 @@ export function Root({
   desktop: desktopProp,
   midi: midiProp,
   mcp: mcpProp,
+  aiImport: aiImportProp,
   plugins: pluginsProp,
   imports: importsProp,
   exports: exportsProp,
@@ -555,9 +562,12 @@ export function Root({
   const [inboxWaiting, setInboxWaiting] = useState(0);
   const [mineCount, setMineCount] = useState<number | null>(null);
   const [wsFor, setWsFor] = useState<string | null>(null);
+  /** The song being opened to show its inbox (an AI's import). */
+  const [inboxOf, setInboxOf] = useState<string | null>(null);
   if (wsSong !== wsFor) {
     setWsFor(wsSong);
-    setWsView('score');
+    setWsView(inboxOf === wsSong && wsSong ? 'inbox' : 'score');
+    setInboxOf(null);
     setSongInfo({});
     setInboxWaiting(0);
     setMineCount(null);
@@ -611,6 +621,14 @@ export function Root({
       screen: sketch || isSetId(songId) ? 'edit' : 'view',
       songId,
     });
+  };
+  /** 「受信箱を開く」 of an AI's import; the song left is saved by its editor. */
+  const openInbox = (songId: string) => {
+    setWsMode('production');
+    if (wsSong === songId) setWsView('inbox');
+    else setInboxOf(songId);
+    // A setlist's song leaves the setlist too.
+    if (wsSong !== songId || wsSet) openSong(songId);
   };
   // 「前回のプロジェクトを開きますか？」: only at start on the list, once.
   const [lastSong] = useState(() => loadLastSong(storage));
@@ -821,6 +839,33 @@ export function Root({
     const invoke = tauriInvoke();
     return invoke ? desktopMcp(invoke) : null;
   });
+  const [aiCommands] = useState(() => {
+    if (aiImportProp !== undefined) return aiImportProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopAiImport(invoke) : null;
+  });
+  // The files go into the sync folder: without one AIs are not offered it.
+  const ai = useAiImport(desktop ? aiCommands : null);
+  const [taking, setTaking] = useState(false);
+  const aiQuiet = !wsSong
+    ? null
+    : taking
+      ? 'recording'
+      : wsMode === 'session'
+        ? 'session'
+        : null;
+  // The card opened by its label, for this question only.
+  const [aiOpened, setAiOpened] = useState<number | null>(null);
+  if (aiOpened !== null && (!aiQuiet || !ai)) setAiOpened(null);
+  const aiOpen = ai !== null && aiOpened === ai.state.ask.id;
+  const aiChip = ai ? (
+    <AiImportChip
+      ai={ai}
+      quiet={aiQuiet}
+      open={aiOpen}
+      onToggle={() => setAiOpened(aiOpen ? null : ai.state.ask.id)}
+    />
+  ) : null;
   const [imports] = useState(() => {
     if (importsProp !== undefined) return importsProp;
     const invoke = tauriInvoke();
@@ -1097,6 +1142,10 @@ export function Root({
               onSongText: songText.set,
               onSongEditor: songText.setEditor,
               onInboxCount: setInboxWaiting,
+              newDraft:
+                ai?.state.phase === 'done' && ai.state.ask.song === songId
+                  ? ai.state.ask.id
+                  : null,
               onMineCount: setMineCount,
             }
           : {})}
@@ -1360,6 +1409,7 @@ export function Root({
               }
             : undefined
         }
+        aiAsksFor={ai?.state.phase === 'asking' ? ai.state.ask.song : null}
         canRename={library.canRename}
         onRename={(id, title) =>
           void library.rename(id, title).then(report('名前の変更'))
@@ -1494,6 +1544,8 @@ export function Root({
         }}
         inboxCount={inboxWaiting}
         plugins={plugins}
+        onRecording={setTaking}
+        notice={aiChip}
         imports={imports}
         exports={exports}
         mineCount={mineCount}
@@ -1551,6 +1603,15 @@ export function Root({
       ) : (
         screen
       )}
+      <AiImportCard
+        ai={ai}
+        shown={!aiQuiet || aiOpen}
+        focus={aiOpen}
+        openSong={wsSong}
+        locked={taking}
+        onOpenInbox={openInbox}
+      />
+      {wsSong ? null : <div className={aiStyles.loose}>{aiChip}</div>}
       {(listShown || wsSong) &&
       desktopSettingsOpen &&
       desktopApp.commands &&

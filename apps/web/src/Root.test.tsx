@@ -8,7 +8,7 @@ import {
   within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { directCore } from './core/testing/directCore';
 import { fakeCode, fakeDesktop, fakeFolder } from './core/testing/fakeDesktop';
 import type { DesktopCommands } from './lib/sync/desktopSync';
@@ -25,6 +25,8 @@ import { createFakeMcp } from './lib/mcp/fakeMcp';
 import type { McpCommands } from './lib/mcp/mcp';
 import { createFakePlugins, SAMPLE_FILES } from './lib/plugins/fakePlugins';
 import type { PluginCommands } from './lib/plugins/plugins';
+import type { AiImportCommands } from './lib/mcp/aiImport';
+import { createFakeAiImport } from './lib/mcp/fakeAiImport';
 import { createFakeAudioEngine } from './lib/engine/fakeAudioEngine';
 import type { EngineCommands } from './lib/engine/engine';
 import {
@@ -106,6 +108,7 @@ function setup(
     /** The desktop's MIDI commands (#217). */
     midi?: MidiCommands;
     mcp?: McpCommands;
+    aiImport?: AiImportCommands;
     plugins?: PluginCommands;
     engine?: EngineCommands;
     /** Show the desktop's first-run setup (D1-3); done by default. */
@@ -137,6 +140,7 @@ function setup(
       desktop={o.desktop ?? null}
       midi={o.midi ?? null}
       mcp={o.mcp ?? null}
+      aiImport={o.aiImport ?? null}
       plugins={o.plugins ?? null}
       engine={o.engine ?? null}
       {...o.hum}
@@ -1749,6 +1753,99 @@ describe('Root desktop workspace (#216)', () => {
     expect(loadDraftRecord(storage, 's-mine')?.text).toContain(
       '{x_track: rec | 録音 | audio}',
     );
+  });
+
+  describe('audio files an AI wants in a song (D12, #334)', () => {
+    const SONG =
+      '{title: 自分の曲}\n{start_of_verse: A}\n[G]a\n{end_of_verse}\n';
+    const ask = { song: 's-mine', songTitle: '自分の曲' };
+    const YES = '1 つを読み込んで下書きにする';
+
+    it('asks on the list, marks the song, and opens its inbox after', async () => {
+      const desktop = await folderWithMine();
+      const aiImport = createFakeAiImport(SONG);
+      const { user } = setup({ status: 'unconfigured', desktop, aiImport });
+      const row = await screen.findByTestId('song-row-s-mine');
+      act(() => void aiImport.ask(ask));
+      const card = await screen.findByRole('alertdialog');
+      expect(row).toHaveTextContent('AI からのリクエスト');
+      expect(card).toHaveTextContent('自分の曲（今は開いていません）');
+      const yes = within(card).getByRole('button', { name: YES });
+      expect(yes).toBeDisabled();
+      await waitFor(() => expect(yes).toBeEnabled(), { timeout: 2000 });
+      await user.click(yes);
+      await user.click(
+        await screen.findByRole('button', { name: '受信箱を開く' }),
+      );
+      expect(aiImport.drafts).toHaveLength(1);
+      await waitFor(() => expect(window.location.hash).toBe('#/view/s-mine'));
+      expect(await screen.findByTestId('activity-inbox')).toHaveAttribute(
+        'aria-pressed',
+        'true',
+      );
+      expect(screen.queryByTestId('ai-import-result')).toBeNull();
+      expect(row).not.toBeInTheDocument();
+    });
+
+    it('is only a label while a take is recorded, and in the session mode', async () => {
+      const desktop = await folderWithMine();
+      const engine = createFakeAudioEngine();
+      const aiImport = createFakeAiImport(SONG);
+      const { user } = setup({
+        status: 'unconfigured',
+        desktop,
+        engine,
+        aiImport,
+        hash: '#/view/s-mine',
+      });
+      const frame = await screen.findByTestId('workspace');
+      await waitFor(() =>
+        expect(within(frame).getByTestId('transport-tempo')).toHaveTextContent(
+          '♩96',
+        ),
+      );
+      await user.click(within(frame).getByRole('button', { name: '録音' }));
+      await within(frame).findByText('録音：カウントイン');
+      act(() => void aiImport.ask(ask));
+      await within(frame).findByRole('button', {
+        name: 'AI からのリクエスト 1 件 · 録音のあとで',
+      });
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      engine.countInDone();
+      engine.advance(1);
+      await user.click(
+        within(frame).getByRole('button', { name: '録音を止める' }),
+      );
+      expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+        '曲自分の曲下書き',
+      );
+
+      await user.click(
+        within(frame).getByRole('button', { name: 'セッション' }),
+      );
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      const chip = within(frame).getByRole('button', {
+        name: 'AI からのリクエスト 1 件',
+      });
+      await user.click(chip);
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument();
+      await user.click(chip);
+      expect(screen.queryByRole('alertdialog')).toBeNull();
+      await user.click(chip);
+      await user.click(screen.getByRole('button', { name: '断る' }));
+      expect(aiImport.ended).toMatchObject([{ refused: true }]);
+      expect(chip).not.toBeInTheDocument();
+    });
+
+    it('is not offered to AIs without a sync folder', async () => {
+      const aiImport = createFakeAiImport(SONG);
+      const next = vi.spyOn(aiImport, 'next');
+      const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+      await desktop.setRoot(null);
+      setup({ status: 'unconfigured', desktop, aiImport });
+      await screen.findByText(/同期フォルダが選ばれていません/);
+      expect(next).not.toHaveBeenCalled();
+    });
   });
 
   it('opens a song inside the frame and switches songs from the side view', async () => {

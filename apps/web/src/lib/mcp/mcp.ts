@@ -3,6 +3,7 @@
  * shows it. `mcp_status` (apps/desktop/src/mcp.rs) answers what it is
  * doing, how an AI client connects and what AIs did lately.
  */
+import type { MessageKey } from '../i18n/i18n';
 import type { DesktopInvoke } from '../sync/desktopSync';
 
 /** One line of 「最近のアクセス」. `at` is ms since the epoch. */
@@ -39,13 +40,19 @@ export function desktopMcp(invoke: DesktopInvoke): McpCommands {
   };
 }
 
-/** What an AI may do (the server has only these tools so far). */
-export const MCP_PERMISSIONS: readonly { label: string; allowed: string }[] = [
-  { label: '曲の一覧と譜面を読む', allowed: '常に許可' },
+/** What an AI may do: one row for each kind of tool the server has. */
+export const MCP_PERMISSIONS: readonly {
+  label: MessageKey;
+  note?: MessageKey;
+  /** The person is asked each time; not a setting (docs/import-design.md §4). */
+  asks?: boolean;
+}[] = [
+  { label: 'ai.permission.read' },
+  { label: 'ai.permission.draft' },
   {
-    label:
-      '下書きを作る（受信箱に「AI の下書き」として届く。本線とあなたのレイヤーは変えない）',
-    allowed: '常に許可',
+    label: 'ai.permission.import',
+    note: 'ai.permission.importNote',
+    asks: true,
   },
 ];
 
