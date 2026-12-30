@@ -402,7 +402,10 @@ export function AiImportCard({
   );
   const phase = state?.phase;
   useEffect(() => {
-    if (!inside.current) return;
+    const was = inside.current;
+    // For this change only: the next question finds the person elsewhere.
+    inside.current = false;
+    if (!was) return;
     const at = document.activeElement;
     if (!root.current?.contains(at) || at?.matches(':disabled')) take();
   }, [phase]);

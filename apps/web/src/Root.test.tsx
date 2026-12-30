@@ -1837,6 +1837,20 @@ describe('Root desktop workspace (#216)', () => {
       expect(chip).not.toBeInTheDocument();
     });
 
+    it('never takes the keyboard, also after one was answered', async () => {
+      const desktop = await folderWithMine();
+      const aiImport = createFakeAiImport(SONG);
+      const { user } = setup({ status: 'unconfigured', desktop, aiImport });
+      await screen.findByTestId('song-row-s-mine');
+      act(() => void aiImport.ask(ask));
+      await user.click(await screen.findByRole('button', { name: '断る' }));
+      const search = screen.getByRole('searchbox');
+      await user.click(search);
+      act(() => void aiImport.ask(ask));
+      await screen.findByRole('alertdialog');
+      expect(search).toHaveFocus();
+    });
+
     it('is not offered to AIs without a sync folder', async () => {
       const aiImport = createFakeAiImport(SONG);
       const next = vi.spyOn(aiImport, 'next');
