@@ -15,7 +15,10 @@ export function ExportChip({
   onOpen,
 }: {
   exports: SongExport;
-  /** The dialog is open over it (it stays, so that focus comes back). */
+  /**
+   * The dialog is open over it. It is only seen through: a button that is
+   * not drawn loses the focus, which then could not come back to it.
+   */
   hidden: boolean;
   onOpen(): void;
 }) {
@@ -45,7 +48,7 @@ export function ExportChip({
   return (
     <div
       className={over ? `${styles.ended} ${tone}` : styles.running}
-      style={hidden ? { display: 'none' } : undefined}
+      style={hidden ? { opacity: 0 } : undefined}
       data-testid="export-chip"
     >
       {/* There from the beginning, so that the end is read out. */}
@@ -54,7 +57,7 @@ export function ExportChip({
         className={styles.endedText}
         title={over ? text : undefined}
       >
-        {over ? text : ''}
+        {over && !hidden ? text : ''}
       </span>
       <button
         type="button"

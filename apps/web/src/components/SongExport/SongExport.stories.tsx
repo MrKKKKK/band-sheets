@@ -104,6 +104,22 @@ export const Closed: Story = {
   },
 };
 
+/** Opened from the top band and closed again: the focus is back there. */
+export const FocusComesBack: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await begin(canvasElement);
+    await userEvent.click(d.getByRole('button', { name: '閉じる' }));
+    const chip = () =>
+      within(canvasElement).getByRole('button', { name: '書き出しの準備中' });
+    await userEvent.click(chip());
+    const again = within(await screen.findByRole('dialog'));
+    // Let the browser draw: what is not drawn loses the focus then.
+    await new Promise((r) => requestAnimationFrame(() => setTimeout(r, 50)));
+    await userEvent.click(again.getByRole('button', { name: '閉じる' }));
+    await waitFor(() => expect(chip()).toHaveFocus());
+  },
+};
+
 export const ClosedAndDone: Story = {
   play: async ({ canvasElement }) => {
     const d = await begin(canvasElement);
