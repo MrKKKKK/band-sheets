@@ -1019,26 +1019,24 @@ fn main() {
                     path,
                     keep,
                 } => {
-                    let unsaved = keep && host.unsaved().contains(&serial);
-                    let answer = match host
-                        .save_state(serial)
-                        .map(|bytes| write_state(&path, &bytes))
-                    {
+                    let state = if keep {
+                        host.read_state(serial)
+                    } else {
+                        host.save_state(serial)
+                    };
+                    let answer = match state.map(|bytes| write_state(&path, &bytes)) {
                         Ok(Ok(bytes)) => result(&id, serde_json::json!({ "bytes": bytes })),
                         Ok(Err((why, again))) => {
                             // Not written: still a change the song lacks,
                             // tried again at the page's next save; not for a
                             // state too large, which would only fail again.
-                            if again {
+                            if again && !keep {
                                 host.mark_unsaved(serial);
                             }
                             failure(&id, why)
                         }
                         Err(why) => failure(&id, why),
                     };
-                    if unsaved {
-                        host.mark_unsaved(serial);
-                    }
                     write_line(&out, &answer);
                 }
                 Reply::Peaks(id, path) => {

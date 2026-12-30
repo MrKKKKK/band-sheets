@@ -241,19 +241,25 @@ impl Clap {
     }
 
     pub fn save_state(&mut self) -> Result<Vec<u8>, String> {
-        let state = self.state.ok_or("the plugin keeps no state")?;
         // Taken before the state is read, so a change while it is read
         // stays unsaved; put back when there is no state.
         let was = self
             .instance
             .access_handler(|h| h.dirty.swap(false, Ordering::Relaxed));
-        let mut out = Vec::new();
-        if let Err(e) = state.save(&self.instance.plugin_handle(), &mut out) {
-            if was {
-                self.mark_state_dirty();
-            }
-            return Err(format!("the plugin gave no state: {e}"));
+        let read = self.read_state();
+        if read.is_err() && was {
+            self.mark_state_dirty();
         }
+        read
+    }
+
+    /// The same, without counting it as saved.
+    pub fn read_state(&mut self) -> Result<Vec<u8>, String> {
+        let state = self.state.ok_or("the plugin keeps no state")?;
+        let mut out = Vec::new();
+        state
+            .save(&self.instance.plugin_handle(), &mut out)
+            .map_err(|e| format!("the plugin gave no state: {e}"))?;
         Ok(out)
     }
 

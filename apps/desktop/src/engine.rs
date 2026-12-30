@@ -1479,29 +1479,17 @@ impl Engine {
         let Some(path) = file.to_str() else {
             return false;
         };
-        let text = |key: &str| who[key].as_str().unwrap_or_default().to_string();
-        let same = {
+        {
             let i = self.lock();
-            let key = (text("project"), text("kind"), text("id"));
-            let given = i.wanted.inserts.get(&key).and_then(|p| p.get("inserts"));
-            let given = given.and_then(Value::as_array).into_iter().flatten();
-            i.state == EngineState::Running
-                && !i.without_plugins
-                && given
-                    .into_iter()
-                    .find(|g| g["id"] == who["insert"])
-                    .is_some_and(|g| {
-                        ["path", "plugin"]
-                            .iter()
-                            .all(|k| g.get(k) == insert.get(*k))
-                    })
-        };
-        if !same {
-            return false;
+            if i.state != EngineState::Running || i.without_plugins {
+                return false;
+            }
         }
         let mut params = who.clone();
         params["path"] = json!(path);
         params["keep"] = json!(true);
+        // Checked by the engine itself, which knows what runs by now.
+        params["of"] = json!({ "path": insert.get("path"), "plugin": insert.get("plugin") });
         self.request("insert.state", params, CLIP_TIMEOUT)
             .inspect_err(|e| log::warn!("export: a plugin's state was not read: {e}"))
             .is_ok()

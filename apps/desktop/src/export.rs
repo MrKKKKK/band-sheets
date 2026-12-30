@@ -272,7 +272,8 @@ pub struct Spec {
 impl Spec {
     /// Bytes the engine's first pass and the file take.
     fn needs(&self) -> (u64, u64) {
-        let frames = (self.seconds.max(0.0) * f64::from(self.rate)) as u64;
+        // The engine refuses what is longer than a WAV can be.
+        let frames = (self.seconds.clamp(0.0, 1e6) * f64::from(self.rate)) as u64;
         (frames * 8, frames * 2 * u64::from(self.bits / 8))
     }
 }
@@ -380,8 +381,9 @@ impl Writer {
         let stdout = child.stdout.take().expect("piped");
         let (tx, lines) = mpsc::channel();
         std::thread::spawn(move || {
-            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-                if let Ok(value) = serde_json::from_str(&line)
+            // As bytes: a plugin may print there too, in any encoding.
+            for line in BufReader::new(stdout).split(b'\n').map_while(Result::ok) {
+                if let Ok(value) = serde_json::from_slice(&line)
                     && tx.send(value).is_err()
                 {
                     return;
@@ -551,6 +553,8 @@ pub struct Exports {
     /// The first pass's files and the plugins' states (`<local data>/exports`).
     dir: Option<PathBuf>,
     settings: Option<PathBuf>,
+    /// One change of the settings at a time.
+    writing: Mutex<()>,
     inner: Mutex<Inner>,
 }
 
@@ -605,6 +609,7 @@ impl Exports {
             program,
             dir,
             settings,
+            writing: Mutex::default(),
             inner: Mutex::default(),
         }
     }
@@ -626,6 +631,7 @@ impl Exports {
     /// Not kept = chosen again next time; no reason to stop.
     fn change_settings(&self, change: impl FnOnce(&mut Settings)) {
         let Some(file) = &self.settings else { return };
+        let _one = self.writing.lock().unwrap_or_else(|e| e.into_inner());
         let mut settings = self.settings();
         change(&mut settings);
         let write = || -> std::io::Result<()> {
@@ -731,7 +737,10 @@ impl Exports {
     /// Does the whole run on this thread; `song` makes the calls (it may
     /// put files into the folder it is given, named `export-…`).
     fn run(&self, spec: &Spec, song: impl FnOnce(&Path) -> Result<Song, String>) {
-        let end = self.write(spec, song);
+        // A run that never ended would hold the only place there is.
+        let write = std::panic::AssertUnwindSafe(|| self.write(spec, song));
+        let end = std::panic::catch_unwind(write)
+            .unwrap_or_else(|_| Err(failure("other", "the app failed (see its log)")));
         self.change(|view| match end {
             Ok(result) => {
                 view.phase = Phase::Done;
@@ -1029,6 +1038,7 @@ pub fn export_start(
     exports.change_settings(|s| (s.bits, s.rate) = (bits, rate));
     let exports = exports.inner().clone();
     let view = exports.status().ok_or("nothing is written")?;
+    let id = view.id;
     let spec = Spec {
         target,
         bits,
@@ -1040,7 +1050,11 @@ pub fn export_start(
         let (app, exports) = (app.clone(), exports.clone());
         std::thread::spawn(move || {
             loop {
-                let view = exports.status();
+                // Another run has a thread of its own.
+                let view = exports.status().filter(|v| v.id == id);
+                if view.is_none() && exports.status().is_some() {
+                    return;
+                }
                 taskbar(&app, view.as_ref());
                 if view.is_none_or(|v| v.phase.over()) {
                     return;
@@ -1360,6 +1374,19 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_panics_ends_as_failed() {
+        let folder = Folder::new("panic");
+        let exports = folder.exports();
+        let spec = folder.spec(24);
+        exports.choose("s1", spec.target.clone());
+        exports.begin("s1").unwrap();
+        exports.run(&spec, |_| panic!("on purpose"));
+        assert_eq!(exports.status().unwrap().phase, Phase::Failed);
+        assert_eq!(folder.files("out"), [""; 0]);
+        assert!(exports.begin("s1").is_ok());
+    }
+
+    #[test]
     fn a_place_that_cannot_be_written_is_said_at_once() {
         let folder = Folder::new("place");
         let exports = folder.exports();
@@ -1376,6 +1403,9 @@ mod tests {
         let spec = Folder::new("room").spec(24);
         let (work, file) = spec.needs();
         assert_eq!((work, file), (192_000 * 8, 192_000 * 6));
+        let mut long = spec.clone();
+        long.seconds = 1e20;
+        assert!(long.needs().1 > file);
         assert_eq!(short((80, 60), (Some(100), Some(100)), false), None);
         assert_eq!(short((80, 60), (Some(100), Some(100)), true), Some(40));
         assert_eq!(short((80, 60), (Some(100), Some(50)), false), Some(10));

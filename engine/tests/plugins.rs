@@ -409,7 +409,11 @@ fn the_host_runs_inserts_carries_their_state_and_closes_what_is_done_with() {
         assert!(host.unsaved().contains(&2), "{format:?}");
         // `insert.state` (D7-3b): the running instance's state, as loaded;
         // saved, it is no longer unsaved.
+        // Read for a file written of the song (#328), it stays unsaved.
+        let read = host.read_state(2).unwrap();
+        assert!(host.unsaved().contains(&2), "{format:?}");
         let saved = host.save_state(2).unwrap();
+        assert_eq!(read, saved);
         assert!((gain_of(format, &saved) - 0.25).abs() < 1e-6, "{format:?}");
         assert!(!host.unsaved().contains(&2), "{format:?}");
         assert!(host.save_state(99).is_err());

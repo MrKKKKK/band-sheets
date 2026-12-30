@@ -271,6 +271,15 @@ mod imp {
             h.plugin.save_state()
         }
 
+        pub fn read_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
+            let h = self
+                .plugins
+                .get_mut(&serial)
+                .ok_or("the plugin is not loaded")?;
+            let _mark = mark(h.crumb, Doing::State);
+            h.plugin.read_state()
+        }
+
         pub fn editor_open(&self, serial: u64) -> bool {
             self.plugins
                 .get(&serial)
@@ -332,6 +341,10 @@ mod imp {
         }
 
         pub fn save_state(&mut self, _serial: u64) -> Result<Vec<u8>, String> {
+            Err(super::NO_PLUGINS.into())
+        }
+
+        pub fn read_state(&mut self, _serial: u64) -> Result<Vec<u8>, String> {
             Err(super::NO_PLUGINS.into())
         }
 
@@ -419,6 +432,11 @@ impl Host {
     /// The state of the plugin with `serial` (its own bytes).
     pub fn save_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
         self.0.save_state(serial)
+    }
+
+    /// The same, without counting it as saved.
+    pub fn read_state(&mut self, serial: u64) -> Result<Vec<u8>, String> {
+        self.0.read_state(serial)
     }
 
     /// The plugin with `serial` is not closed yet.

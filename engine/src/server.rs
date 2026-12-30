@@ -119,7 +119,8 @@
 //!   the main thread); answers `{bytes}`. The desktop stores it as a
 //!   `<sha256>.state` blob the insert's line names. With `keep: true`
 //!   (protocol 25, for a file written of the song) a state not saved yet
-//!   stays so.
+//!   stays so; `of: {path, plugin?}` refuses (-32602) an insert that runs
+//!   another plugin by now.
 //! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
@@ -3437,7 +3438,22 @@ impl Server {
             .filter(|s| !s.is_empty())
             .map(PathBuf::from)
             .ok_or_else(|| (-32602, "path is required".to_string()))?;
-        Ok((self.running_insert(p)?.serial, path))
+        let serial = self.running_insert(p)?.serial;
+        if let Some(of) = p.get("of") {
+            let running = (self.chains_sent.iter().flatten()).find(|s| s.serial == serial);
+            let same = running.is_some_and(|s| {
+                of.get("path")
+                    .and_then(Value::as_str)
+                    .map(PathBuf::from)
+                    .as_ref()
+                    == Some(&s.want.path)
+                    && of.get("plugin").and_then(Value::as_str) == s.want.plugin.as_deref()
+            });
+            if !same {
+                return Err((-32602, "another plugin runs there".into()));
+            }
+        }
+        Ok((serial, path))
     }
 
     /// `insert.editor`: the serial of the running insert named, and the
@@ -6037,7 +6053,7 @@ mod tests {
         // D7-3b: a running insert's state goes to the file named.
         let line = json!({ "jsonrpc": "2.0", "id": 6, "method": "insert.state",
             "params": { "project": "song", "kind": "track", "id": "a1", "insert": "fx",
-                        "path": "C:/t/s.bin" } });
+                        "path": "C:/t/s.bin", "of": { "path": "C:/a.vst3" } } });
         assert_eq!(
             s.handle(&line.to_string()),
             Reply::State {
@@ -6051,6 +6067,10 @@ mod tests {
             json!({ "project": "song", "kind": "track", "id": "a1", "insert": "fx" }),
             json!({ "project": "song", "kind": "track", "id": "a1", "insert": "nope",
                     "path": "C:/t/s.bin" }),
+            json!({ "project": "song", "kind": "track", "id": "a1", "insert": "fx",
+                    "path": "C:/t/s.bin", "of": { "path": "C:/b.vst3" } }),
+            json!({ "project": "song", "kind": "track", "id": "a1", "insert": "fx",
+                    "path": "C:/t/s.bin", "of": { "path": "C:/a.vst3", "plugin": "x" } }),
         ] {
             let line =
                 json!({ "jsonrpc": "2.0", "id": 7, "method": "insert.state", "params": bad });

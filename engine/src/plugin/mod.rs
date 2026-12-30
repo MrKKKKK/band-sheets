@@ -193,6 +193,14 @@ impl Plugin {
         }
     }
 
+    /// The same, without counting it as saved ([`Plugin::state_dirty`]).
+    pub fn read_state(&mut self) -> Result<Vec<u8>, String> {
+        match self {
+            Plugin::Vst3(p) => p.read_state(),
+            Plugin::Clap(p) => p.read_state(),
+        }
+    }
+
     pub fn load_state(&mut self, state: &[u8]) -> Result<(), String> {
         match self {
             Plugin::Vst3(p) => p.load_state(state),
