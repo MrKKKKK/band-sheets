@@ -1439,8 +1439,9 @@ impl Engine {
     /// channels, all from the same beat) where the transport is (stopped):
     /// the engine opens the input and counts in. Answers the engine's
     /// `{tick, inputRate, input, inputId, fallback, channelFallback, takes:
-    /// [{channels}]}`.
-    pub fn record_start(&self, takes: &[WantedTake]) -> Result<Value, String> {
+    /// [{channels}]}`. With `midi` it may be without takes: then no input
+    /// is opened (`{tick, takes: []}`).
+    pub fn record_start(&self, takes: &[WantedTake], midi: bool) -> Result<Value, String> {
         let dir = self.takes_dir.as_ref().ok_or("no folder for takes")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let nanos = std::time::SystemTime::now()
@@ -1457,7 +1458,7 @@ impl Engine {
             wanted.push(json!({ "path": text, "channels": take.channels }));
             paths.push(path);
         }
-        let mut params = json!({ "takes": wanted });
+        let mut params = json!({ "takes": wanted, "midi": midi });
         if let Some(ms) = self.audio_settings().latency_offset() {
             params["offsetMs"] = json!(ms);
         }
@@ -1465,6 +1466,37 @@ impl Engine {
         let answer = self.request("record.start", params, HELLO_TIMEOUT)?;
         self.lock().recording = paths;
         Ok(answer)
+    }
+
+    /// Where takes are written.
+    pub fn takes_dir(&self) -> Option<&Path> {
+        self.takes_dir.as_deref()
+    }
+
+    /// The engine's clock less `now` (ns), by the quickest of a few round
+    /// trips (a third of a millisecond at most as measured, docs/midi-design.md
+    /// §0).
+    pub fn clock_offset(&self, now: impl Fn() -> u64) -> Result<i64, String> {
+        let mut best: Option<(u64, i64)> = None;
+        for _ in 0..10 {
+            let before = now();
+            let answer = self.request("engine.clock", json!({}), CALL_TIMEOUT)?;
+            let after = now();
+            let there = answer["ns"].as_u64().ok_or("the engine told no time")?;
+            let trip = after.saturating_sub(before);
+            if best.is_none_or(|(t, _)| trip < t) {
+                best = Some((trip, there as i64 - (before + trip / 2) as i64));
+            }
+        }
+        Ok(best.map_or(0, |(_, offset)| offset))
+    }
+
+    /// A key played now on a MIDI track (D11); `velocity` 0 lets it go.
+    /// Nothing when the engine does not run or has no such track.
+    pub fn midi_note(&self, project: &str, track: &str, key: u8, velocity: u8) {
+        let params =
+            json!({ "project": project, "track": track, "key": key, "velocity": velocity });
+        let _ = self.request("midi.note", params, CALL_TIMEOUT);
     }
 
     /// `insert.state` (D7-3b): has the engine write a running insert's state
@@ -1524,12 +1556,15 @@ impl Engine {
     /// asked for, or `{cancelled: true, error?}` (stopped during the
     /// count-in). A take that `put` fails for keeps its file (`path`) and
     /// does not hold up the others; the answer's own `error` = why the
-    /// engine could not write on, and what it had is stored.
+    /// engine could not write on, and what it had is stored. `times` = when
+    /// something was played on MIDI, on the engine's clock: with a recording
+    /// begun with `midi` the answer has `midi: {len, ticks}`.
     pub fn record_stop(
         &self,
+        times: &[u64],
         mut put: impl FnMut(&Path) -> Result<String, String>,
     ) -> Result<Value, String> {
-        let answer = self.request("record.stop", Value::Object(Map::new()), CLIP_TIMEOUT);
+        let answer = self.request("record.stop", json!({ "times": times }), CLIP_TIMEOUT);
         self.lock().recording.clear();
         let mut answer = answer?;
         if answer.get("cancelled").and_then(Value::as_bool) == Some(true) {
@@ -1639,7 +1674,7 @@ impl Engine {
 
     /// Ends the engine (tests; the app's end closes the pipe instead).
     #[cfg(test)]
-    fn shutdown(&self) {
+    pub fn shutdown(&self) {
         self.lock().stopping = true;
         let _ = self.request("engine.shutdown", Value::Object(Map::new()), CALL_TIMEOUT);
     }
@@ -1774,12 +1809,14 @@ pub fn clip_path(
 pub fn engine_record_start(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
+    midi: State<'_, crate::midi::Midi>,
     takes: Vec<WantedTake>,
+    midi_tracks: Option<Vec<crate::midi_take::MidiTrackWant>>,
 ) -> Result<Value, String> {
     if !sync.has_root()? {
         return Err("no sync folder: a take needs one".into());
     }
-    engine.record_start(&takes)
+    crate::midi_take::record_start(&engine, &midi, &takes, midi_tracks.unwrap_or_default())
 }
 
 /// A running insert's state as a `.state` blob in the sync root (D7-3b):
@@ -1875,8 +1912,14 @@ pub fn engine_monitor_input(engine: State<'_, Engine>, on: bool) -> Result<Value
 pub fn engine_record_stop(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
+    midi: State<'_, crate::midi::Midi>,
 ) -> Result<Value, String> {
-    engine.record_stop(|take| sync.put_blob_file(take))
+    crate::midi_take::record_stop(
+        &engine,
+        &midi,
+        |take| sync.put_blob_file(take),
+        |clip| sync.put_midi(clip),
+    )
 }
 
 /// The waveform peaks of a blob for the arrange view (D6-3): `{rate,
@@ -2058,7 +2101,7 @@ pub mod tests {
 
     /// The engine `npm run build:engine -w apps/desktop` put in `binaries/`
     /// (tauri-build needs it there anyway).
-    fn engine() -> Engine {
+    pub fn engine() -> Engine {
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("binaries");
         let file = std::fs::read_dir(&dir)
             .expect("run `npm run build:engine -w apps/desktop` first")
@@ -3235,7 +3278,7 @@ pub mod tests {
     /// takes go to the temp folder and are removed.
     /// Waits for the take just started to count in and start (meters
     /// from before it, of an earlier take, do not count).
-    fn counted_in(engine: &Engine) {
+    pub fn counted_in(engine: &Engine) {
         let until = Instant::now() + Duration::from_secs(10);
         let mut counting = false;
         loop {
@@ -3267,7 +3310,7 @@ pub mod tests {
             .unwrap();
         let one = [take_of(&[1])];
         // Stopped during the count-in: nothing is kept.
-        match engine.record_start(&one) {
+        match engine.record_start(&one, false) {
             Err(e) if e.contains("no input device") => {
                 eprintln!("no input device: skipped");
                 engine.shutdown();
@@ -3285,17 +3328,21 @@ pub mod tests {
             engine.call("transport.play", Value::Null).is_err(),
             "the transport waits while recording"
         );
-        let cancelled = engine.record_stop(|_| panic!("nothing to store")).unwrap();
+        let cancelled = engine
+            .record_stop(&[], |_| panic!("nothing to store"))
+            .unwrap();
         assert_eq!(cancelled, json!({ "cancelled": true }));
         assert!(!paths[0].exists(), "the take is gone");
 
         // A channel no input has: one take falls back, two are refused.
-        let started = engine.record_start(&[take_of(&[64])]).unwrap();
+        let started = engine.record_start(&[take_of(&[64])], false).unwrap();
         assert_eq!(started["channelFallback"], true);
         assert_eq!(started["takes"], json!([{ "channels": [1] }]));
-        engine.record_stop(|_| panic!("nothing to store")).unwrap();
+        engine
+            .record_stop(&[], |_| panic!("nothing to store"))
+            .unwrap();
         let refused = engine
-            .record_start(&[take_of(&[1]), take_of(&[63, 64])])
+            .record_start(&[take_of(&[1]), take_of(&[63, 64])], false)
             .unwrap_err();
         assert!(refused.starts_with("input noChannel: "), "{refused}");
         assert!(engine.recording().is_empty());
@@ -3303,10 +3350,10 @@ pub mod tests {
         // Two takes past the count-in (one bar at 240 bpm: 1 s), of an
         // input with two channels; else one.
         let both = [take_of(&[1]), take_of(&[2])];
-        let asked: &[WantedTake] = if engine.record_start(&both).is_ok() {
+        let asked: &[WantedTake] = if engine.record_start(&both, false).is_ok() {
             &both
         } else {
-            engine.record_start(&one).unwrap();
+            engine.record_start(&one, false).unwrap();
             &one
         };
         let paths = engine.recording();
@@ -3317,7 +3364,7 @@ pub mod tests {
         let mut stored = Vec::new();
         let last = paths.last().unwrap().clone();
         let done = engine
-            .record_stop(|take| {
+            .record_stop(&[], |take| {
                 assert!(take.extension().is_some_and(|e| e == "flac"));
                 if take == last.with_extension("flac") {
                     return Err("disk full".into());
@@ -3355,7 +3402,7 @@ pub mod tests {
         }
 
         // A crash while recording forgets it; the new engine does not record.
-        engine.record_start(&one).unwrap();
+        engine.record_start(&one, false).unwrap();
         let paths = engine.recording();
         engine.call("debug.crash", Value::Null).unwrap();
         wait_until(&engine, |s| {

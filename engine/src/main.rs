@@ -1126,6 +1126,21 @@ fn main() {
                         }
                     }
                 }
+                // Only MIDI: no input to wait for.
+                Reply::RecordStart { id, takes, tick } if takes.is_empty() => {
+                    monitoring = false;
+                    shared.reset_recording();
+                    shared.input_flowing.store(true, Ordering::Relaxed);
+                    let begun = server
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .begin_recording(tick, Vec::new());
+                    let answer = match begun {
+                        Ok(()) => result(&id, serde_json::json!({ "tick": tick, "takes": [] })),
+                        Err((_, why)) => failure(&id, why),
+                    };
+                    write_line(&out, &answer);
+                }
                 Reply::RecordStart {
                     id,
                     mut takes,
@@ -1188,7 +1203,7 @@ fn main() {
                     }
                 }
                 // Before the input was open: nothing was recorded.
-                Reply::RecordStop(id)
+                Reply::RecordStop(id, _)
                     if waiting
                         .iter()
                         .any(|w| matches!(w, Reply::RecordStart { .. })) =>
@@ -1203,27 +1218,31 @@ fn main() {
                     let answer = result(&id, serde_json::json!({ "cancelled": true }));
                     write_line(&out, &answer);
                 }
-                Reply::RecordStop(id) => {
-                    let tick = server
+                Reply::RecordStop(id, times) => {
+                    let stopped = server
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .end_recording();
-                    let answer = match (recording.take(), tick) {
-                        (Some(recorder), Some((tick, offset))) => {
+                        .end_recording(&times);
+                    let answer = match (recording.take(), stopped) {
+                        (Some(recorder), Some(stopped)) => {
                             // First, so that nothing more comes.
                             input.end_capture();
                             match recorder.finish() {
                                 Ok(done) => {
-                                    let answer = take_answer(&done, tick, offset);
+                                    let mut answer =
+                                        take_answer(&done, stopped.tick, stopped.offset_ms);
                                     // Also takes the offset leaves empty.
                                     if answer.get("cancelled").is_some() {
                                         remove_files(&done.files);
+                                    } else if let Some(midi) = stopped.midi {
+                                        answer["midi"] = midi;
                                     }
                                     result(&id, answer)
                                 }
                                 Err(why) => failure(&id, why),
                             }
                         }
+                        (None, Some(stopped)) => result(&id, stopped.answer()),
                         _ => failure(&id, "not recording"),
                     };
                     write_line(&out, &answer);
@@ -1267,6 +1286,11 @@ fn main() {
         let live = {
             let mut s = server.lock().unwrap_or_else(|e| e.into_inner());
             s.empty_trash();
+            if s.over_limit()
+                && let Some(notice) = s.recording_ended(Ended::Limit)
+            {
+                write_line(&out, &notice);
+            }
             s.set_unsaved(unsaved);
             s.set_latencies(&latencies);
             s.live_serials()

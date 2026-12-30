@@ -6,6 +6,7 @@ mod flac;
 mod import;
 mod mcp;
 mod midi;
+mod midi_take;
 mod midi_track;
 mod panel;
 mod play;
@@ -41,6 +42,8 @@ pub fn run() {
                 app.path().app_config_dir().ok(),
                 app.path().app_local_data_dir().ok(),
             ));
+            let engine = app.state::<engine::Engine>().inner().clone();
+            app.state::<midi::Midi>().takes().play_on(engine);
             app.manage(std::sync::Arc::new(plugins::state(
                 app.path().app_config_dir().ok(),
             )));
@@ -111,6 +114,7 @@ pub fn run() {
             midi::midi_play_open,
             midi::midi_play_next,
             midi::midi_play_close,
+            midi::midi_monitor,
             midi::midi_kit,
             midi::midi_set_kit,
             mcp::mcp_status,

@@ -22,6 +22,9 @@ pub const MAX_PARTS: usize = 16;
 /// Notes sounding at once over every project; the oldest gives way.
 pub const VOICES: usize = 128;
 
+/// `hold` of a note that sounds until [`Synth::note_off`] (D11: played now).
+pub const HELD: u64 = u64::MAX;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instrument {
     Drums,
@@ -119,6 +122,7 @@ struct Voice {
     on: bool,
     project: u8,
     part: u8,
+    key: u8,
     kind: Kind,
     /// Seconds since the note started.
     t: f32,
@@ -146,6 +150,7 @@ impl Voice {
         on: false,
         project: 0,
         part: 0,
+        key: 0,
         kind: Kind::Lead,
         t: 0.0,
         hold: 0,
@@ -229,7 +234,9 @@ impl Voice {
         };
         let out = v * self.level * self.env * self.rel;
         self.env *= self.decay;
-        if self.hold > 0 {
+        if self.hold == HELD {
+            // Until it is let go of.
+        } else if self.hold > 0 {
             self.hold -= 1;
         } else if !self.releasing && !matches!(self.kind, Kind::Drum(_)) {
             self.releasing = true;
@@ -317,6 +324,7 @@ impl Synth {
             on: true,
             project: project as u8,
             part: part as u8,
+            key,
             kind,
             hold,
             level: level * vel,
@@ -331,9 +339,22 @@ impl Synth {
         };
     }
 
-    /// Lets every pitched note go (stop, seek, loop); drums ring out.
+    /// Lets a [`HELD`] note go.
+    pub fn note_off(&mut self, project: usize, part: usize, key: u8) {
+        for v in self.voices.iter_mut().filter(|v| {
+            v.hold == HELD
+                && usize::from(v.project) == project
+                && usize::from(v.part) == part
+                && v.key == key
+        }) {
+            v.hold = 0;
+        }
+    }
+
+    /// Lets every pitched note go (stop, seek, loop); drums ring out, and
+    /// what is played now is let go of by who plays it.
     pub fn release_all(&mut self) {
-        for v in self.voices.iter_mut().filter(|v| v.on) {
+        for v in self.voices.iter_mut().filter(|v| v.on && v.hold != HELD) {
             v.hold = 0;
         }
     }
@@ -343,7 +364,7 @@ impl Synth {
         for v in self
             .voices
             .iter_mut()
-            .filter(|v| v.on && usize::from(v.project) == project)
+            .filter(|v| v.on && v.hold != HELD && usize::from(v.project) == project)
         {
             v.hold = 0;
         }
@@ -433,6 +454,23 @@ mod tests {
         let out = run(&mut s, 12_000);
         assert!(loudest(&out[2_000..4_800]) > 0.05);
         assert!(loudest(&out[9_000..]) < 1e-6, "released after 0.1 s");
+    }
+
+    #[test]
+    fn a_note_played_now_sounds_until_it_is_let_go_of() {
+        let mut s = Synth::new(48_000.0);
+        s.note_on(0, 20, Instrument::Lead, 69, 127, HELD);
+        s.note_on(0, 20, Instrument::Lead, 72, 127, HELD);
+        // The transport stops, another key goes up.
+        s.release_all();
+        s.release_project(0);
+        s.note_off(0, 20, 60);
+        s.note_off(0, 19, 69);
+        run(&mut s, 48_000);
+        assert_eq!(s.sounding(), 2);
+        s.note_off(0, 20, 69);
+        run(&mut s, 9_600);
+        assert_eq!(s.sounding(), 1, "the other key is still down");
     }
 
     #[test]

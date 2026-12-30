@@ -20,6 +20,7 @@ use midir::{MidiInput, MidiInputConnection};
 use serde::Serialize;
 use tauri::{AppHandle, Manager, State};
 
+use crate::midi_take::{MidiTrackWant, Takes};
 use crate::play::{Heard, Play};
 
 /// How long one `midi_next_action` call waits before answering `None`.
@@ -54,6 +55,8 @@ struct Shared {
     actions: Mutex<Sender<(Instant, MidiPress)>>,
     /// What the visualizer hears (#315).
     play: Play,
+    /// What is recorded and what sounds while played (D11).
+    takes: Takes,
 }
 
 impl Shared {
@@ -95,6 +98,7 @@ impl Shared {
             .read_bytes(bytes)
             .is_some_and(|(trigger, phase)| self.moved(trigger, phase, device));
         if !learned {
+            self.takes.received(device, bytes);
             self.play.received(device, bytes);
         }
     }
@@ -162,12 +166,46 @@ impl Midi {
                 learns: AtomicU64::new(0),
                 actions: Mutex::new(tx),
                 play: Play::new(),
+                takes: Takes::new(),
             }),
             inputs: Mutex::new(None),
             queue: Mutex::new(rx),
             #[cfg(test)]
             no_ports: true,
         }
+    }
+
+    pub fn takes(&self) -> &Takes {
+        &self.shared.takes
+    }
+
+    /// Whether a port of that name is there.
+    pub fn has_input(&self, device: &str) -> bool {
+        #[cfg(test)]
+        if self.no_ports {
+            return true;
+        }
+        self.inputs().inputs.iter().any(|name| name == device)
+    }
+
+    /// A device's kit as a track's line keeps it.
+    pub fn kit_text(&self, device: &str) -> String {
+        self.kits.lock().unwrap().text(device)
+    }
+
+    /// The tracks that sound while played.
+    pub fn monitor(&self, tracks: Vec<MidiTrackWant>) {
+        if !tracks.is_empty() {
+            self.ensure_open();
+        }
+        let kits = self.kits.lock().unwrap();
+        self.shared.takes.monitor(tracks, &kits);
+    }
+
+    /// A message as if `device` had sent it.
+    #[cfg(test)]
+    pub fn feed(&self, device: &str, bytes: &[u8]) {
+        self.shared.received(&mut Presses::new(), bytes, device);
     }
 
     /// Ends the visualizer's listening (its window closed).
@@ -229,6 +267,7 @@ impl Midi {
         next.set(device, changes);
         write(&self.kits_file, &next.to_json())?;
         *kits = next;
+        self.shared.takes.set_kit(device, &kits.kit(device));
         self.shared.play.set_kit(device, kits.kit(device));
         Ok(kits.view(device))
     }
@@ -238,6 +277,9 @@ impl Midi {
     pub fn rescan(&self) -> Devices {
         let mut inputs = self.inputs.lock().unwrap();
         self.shared.play.close();
+        for port in inputs.iter().flat_map(|i| &i.open) {
+            self.shared.takes.close_device(&port.name);
+        }
         *inputs = None; // close first: some drivers allow one opener per port
         let opened = open_all(&self.shared);
         let devices = opened.devices();
@@ -352,6 +394,7 @@ impl Inputs {
             // Another port of that name may still be listened to.
             if !self.open.iter().any(|p| p.name == port.name) {
                 shared.play.close_device(&port.name);
+                shared.takes.close_device(&port.name);
             }
         }
         let mut errors = Vec::new();
@@ -450,6 +493,13 @@ pub fn midi_play_next(midi: State<'_, Midi>, listen: u64, after: u64) -> Heard {
 #[tauri::command(async)]
 pub fn midi_play_close(midi: State<'_, Midi>, listen: u64) {
     midi.shared.play.close_listen(listen);
+}
+
+/// The MIDI tracks that sound while played (D11: 「弾いた音を ICE で鳴らす」),
+/// all of them; the engine has their `midi.set`.
+#[tauri::command(async)]
+pub fn midi_monitor(midi: State<'_, Midi>, tracks: Vec<MidiTrackWant>) {
+    midi.monitor(tracks);
 }
 
 #[tauri::command(async)]
