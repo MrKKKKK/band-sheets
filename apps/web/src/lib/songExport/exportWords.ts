@@ -192,7 +192,7 @@ export function clippedLines(
         at: formatClock((result.firstOver ?? 0) / result.rate),
         format:
           result.bits === null
-            ? formatLabel(result.format, t)
+            ? result.format.toUpperCase()
             : bitsLabel(result.bits, t),
         peak: signedDb(result.samplePeak),
       },
@@ -214,7 +214,7 @@ export function riskyLines(
           : 'export.risky.peak',
       {
         peak: signedDb(result.truePeak),
-        format: formatLabel(result.format, t),
+        format: result.format.toUpperCase(),
       },
     ),
     help: t('export.risky.help', { db: lowerBy(result).toFixed(1) }),

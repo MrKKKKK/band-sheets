@@ -156,6 +156,7 @@ export function ExportDialog(props: ExportDialogProps) {
 
   const act = async (work: () => Promise<void>) => {
     if (busy) return;
+    const pressed = document.activeElement;
     setBusy(true);
     setProblem('');
     try {
@@ -164,6 +165,14 @@ export function ExportDialog(props: ExportDialogProps) {
       setProblem(t('export.problem', { message: String(e) }));
     } finally {
       setBusy(false);
+      // A button that was off for a while has lost the focus.
+      requestAnimationFrame(() => {
+        if (
+          document.activeElement === document.body &&
+          pressed instanceof HTMLElement
+        )
+          pressed.focus();
+      });
     }
   };
   /** 「名前を付けて保存」; whether a place was chosen. */
@@ -868,7 +877,8 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
       </dd>
     </div>
   );
-  // What the file holds: whole numbers end at 0 dBFS.
+  // What was written: whole numbers end at 0 dBFS (an MP3 or AAC file is
+  // made from them).
   const sample = level === 'clipped' ? 0 : result.samplePeak;
   return (
     <>
