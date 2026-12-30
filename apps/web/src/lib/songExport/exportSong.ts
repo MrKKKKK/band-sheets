@@ -29,12 +29,14 @@ import { loadSong, tempoParams, type EngineSong } from '../engine/songParts';
 import { loadClips, placeOfTick } from '../engine/timeline';
 import { parseSong } from '../parseSong';
 import type { Song } from '../song';
-import type {
-  ExportCall,
-  ExportInsert,
-  ExportInsertState,
-  ExportChoice,
-  ExportRequest,
+import {
+  DEFAULT_LUFS,
+  lufsOk,
+  type ExportCall,
+  type ExportChoice,
+  type ExportInsert,
+  type ExportInsertState,
+  type ExportRequest,
 } from './songExport';
 
 /** The MIX view's M / S (this device's). */
@@ -152,6 +154,9 @@ export async function exportRequest(
     bits: to.choice.bits,
     kbps: to.choice.kbps,
     rate: to.choice.rate,
+    align: to.choice.align,
+    // A number half typed is not kept.
+    lufs: lufsOk(to.choice.lufs) ? to.choice.lufs : DEFAULT_LUFS,
     endTick: song.endTick,
     seconds: exportLength(from, mix).seconds,
     calls,

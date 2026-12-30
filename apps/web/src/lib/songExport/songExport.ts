@@ -17,7 +17,19 @@ export interface ExportChoice {
   bits: ExportBits;
   kbps: ExportKbps;
   rate: ExportRate;
+  /** To the target loudness; else as it is. */
+  align: boolean;
+  /** The target (LUFS), kept while it is not used. */
+  lufs: number;
 }
+
+export const DEFAULT_LUFS = -14;
+/** The targets offered by name; any other is typed. */
+export const EXPORT_LUFS: readonly number[] = [DEFAULT_LUFS, -16, -9];
+export const MIN_LUFS = -40;
+export const MAX_LUFS = -5;
+
+export const lufsOk = (lufs: number) => lufs >= MIN_LUFS && lufs <= MAX_LUFS;
 
 /** What each format offers; `bits` or `kbps`, never both. */
 export const EXPORT_FORMATS: Record<
@@ -80,6 +92,11 @@ export interface ExportResult {
   /** In how many places a sample is over 0 dBFS, and the first one's frame. */
   overs: number;
   firstOver: number | null;
+  /** The target loudness and the dB it took (null for silence). */
+  lufs: number | null;
+  gain: number | null;
+  /** The peaks reached −1 dBTP before the target was. */
+  capped: boolean;
   /** Some plugin is later than the delays can make up for. */
   latencyCapped: boolean;
   /** Inserts that stopped meanwhile, by project and chain. */
@@ -211,6 +228,13 @@ export function levelOf(result: ExportResult): 'ok' | 'risky' | 'clipped' {
   if (result.overs > 0 && result.bits !== 32) return 'clipped';
   if (result.overs > 0 || (result.truePeak ?? -Infinity) > 0) return 'risky';
   return 'ok';
+}
+
+/** How much quieter than its target the file is, in LU; 0 = it is met. */
+export function shortBy(result: ExportResult): number {
+  if (!result.capped || result.lufs === null || result.loudness === null)
+    return 0;
+  return Math.max(0, Math.round((result.lufs - result.loudness) * 10) / 10);
 }
 
 /** What the master has to come down by, in dB, rounded up to 0.1. */

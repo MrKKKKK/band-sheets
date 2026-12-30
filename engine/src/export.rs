@@ -5,8 +5,9 @@
 //! Two passes: the song as 32-bit floats into a temporary file ([`render`]
 //! finds where it ends there), then the file asked for, measured on the
 //! way (before it is rounded: a rounded over no longer says how far over it
-//! was). Only the first pass is slow; the second can still change the level
-//! once the whole song is known.
+//! was). Only the first pass is slow. With a target loudness the song is
+//! measured in between, and the second pass gives it the gain that takes
+//! ([`Aligned`]).
 
 use std::fs::{File, OpenOptions};
 use std::io::{self, BufReader, BufWriter, Read, Write};
@@ -33,8 +34,13 @@ const MAX_RING_SECONDS: f64 = 10.0;
 const FADE_SECONDS: f64 = 0.5;
 /// Samples over 0 dBFS this close together are one place.
 const OVER_APART_SECONDS: f64 = 0.1;
-/// The share of the progress the first pass is.
+/// The share of the progress the first pass is, and up to where the song
+/// is measured when it gets a target loudness.
 const FIRST_PASS: f64 = 0.9;
+const MEASURED: f64 = 0.95;
+/// A target loudness never takes the true peak over this (−1 dBTP): there
+/// is no limiter, the gain stops there.
+const CEILING_DB: f64 = -1.0;
 /// The progress when done.
 const WHOLE: f64 = 1_000.0;
 
@@ -126,6 +132,8 @@ pub struct Spec {
     /// The chart's end; a clip heard past it goes on to its own.
     pub end_tick: u64,
     pub format: Format,
+    /// The integrated loudness to give it (LUFS); none = as it is.
+    pub lufs: Option<f64>,
     /// How late the song leaves the renderer (latency compensation): left
     /// out at the front, made up for at the end.
     pub latency: u64,
@@ -221,6 +229,30 @@ pub struct Done {
     /// Places with samples over 0 dBFS, and the frame of the first.
     pub overs: u64,
     pub first_over: Option<u64>,
+    /// The target loudness.
+    pub lufs: Option<f64>,
+    /// What it did; none = no target, or silence.
+    pub aligned: Option<Aligned>,
+}
+
+/// One gain for the whole song: up or down to the target loudness, but
+/// only as far as the true peak stays under [`CEILING_DB`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aligned {
+    pub gain_db: f64,
+    /// The ceiling decided it: the song is quieter than asked for.
+    pub capped: bool,
+}
+
+impl Aligned {
+    fn new(lufs: f64, measured: &Measured) -> Option<Self> {
+        let wanted = lufs - measured.loudness?;
+        let room = CEILING_DB - crate::loudness::db(f64::from(measured.true_peak));
+        Some(Self {
+            gain_db: wanted.min(room),
+            capped: room < wanted,
+        })
+    }
 }
 
 /// A file made here: removed again unless it is kept.
@@ -465,11 +497,63 @@ fn convert(
 ) -> Result<Done, Fault> {
     let frames = length.frames;
     fits(frames, spec.format)?;
-    let read = io_fault(&spec.temp);
     let write = io_fault(&spec.path);
-    let mut input = BufReader::with_capacity(1 << 20, File::open(&spec.temp).map_err(&read)?);
     let mut out = Sink::open(rate, spec, frames, file).map_err(&write)?;
+    let mut noise = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
+    let mut from = FIRST_PASS;
+    let mut aligned = None;
+    if let Some(lufs) = spec.lufs {
+        let steps = (from, MEASURED);
+        let measured = read_through(rate, spec, length, watch, steps, 1.0, &mut |_| Ok(()))?;
+        aligned = Aligned::new(lufs, &measured);
+        from = MEASURED;
+    }
+    let gain = aligned.map_or(1.0, |a| 10f64.powf(a.gain_db / 20.0) as f32);
+    let measured = read_through(rate, spec, length, watch, (from, 1.0), gain, &mut |block| {
+        out.write(block, &mut noise).map_err(&write)
+    })?;
+    out.finish(&spec.path).map_err(&write)?;
+    Ok(Done {
+        frames,
+        rate,
+        format: spec.format,
+        loudness: measured.loudness,
+        sample_peak: measured.sample_peak,
+        true_peak: measured.true_peak,
+        overs: measured.overs,
+        first_over: measured.first_over,
+        lufs: spec.lufs,
+        aligned,
+    })
+}
 
+/// The song's levels, as in [`Done`].
+struct Measured {
+    loudness: Option<f64>,
+    sample_peak: f32,
+    true_peak: f32,
+    overs: u64,
+    first_over: Option<u64>,
+}
+
+/// What takes the song block by block.
+type Each<'a> = dyn FnMut(&[[f32; 2]]) -> Result<(), Fault> + 'a;
+
+/// Reads `spec.temp`'s song at `gain`, its end faded when it was cut, and
+/// measures it; `each` gets every block. `steps` = the progress before and
+/// after.
+fn read_through(
+    rate: u32,
+    spec: &Spec,
+    length: &Length,
+    watch: &Watch,
+    steps: (f64, f64),
+    gain: f32,
+    each: &mut Each<'_>,
+) -> Result<Measured, Fault> {
+    let frames = length.frames;
+    let read = io_fault(&spec.temp);
+    let mut input = BufReader::with_capacity(1 << 20, File::open(&spec.temp).map_err(&read)?);
     let fade = if length.cut {
         seconds(rate, FADE_SECONDS)
     } else {
@@ -484,7 +568,6 @@ fn convert(
     let mut overs = 0u64;
     let mut first_over = None;
     let mut last_over: Option<u64> = None;
-    let mut noise = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
     let mut block = Vec::with_capacity(BLOCK);
     let mut at = 0u64;
     while at < frames {
@@ -496,9 +579,9 @@ fn convert(
             input.read_exact(raw.as_flattened_mut()).map_err(&read)?;
             let left = frames - i;
             let gain = if left < fade {
-                left as f32 / fade as f32
+                gain * (left as f32 / fade as f32)
             } else {
-                1.0
+                gain
             };
             let frame = raw.map(|b| f32::from_le_bytes(b) * gain);
             feed.push(frame[0], frame[1]);
@@ -513,15 +596,11 @@ fn convert(
             sample_peak = frame.iter().fold(sample_peak, |p, v| p.max(v.abs()));
             block.push(frame);
         }
-        out.write(&block, &mut noise).map_err(&write)?;
+        each(&block)?;
         at += n;
-        watch.set(FIRST_PASS + (1.0 - FIRST_PASS) * at as f64 / frames as f64);
+        watch.set(steps.0 + (steps.1 - steps.0) * at as f64 / frames as f64);
     }
-    out.finish(&spec.path).map_err(&write)?;
-    Ok(Done {
-        frames,
-        rate,
-        format: spec.format,
+    Ok(Measured {
         loudness: cells.integrated(),
         sample_peak,
         // The points between samples also pass through the samples, within
@@ -1003,6 +1082,78 @@ mod tests {
         assert_eq!(e.folder.left(), [""; 0]);
     }
 
+    /// The answer for these sounds one after another at a target loudness,
+    /// as 32-bit floats, and the frames written.
+    fn aligned(name: &str, sound: &[[f32; 2]], lufs: f64) -> (Value, Vec<[f32; 2]>) {
+        let mut e = Engine::new(name);
+        e.clip("c", sound, json!({}));
+        let mut spec = e.spec("out.wav", BAR, 32);
+        spec.lufs = Some(lufs);
+        let done = render(&mut e.renderer, RATE, &spec, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        let (mut file, info) = wav::open(&spec.path).unwrap();
+        let samples = wav::read_frames(&mut file, &info, 0, info.frames).unwrap();
+        (
+            answer["result"].clone(),
+            samples.as_chunks::<2>().0.to_vec(),
+        )
+    }
+
+    #[test]
+    fn a_target_loudness_is_met_up_and_down() {
+        let sound = tone(96_000, 0.1);
+        for (name, lufs) in [("up", -14.0), ("down", -30.0)] {
+            let (answer, out) = aligned(name, &sound, lufs);
+            assert_eq!(answer["loudness"], lufs, "{answer}");
+            assert_eq!(answer["lufs"], lufs);
+            assert_eq!(answer["capped"], false);
+            let gain = 10f64.powf(answer["gain"].as_f64().unwrap() / 20.0);
+            assert!((f64::from(out[0][0]) / 0.1 - gain).abs() < 0.01 * gain);
+        }
+    }
+
+    #[test]
+    fn a_target_loudness_stops_at_the_ceiling() {
+        // Quiet, with one loud click a second in.
+        let mut sound = tone(96_000, 0.05);
+        for (i, frame) in sound[48_000..48_100].iter_mut().enumerate() {
+            *frame = [0.7 * (i as f32 * 0.2).sin(); 2];
+        }
+        let (answer, _) = aligned("ceiling", &sound, -14.0);
+        assert_eq!(answer["capped"], true);
+        assert_eq!(answer["truePeak"], -1.0, "{answer}");
+        assert_eq!(answer["overs"], 0);
+        assert!(answer["gain"].as_f64().unwrap() > 0.0);
+        assert!(answer["loudness"].as_f64().unwrap() < -14.5);
+        // What is over already comes down, though it is quieter than asked.
+        for frame in &mut sound {
+            *frame = frame.map(|v| v * 2.0);
+        }
+        let (answer, _) = aligned("over", &sound, -5.0);
+        assert_eq!(
+            (&answer["truePeak"], &answer["capped"]),
+            (&json!(-1.0), &json!(true))
+        );
+        assert!(answer["gain"].as_f64().unwrap() < 0.0);
+    }
+
+    #[test]
+    fn silence_and_a_song_as_it_is_get_no_gain() {
+        let (answer, out) = aligned("silent", &vec![[0.0; 2]; 1_000], -14.0);
+        assert_eq!(
+            (&answer["gain"], &answer["lufs"], &answer["loudness"]),
+            (&Value::Null, &json!(-14.0), &Value::Null)
+        );
+        assert!(out.iter().flatten().all(|&v| v == 0.0));
+        let mut e = Engine::new("as-is");
+        e.clip("c", &tone(1_000, 0.5), json!({}));
+        let (answer, _) = e.render(BAR, 32);
+        assert_eq!(
+            (&answer["gain"], &answer["lufs"], &answer["capped"]),
+            (&Value::Null, &Value::Null, &json!(false))
+        );
+    }
+
     #[test]
     fn what_is_not_finished_is_removed() {
         let mut e = Engine::new("cancel");
@@ -1062,6 +1213,8 @@ mod tests {
             json!({ "format": "mp3", "bits": 16 }),
             json!({ "format": "aac", "kbps": 999 }),
             json!({ "bits": 24 }),
+            json!({ "format": "wav", "bits": 24, "lufs": 3 }),
+            json!({ "format": "wav", "bits": 24, "lufs": "loud" }),
         ] {
             let mut params = json!({ "path": "a", "temp": "b", "endTick": 1 });
             for (k, v) in bad.as_object().unwrap() {

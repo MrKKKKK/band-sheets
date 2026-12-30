@@ -91,7 +91,8 @@
   font-size: 12px;
 }
 
-.problem {
+.problem,
+.wrong {
   color: var(--frame-error);
 }
 
@@ -209,6 +210,40 @@
 .radio input {
   margin: 0;
   accent-color: var(--frame-accent);
+}
+
+.lufs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--frame-raised);
+}
+
+.lufsLine {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.lufsLine label {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.lufs :is(select, input) {
+  padding: 5px var(--space-2);
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.lufs input {
+  width: 5.5rem;
 }
 
 .place {

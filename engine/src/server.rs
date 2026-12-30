@@ -216,21 +216,26 @@
 //! - `engine.shutdown` (answers, then exits), `debug.crash` (aborts the
 //!   process at once: how a crashed plugin looks to the app) and
 //!   `debug.hang` (stops answering and sending meters, a hung plugin).
-//! - `render.start {path, temp, endTick, format, bits?, kbps?}` (protocol
+//! - `render.start {path, temp, endTick, format, bits?, kbps?, lufs?}` (protocol
 //!   23, #328, docs/export-design.md; only in an engine started with
 //!   `--render <rate>`, which has no sound card): writes the song as a
 //!   stereo file at that rate: `format` (protocol 26) `wav` (`bits` 16,
 //!   dithered, 24 or 32 = float), `flac` (`bits` 16 or 24), `mp3` or `aac`
 //!   (in an MP4 file; `kbps`, by Windows' encoders from dithered 16 bits,
-//!   whatever this PC's offer), from bar 1 to `endTick` (or the end of the
-//!   last clip heard after it) and until it has rung out, faster than it
-//!   plays. `temp` = a file for the first pass; neither may exist. Once per
-//!   engine, when every clip and plugin sent is loaded ([`Reply::Render`]).
-//!   Answers `{frames, rate, format, bits, kbps, loudness, samplePeak,
-//!   truePeak, over, latencyCapped, inserts}`: LUFS to 0.1, dBFS / dBTP to
+//!   whatever this PC's offer; `lufs` (protocol 27) = one gain for the
+//!   whole song that takes it to that integrated loudness, or as near as
+//!   its true peak stays under −1 dBTP), from bar 1 to `endTick` (or the
+//!   end of the last clip heard after it) and until it has rung out, faster
+//!   than it plays. `temp` = a file for the first pass; neither may exist.
+//!   Once per engine, when every clip and plugin sent is loaded
+//!   ([`Reply::Render`]). Answers `{frames, rate, format, bits, kbps,
+//!   loudness, samplePeak, truePeak, over, overs, firstOver, lufs, gain,
+//!   capped, latencyCapped, inserts}`: LUFS to 0.1, dBFS / dBTP to
 //!   0.01 (null for silence), `over` = a sample past 0 dBFS (cut off except
 //!   in 32 bits), with `overs` = in how many places and `firstOver` = the
-//!   first one's frame (protocol 25; null for none), `latencyCapped` =
+//!   first one's frame (protocol 25; null for none), `lufs` = the target,
+//!   `gain` = the dB it took (null without a target, or for silence),
+//!   `capped` = the ceiling stopped it before the target, `latencyCapped` =
 //!   plugins too late to line up, `inserts` = as in the meters. A fault is
 //!   -32008 with `data.reason` (`cancelled` / `empty` / `tooLong` / `full` /
 //!   `noEncoder` = this PC cannot write that format / `other`). Meanwhile
@@ -265,7 +270,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 26;
+pub const PROTOCOL: u32 = 27;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -1189,6 +1194,14 @@ impl Server {
             .and_then(Value::as_str)
             .and_then(|name| Format::new(name, number("bits"), number("kbps")))
             .ok_or_else(|| (-32602, "no such format, bits or kbps".to_string()))?;
+        let lufs = match p.get("lufs") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_f64()
+                    .filter(|v| (-70.0..=0.0).contains(v))
+                    .ok_or_else(|| (-32602, "lufs must be -70 to 0".to_string()))?,
+            ),
+        };
         let (path, temp) = (path("path")?, path("temp")?);
         if self.render != Render::NotYet {
             return Err((-32005, "one file per engine: start another".into()));
@@ -1209,6 +1222,7 @@ impl Server {
             temp,
             end_tick,
             format,
+            lufs,
             latency: self.latency(),
         })
     }
@@ -1253,6 +1267,9 @@ impl Server {
                 "over": done.sample_peak > 1.0,
                 "overs": done.overs,
                 "firstOver": done.first_over,
+                "lufs": done.lufs,
+                "gain": done.aligned.and_then(|a| rounded(a.gain_db, 100.0)),
+                "capped": done.aligned.is_some_and(|a| a.capped),
                 "latencyCapped": self.latency_capped(),
                 "inserts": inserts,
             }),

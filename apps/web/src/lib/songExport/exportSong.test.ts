@@ -12,11 +12,13 @@ import {
   type ExportMix,
 } from './exportSong';
 import {
+  alignedLine,
   clippedLines,
   contentLine,
   failureLines,
   passedBy,
   riskyLines,
+  shortLines,
   signedDb,
   silentLine,
 } from './exportWords';
@@ -24,6 +26,7 @@ import { FAKE_RESULT } from './fakeExports';
 import {
   levelOf,
   lowerBy,
+  shortBy,
   wholePercent,
   withFormat,
   type ExportView,
@@ -47,6 +50,8 @@ const to = {
     bits: 24 as const,
     kbps: 320 as const,
     rate: 48000 as const,
+    align: false,
+    lufs: -14,
   },
 };
 
@@ -177,12 +182,36 @@ describe('the result', () => {
     expect(riskyLines({ ...mp3, overs: 0 }, t).what).toContain('MP3 は再生');
   });
 
+  it('says what a target loudness did', async () => {
+    const met = { ...FAKE_RESULT, lufs: -14, gain: 3.24, loudness: -14 };
+    expect(shortBy(met)).toBe(0);
+    expect(alignedLine(met, t)).toBe(
+      '目標の −14 LUFS にそろえました（+3.2 dB）',
+    );
+    const short = { ...met, loudness: -16.3, capped: true };
+    expect(shortBy(short)).toBe(2.3);
+    expect(alignedLine(short, t)).toContain('+3.2 dB');
+    expect(shortLines(short, t).what).toContain('−14 LUFS より 2.3 LU');
+    // By less than is shown.
+    expect(shortBy({ ...met, capped: true })).toBe(0);
+    expect(alignedLine({ ...met, gain: null, loudness: null }, t)).toContain(
+      '音がない',
+    );
+    expect(alignedLine(FAKE_RESULT, t)).toBeNull();
+    // Half typed.
+    const choice = { ...to.choice, lufs: NaN };
+    const request = await exportRequest(from, PLAIN, { ...to, choice });
+    expect(request.lufs).toBe(-14);
+  });
+
   it('changes the format with what goes with it', () => {
     const wav = {
       format: 'wav' as const,
       bits: 32 as const,
       kbps: 192 as const,
       rate: 96000 as const,
+      align: true,
+      lufs: -9,
       path: 'C:\\a.b\\v1.2 夏.wav',
     };
     expect(withFormat(wav, 'flac')).toEqual({
