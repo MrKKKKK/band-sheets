@@ -77,14 +77,19 @@ export function guessRole(name: string): TrackRole {
   return 'other';
 }
 
-/** A track's role and whether it was guessed from its name. */
-export function trackRole(track: Pick<TimelineTrack, 'name' | 'role'>): {
+/**
+ * A track's role and whether it was guessed: from a MIDI track's sound
+ * (D11), else from its name.
+ */
+export function trackRole(
+  track: Pick<TimelineTrack, 'name' | 'role' | 'sound'>,
+): {
   role: TrackRole;
   guessed: boolean;
 } {
   return track.role
     ? { role: track.role, guessed: false }
-    : { role: guessRole(track.name), guessed: true };
+    : { role: track.sound ?? guessRole(track.name), guessed: true };
 }
 
 /** A part's role: its instrument's. */

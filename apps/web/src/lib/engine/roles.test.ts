@@ -40,6 +40,16 @@ describe('guessRole', () => {
 });
 
 describe('trackRole', () => {
+  it('takes a MIDI track’s sound over its name', () => {
+    expect(trackRole({ name: '歌', sound: 'drums' })).toEqual({
+      role: 'drums',
+      guessed: true,
+    });
+    expect(trackRole({ name: '歌', sound: 'drums', role: 'lead' }).role).toBe(
+      'lead',
+    );
+  });
+
   it('takes the written role over the name', () => {
     expect(trackRole({ name: 'Gt', role: 'lead' })).toEqual({
       role: 'lead',

@@ -5,6 +5,7 @@
 //! ```text
 //! <root>/blobs/<sha256 hex>.wav
 //! <root>/blobs/<sha256 hex>.flac
+//! <root>/blobs/<sha256 hex>.mid
 //! <root>/blobs/<sha256 hex>.state
 //! ```
 //!
@@ -35,24 +36,27 @@ pub enum BlobKind {
     Audio,
     /// A recording, compressed (`.flac`, D10, #308).
     Flac,
+    /// A MIDI clip (`.mid`, D11, #340).
+    Midi,
     /// A plugin's state (`.state`, D7-3b).
     State,
 }
 
 impl BlobKind {
-    const ALL: [Self; 3] = [Self::Audio, Self::Flac, Self::State];
+    const ALL: [Self; 4] = [Self::Audio, Self::Flac, Self::Midi, Self::State];
 
     fn extension(self) -> &'static str {
         match self {
             BlobKind::Audio => ".wav",
             BlobKind::Flac => ".flac",
+            BlobKind::Midi => ".mid",
             BlobKind::State => ".state",
         }
     }
 }
 
-/// A blob's name: 64 lowercase hex digits + `.wav`, `.flac` or `.state` (TS
-/// `BLOB_NAME` / `STATE_NAME` in apps/web/src/lib/timeline.ts). Anything
+/// A blob's name: 64 lowercase hex digits + `.wav`, `.flac`, `.mid` or `.state`
+/// (TS `BLOB_NAME` / `MIDI_NAME` / `STATE_NAME` in apps/web/src/lib/timeline.ts). Anything
 /// else is refused before it touches a path, so a line of the song can
 /// never point outside `blobs/`.
 pub fn validate_blob(name: &str) -> Result<(), Error> {
@@ -238,6 +242,7 @@ mod tests {
         assert!(validate_blob(&good).is_ok());
         assert!(validate_blob(&format!("{}.state", "0a".repeat(32))).is_ok());
         assert!(validate_blob(&format!("{}.flac", "0a".repeat(32))).is_ok());
+        assert!(validate_blob(&format!("{}.mid", "0a".repeat(32))).is_ok());
         for bad in [
             String::new(),
             ".wav".into(),
@@ -251,6 +256,7 @@ mod tests {
             format!("{}.wav.state", "0a".repeat(32)),
             format!("{}.wav.flac", "0a".repeat(32)),
             format!("{}.FLAC", "0a".repeat(32)),
+            format!("{}.midi", "0a".repeat(32)),
         ] {
             assert!(validate_blob(&bad).is_err(), "{bad:?}");
         }

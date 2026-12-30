@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { parseSong } from './parseSong';
 import { serializeSong } from './serializeSong';
 import {
+  MIDI_NAME,
   blobNameOk,
   clipLine,
   formatAt,
@@ -318,6 +319,35 @@ describe('editing tracks (D6-3b)', () => {
     expect(renameTrackLine(vo, '  ')).toBeUndefined();
     const bare = parseSong('{x_track: t9}\n').timeline!.tracks[0];
     expect(renameTrackLine(bare, '新')).toBe('{x_track: t9 | 新}');
+  });
+
+  it('reads a MIDI track’s sound and kit', () => {
+    const read = (line: string) =>
+      readTrack(line.slice(line.indexOf(':') + 1, -1), line)!;
+    const drums = read(
+      '{x_track: m1 | ドラム | MIDI | sound: Drums | kit: ad5, 49=crash2.bow, 31=-}',
+    );
+    expect(drums).toMatchObject({
+      kind: 'midi',
+      sound: 'drums',
+      kit: 'ad5, 49=crash2.bow, 31=-',
+    });
+    expect(read('{x_track: m1 | ピアノ | midi}').sound).toBe('chords');
+    expect(read('{x_track: m1 | ピアノ | midi | sound: tuba}').sound).toBe(
+      'chords',
+    );
+    const audio = read('{x_track: a1 | 歌 | audio | sound: drums | kit: gm}');
+    expect(audio.sound).toBeUndefined();
+    expect(audio.kit).toBeUndefined();
+    // Its other lines are edited as any track's.
+    expect(setTrackRoleLine(drums, 'other')).toBe(
+      '{x_track: m1 | ドラム | MIDI | sound: Drums | kit: ad5, 49=crash2.bow, 31=- | role: other}',
+    );
+    // An audio clip never opens a `.mid`, nor a MIDI one a recording.
+    const mid = `${'0a'.repeat(32)}.mid`;
+    expect(MIDI_NAME.test(mid)).toBe(true);
+    expect(blobNameOk(mid)).toBe(false);
+    expect(MIDI_NAME.test(`${'0a'.repeat(32)}.wav`)).toBe(false);
   });
 
   it('reads a track’s role and writes it, keeping its other fields', () => {

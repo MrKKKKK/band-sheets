@@ -60,6 +60,9 @@ several at once in parentheses: `:8 (HH BD) HH (HH SD) HH`.
 <track id> | <file>.wav or .flac | at: <section label>#<n> <bar>.<beat> | bar: <bar>.<beat> | ...}` \
 place recorded audio. Never write, change or remove them unless asked: you cannot hear the \
 audio, and the file name must stay as it is.
+- MIDI lines are like them, with recorded notes in a file: `{x_track: <id> | <name> | midi | \
+sound: drums, bass, chords or lead | kit: ...}` and clips on it with `<file>.mid`, whose `in` \
+and `len` are in ticks (960 a quarter). The same rule holds.
 - Mix lines at the end of the song set a channel's level: `{x_mix: <channel> | gain: -3.5 | \
 pan: L20 | send: rv -12}` (gain in dB; pan C, L1-L100 or R1-R100; sends to return tracks \
 `{x_track: <id> | <name> | return}`, dB each, separated by commas). The channel is \
