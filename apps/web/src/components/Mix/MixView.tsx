@@ -120,6 +120,8 @@ export type MixViewProps = {
   ): Promise<void>;
   /** Measures the song's channels (D7-4); none = no engine. */
   onMeasure?: (() => Promise<LoudnessMeasured>) | null;
+  /** 「書き出す…」 on the master (#328); none = not in this app. */
+  onExport?(): void;
   /** Where the initial balance's templates are kept (this device). */
   storage?: KeyValueStorage | null;
   /** The open song (a measurement that ends in another is dropped). */
@@ -199,6 +201,7 @@ function Mix({
   returnMutes,
   onReturnMutes,
   masterMute,
+  onExport,
   onMasterMute,
   selected,
   onSelect,
@@ -663,6 +666,18 @@ function Mix({
             <span className={styles.sSpace} />
           )}
         </div>
+        {s.kind === 'master' && onExport ? (
+          <button
+            type="button"
+            className={styles.export}
+            disabled={recording}
+            title={recording ? t('export.recording') : undefined}
+            onClick={onExport}
+            data-testid="mix-export"
+          >
+            {t('export.mix.button')}
+          </button>
+        ) : null}
       </div>
     );
   };

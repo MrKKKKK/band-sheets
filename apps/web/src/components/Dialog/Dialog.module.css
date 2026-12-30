@@ -25,6 +25,28 @@
   box-shadow: var(--shadow-popover);
 }
 
+.frame {
+  display: flex;
+  width: 100%;
+  max-width: 960px;
+  max-height: 100%;
+  overflow: hidden;
+  box-sizing: border-box;
+  border: 1px solid var(--frame-border);
+  border-radius: var(--radius-lg);
+  background: var(--frame-surface);
+  color: var(--frame-text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  box-shadow: var(--shadow-popover);
+}
+
+.frame :focus-visible {
+  outline: var(--focus-ring-width) solid var(--frame-focus);
+  outline-offset: 1px;
+}
+
+.frame:focus,
 .dialog:focus {
   outline: none;
 }

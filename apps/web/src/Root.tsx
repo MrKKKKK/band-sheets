@@ -108,6 +108,10 @@ import { desktopMcp, type McpCommands } from './lib/mcp/mcp';
 import { PluginSettingsPage } from './components/PluginSettings/PluginSettingsPage';
 import { desktopPlugins, type PluginCommands } from './lib/plugins/plugins';
 import {
+  desktopExports,
+  type ExportCommands,
+} from './lib/songExport/songExport';
+import {
   desktopImports,
   type ImportCommands,
 } from './lib/audioImport/audioImport';
@@ -180,6 +184,8 @@ export type RootProps = {
   plugins?: PluginCommands | null;
   /** Importing audio files (D12). Default: Tauri's in the desktop app, else none. */
   imports?: ImportCommands | null;
+  /** Writing the song to a file (#328). Default: Tauri's in the desktop app, else none. */
+  exports?: ExportCommands | null;
   /** The desktop app's audio engine (#226 D4, #231 D5-1). Default: Tauri's in the desktop app, else none. */
   engine?: EngineCommands | null;
   /** The pop-out performance panel's window (D5-3c). Default: Tauri's in the desktop app, else none. */
@@ -357,6 +363,7 @@ export function Root({
   mcp: mcpProp,
   plugins: pluginsProp,
   imports: importsProp,
+  exports: exportsProp,
   engine: engineProp,
   popout: popoutProp,
   visualizer: visualizerProp,
@@ -546,12 +553,14 @@ export function Root({
   if (poppedOut && (wsMode !== 'session' || !wsSong)) setPoppedOut(false);
   const [songInfo, setSongInfo] = useState<TransportInfo>({});
   const [inboxWaiting, setInboxWaiting] = useState(0);
+  const [mineCount, setMineCount] = useState<number | null>(null);
   const [wsFor, setWsFor] = useState<string | null>(null);
   if (wsSong !== wsFor) {
     setWsFor(wsSong);
     setWsView('score');
     setSongInfo({});
     setInboxWaiting(0);
+    setMineCount(null);
     // Only schedules the hook's next read: no state set here.
     songText.set(null);
   }
@@ -816,6 +825,11 @@ export function Root({
     if (importsProp !== undefined) return importsProp;
     const invoke = tauriInvoke();
     return invoke ? desktopImports(invoke) : null;
+  });
+  const [exports] = useState(() => {
+    if (exportsProp !== undefined) return exportsProp;
+    const invoke = tauriInvoke();
+    return invoke ? desktopExports(invoke) : null;
   });
   const [plugins] = useState(() => {
     if (pluginsProp !== undefined) return pluginsProp;
@@ -1083,6 +1097,7 @@ export function Root({
               onSongText: songText.set,
               onSongEditor: songText.setEditor,
               onInboxCount: setInboxWaiting,
+              onMineCount: setMineCount,
             }
           : {})}
         onEnterView={() => {
@@ -1480,6 +1495,8 @@ export function Root({
         inboxCount={inboxWaiting}
         plugins={plugins}
         imports={imports}
+        exports={exports}
+        mineCount={mineCount}
         onOpenSettings={(page) =>
           setDesktopSettingsOpen({ register: null, page })
         }

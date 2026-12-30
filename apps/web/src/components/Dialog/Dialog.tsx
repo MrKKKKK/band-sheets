@@ -32,6 +32,11 @@ export type DialogProps = {
   /** Element to focus on open; default = first focusable inside. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   size?: 'sm' | 'md' | 'lg';
+  /**
+   * Dark like the workspace's frame, and only `children`: `title` (a
+   * string) names it, the content has its own headings and buttons.
+   */
+  frame?: boolean;
 };
 
 /**
@@ -48,6 +53,7 @@ export function Dialog({
   footer,
   initialFocusRef,
   size = 'md',
+  frame = false,
 }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   const titleId = useId();
@@ -111,6 +117,22 @@ export function Dialog({
   }, [open]);
 
   if (!open) return null;
+  if (frame)
+    return createPortal(
+      <div className={styles.backdrop}>
+        <div
+          ref={ref}
+          role="dialog"
+          aria-modal="true"
+          aria-label={String(title)}
+          tabIndex={-1}
+          className={styles.frame}
+        >
+          {children}
+        </div>
+      </div>,
+      document.body,
+    );
   return createPortal(
     <div className={styles.backdrop}>
       <div

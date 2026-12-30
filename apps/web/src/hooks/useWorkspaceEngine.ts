@@ -269,6 +269,9 @@ export type WorkspaceEngine = {
   preview(target: EngineChannel | { kind: 'master'; gain: number }): void;
   /** How each insert runs (the last `insert.set` answer), by strip key. */
   insertStates: Readonly<Record<string, readonly InsertState[]>>;
+  /** Clips whose file has not come (looked for again), and unreadable ones. */
+  waitingClips: readonly string[];
+  failedClips: readonly string[];
   /**
    * The open song's inserts whose plugin state changed since it was last
    * written into the song (D7-3b): written within `SAVE_MAX_MS`, on Ctrl+S
@@ -295,6 +298,7 @@ function editorKey(who: InsertEditor): string {
   return `${who.kind}:${who.id ?? ''}:${who.insert}`;
 }
 
+const NO_IDS: readonly string[] = [];
 const NO_STATES: Readonly<Record<string, readonly InsertState[]>> = {};
 
 export function useWorkspaceEngine(
@@ -414,6 +418,12 @@ export function useWorkspaceEngine(
   const channelsSent = useRef<Map<string, string>>(new Map());
   // The inserts' chains as last sent (D7-3), and how they run.
   const insertsSent = useRef<Map<string, string>>(new Map());
+  const [waitingClips, setWaitingClips] = useState<readonly string[]>(NO_IDS);
+  const clipsWaiting = waitingClips.length > 0;
+  /** Those that could not be read, with what was sent of them then. */
+  const [failedClips, setFailedClips] = useState<ReadonlyMap<string, string>>(
+    new Map(),
+  );
   const [insertStates, setInsertStates] = useState<
     Record<string, readonly InsertState[]>
   >({});
@@ -423,6 +433,8 @@ export function useWorkspaceEngine(
   if (statesFor !== songKey) {
     setStatesFor(songKey);
     setInsertStates({});
+    setWaitingClips(NO_IDS);
+    setFailedClips(new Map());
   }
   const keyLoaded = useRef(songKey);
   // A song that went on, until its editor gives its text.
@@ -440,6 +452,9 @@ export function useWorkspaceEngine(
     channelsSent.current = next.channels;
     insertsSent.current = next.inserts;
     setInsertStates(Object.fromEntries(next.states));
+    // A song is only made ready with all its files.
+    setWaitingClips(NO_IDS);
+    setFailedClips(new Map());
     mutesRef.current = next.mutes;
     setMutesState(next.mutes);
     setEngineSong(next.song);
@@ -586,7 +601,6 @@ export function useWorkspaceEngine(
     return p.read();
   }, [engineSong]);
 
-  const [clipsWaiting, setClipsWaiting] = useState(false);
   // Why a clip could not be read, kept for the status line until the clips
   // are sent again without a failure (a transport call clears the rest).
   const clipFailure = useRef('');
@@ -614,7 +628,18 @@ export function useWorkspaceEngine(
       // Or the engine stopped, or another song opened: all is sent again.
       if (projectRef.current !== at || loaded.current.song !== of) return;
       clipsSent.current = result.sent;
-      setClipsWaiting(result.waiting.length > 0);
+      setWaitingClips((was) =>
+        was.join() === result.waiting.join() ? was : result.waiting,
+      );
+      // One that failed counts as sent, so it is told only once.
+      setFailedClips((was) => {
+        const now = new Map(
+          [...was].filter(([id, sent]) => result.sent.get(id) === sent),
+        );
+        for (const { id } of result.failed)
+          now.set(id, result.sent.get(id) ?? '');
+        return now.size === 0 && was.size === 0 ? was : now;
+      });
       const failed = result.failed[0];
       clipFailure.current = failed
         ? t('audio.clipFailed', { clip: failed.id, error: failed.error })
@@ -705,6 +730,8 @@ export function useWorkspaceEngine(
           channelsSent.current = new Map();
           insertsSent.current = new Map();
           setInsertStates({});
+          setWaitingClips(NO_IDS);
+          setFailedClips(new Map());
         }
         await engine.call('project.set', {
           id: projectRef.current,
@@ -1695,6 +1722,8 @@ export function useWorkspaceEngine(
     preview,
     // A stopped engine runs no insert (a restarted one answers again).
     insertStates: running ? shownStates : NO_STATES,
+    waitingClips: running ? waitingClips : NO_IDS,
+    failedClips: running ? [...failedClips.keys()] : NO_IDS,
     unsavedInserts: unsaved,
     prepare,
     measureLoudness: async () => {
