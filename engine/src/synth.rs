@@ -15,10 +15,12 @@
 
 use std::f32::consts::TAU;
 
+use crate::mix::{MAX_PROJECTS, SOURCES};
+
 /// Parts per project (fixed slots, like the projects).
 pub const MAX_PARTS: usize = 16;
 /// Notes sounding at once over every project; the oldest gives way.
-pub const VOICES: usize = 64;
+pub const VOICES: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Instrument {
@@ -369,8 +371,9 @@ impl Synth {
         }
     }
 
-    /// One frame of every voice, added per project and part.
-    pub fn render(&mut self, out: &mut [[f32; MAX_PARTS]; super::mix::MAX_PROJECTS]) {
+    /// One frame of every voice, added per project and source (its parts,
+    /// then its MIDI tracks: a `part` here is either).
+    pub fn render(&mut self, out: &mut [[f32; SOURCES]; MAX_PROJECTS]) {
         let dt = 1.0 / self.sample_rate;
         for v in self.voices.iter_mut().filter(|v| v.on) {
             let s = v.sample(dt);
@@ -386,12 +389,11 @@ impl Synth {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::mix::MAX_PROJECTS;
 
     fn run(synth: &mut Synth, frames: usize) -> Vec<f32> {
         let mut peak = Vec::with_capacity(frames);
         for _ in 0..frames {
-            let mut out = [[0.0; MAX_PARTS]; MAX_PROJECTS];
+            let mut out = [[0.0; SOURCES]; MAX_PROJECTS];
             synth.render(&mut out);
             peak.push(out[0][0]);
         }

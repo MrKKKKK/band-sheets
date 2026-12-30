@@ -120,6 +120,9 @@ pub const MAX_CHANNELS: usize = PART_CHANNELS + TRACK_CHANNELS + RETURN_CHANNELS
 /// The first track channel and the first return.
 pub const FIRST_TRACK: usize = PART_CHANNELS;
 pub const FIRST_RETURN: usize = PART_CHANNELS + TRACK_CHANNELS;
+/// What plays notes in a project: its part slots, then a MIDI track (D11)
+/// per track channel. A source's number is its channel's.
+pub const SOURCES: usize = FIRST_RETURN;
 
 /// The most frames mixed at once (a buffer is cut into blocks of this).
 pub const BLOCK: usize = 512;
@@ -397,17 +400,18 @@ pub enum Command {
     /// Turn a slot off.
     Remove(usize),
     MasterGain(f32),
-    /// Put a part's notes in a slot (None = empty it).
+    /// Put a part's or a MIDI track's notes in a slot (`part` <
+    /// [`SOURCES`]; None = empty it).
     Part {
         project: usize,
         part: usize,
         data: Option<Box<PartData>>,
     },
-    /// Mutes and gains of a project's parts at once (a scene); `None` keeps
-    /// that part as it is.
+    /// Mutes and gains of a project's parts (and MIDI tracks) at once (a
+    /// scene); `None` keeps that one as it is.
     Mix {
         project: usize,
-        parts: [Option<PartMix>; MAX_PARTS],
+        parts: [Option<PartMix>; SOURCES],
     },
     /// Put a clip's samples (at the output's rate) in a slot, sounding at
     /// `place` (None = empty it).
@@ -1128,7 +1132,7 @@ pub struct Renderer {
     test_tone: bool,
     /// Frames the test tone has sounded (it runs while stopped too).
     tone_frame: u64,
-    parts: [[Part; MAX_PARTS]; MAX_PROJECTS],
+    parts: [[Part; SOURCES]; MAX_PROJECTS],
     clips: Vec<[Clip; MAX_CLIPS]>,
     /// Each project's clip slots with samples, one bit each (so a buffer
     /// looks only at those).
@@ -1273,7 +1277,7 @@ impl Renderer {
     }
 
     /// The frame the song ends at: `end_tick`, or the end of the last clip
-    /// that is heard.
+    /// or MIDI track's note that is heard.
     pub fn song_end(&self, end_tick: u64) -> u64 {
         let mut end = 0;
         for project in 0..MAX_PROJECTS {
@@ -1292,6 +1296,13 @@ impl Renderer {
                 });
                 if !clip.place.mute && !silent {
                     end = end.max(at(clip.place.tick) + audio.frames() as u64);
+                }
+            }
+            for (source, part) in self.parts[project].iter().enumerate().skip(FIRST_TRACK) {
+                let Some(data) = &part.data else { continue };
+                if !part.mix.mute && !self.strips[project][source].settings.mute {
+                    let ends = data.notes.iter().map(|n| n.tick + u64::from(n.ticks));
+                    end = end.max(at(ends.max().unwrap_or(0)));
                 }
             }
         }
@@ -1727,7 +1738,7 @@ impl Renderer {
                 part,
                 data,
             } => {
-                if project < MAX_PROJECTS && part < MAX_PARTS {
+                if project < MAX_PROJECTS && part < SOURCES {
                     self.synth.cut(project, part);
                     let deck = self.deck(project);
                     let tick = deck.frame as f64 / deck.tick_frames(self.sample_rate);
@@ -1737,7 +1748,10 @@ impl Renderer {
                     slot.find(tick);
                     if emptied {
                         slot.mix = PartMix::default();
-                        self.strips[project][part] = Strip::new(ChannelSettings::default());
+                        // A track's channel may have clips on it too.
+                        if part < PART_CHANNELS {
+                            self.strips[project][part] = Strip::new(ChannelSettings::default());
+                        }
                     }
                     if let Some(old) = old {
                         self.discard(Trash::Part(old));
@@ -1831,7 +1845,7 @@ impl Renderer {
                     }
                     self.deck_of[slot] = 0;
                     self.synth.cut_project(slot);
-                    for i in 0..MAX_PARTS {
+                    for i in 0..SOURCES {
                         let part = &mut self.parts[slot][i];
                         part.mix = PartMix::default();
                         if let Some(old) = part.data.take() {
@@ -2261,7 +2275,7 @@ impl Renderer {
             }
             // Parts ring on after a stop (their release), so the synth runs
             // whether the transport plays or not.
-            let mut voices = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
+            let mut voices = [[0.0f32; SOURCES]; MAX_PROJECTS];
             self.synth.render(&mut voices);
             if let Some(gain) = self.click {
                 for (deck, clicked) in self.decks.iter().zip(&mut clicked) {
@@ -2294,7 +2308,10 @@ impl Renderer {
                 for (part, v) in voices[slot].iter().enumerate() {
                     let mix = self.parts[slot][part].mix;
                     if *v != 0.0 && !mix.mute {
-                        self.blocks.add(slot, part, i, [v * mix.gain * gain, 0.0]);
+                        // A track's channel is stereo, a part's mono.
+                        let v = v * mix.gain * gain;
+                        let right = if part < PART_CHANNELS { 0.0 } else { v };
+                        self.blocks.add(slot, part, i, [v, right]);
                     }
                 }
             }
@@ -2978,7 +2995,7 @@ mod tests {
             })
             .unwrap();
         }
-        let mut parts = [None; MAX_PARTS];
+        let mut parts = [None; SOURCES];
         parts[0] = Some(PartMix {
             mute: true,
             gain: 1.0,

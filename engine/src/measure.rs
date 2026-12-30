@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::audio;
 use crate::loudness::{KWeighting, SILENCE_LUFS, lufs};
-use crate::mix::{MAX_PROJECTS, PartData, TICKS_PER_QUARTER};
-use crate::synth::{MAX_PARTS, Synth};
+use crate::mix::{MAX_PROJECTS, PartData, SOURCES, TICKS_PER_QUARTER};
+use crate::synth::Synth;
 
 /// The rate parts are rendered at.
 pub const PART_RATE: f64 = 48_000.0;
@@ -160,7 +160,7 @@ pub fn render_part(part: &PartData, bpm: f64, cells: &mut Cells) {
     let max_frames = (MAX_SECONDS * rate) as u64;
     let mut synth = Synth::new(rate);
     let mut feed = cells.feed(0.0, rate, 1.0);
-    let mut voices = [[0.0f32; MAX_PARTS]; MAX_PROJECTS];
+    let mut voices = [[0.0f32; SOURCES]; MAX_PROJECTS];
     let mut next = 0;
     let mut end = 0u64;
     let tail = (TAIL_SECONDS * rate) as u64;
@@ -235,13 +235,22 @@ pub fn read_clip(clip: &ClipSource, bpm: f64, cells: &mut Cells) -> Result<(), S
     Ok(())
 }
 
+/// A track as `loudness.measure` measures it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Track {
+    pub id: String,
+    /// The clips that count, by id (with no notes either: silent).
+    pub clips: Vec<(String, ClipSource)>,
+    /// A MIDI track's notes (D11).
+    pub notes: Option<PartData>,
+}
+
 /// What `loudness.measure` measures of a project.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Job {
     pub bpm: f64,
     pub parts: Vec<(String, PartData)>,
-    /// Each track's id and its unmuted clips (none: silent).
-    pub tracks: Vec<(String, Vec<(String, ClipSource)>)>,
+    pub tracks: Vec<Track>,
 }
 
 /// A measured channel: LUFS, None for silence.
@@ -302,7 +311,7 @@ impl Job {
         let tracks = self
             .tracks
             .iter()
-            .map(|(id, _)| take(id, done.next().flatten()))
+            .map(|track| take(&track.id, done.next().flatten()))
             .collect();
         Measured {
             parts,
@@ -318,12 +327,16 @@ impl Job {
             render_part(part, self.bpm, &mut cells);
             return (cells.integrated(), Vec::new());
         }
-        let (track, clips) = &self.tracks[i - self.parts.len()];
-        let errors = clips
+        let track = &self.tracks[i - self.parts.len()];
+        if let Some(notes) = &track.notes {
+            render_part(notes, self.bpm, &mut cells);
+        }
+        let errors = track
+            .clips
             .iter()
             .filter_map(|(clip, source)| {
                 let read = read_clip(source, self.bpm, &mut cells);
-                read.err().map(|why| (track.clone(), clip.clone(), why))
+                read.err().map(|why| (track.id.clone(), clip.clone(), why))
             })
             .collect();
         (cells.integrated(), errors)
@@ -555,9 +568,9 @@ mod tests {
             bpm: 120.0,
             parts: Vec::new(),
             tracks: vec![
-                (
-                    "vox".into(),
-                    vec![
+                Track {
+                    id: "vox".into(),
+                    clips: vec![
                         ("c1".into(), clip(0, 1.0)),
                         (
                             "c2".into(),
@@ -567,13 +580,30 @@ mod tests {
                             },
                         ),
                     ],
-                ),
-                ("empty".into(), Vec::new()),
+                    notes: None,
+                },
+                Track {
+                    id: "empty".into(),
+                    ..Track::default()
+                },
+                Track {
+                    id: "bass".into(),
+                    notes: Some(notes(Instrument::Bass, &[(0, 40), (960, 43)], 100)),
+                    ..Track::default()
+                },
             ],
         };
         let measured = job.run();
         close(measured.tracks[0].1.unwrap(), -6.02, 0.1);
         assert_eq!(measured.tracks[1], ("empty".into(), None));
+        // A MIDI track measures as a part of the same notes.
+        let part = Job {
+            bpm: 120.0,
+            parts: vec![("bass".into(), job.tracks[2].notes.clone().unwrap())],
+            ..Job::default()
+        };
+        assert!(measured.tracks[2].1.is_some());
+        assert_eq!(measured.tracks[2], part.run().parts[0]);
         assert_eq!(measured.errors.len(), 1);
         assert_eq!(measured.errors[0].1, "c2");
         assert!(measured.errors[0].2.contains("missing.wav"));

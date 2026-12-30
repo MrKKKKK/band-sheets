@@ -54,6 +54,15 @@
 //!   `part.remove {project, id}`; `part.mix {project, parts: {<id>: {mute?,
 //!   gain?}}}` changes several parts at once (a scene) and answers the ids it
 //!   does not know (`missing`).
+//! - `midi.set {project, track, instrument?, notes?, mute?}` (protocol 29,
+//!   D11, docs/midi-design.md §5): the notes of a MIDI track, as `part.set`
+//!   takes them (every clip's, in the song's ticks), played by the synth on
+//!   the track's channel (`track` = its id, one of the `maxTracks` slots;
+//!   clips may sound on it too). `instrument` and `notes` come together;
+//!   without them only `mute` (the page's M / S) changes. What sounds is cut
+//!   when the notes change. A track in the meters, `loudness.measure`
+//!   (whatever its `mute`), the stems and a file. Answers `{slot}`.
+//!   `midi.remove {project, track}`.
 //! - `channel.set {project, kind, id, gain?, pan?, mute?, sends?}`
 //!   (protocol 7, D7-1, docs/mix-design.md §2): the fader of a project's
 //!   channel, `kind` = `part` (a part's id, the channel after its
@@ -269,7 +278,7 @@ use crate::export::{Done, Fault, Format, Job, Spec, Stem, StemsSpec, Watch, Writ
 use crate::mix::{
     BUS_CHAIN, BusSettings, ChainSlot, ChannelSettings, ClipPlace, Command, Controls, DECKS, Delay,
     DelayAt, Effect, FIRST_RETURN, FIRST_TRACK, MAX_CHANNELS, MAX_INSERTS, MAX_PROJECTS, Next,
-    Note, PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, Shared, TICKS_PER_QUARTER,
+    Note, PART_CHANNELS, PartData, PartMix, RETURN_CHANNELS, SOURCES, Shared, TICKS_PER_QUARTER,
     TRACK_CHANNELS,
 };
 use crate::peaks::{self, Peaks};
@@ -279,7 +288,7 @@ use crate::send::{
 };
 use crate::synth::{Instrument, MAX_PARTS};
 
-pub const PROTOCOL: u32 = 28;
+pub const PROTOCOL: u32 = 29;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -650,6 +659,13 @@ struct StoredPart {
     mix: PartMix,
 }
 
+/// A MIDI track's notes as sent (D11).
+#[derive(Debug, Clone)]
+struct StoredNotes {
+    data: PartData,
+    mute: bool,
+}
+
 pub struct Server {
     commands: Option<Controls>,
     shared: Arc<Shared>,
@@ -686,6 +702,8 @@ pub struct Server {
     /// The track and return id of each slot.
     tracks: [[Option<String>; TRACK_CHANNELS]; MAX_PROJECTS],
     returns: [[Option<String>; RETURN_CHANNELS]; MAX_PROJECTS],
+    /// The notes of the MIDI track on each track slot (D11).
+    midi: [[Option<StoredNotes>; TRACK_CHANNELS]; MAX_PROJECTS],
     /// What the audio thread has of each channel (sent only when it
     /// changes).
     channels_sent: [[ChannelSettings; MAX_CHANNELS]; MAX_PROJECTS],
@@ -826,6 +844,7 @@ impl Server {
             channel_wants: std::array::from_fn(|_| BTreeMap::new()),
             tracks: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             returns: std::array::from_fn(|_| std::array::from_fn(|_| None)),
+            midi: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             channels_sent: [[ChannelSettings::default(); MAX_CHANNELS]; MAX_PROJECTS],
             serial: 0,
             recording: None,
@@ -950,7 +969,7 @@ impl Server {
                     slot,
                     deck: self.decks[slot],
                 });
-                let mut mix = [None; MAX_PARTS];
+                let mut mix = [None; SOURCES];
                 for (i, part) in self.parts[slot].iter().enumerate() {
                     if let Some(part) = part {
                         replay.push(Command::Part {
@@ -959,6 +978,19 @@ impl Server {
                             data: Some(Box::new(part.data.clone())),
                         });
                         mix[i] = Some(part.mix);
+                    }
+                }
+                for (t, notes) in self.midi[slot].iter().enumerate() {
+                    if let Some(notes) = notes {
+                        replay.push(Command::Part {
+                            project: slot,
+                            part: FIRST_TRACK + t,
+                            data: Some(Box::new(notes.data.clone())),
+                        });
+                        mix[FIRST_TRACK + t] = Some(PartMix {
+                            mute: notes.mute,
+                            ..PartMix::default()
+                        });
                     }
                 }
                 replay.push(Command::Mix {
@@ -1408,8 +1440,8 @@ impl Server {
         (MAX_DELAY_SECONDS * f64::from(self.info.sample_rate)) as u64
     }
 
-    /// What `loudness.measure` measures: the project's parts and the
-    /// unmuted clips of each track that has a clip.
+    /// What `loudness.measure` measures: the project's parts, and each track
+    /// that has a clip (its unmuted ones) or notes.
     fn measure_job(&self, p: &Map<String, Value>) -> Result<crate::measure::Job, (i64, String)> {
         let project = self.project(p)?;
         let bpm = match p.get("bpm") {
@@ -1440,7 +1472,7 @@ impl Server {
             .flatten()
             .map(|part| (part.id.clone(), part.data.clone()))
             .collect();
-        let mut tracks: Vec<(String, Vec<(String, crate::measure::ClipSource)>)> = Vec::new();
+        let mut tracks = Vec::new();
         for slot in 0..TRACK_CHANNELS {
             let Some(track) = &self.tracks[project][slot] else {
                 continue;
@@ -1450,10 +1482,11 @@ impl Server {
                 .flatten()
                 .filter(|c| c.place.channel == Some(slot as u8))
                 .collect();
-            if on_it.is_empty() {
+            let notes = self.midi[project][slot].as_ref().map(|n| n.data.clone());
+            if on_it.is_empty() && notes.is_none() {
                 continue;
             }
-            let sources = on_it
+            let clips = on_it
                 .into_iter()
                 .filter(|c| counts(c))
                 .map(|c| {
@@ -1469,7 +1502,11 @@ impl Server {
                     )
                 })
                 .collect();
-            tracks.push((track.clone(), sources));
+            tracks.push(crate::measure::Track {
+                id: track.clone(),
+                clips,
+                notes,
+            });
         }
         Ok(crate::measure::Job { bpm, parts, tracks })
     }
@@ -2029,6 +2066,7 @@ impl Server {
                 self.channel_wants[slot].clear();
                 self.tracks[slot].fill(None);
                 self.returns[slot].fill(None);
+                self.midi[slot].fill(None);
                 self.channels_sent[slot] = [ChannelSettings::default(); MAX_CHANNELS];
                 // The audio thread trashed its inserts.
                 self.insert_wants[slot].clear();
@@ -2068,7 +2106,7 @@ impl Server {
                     part: slot,
                     data: Some(Box::new(data.clone())),
                 })?;
-                let mut parts = [None; MAX_PARTS];
+                let mut parts = [None; SOURCES];
                 parts[slot] = Some(mix);
                 self.send(Command::Mix { project, parts })?;
                 self.parts[project][slot] = Some(StoredPart {
@@ -2103,7 +2141,7 @@ impl Server {
                     .get("parts")
                     .and_then(Value::as_object)
                     .ok_or_else(|| invalid("parts is {<id>: {mute?, gain?}}"))?;
-                let mut parts = [None; MAX_PARTS];
+                let mut parts = [None; SOURCES];
                 let mut missing = Vec::new();
                 for (id, change) in wanted {
                     let Some(slot) = self.part_slot(project, id) else {
@@ -2121,12 +2159,29 @@ impl Server {
                     parts[slot] = Some(mix);
                 }
                 self.send(Command::Mix { project, parts })?;
-                for (slot, mix) in parts.iter().enumerate() {
-                    if let (Some(mix), Some(part)) = (mix, self.parts[project][slot].as_mut()) {
-                        part.mix = *mix;
+                for (part, mix) in self.parts[project].iter_mut().zip(parts) {
+                    if let (Some(part), Some(mix)) = (part, mix) {
+                        part.mix = mix;
                     }
                 }
                 Ok(json!({ "missing": missing }))
+            }
+            "midi.set" => self.set_midi(p),
+            "midi.remove" => {
+                let project = self.project(p)?;
+                let id = p.get("track").and_then(Value::as_str);
+                let slot = id.and_then(|id| self.track_slot(project, id));
+                let Some(slot) = slot.filter(|&t| self.midi[project][t].is_some()) else {
+                    return Ok(json!({ "removed": false }));
+                };
+                self.send(Command::Part {
+                    project,
+                    part: FIRST_TRACK + slot,
+                    data: None,
+                })?;
+                self.midi[project][slot] = None;
+                self.free_tracks(project);
+                Ok(json!({ "removed": true }))
             }
             "clip.room" => {
                 let clips = || self.clips.iter().flatten().flatten();
@@ -2818,12 +2873,18 @@ impl Server {
             .position(|r| r.as_deref() == Some(id))
     }
 
+    fn track_slot(&self, project: usize, id: &str) -> Option<usize> {
+        self.tracks[project]
+            .iter()
+            .position(|t| t.as_deref() == Some(id))
+    }
+
     /// The slot of track `id`, taking a free one the first time.
     fn take_track(&mut self, project: usize, id: &str) -> Result<usize, (i64, String)> {
-        let tracks = &mut self.tracks[project];
-        if let Some(t) = tracks.iter().position(|t| t.as_deref() == Some(id)) {
+        if let Some(t) = self.track_slot(project, id) {
             return Ok(t);
         }
+        let tracks = &mut self.tracks[project];
         let t = tracks
             .iter()
             .position(Option::is_none)
@@ -2860,8 +2921,8 @@ impl Server {
         }
     }
 
-    /// Frees the track slots no channel.set, insert.set or clip names (a track
-    /// without a channel.set has the default channel, so nothing changes
+    /// Frees the track slots no channel.set, insert.set, midi.set or clip
+    /// names (a track without a channel.set has the default channel, so nothing changes
     /// in the audio thread; `channel.remove` syncs after this).
     fn free_tracks(&mut self, project: usize) {
         for t in 0..TRACK_CHANNELS {
@@ -2874,7 +2935,8 @@ impl Server {
             let used = self.clips[project]
                 .iter()
                 .flatten()
-                .any(|c| c.place.channel == Some(t as u8));
+                .any(|c| c.place.channel == Some(t as u8))
+                || self.midi[project][t].is_some();
             if !wanted && !used {
                 self.tracks[project][t] = None;
             }
@@ -2929,6 +2991,79 @@ impl Server {
                 })?;
                 self.channels_sent[project][channel] = settings;
             }
+        }
+        Ok(())
+    }
+
+    /// `midi.set`.
+    fn set_midi(&mut self, p: &Map<String, Value>) -> Result<Value, (i64, String)> {
+        let invalid = |why: &str| (-32602, why.to_string());
+        let project = self.project(p)?;
+        let id = p
+            .get("track")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty() && s.len() <= 100)
+            .ok_or_else(|| invalid("track is required (at most 100 bytes)"))?;
+        let data = match (p.get("instrument"), p.get("notes")) {
+            (None, None) => None,
+            (instrument, notes) => Some(PartData {
+                instrument: instrument
+                    .and_then(Value::as_str)
+                    .and_then(Instrument::parse)
+                    .ok_or_else(|| invalid("instrument is drums, bass, chords or lead"))?,
+                notes: read_notes(notes).map_err(|why| invalid(&why))?,
+            }),
+        };
+        let before = self
+            .track_slot(project, id)
+            .and_then(|t| self.midi[project][t].as_ref());
+        if data.is_none() && before.is_none() {
+            return Err(invalid("instrument and notes are required at first"));
+        }
+        let mut mix = PartMix {
+            mute: before.is_some_and(|n| n.mute),
+            ..PartMix::default()
+        };
+        if let Some(m) = p.get("mute") {
+            mix.mute = m
+                .as_bool()
+                .ok_or_else(|| invalid("mute is true or false"))?;
+        }
+        self.has_output()?;
+        let slot = self.take_track(project, id)?;
+        // One that did not get its notes keeps no slot.
+        self.send_midi(project, slot, mix, data)
+            .inspect_err(|_| self.free_tracks(project))?;
+        self.sync_channels(project)?;
+        self.sync_chains(project)?;
+        Ok(json!({ "slot": slot }))
+    }
+
+    /// A MIDI track's mix and notes (none = the ones it has), each kept as
+    /// soon as the audio thread gets it.
+    fn send_midi(
+        &mut self,
+        project: usize,
+        slot: usize,
+        mix: PartMix,
+        data: Option<PartData>,
+    ) -> Result<(), (i64, String)> {
+        let part = FIRST_TRACK + slot;
+        // The mute first: a muted track's new notes never sound.
+        let mut parts = [None; SOURCES];
+        parts[part] = Some(mix);
+        self.send(Command::Mix { project, parts })?;
+        if let Some(notes) = &mut self.midi[project][slot] {
+            notes.mute = mix.mute;
+        }
+        if let Some(data) = data {
+            self.send(Command::Part {
+                project,
+                part,
+                data: Some(Box::new(data.clone())),
+            })?;
+            let mute = mix.mute;
+            self.midi[project][slot] = Some(StoredNotes { data, mute });
         }
         Ok(())
     }
@@ -3017,10 +3152,7 @@ impl Server {
         match kind {
             ChannelKind::Master => Some(BUS_CHAIN),
             ChannelKind::Part => self.part_slot(project, id),
-            ChannelKind::Track => self.tracks[project]
-                .iter()
-                .position(|t| t.as_deref() == Some(id))
-                .map(|t| FIRST_TRACK + t),
+            ChannelKind::Track => self.track_slot(project, id).map(|t| FIRST_TRACK + t),
             ChannelKind::Return => self.return_slot(project, id).map(|r| FIRST_RETURN + r),
         }
     }
@@ -5300,6 +5432,109 @@ mod tests {
     }
 
     #[test]
+    fn a_midi_track_plays_on_its_tracks_channel() {
+        let (mut s, mut r) = engine();
+        call(&mut s, "project.set", json!({ "id": "p" }));
+        let set = |s: &mut Server, more: Value| {
+            let mut p = json!({ "project": "p", "track": "m1" });
+            p.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            call(s, "midi.set", p)
+        };
+        for bad in [
+            json!({}),
+            json!({ "mute": true }),
+            json!({ "notes": [] }),
+            json!({ "instrument": "bass" }),
+            json!({ "instrument": "kazoo", "notes": [] }),
+            json!({ "instrument": "bass", "notes": [[0, 0, 40, 100]] }),
+            json!({ "instrument": "bass", "notes": [], "mute": 1 }),
+        ] {
+            assert_eq!(set(&mut s, bad.clone())["error"]["code"], -32602, "{bad}");
+        }
+        assert!(s.tracks[0].iter().all(Option::is_none), "nothing taken");
+
+        // The fader first, as the page may send it.
+        call(
+            &mut s,
+            "channel.set",
+            json!({ "project": "p", "kind": "track", "id": "m1", "pan": -1 }),
+        );
+        let bars: Vec<Value> = (0..8).map(|b| json!([b * 960, 900, 40, 100])).collect();
+        let answer = set(&mut s, json!({ "instrument": "bass", "notes": bars }));
+        assert_eq!(answer["result"]["slot"], 0);
+        call(&mut s, "transport.play", json!({}));
+        let peaks = |s: &mut Server, r: &mut crate::mix::Renderer| {
+            let mut out = vec![0.0; 9_600];
+            r.render(&mut out);
+            // What rang before a change is in the first peaks.
+            s.meters(Instant::now());
+            r.render(&mut out);
+            let meters = s.meters(Instant::now())["params"].clone();
+            assert_eq!(meters["parts"], json!({}), "it is no part");
+            let p = &meters["channels"]["p"]["track"]["m1"];
+            [p[0].as_f64().unwrap(), p[1].as_f64().unwrap()]
+        };
+        let [l, right] = peaks(&mut s, &mut r);
+        assert!(l > 0.02 && right < 1e-3, "panned left: {l} {right}");
+
+        // Muted by itself, its notes kept; a new output gets both.
+        assert!(set(&mut s, json!({ "mute": true })).get("error").is_none());
+        assert_eq!(peaks(&mut s, &mut r), [0.0, 0.0]);
+        let (tx, rx) = crate::mix::channel(256);
+        s.attach(Some(tx), info());
+        let mut r = crate::mix::Renderer::new(48_000, 2, rx, s.shared.clone());
+        call(&mut s, "transport.play", json!({}));
+        assert_eq!(peaks(&mut s, &mut r), [0.0, 0.0]);
+        set(&mut s, json!({ "mute": false }));
+        assert!(peaks(&mut s, &mut r)[0] > 0.02);
+
+        // Measured whatever its mute, as a track.
+        set(&mut s, json!({ "mute": true }));
+        let ask = json!({ "jsonrpc": "2.0", "id": 9, "method": "loudness.measure",
+                          "params": { "project": "p" } });
+        let Reply::Loudness(_, job) = s.handle(&ask.to_string()) else {
+            panic!("expected a measurement");
+        };
+        s.loudness_done();
+        assert!(job.parts.is_empty());
+        assert_eq!(job.tracks[0].id, "m1");
+        assert_eq!(job.tracks[0].notes.as_ref().unwrap().notes.len(), 8);
+
+        // Removed: its slot is kept for its fader, then given back.
+        let remove = json!({ "project": "p", "track": "m1" });
+        let gone = call(&mut s, "midi.remove", remove.clone());
+        assert_eq!(gone["result"]["removed"], true);
+        let gone = call(&mut s, "midi.remove", remove);
+        assert_eq!(gone["result"]["removed"], false);
+        let settings = s.channels_sent[0][FIRST_TRACK];
+        assert_eq!(settings.pan, -1.0, "the fader stays");
+        assert!(s.tracks[0][0].is_some());
+        call(
+            &mut s,
+            "channel.remove",
+            json!({ "project": "p", "kind": "track", "id": "m1" }),
+        );
+        assert!(s.tracks[0].iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn a_midi_track_that_did_not_get_through_leaves_nothing() {
+        // Nobody takes the commands: room for the project's two, then for
+        // the track's mix but not its notes.
+        let (tx, _rx) = crate::mix::channel(3);
+        let mut s = Server::new(Some(tx), Arc::new(Shared::default()), info());
+        let made = call(&mut s, "project.set", json!({ "id": "p" }));
+        assert!(made.get("error").is_none(), "{made}");
+        let notes = json!({ "project": "p", "track": "m1", "instrument": "bass",
+                            "notes": [[0, 960, 40, 100]] });
+        assert_eq!(call(&mut s, "midi.set", notes)["error"]["code"], -32002);
+        assert!(s.tracks[0].iter().all(Option::is_none));
+        assert!(s.midi[0].iter().all(Option::is_none));
+    }
+
+    #[test]
     fn loudness_measure_takes_the_parts_and_each_tracks_unmuted_clips() {
         let (mut s, _r) = engine();
         let ask = |s: &mut Server, p: Value| {
@@ -5338,21 +5573,23 @@ mod tests {
         assert_eq!(job.parts.len(), 1);
         assert_eq!(job.parts[0].0, "chart:bass");
         assert_eq!(job.tracks.len(), 2);
-        assert_eq!(job.tracks[0].0, "vox");
-        assert_eq!(job.tracks[0].1.len(), 1, "the muted clip is left out");
-        let (c1, source) = &job.tracks[0].1[0];
+        assert_eq!(job.tracks[0].id, "vox");
+        assert_eq!(job.tracks[0].clips.len(), 1, "the muted clip is left out");
+        let (c1, source) = &job.tracks[0].clips[0];
         assert_eq!(c1, "c1");
         assert_eq!((source.start, source.len, source.tick), (0, 48_000, 1920));
         assert!((source.gain - 0.5).abs() < 1e-4);
-        assert_eq!(job.tracks[1], ("gt".to_string(), Vec::new()));
+        assert_eq!(job.tracks[1].id, "gt");
+        assert!(job.tracks[1].clips.is_empty() && job.tracks[1].notes.is_none());
         // Named clips count whatever their mute; the others do not.
         let Reply::Loudness(_, named) =
             ask(&mut s, json!({ "project": "p", "clips": ["c2", "c3"] }))
         else {
             panic!("expected a measurement");
         };
-        let ids = |t: &(String, Vec<(String, crate::measure::ClipSource)>)| {
-            t.1.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>()
+        let ids = |t: &crate::measure::Track| {
+            let clips = t.clips.iter();
+            clips.map(|(id, _)| id.clone()).collect::<Vec<_>>()
         };
         assert_eq!(ids(&named.tracks[0]), ["c2"]);
         assert_eq!(ids(&named.tracks[1]), ["c3"]);

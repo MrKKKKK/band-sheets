@@ -6,6 +6,7 @@ mod flac;
 mod import;
 mod mcp;
 mod midi;
+mod midi_track;
 mod panel;
 mod play;
 mod plugins;
