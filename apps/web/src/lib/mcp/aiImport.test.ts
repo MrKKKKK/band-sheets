@@ -198,6 +198,33 @@ describe('createAiImports', () => {
     commands.ask();
     await asked(imports);
     expect(commands.flashes).toEqual([true]);
+
+    // … with the question that stands, once.
+    imports.stop();
+    imports.start('音声');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(imports.get()?.phase).toBe('asking');
+    expect(commands.flashes).toEqual([true, false]);
+  });
+
+  it('takes a request again whose look-up a stop cut off', async () => {
+    const { commands, imports } = setUp();
+    const song = commands.song;
+    const waiting: (() => void)[] = [];
+    commands.song = async (id) => {
+      await new Promise<void>((r) => waiting.push(r));
+      return song(id);
+    };
+    commands.ask();
+    await vi.waitFor(() => expect(waiting).toHaveLength(1));
+    imports.stop();
+    commands.song = song;
+    waiting[0]();
+    await new Promise((r) => setTimeout(r, 5));
+    expect(imports.get()).toBeNull();
+    expect(commands.ended).toEqual([]);
+    imports.start('音声');
+    await asked(imports);
   });
 
   it('answers only the request that was seen, and asks the next one after', async () => {

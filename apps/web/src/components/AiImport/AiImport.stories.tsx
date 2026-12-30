@@ -153,6 +153,7 @@ export const Many: Story = {
       }),
     );
     expect(within(card).getByText('perc_5.wav')).toBeInTheDocument();
+    expect(within(card).getByRole('list')).toHaveFocus();
   },
 };
 
@@ -184,6 +185,8 @@ export const Done: Story = {
     await allow(canvas, '4 つを読み込んで下書きにする');
     const card = await canvas.findByTestId('ai-import-result');
     expect(card).toHaveTextContent('「歌を差し替え」（4 トラック）');
+    // The keyboard is still in the card it was in.
+    expect(card.parentElement).toHaveFocus();
     expect(canvas.getByTestId('ai-import-live')).toHaveTextContent(
       '受信箱に下書きが届きました',
     );

@@ -627,6 +627,8 @@ export function Root({
     setWsMode('production');
     if (wsSong === songId) setWsView('inbox');
     else setInboxOf(songId);
+    // One that came into the folder since the list was read.
+    if (!library.songs.some((s) => s.songId === songId)) void library.refresh();
     // A setlist's song leaves the setlist too.
     if (wsSong !== songId || wsSet) openSong(songId);
   };

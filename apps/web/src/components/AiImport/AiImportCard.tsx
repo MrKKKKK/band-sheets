@@ -53,6 +53,7 @@ function TimeLeft({ until }: { until: number }) {
 function Files({ files }: { files: Of<'asking'>['ask']['files'] }) {
   const t = useT();
   const [all, setAll] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
   // One or two more are shown rather than hidden behind a button.
   const cut = !all && files.length > FIRST_FILES + 2;
   const groups = fileGroups(files);
@@ -72,7 +73,7 @@ function Files({ files }: { files: Of<'asking'>['ask']['files'] }) {
         </span>
       ) : null}
       {/* It may scroll: by the keyboard too. */}
-      <ul className={styles.files} tabIndex={0}>
+      <ul ref={list} className={styles.files} tabIndex={0}>
         {shown.map(({ folder, names }) => (
           <li key={folder}>
             <bdi className={styles.folder} title={folder}>
@@ -91,7 +92,11 @@ function Files({ files }: { files: Of<'asking'>['ask']['files'] }) {
         <button
           type="button"
           className={styles.more}
-          onClick={() => setAll(true)}
+          onClick={() => {
+            // This button goes away: the keyboard goes on in the list.
+            list.current?.focus({ preventScroll: true });
+            setAll(true);
+          }}
         >
           {groups.length > shown.length
             ? t('ai.import.moreFolders', more)
@@ -383,6 +388,24 @@ export function AiImportCard({
   useEffect(() => {
     if (visible && focus) take();
   }, [visible, focus]);
+  // Its buttons change with the phase: the keyboard stays in the card when
+  // it was there (looked at before the change is drawn).
+  const inside = useRef(false);
+  const imports = ai?.imports;
+  useEffect(
+    () =>
+      imports?.subscribe(() => {
+        inside.current =
+          root.current?.contains(document.activeElement) ?? false;
+      }),
+    [imports],
+  );
+  const phase = state?.phase;
+  useEffect(() => {
+    if (!inside.current) return;
+    const at = document.activeElement;
+    if (!root.current?.contains(at) || at?.matches(':disabled')) take();
+  }, [phase]);
   const id = state?.ask.id ?? 0;
   return (
     <>
@@ -396,11 +419,7 @@ export function AiImportCard({
               key={id}
               state={ai.state}
               open={ai.state.ask.song === openSong}
-              onAllow={() => {
-                // The button goes away: the keyboard stays in the card.
-                take();
-                void ai.imports.allow(id);
-              }}
+              onAllow={() => void ai.imports.allow(id)}
               onRefuse={() => void ai.imports.refuse(id)}
             />
           ) : ai.state.phase === 'expired' ? null : ai.state.phase === 'done' ||

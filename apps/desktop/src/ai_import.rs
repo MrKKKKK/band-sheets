@@ -323,10 +323,8 @@ impl Asks {
                 return Err(e);
             }
         }
-        self.imports.start(batch).inspect_err(|e| {
-            // Allowed, but nothing is read: it would wait for ever.
-            let _ = self.give_up(id, false, e.clone());
-        })
+        // When it cannot begin the page ends the request, which is noted.
+        self.imports.start(batch)
     }
 
     /// Puts files that were read into `blobs/`: all of them, or none.

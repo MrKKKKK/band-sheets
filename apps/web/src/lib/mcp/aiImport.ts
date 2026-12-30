@@ -236,9 +236,11 @@ export function createAiImports({
   const reasonOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
   /** A new request: shown only when it could be done. */
-  const take = async (ask: AiImportAsk, leftMs: number | null) => {
+  const take = async (ask: AiImportAsk, leftMs: number | null, me: object) => {
     const until = now() + (leftMs ?? 0);
     await work;
+    // Stopped meanwhile: who listens now takes it.
+    if (listening !== me) return;
     // Over already (the desktop says so in its next news) is no matter.
     const end = (reason: string) =>
       commands.end(ask.id, false, reason).catch(() => {});
@@ -255,8 +257,10 @@ export function createAiImports({
         blob: ANY_BLOB,
       }));
       const { place, trackName } = withFiles(text, ask, files, unnamed);
+      if (listening !== me) return;
       set({ phase: 'asking', ask, place, trackName, until });
     } catch (e) {
+      if (listening !== me) return;
       await end(reasonOf(e));
     }
   };
@@ -278,7 +282,7 @@ export function createAiImports({
           );
         if (ask && ask.id !== seen) {
           seen = ask.id;
-          await take(ask, news.leftMs);
+          await take(ask, news.leftMs, me);
         } else if (!ask) seen = 0;
       } catch {
         await sleep(1000);
@@ -388,6 +392,8 @@ export function createAiImports({
     start(name: string): void {
       unnamed = name;
       if (listening) return;
+      // One that was being looked up when it stopped is looked up again.
+      seen = state?.ask.id ?? 0;
       listening = {};
       void hear(listening);
     },
@@ -423,6 +429,8 @@ export function createAiImports({
     /** No longer listens (`start` begins again); an import goes on. */
     stop(): void {
       listening = null;
+      if (state?.phase === 'asking')
+        void commands.attention(false).catch(() => {});
     },
   };
 }
