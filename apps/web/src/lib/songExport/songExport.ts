@@ -2,7 +2,8 @@
  * Writing the song to an audio file (#328, docs/export-design.md): the
  * desktop's `export_*` commands. One file at a time; where it goes is
  * chosen in the desktop's own dialog, the page never names a path. Or its
- * stems (§9): a file per channel in a folder of their own.
+ * stems (§9): a file per channel in a folder of their own; or a setlist's
+ * songs (§10): a file each in one folder, one after the other.
  */
 import type { EngineMethod, InsertEditor } from '../engine/engine';
 import type { DesktopInvoke } from '../sync/desktopSync';
@@ -182,6 +183,55 @@ export interface ExportView {
   result: ExportResult | null;
   stemsResult: ExportStemsResult | null;
   failure: ExportFailure | null;
+  /**
+   * A setlist's songs (`song` = the setlist, `path` = their folder); empty =
+   * no setlist. The phase and its progress are the song's being written.
+   */
+  songs: ExportSetSong[];
+}
+
+/**
+ * How a setlist's song is written: `same` = the setlist plays it as it is
+ * written, `silent` = in another key or tempo, so without its recordings,
+ * `original` = as it is written, whatever the setlist says.
+ */
+export type SetPlayed = 'same' | 'silent' | 'original';
+
+export interface ExportSetSong {
+  song: string;
+  /** Its place in the setlist, from 1. */
+  number: number;
+  title: string;
+  played: SetPlayed;
+  file: string;
+  seconds: number;
+  state: 'waiting' | 'writing' | 'done' | 'failed';
+  /** Of an earlier run: this one leaves it as it is. */
+  kept: boolean;
+  elapsedMs: number;
+  notes: ExportView['notes'];
+  result: ExportResult | null;
+  failure: ExportFailure | null;
+  /** Seconds of the song a failed one had come to. */
+  at: number | null;
+}
+
+/** A setlist's songs, all at once: they go on whatever the page shows. */
+export interface ExportSetRequest extends ExportChoice {
+  /** The setlist's id. */
+  song: string;
+  /** The folder's name. */
+  folder: string;
+  /** Songs of the last run that failed, into its folder. */
+  again: boolean;
+  songs: (Pick<ExportSetSong, 'song' | 'number' | 'title' | 'played'> &
+    Pick<ExportRequest, 'endTick' | 'seconds' | 'calls'>)[];
+}
+
+/** Plugins this PC lacks, and blobs that have not come. */
+export interface ExportLacks {
+  plugins: string[];
+  blobs: string[];
 }
 
 export interface ExportCall {
@@ -233,11 +283,19 @@ export interface ExportCommands {
   stemsTarget(song: string, name: string): Promise<StemsTarget>;
   /** Where the stems' folder is made; null when it was closed. */
   pickStems(song: string, name: string): Promise<StemsPicked | null>;
+  /** `name` = the setlist's folder, made new; `path` = where it goes. */
+  setTarget(set: string, name: string): Promise<ExportTarget>;
+  /** Where that folder is made; null when it was closed. */
+  pickSet(set: string, name: string): Promise<ExportPicked | null>;
+  /** Which of them are not here. */
+  lacks(wanted: ExportLacks): Promise<ExportLacks>;
+  startSet(request: ExportSetRequest): Promise<ExportView>;
   /** Writes to the place picked last. */
   start(request: ExportRequest): Promise<ExportView>;
   /** The file being written, or the last one until `dismiss`. */
   status(): Promise<ExportView | null>;
-  cancel(): Promise<void>;
+  /** `remove` = a setlist's songs that were written go too. */
+  cancel(remove?: boolean): Promise<void>;
   dismiss(): Promise<void>;
   /** 「フォルダーを開く」. */
   reveal(): Promise<void>;
@@ -260,10 +318,19 @@ export function desktopExports(invoke: DesktopInvoke): ExportCommands {
         song,
         name,
       }) as Promise<StemsPicked | null>,
+    setTarget: (set, name) =>
+      invoke('export_set_target', { set, name }) as Promise<ExportTarget>,
+    pickSet: (set, name) =>
+      invoke('export_pick_set', { set, name }) as Promise<ExportPicked | null>,
+    lacks: (wanted) =>
+      invoke('export_lacks', { wanted }) as Promise<ExportLacks>,
+    startSet: (request) =>
+      invoke('export_start_set', { request }) as Promise<ExportView>,
     start: (request) =>
       invoke('export_start', { request }) as Promise<ExportView>,
     status: () => invoke('export_status', {}) as Promise<ExportView | null>,
-    cancel: () => invoke('export_cancel', {}) as Promise<void>,
+    cancel: (remove = false) =>
+      invoke('export_cancel', { remove }) as Promise<void>,
     dismiss: () => invoke('export_dismiss', {}) as Promise<void>,
     reveal: () => invoke('export_reveal', {}) as Promise<void>,
   };
@@ -275,8 +342,48 @@ export const isOver = (phase: ExportPhase) =>
 /** The writing's share of the whole, as the taskbar counts it. */
 const writingShare = (view: ExportView) => (view.stems > 0 ? 0.75 : 0.9);
 
-/** How far the whole file is, in %; null while it is being prepared. */
-export function wholePercent(view: ExportView): number | null {
+/** Of a setlist's run: how far it is. */
+export interface SetProgress {
+  /** Songs of this run: the one being written (from 1), and all. */
+  now: number;
+  count: number;
+  /** 0–1 of all of them, by their lengths. */
+  whole: number;
+  /** Seconds it still takes, once that can be told. */
+  remaining: number | null;
+}
+
+export function setProgress(view: ExportView): SetProgress {
+  const songs = view.songs.filter((s) => !s.kept);
+  const of = (s: ExportSetSong) =>
+    s.state === 'waiting'
+      ? 0
+      : s.state === 'writing'
+        ? (filePercent(view) ?? 0) / 100
+        : 1;
+  const all = songs.reduce((n, s) => n + s.seconds, 0);
+  const whole =
+    all > 0 ? songs.reduce((n, s) => n + s.seconds * of(s), 0) / all : 0;
+  const over = songs.filter((s) => s.state === 'done' || s.state === 'failed');
+  return {
+    now: Math.min(songs.length, over.length + 1),
+    count: songs.length,
+    whole,
+    remaining:
+      whole > 0.03 && view.elapsedMs >= 2000
+        ? ((view.elapsedMs / whole) * (1 - whole)) / 1000
+        : null,
+  };
+}
+
+/** How far the whole of it is, in %; null while a file is being prepared. */
+export const wholePercent = (view: ExportView): number | null =>
+  view.songs.length > 0
+    ? Math.round(setProgress(view).whole * 100)
+    : filePercent(view);
+
+/** How far the file being written is, in %; null while it is prepared. */
+export function filePercent(view: ExportView): number | null {
   const writing = writingShare(view);
   if (view.phase === 'writing')
     return Math.round(view.progress * writing * 100);
@@ -303,9 +410,27 @@ export const clippedStems = (result: ExportStemsResult): ExportStem[] =>
 export function levelOfView(
   view: ExportView,
 ): ReturnType<typeof levelOf> | null {
+  if (view.songs.length > 0) {
+    const songs = view.songs.map(setSongLevel);
+    return songs.includes('failed') || songs.includes('clipped')
+      ? 'clipped'
+      : songs.includes('risky') || songs.includes('short')
+        ? 'risky'
+        : 'ok';
+  }
   if (view.stemsResult)
     return clippedStems(view.stemsResult).length > 0 ? 'clipped' : 'ok';
   return view.result && levelOf(view.result);
+}
+
+/** What became of a setlist's song; null = it was not written (yet). */
+export function setSongLevel(
+  song: ExportSetSong,
+): 'ok' | 'short' | 'risky' | 'clipped' | 'failed' | null {
+  if (song.state === 'failed') return 'failed';
+  if (!song.result) return null;
+  const level = levelOf(song.result);
+  return level === 'ok' && shortBy(song.result) > 0 ? 'short' : level;
 }
 
 /** How much quieter than its target the file is, in LU; 0 = it is met. */

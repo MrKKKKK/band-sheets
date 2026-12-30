@@ -779,3 +779,36 @@ export function saveSessionPart(
   if (part) write(storage, sessionPartKey(songId), part);
   else remove(storage, sessionPartKey(songId));
 }
+
+/**
+ * The songs of a setlist that are written to files in their own key and
+ * tempo, with their recordings (#328): the rows' keys (`SetRow.key`). This
+ * device's; the setlist itself does not say it.
+ */
+const setOriginalsKey = (setId: string) => `${PREFIX}set-originals:${setId}`;
+
+export function loadSetOriginals(
+  storage: KeyValueStorage | null,
+  setId: string,
+): string[] {
+  try {
+    const kept: unknown = JSON.parse(
+      read(storage, setOriginalsKey(setId)) ?? '[]',
+    );
+    return Array.isArray(kept)
+      ? kept.filter((k): k is string => typeof k === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSetOriginals(
+  storage: KeyValueStorage | null,
+  setId: string,
+  keys: readonly string[],
+): void {
+  if (keys.length > 0)
+    write(storage, setOriginalsKey(setId), JSON.stringify(keys));
+  else remove(storage, setOriginalsKey(setId));
+}

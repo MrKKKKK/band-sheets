@@ -14,6 +14,9 @@
 //!   none. They are written in a folder beside it, which becomes it at the
 //!   end; into a folder that is there only when the person said so
 //!   ([`replace_files`]).
+//! - Or a setlist's songs (§10): a file each in a new folder, one after the
+//!   other ([`Exports::run_set`]). The page gives all of them at the start,
+//!   so they go on whatever it shows. One that fails does not end the rest.
 //! - One file (or folder) at a time. The engine's process is ended when it fails, hangs
 //!   or is given up, and what it left behind is removed here.
 
@@ -121,9 +124,87 @@ pub struct View {
     /// The same for stems, each with its `file` and `size`.
     pub stems_result: Option<Value>,
     pub failure: Option<Failure>,
+    /// A setlist's songs (`path` = their folder, `song` = the setlist);
+    /// empty = no setlist. What the fields above say is about the song that
+    /// is being written, except `path`, `elapsed_ms` and the end.
+    pub songs: Vec<SongView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SongState {
+    Waiting,
+    Writing,
+    Done,
+    Failed,
+}
+
+/// One of a setlist's songs.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SongView {
+    pub song: String,
+    /// Its place in the setlist, from 1.
+    pub number: u32,
+    pub title: String,
+    /// The page's word for how it is played.
+    pub played: String,
+    pub file: String,
+    pub seconds: f64,
+    pub state: SongState,
+    /// Of an earlier run: this one leaves it as it is.
+    pub kept: bool,
+    pub elapsed_ms: u64,
+    pub notes: Notes,
+    pub result: Option<Value>,
+    pub failure: Option<Failure>,
+    /// Seconds of the song a failed one had come to.
+    pub at: Option<f64>,
+}
+
+impl SongView {
+    fn new(wanted: &SetSong, kind: Kind) -> Self {
+        Self {
+            song: wanted.song.clone(),
+            number: wanted.number,
+            title: wanted.title.clone(),
+            played: wanted.played.clone(),
+            file: file_name(&format!("{:02} {}", wanted.number, wanted.title), kind),
+            seconds: wanted.seconds,
+            state: SongState::Waiting,
+            kept: false,
+            elapsed_ms: 0,
+            notes: Notes::default(),
+            result: None,
+            failure: None,
+            at: None,
+        }
+    }
 }
 
 impl View {
+    /// How far the whole of it is, 0–1; none = it cannot be told yet.
+    fn whole(&self) -> Option<f64> {
+        let first = self.first_pass();
+        let now = match self.phase {
+            Phase::Writing => self.progress * first,
+            Phase::Finishing => first + self.progress * (1.0 - first),
+            _ if self.songs.is_empty() => return None,
+            _ => 0.0,
+        };
+        let songs = || self.songs.iter().filter(|s| !s.kept);
+        let all: f64 = songs().map(|s| s.seconds).sum();
+        if all <= 0.0 {
+            return Some(now);
+        }
+        let done = songs().map(|s| match s.state {
+            SongState::Waiting => 0.0,
+            SongState::Writing => s.seconds * now,
+            SongState::Done | SongState::Failed => s.seconds,
+        });
+        Some(done.sum::<f64>() / all)
+    }
+
     fn first_pass(&self) -> f64 {
         first_pass(self.stems)
     }
@@ -280,6 +361,37 @@ pub struct StemWanted {
 pub struct PageCall {
     pub method: String,
     pub params: Map<String, Value>,
+}
+
+/// A setlist's songs, as the page asks for them.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetRequest {
+    /// The setlist.
+    pub song: String,
+    /// The folder's name.
+    pub folder: String,
+    #[serde(flatten)]
+    pub format: Format,
+    #[serde(flatten)]
+    pub level: Level,
+    pub rate: u32,
+    /// These of the last run again, into its folder.
+    #[serde(default)]
+    pub again: bool,
+    pub songs: Vec<SetSong>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetSong {
+    pub song: String,
+    pub number: u32,
+    pub title: String,
+    pub played: String,
+    pub end_tick: u64,
+    pub seconds: f64,
+    pub calls: Vec<PageCall>,
 }
 
 /// The song's calls as the engine takes them.
@@ -783,6 +895,8 @@ struct Inner {
     last: u32,
     view: Option<(View, Instant)>,
     cancel: bool,
+    /// 「やめる」 takes a setlist's written files away too.
+    remove: bool,
     chosen: Option<Chosen>,
     /// Where the stems' folder goes: the song and the folder around it.
     around: Option<(String, PathBuf)>,
@@ -997,9 +1111,12 @@ impl Exports {
         Some(view)
     }
 
-    fn cancel(&self) {
+    fn cancel(&self, remove: bool) {
         let mut inner = self.lock();
-        inner.cancel |= inner.view.as_ref().is_some_and(|(v, _)| !v.phase.over());
+        if inner.view.as_ref().is_some_and(|(v, _)| !v.phase.over()) {
+            inner.cancel = true;
+            inner.remove |= remove;
+        }
     }
 
     fn cancelled(&self) -> bool {
@@ -1037,6 +1154,7 @@ impl Exports {
         }
         inner.last += 1;
         inner.cancel = false;
+        inner.remove = false;
         let view = View {
             id: inner.last,
             song: song.into(),
@@ -1051,6 +1169,7 @@ impl Exports {
             result: None,
             stems_result: None,
             failure: None,
+            songs: Vec::new(),
         };
         inner.view = Some((view, Instant::now()));
         Ok(path)
@@ -1059,10 +1178,7 @@ impl Exports {
     /// Does the whole run on this thread; `song` makes the calls (it may
     /// put files into the folder it is given, named `export-…`).
     fn run(&self, spec: &Spec, song: impl FnOnce(&Path) -> Result<Song, String>) {
-        // A run that never ended would hold the only place there is.
-        let write = std::panic::AssertUnwindSafe(|| self.write(spec, song));
-        let end = std::panic::catch_unwind(write)
-            .unwrap_or_else(|_| Err(failure("other", "the app failed (see its log)")));
+        let end = self.write_one(spec, song);
         self.change(|view| match end {
             Ok(result) => {
                 view.phase = Phase::Done;
@@ -1072,19 +1188,153 @@ impl Exports {
                     None => &mut view.result,
                 }) = Some(result);
             }
-            Err(End::Cancelled) => view.phase = Phase::Cancelled,
-            Err(End::Failed(why)) => {
+            Err(None) => view.phase = Phase::Cancelled,
+            Err(why) => {
                 view.phase = Phase::Failed;
-                view.failure = Some(why);
+                view.failure = why;
             }
-            Err(End::Gone(message)) => {
-                view.phase = Phase::Failed;
-                view.failure = Some(Failure {
+        });
+    }
+
+    /// The engine's answer, or why there is no file (none = given up).
+    fn write_one(
+        &self,
+        spec: &Spec,
+        song: impl FnOnce(&Path) -> Result<Song, String>,
+    ) -> Result<Value, Option<Failure>> {
+        // A run that never ended would hold the only place there is.
+        let write = std::panic::AssertUnwindSafe(|| self.write(spec, song));
+        std::panic::catch_unwind(write)
+            .unwrap_or_else(|_| Err(failure("other", "the app failed (see its log)")))
+            .map_err(|end| match end {
+                End::Cancelled => None,
+                End::Failed(why) => Some(why),
+                End::Gone(message) => Some(Failure {
                     reason: "engine".into(),
                     message,
                     ..Failure::default()
-                });
+                }),
+            })
+    }
+
+    /// Takes the one place there is for a setlist's songs: their folder, and
+    /// each song's place in the view.
+    fn claim_set(&self, request: &SetRequest) -> Result<(PathBuf, Vec<usize>), String> {
+        let SetRequest { song, format, .. } = request;
+        let mut songs = Vec::new();
+        let path = if request.again {
+            let last = self.status().filter(|v| v.song == *song);
+            let last = last.filter(|v| v.phase.over() && !v.songs.is_empty());
+            let last = last.ok_or("there is no last run")?;
+            songs = last.songs;
+            for song in &mut songs {
+                song.kept = true;
             }
+            PathBuf::from(last.path)
+        } else {
+            self.stems_place(song, &request.folder).0
+        };
+        let mut at = Vec::new();
+        for wanted in &request.songs {
+            let new = SongView::new(wanted, format.kind);
+            match songs.iter().position(|s| s.number == wanted.number) {
+                Some(n) if songs[n].kept && songs[n].state != SongState::Done => {
+                    songs[n] = new;
+                    at.push(n);
+                }
+                Some(_) => return Err("two songs of one place".into()),
+                None => {
+                    at.push(songs.len());
+                    songs.push(new);
+                }
+            }
+        }
+        if at.is_empty() {
+            return Err("no songs to write".into());
+        }
+        let path = self.claim(song, path, 0)?;
+        self.change(|view| view.songs = songs);
+        Ok((path, at))
+    }
+
+    /// Writes a setlist's songs one after the other; `songs` = each one's
+    /// place in the view, how, and its calls. One that fails leaves the
+    /// others as they are; the ones written stay when it is given up.
+    fn run_set(
+        &self,
+        folder: &Path,
+        songs: Vec<(usize, Spec, Vec<PageCall>)>,
+        make: impl Fn(Vec<PageCall>) -> Result<Song, String>,
+    ) {
+        if let Err(e) = std::fs::create_dir_all(folder) {
+            return self.change(|view| {
+                view.phase = Phase::Failed;
+                view.failure = Some(Failure {
+                    reason: "cannotWrite".into(),
+                    message: e.to_string(),
+                    ..Failure::default()
+                });
+            });
+        }
+        for (n, spec, calls) in songs {
+            if self.cancelled() {
+                break;
+            }
+            let since = Instant::now();
+            self.change(|view| {
+                (view.phase, view.progress) = (Phase::Preparing, 0.0);
+                (view.plugins, view.clips) = (0, 0);
+                view.notes = Notes::default();
+                view.songs[n].state = SongState::Writing;
+            });
+            // Nothing of this name was there: it is somebody else's.
+            let end = if spec.target.exists() {
+                Err(Some(Failure {
+                    reason: "cannotWrite".into(),
+                    message: "a file of this name is there".into(),
+                    ..Failure::default()
+                }))
+            } else {
+                self.write_one(&spec, |_| make(calls))
+            };
+            self.change(|view| {
+                let song = &mut view.songs[n];
+                song.elapsed_ms = since.elapsed().as_millis() as u64;
+                song.notes = view.notes.clone();
+                match end {
+                    Ok(result) => {
+                        song.state = SongState::Done;
+                        song.result = Some(result);
+                    }
+                    Err(None) => song.state = SongState::Waiting,
+                    Err(why) => {
+                        song.state = SongState::Failed;
+                        song.failure = why;
+                        song.at = match view.phase {
+                            Phase::Writing => Some(view.progress * song.seconds),
+                            Phase::Finishing => Some(song.seconds),
+                            _ => None,
+                        };
+                    }
+                }
+            });
+        }
+        let given_up = self.cancelled();
+        if given_up && self.lock().remove {
+            let view = self.status();
+            let songs = view.iter().flat_map(|v| &v.songs);
+            let mine = songs.filter(|s| s.state == SongState::Done && !s.kept);
+            drop(Leftovers(mine.map(|s| folder.join(&s.file)).collect()));
+        }
+        // Only when nothing is in it.
+        let _ = std::fs::remove_dir(folder);
+        self.change(|view| {
+            view.phase = if given_up {
+                Phase::Cancelled
+            } else {
+                Phase::Done
+            };
+            view.progress = 1.0;
         });
     }
 
@@ -1408,12 +1658,22 @@ pub fn export_pick_stems(
     song: String,
     name: String,
 ) -> Result<Option<Value>, String> {
+    let title = "ステムのフォルダーを作る場所";
+    pick_around(&app, &exports, &sync, title, &song, &name)
+}
+
+/// Asks for the folder in which `song`'s folder `name` is made.
+fn pick_around(
+    app: &AppHandle,
+    exports: &Exports,
+    sync: &crate::sync::Sync,
+    title: &str,
+    song: &str,
+    name: &str,
+) -> Result<Option<Value>, String> {
     use tauri_plugin_dialog::DialogExt;
-    let (place, _) = exports.stems_place(&song, &name);
-    let mut dialog = app
-        .dialog()
-        .file()
-        .set_title("ステムのフォルダーを作る場所");
+    let (place, _) = exports.stems_place(song, name);
+    let mut dialog = app.dialog().file().set_title(title);
     if let Some(folder) = place.parent() {
         dialog = dialog.set_directory(folder);
     }
@@ -1427,8 +1687,8 @@ pub fn export_pick_stems(
     if (sync.root()?).is_some_and(|root| inside(&folder, &root)) {
         return Ok(Some(json!({ "refused": "syncFolder" })));
     }
-    exports.choose_around(&song, folder);
-    Ok(Some(stems_answer(exports.stems_place(&song, &name))))
+    exports.choose_around(song, folder);
+    Ok(Some(stems_answer(exports.stems_place(song, name))))
 }
 
 /// The taskbar's button shows how far it is.
@@ -1437,21 +1697,34 @@ fn taskbar(app: &AppHandle, view: Option<&View>) {
     let Some(window) = app.get_webview_window("main") else {
         return;
     };
-    let (status, progress) = match view {
-        Some(v) if v.phase == Phase::Preparing => (ProgressBarStatus::Indeterminate, None),
-        Some(v) if !v.phase.over() => {
-            let whole = if v.phase == Phase::Writing {
-                v.progress * v.first_pass()
-            } else {
-                v.first_pass() + v.progress * (1.0 - v.first_pass())
-            };
-            (ProgressBarStatus::Normal, Some((whole * 100.0) as u64))
-        }
-        _ => (ProgressBarStatus::None, None),
+    let (status, progress) = match view.filter(|v| !v.phase.over()) {
+        None => (ProgressBarStatus::None, None),
+        Some(v) => match v.whole() {
+            None => (ProgressBarStatus::Indeterminate, None),
+            Some(whole) => (ProgressBarStatus::Normal, Some((whole * 100.0) as u64)),
+        },
     };
     let _ = window.set_progress_bar(ProgressBarState {
         status: Some(status),
         progress,
+    });
+}
+
+/// Shows run `id` in the taskbar until it is over.
+fn follow(app: AppHandle, exports: Arc<Exports>, id: u32) {
+    std::thread::spawn(move || {
+        loop {
+            // Another run has a thread of its own.
+            let view = exports.status().filter(|v| v.id == id);
+            if view.is_none() && exports.status().is_some() {
+                return;
+            }
+            taskbar(&app, view.as_ref());
+            if view.is_none_or(|v| v.phase.over()) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
     });
 }
 
@@ -1509,23 +1782,7 @@ pub fn export_start(
         seconds,
         stems,
     };
-    {
-        let (app, exports) = (app.clone(), exports.clone());
-        std::thread::spawn(move || {
-            loop {
-                // Another run has a thread of its own.
-                let view = exports.status().filter(|v| v.id == id);
-                if view.is_none() && exports.status().is_some() {
-                    return;
-                }
-                taskbar(&app, view.as_ref());
-                if view.is_none_or(|v| v.phase.over()) {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(250));
-            }
-        });
-    }
+    follow(app.clone(), exports.clone(), id);
     std::thread::spawn(move || {
         exports.run(&spec, |states| {
             let engine = app.state::<Engine>();
@@ -1553,16 +1810,119 @@ pub fn export_start(
     Ok(view)
 }
 
+/// What the page begins a setlist with: the choices of [`export_target`],
+/// and the folder it would make as `path`.
+#[tauri::command(async)]
+pub fn export_set_target(exports: Managed<'_, Arc<Exports>>, set: String, name: String) -> Value {
+    let path = exports.stems_place(&set, &name).0;
+    let mut target = export_target(exports, set, name);
+    target["path"] = path.display().to_string().into();
+    target
+}
+
+/// Where a setlist's folder is made: `{path}`, `{refused: "syncFolder"}`, or
+/// null when the person closed it.
+#[tauri::command(async)]
+pub fn export_pick_set(
+    app: AppHandle,
+    exports: Managed<'_, Arc<Exports>>,
+    sync: Managed<'_, crate::sync::Sync>,
+    set: String,
+    name: String,
+) -> Result<Option<Value>, String> {
+    let title = "曲を書き出すフォルダーを作る場所";
+    pick_around(&app, &exports, &sync, title, &set, &name)
+}
+
+/// Which of the plugins (`vst3:…`, `clap:…`) this PC lacks, and which of the
+/// blobs have not come: `{plugins, blobs}`.
+#[tauri::command(async)]
+pub fn export_lacks(
+    plugins: Managed<'_, Arc<crate::plugins::Plugins>>,
+    sync: Managed<'_, crate::sync::Sync>,
+    wanted: Lacks,
+) -> Lacks {
+    Lacks {
+        plugins: (wanted.plugins.into_iter())
+            .filter(|p| plugins.find(p).is_none())
+            .collect(),
+        blobs: (wanted.blobs.into_iter())
+            .filter(|b| !matches!(sync.blob_path(b), Ok(Some(_))))
+            .collect(),
+    }
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct Lacks {
+    pub plugins: Vec<String>,
+    pub blobs: Vec<String>,
+}
+
+/// Begins writing a setlist's songs into a new folder
+/// ([`export_pick_set`]), or the ones that failed into the last one.
+#[tauri::command(async)]
+pub fn export_start_set(
+    app: AppHandle,
+    exports: Managed<'_, Arc<Exports>>,
+    sync: Managed<'_, crate::sync::Sync>,
+    request: SetRequest,
+) -> Result<View, String> {
+    let (format, level, rate) = (request.format, request.level, request.rate);
+    if !format.check(rate) || !level.check() || request.songs.iter().any(|s| !s.seconds.is_finite())
+    {
+        return Err("not a format to write".into());
+    }
+    let root = sync.root()?;
+    let (folder, at) = exports.claim_set(&request)?;
+    if root.is_some_and(|root| within(&folder, &root)) {
+        exports.change(|view| view.phase = Phase::Cancelled);
+        exports.dismiss();
+        return Err("the folder is in the sync folder".into());
+    }
+    exports.change_settings(|s| (s.format, s.level, s.rate) = (format, level, rate));
+    let exports = exports.inner().clone();
+    let view = exports.status().ok_or("nothing is written")?;
+    follow(app.clone(), exports.clone(), view.id);
+    let songs: Vec<_> = (at.into_iter().zip(request.songs))
+        .map(|(n, song)| {
+            let spec = Spec {
+                target: folder.join(&view.songs[n].file),
+                format,
+                level,
+                rate,
+                end_tick: song.end_tick,
+                seconds: song.seconds,
+                stems: None,
+            };
+            (n, spec, song.calls)
+        })
+        .collect();
+    std::thread::spawn(move || {
+        exports.run_set(&folder, songs, |calls| {
+            let sync = app.state::<crate::sync::Sync>();
+            let plugins = app.state::<Arc<crate::plugins::Plugins>>();
+            // As they are saved: none of these songs is the one that plays.
+            let names = Names {
+                plugin: &|plugin| plugins.find(plugin),
+                blob: &|name| sync.blob_path(name),
+                live: &|_, _| None,
+            };
+            song_calls(calls, &[], &names)
+        });
+    });
+    Ok(view)
+}
+
 /// How the last file goes; null = none, or it was seen.
 #[tauri::command(async)]
 pub fn export_status(exports: Managed<'_, Arc<Exports>>) -> Option<View> {
     exports.status()
 }
 
-/// 「やめる」.
+/// 「やめる」; `remove` = a setlist's songs that were written go too.
 #[tauri::command(async)]
-pub fn export_cancel(exports: Managed<'_, Arc<Exports>>) {
-    exports.cancel();
+pub fn export_cancel(exports: Managed<'_, Arc<Exports>>, remove: Option<bool>) {
+    exports.cancel(remove.unwrap_or(false));
 }
 
 /// The result was seen.
@@ -1576,13 +1936,15 @@ pub fn export_dismiss(exports: Managed<'_, Arc<Exports>>) {
 #[tauri::command(async)]
 pub fn export_reveal(exports: Managed<'_, Arc<Exports>>) -> Result<(), String> {
     let view = exports.status().filter(|v| v.phase == Phase::Done);
-    let View { path, stems, .. } = view.ok_or("nothing was written")?;
+    let view = view.ok_or("nothing was written")?;
+    let folder = view.stems > 0 || !view.songs.is_empty();
+    let path = view.path;
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Explorer reads its own quotes. A path holds none.
         Command::new("explorer.exe")
-            .raw_arg(if stems > 0 {
+            .raw_arg(if folder {
                 format!("\"{path}\"")
             } else {
                 format!("/select,\"{path}\"")
@@ -1591,7 +1953,7 @@ pub fn export_reveal(exports: Managed<'_, Arc<Exports>>) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     #[cfg(not(windows))]
-    let _ = (path, stems);
+    let _ = (path, folder);
     Ok(())
 }
 
@@ -1692,6 +2054,134 @@ mod tests {
             })
         });
         exports.status().unwrap()
+    }
+
+    fn set(again: bool, songs: &[(u32, &str)]) -> SetRequest {
+        SetRequest {
+            song: "set-1".into(),
+            folder: "冬/ライブ".into(),
+            format: Format::default(),
+            level: Level::default(),
+            rate: 48_000,
+            again,
+            songs: (songs.iter())
+                .map(|(number, title)| SetSong {
+                    song: format!("s{number}"),
+                    number: *number,
+                    title: (*title).into(),
+                    played: "same".into(),
+                    end_tick: 7_680,
+                    seconds: 4.0,
+                    calls: bars(),
+                })
+                .collect(),
+        }
+    }
+
+    /// `made` is asked before each song's calls are made.
+    fn run_set(
+        exports: &Exports,
+        request: SetRequest,
+        made: impl Fn(usize) -> Result<(), String>,
+    ) -> View {
+        let (folder, at) = exports.claim_set(&request).unwrap();
+        let files = exports.status().unwrap().songs;
+        let songs = (at.into_iter().zip(request.songs))
+            .map(|(n, song)| {
+                let spec = Spec {
+                    target: folder.join(&files[n].file),
+                    format: request.format,
+                    level: request.level,
+                    rate: request.rate,
+                    end_tick: song.end_tick,
+                    seconds: song.seconds,
+                    stems: None,
+                };
+                (n, spec, song.calls)
+            })
+            .collect();
+        let count = std::cell::Cell::new(0);
+        exports.run_set(&folder, songs, |calls| {
+            count.set(count.get() + 1);
+            made(count.get())?;
+            names(calls, &[])
+        });
+        exports.status().unwrap()
+    }
+
+    #[test]
+    fn a_setlists_songs_are_written_one_after_the_other() {
+        let folder = Folder::new("set");
+        let exports = folder.exports();
+        exports.choose_around("set-1", folder.0.join("out"));
+        let songs = [(1, "夜の坂道"), (2, "曲/A"), (4, "ひかり")];
+        let view = run_set(&exports, set(false, &songs), |n| {
+            let view = exports.status().unwrap();
+            assert_eq!(view.songs[n - 1].state, SongState::Writing);
+            assert!((view.whole().unwrap() - (n - 1) as f64 / 3.0).abs() < 1e-9);
+            if n == 2 { Err("no".into()) } else { Ok(()) }
+        });
+        assert_eq!((view.phase, view.failure), (Phase::Done, None));
+        let states: Vec<_> = view.songs.iter().map(|s| s.state).collect();
+        assert_eq!(
+            states,
+            [SongState::Done, SongState::Failed, SongState::Done]
+        );
+        assert_eq!(view.songs[1].failure.as_ref().unwrap().message, "no");
+        assert!(view.songs[2].result.as_ref().unwrap()["size"].as_u64() > Some(100_000));
+        let made = folder.0.join("out").join("冬_ライブ");
+        assert_eq!(view.path, made.display().to_string());
+        assert_eq!(
+            folder.files("out/冬_ライブ"),
+            ["01 夜の坂道.wav", "04 ひかり.wav"]
+        );
+
+        // Only the one that failed, into the same folder.
+        assert!(exports.claim_set(&set(true, &songs[..1])).is_err());
+        let one = std::fs::metadata(made.join("01 夜の坂道.wav")).unwrap();
+        let view = run_set(&exports, set(true, &songs[1..2]), |_| Ok(()));
+        assert_eq!(view.path, made.display().to_string());
+        assert!(view.songs.iter().all(|s| s.state == SongState::Done));
+        let kept: Vec<_> = view.songs.iter().map(|s| s.kept).collect();
+        assert_eq!(kept, [true, false, true]);
+        assert_eq!(folder.files("out/冬_ライブ").len(), 3);
+        let after = std::fs::metadata(made.join("01 夜の坂道.wav")).unwrap();
+        assert_eq!(one.modified().unwrap(), after.modified().unwrap());
+        assert_eq!(folder.files("work"), [""; 0]);
+
+        // Another run makes another folder.
+        exports.dismiss();
+        assert!(exports.claim_set(&set(true, &songs)).is_err());
+        let view = run_set(&exports, set(false, &songs[..1]), |_| Ok(()));
+        assert!(view.path.ends_with("冬_ライブ (2)"), "{}", view.path);
+        assert!(exports.claim_set(&set(false, &[])).is_err());
+        assert!(
+            exports
+                .claim_set(&set(false, &[(1, "a"), (1, "b")]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_setlist_given_up_keeps_what_was_written_or_not() {
+        let folder = Folder::new("set-cancel");
+        let exports = folder.exports();
+        exports.choose_around("set-1", folder.0.join("out"));
+        let songs = [(1, "a"), (2, "b"), (3, "c")];
+        for (remove, left) in [(false, &["冬_ライブ"][..]), (true, &["冬_ライブ"])] {
+            let view = run_set(&exports, set(false, &songs), |n| {
+                if n == 2 {
+                    exports.cancel(remove);
+                }
+                Ok(())
+            });
+            assert_eq!(view.phase, Phase::Cancelled);
+            assert_eq!(view.songs[1].state, SongState::Waiting);
+            assert_eq!(view.songs[2].state, SongState::Waiting);
+            assert_eq!(folder.files("out"), left);
+            assert_eq!(folder.files("out/冬_ライブ"), ["01 a.wav"]);
+            exports.dismiss();
+        }
     }
 
     #[test]
@@ -2039,7 +2529,7 @@ mod tests {
                     std::thread::sleep(Duration::from_millis(5));
                 }
                 assert!(exports.begin("s1", Kind::Wav).is_err(), "one at a time");
-                exports.cancel();
+                exports.cancel(false);
             })
         };
         let view = run(&exports, &spec, calls.clone(), HashMap::new());

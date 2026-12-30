@@ -333,7 +333,11 @@ describe('the result', () => {
 
 it('counts the writing as nine tenths', () => {
   const view = (phase: ExportView['phase'], progress: number) =>
-    wholePercent({ phase, progress } as ExportView);
+    wholePercent({
+      phase,
+      progress,
+      songs: [] as ExportView['songs'],
+    } as unknown as ExportView);
   expect(view('preparing', 0.5)).toBeNull();
   expect(view('writing', 0.5)).toBe(45);
   expect(view('finishing', 0.5)).toBe(95);

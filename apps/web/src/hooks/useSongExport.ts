@@ -9,6 +9,7 @@ import {
   isOver,
   type ExportCommands,
   type ExportRequest,
+  type ExportSetRequest,
   type ExportStems,
   type ExportView,
 } from '../lib/songExport/songExport';
@@ -38,7 +39,9 @@ export interface SongExport {
   /** The last file was given up (until the next begins). */
   gaveUp: boolean;
   start(request: ExportRequest, title: string): Promise<void>;
-  cancel(): Promise<void>;
+  startSet(request: ExportSetRequest): Promise<void>;
+  /** `remove` = a setlist's songs that were written go too. */
+  cancel(remove?: boolean): Promise<void>;
   dismiss(): Promise<void>;
 }
 
@@ -134,8 +137,16 @@ export function useSongExport(
       });
       take(next);
     },
-    cancel: async () => {
-      await commands.cancel();
+    startSet: async (request) => {
+      acts.current += 1;
+      setGaveUp(false);
+      const next = await commands.startSet(request);
+      acts.current += 1;
+      setJob(null);
+      take(next);
+    },
+    cancel: async (remove) => {
+      await commands.cancel(remove);
       await read();
     },
     dismiss: async () => {

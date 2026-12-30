@@ -24,3 +24,31 @@ export const EXPORT_SONG = `{title: 夜の坂道}
 {x_insert: fx1 | track:vo | ${VST} | OldComp}
 {x_insert: fx2 | master | ${VST} | Limiter}
 `;
+
+/** A song of 4 bars with a recording, in B♭. */
+const songB = (title: string, tempo: number) => `{title: ${title}}
+{key: Bb}
+{tempo: ${tempo}}
+{start_of_verse: A}
+[Bb]--------|[F]--------|[Gm]--------|[Eb]--------|
+{end_of_verse}
+{x_track: gt | ギター | audio}
+{x_clip: take-1 | gt | ${'d'.repeat(64)}.wav | bar: 1.1 | in: 0 | len: 96000 | rate: 48000}
+`;
+
+/** Its songs: as written, transposed, faster, not here, not to be read. */
+export const EXPORT_SET = `{title: 2026冬ライブ}
+{kind: setlist}
+{song: s1 | 夜の坂道 | base: latest}
+{song: s2 | 曲A | base: latest | transpose: 2}
+{song: s2 | 曲A | base: latest | tempo: 140}
+{song: gone | 新曲（仮） | base: latest}
+`;
+
+/** Stable, like Root's. */
+export const exportSetSongOf = (id: string) =>
+  ({
+    s1: { title: '夜の坂道', text: EXPORT_SONG },
+    s2: { title: '曲A', text: songB('曲A', 120) },
+    gone: { title: '新曲（仮）', text: null },
+  })[id] ?? null;

@@ -7,7 +7,6 @@
  */
 import {
   useEffect,
-  useId,
   useMemo,
   useRef,
   useState,
@@ -34,16 +33,12 @@ import {
 } from '../../lib/songExport/exportSong';
 import {
   alignedLine,
-  bitsLabel,
   clipNames,
   clippedLines,
   contentLine,
   failureLines,
   fileName,
-  formatLabel,
   insertLines,
-  rateLabel,
-  lufsText,
   riskyLines,
   shortLines,
   signedDb,
@@ -54,25 +49,22 @@ import {
 import {
   DEFAULT_LUFS,
   EXPORT_FORMATS,
-  EXPORT_LUFS,
-  MAX_LUFS,
-  MIN_LUFS,
   clippedStems,
   levelOf,
   levelOfView,
   lufsOk,
   shortBy,
   withFormat,
-  type ExportFormat,
   type ExportStems,
   type ExportTarget,
   type ExportView,
   type StemsTarget,
 } from '../../lib/songExport/songExport';
 import { Dialog } from '../Dialog/Dialog';
+import { Choices, Place } from './Choices';
 import { FootButton, LeftOut, Notice } from './ExportParts';
-import { radios } from './radios';
 import { StemChoices, StemResult } from './Stems';
+import { useAct, useStageFocus } from './useAct';
 import styles from './SongExport.module.css';
 
 /** What can be exported (the canvas' left side); the others come later. */
@@ -84,8 +76,6 @@ const KINDS: readonly { label: MessageKey; kind?: Kind }[] = [
   { label: 'export.kind.midi' },
   { label: 'export.kind.bandsheet' },
 ];
-
-const FORMATS: readonly ExportFormat[] = ['wav', 'flac', 'mp3', 'aac'];
 
 /** The open song, as the frame's engine has it. */
 export interface ExportSource {
@@ -128,8 +118,7 @@ export function ExportDialog(props: ExportDialogProps) {
   const [target, setTarget] = useState<ExportTarget | null>(null);
   /** The place was picked here: no need to ask again. */
   const [picked, setPicked] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState('');
+  const { busy, problem, setProblem, act, refused } = useAct();
   const [chosenKind, setKind] = useState<Kind>(
     view && view.stems > 0 ? 'stems' : 'mix',
   );
@@ -171,7 +160,7 @@ export function ExportDialog(props: ExportDialogProps) {
     return () => {
       gone = true;
     };
-  }, [commands, songId, title, t]);
+  }, [commands, songId, title, t, setProblem]);
 
   const folder = t('export.stems.folder', { title });
   const choosing = view === null;
@@ -193,53 +182,13 @@ export function ExportDialog(props: ExportDialogProps) {
     return () => {
       gone = true;
     };
-  }, [commands, songId, folder, kind, choosing, t]);
+  }, [commands, songId, folder, kind, choosing, t, setProblem]);
 
   const phase = view?.phase ?? 'choose';
   const stage =
     phase === 'writing' || phase === 'finishing' ? 'preparing' : phase;
-  // The button pressed goes with its contents.
-  const shown = useRef(stage);
-  useEffect(() => {
-    if (shown.current === stage) return;
-    shown.current = stage;
-    heading.current?.focus();
-  }, [stage]);
+  useStageFocus(stage, heading);
 
-  // A button that was off for a while has lost the focus.
-  const pressed = useRef<Element | null>(null);
-  useEffect(() => {
-    if (busy) return;
-    const button = pressed.current;
-    pressed.current = null;
-    if (
-      document.activeElement === document.body &&
-      button instanceof HTMLElement
-    )
-      button.focus();
-  }, [busy]);
-
-  const act = async (work: () => Promise<void>) => {
-    if (busy) return;
-    pressed.current = document.activeElement;
-    setBusy(true);
-    setProblem('');
-    try {
-      await work();
-    } catch (e) {
-      setProblem(t('export.problem', { message: String(e) }));
-    } finally {
-      setBusy(false);
-    }
-  };
-  const refused = (why: 'syncFolder' | 'exists') =>
-    setProblem(
-      t(
-        why === 'syncFolder'
-          ? 'export.refused.syncFolder'
-          : 'export.refused.exists',
-      ),
-    );
   /** 「名前を付けて保存」; whether a place was chosen. */
   const pick = async () => {
     if (!source || !target) return false;
@@ -537,14 +486,21 @@ export function ExportDialog(props: ExportDialogProps) {
         {kind === 'mix' && target ? (
           <Choices
             target={target}
-            picked={picked}
             busy={busy}
             onChange={(next) => {
               // The place was given for a file of the other kind.
               if (next.format !== target.format) setPicked(false);
               setTarget(next);
             }}
-            onPick={() => void act(async () => void (await pick()))}
+            place={
+              <Place
+                path={target.path}
+                busy={busy}
+                onPick={() => void act(async () => void (await pick()))}
+              >
+                {t(picked ? 'export.place.picked' : 'export.place.asks')}
+              </Place>
+            }
           />
         ) : null}
         <p className={styles.kept}>
@@ -846,195 +802,6 @@ function SongRows({
         ) : null}
       </dd>
     </dl>
-  );
-}
-
-function Choices({
-  target,
-  picked,
-  busy,
-  onChange,
-  onPick,
-}: {
-  target: ExportTarget;
-  picked: boolean;
-  busy: boolean;
-  onChange(next: ExportTarget): void;
-  onPick(): void;
-}) {
-  const t = useT();
-  const id = useId();
-  const { radio, group } = radios(`${id}-`, busy);
-  const offers = EXPORT_FORMATS[target.format];
-  return (
-    <div className={styles.choices}>
-      {group(
-        t('export.format'),
-        FORMATS.map((format) =>
-          radio(
-            'format',
-            formatLabel(format, t),
-            target.format === format,
-            () => onChange(withFormat(target, format)),
-          ),
-        ),
-      )}
-      {offers.bits
-        ? group(
-            t('export.bits'),
-            offers.bits.map((bits) =>
-              radio('bits', bitsLabel(bits, t), target.bits === bits, () =>
-                onChange({ ...target, bits }),
-              ),
-            ),
-          )
-        : null}
-      {offers.kbps
-        ? group(
-            t('export.kbps'),
-            offers.kbps.map((kbps) =>
-              radio(
-                'kbps',
-                t('export.kbps.value', { kbps: String(kbps) }),
-                target.kbps === kbps,
-                () => onChange({ ...target, kbps }),
-              ),
-            ),
-          )
-        : null}
-      {group(
-        t('export.rate'),
-        offers.rates.map((rate) =>
-          radio('rate', rateLabel(rate), target.rate === rate, () =>
-            onChange({ ...target, rate }),
-          ),
-        ),
-      )}
-      {group(
-        t('export.level'),
-        <>
-          {radio('level', t('export.level.asIs'), !target.align, () =>
-            onChange({ ...target, align: false }),
-          )}
-          {radio('level', t('export.level.align'), target.align, () =>
-            onChange({ ...target, align: true }),
-          )}
-        </>,
-      )}
-      {target.align ? (
-        <Lufs
-          lufs={target.lufs}
-          busy={busy}
-          onChange={(lufs) => onChange({ ...target, lufs })}
-        />
-      ) : null}
-      <div className={styles.group}>
-        <span className={styles.groupName}>{t('export.row.place')}</span>
-        <div className={styles.place}>
-          <span className={styles.placeLine}>
-            <span
-              className={`${styles.path} ${styles.pathBox}`}
-              data-testid="export-path"
-            >
-              {target.path}
-            </span>
-            <button
-              type="button"
-              className={styles.button}
-              disabled={busy}
-              onClick={onPick}
-            >
-              {t('export.pick')}
-            </button>
-          </span>
-          <span className={styles.muted}>
-            {t(picked ? 'export.place.picked' : 'export.place.asks')}
-          </span>
-        </div>
-      </div>
-    </div>
-  );
-}
-
-/** The target loudness: one of the usual ones, or a number typed. */
-function Lufs({
-  lufs,
-  busy,
-  onChange,
-}: {
-  lufs: number;
-  busy: boolean;
-  /** NaN = what is typed is no number yet. */
-  onChange(lufs: number): void;
-}) {
-  const t = useT();
-  const id = useId();
-  const [typed, setTyped] = useState<string | null>(
-    EXPORT_LUFS.includes(lufs) ? null : Number.isNaN(lufs) ? '' : String(lufs),
-  );
-  const wrong = !lufsOk(lufs);
-  const NAMES: Record<number, MessageKey> = {
-    [-14]: 'export.level.streaming',
-    [-9]: 'export.level.loud',
-  };
-  return (
-    <div className={styles.group}>
-      <span />
-      <div className={styles.lufs}>
-        <span className={styles.lufsLine}>
-          <label>
-            {t('export.level.target')}
-            <select
-              value={typed === null ? lufs : 'typed'}
-              disabled={busy}
-              onChange={(e) => {
-                const typing = e.target.value === 'typed';
-                setTyped(typing ? String(lufs) : null);
-                if (!typing) onChange(Number(e.target.value));
-              }}
-            >
-              {EXPORT_LUFS.map((v) => (
-                <option key={v} value={v}>
-                  {t(NAMES[v] ?? 'export.level.lufs', { lufs: lufsText(v) })}
-                </option>
-              ))}
-              <option value="typed">{t('export.level.typed')}</option>
-            </select>
-          </label>
-          {typed === null ? null : (
-            <label>
-              <input
-                type="number"
-                aria-label={t('export.level.number')}
-                aria-invalid={wrong}
-                aria-describedby={wrong ? `${id}-wrong` : undefined}
-                min={MIN_LUFS}
-                max={MAX_LUFS}
-                step="any"
-                value={typed}
-                disabled={busy}
-                onChange={(e) => {
-                  setTyped(e.target.value);
-                  onChange(
-                    e.target.value === '' ? NaN : Number(e.target.value),
-                  );
-                }}
-              />
-              LUFS
-            </label>
-          )}
-        </span>
-        {wrong ? (
-          <span id={`${id}-wrong`} className={styles.wrong}>
-            {t('export.level.wrong', {
-              min: lufsText(MIN_LUFS),
-              max: lufsText(MAX_LUFS),
-            })}
-          </span>
-        ) : null}
-        <span className={styles.muted}>{t('export.level.note')}</span>
-      </div>
-    </div>
   );
 }
 
