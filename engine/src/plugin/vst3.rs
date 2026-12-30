@@ -693,7 +693,8 @@ impl Vst3 {
         read
     }
 
-    fn read_state(&self) -> Result<Vec<u8>, String> {
+    /// The same, without counting it as saved.
+    pub fn read_state(&self) -> Result<Vec<u8>, String> {
         let component = Stream::new(Vec::new());
         let c = component.to_com_ptr::<IBStream>().ok_or("no stream")?;
         if unsafe { self.component.getState(c.as_ptr()) } != kResultOk {

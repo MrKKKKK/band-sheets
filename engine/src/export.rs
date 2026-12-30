@@ -28,6 +28,8 @@ const QUIET_SECONDS: f64 = 1.0;
 /// The longest ring kept, its last [`FADE_SECONDS`] fading out.
 const MAX_RING_SECONDS: f64 = 10.0;
 const FADE_SECONDS: f64 = 0.5;
+/// Samples over 0 dBFS this close together are one place.
+const OVER_APART_SECONDS: f64 = 0.1;
 /// The share of the progress the first pass is.
 const FIRST_PASS: f64 = 0.9;
 /// The progress when done.
@@ -160,6 +162,9 @@ pub struct Done {
     /// both before rounding.
     pub sample_peak: f32,
     pub true_peak: f32,
+    /// Places with samples over 0 dBFS, and the frame of the first.
+    pub overs: u64,
+    pub first_over: Option<u64>,
 }
 
 /// A file made here: removed again unless it is kept.
@@ -315,6 +320,10 @@ fn convert(
     let mut points = TruePeak::new();
     let mut sample_peak = 0.0f32;
     let mut true_peak = 0.0f32;
+    let apart = seconds(rate, OVER_APART_SECONDS);
+    let mut overs = 0u64;
+    let mut first_over = None;
+    let mut last_over: Option<u64> = None;
     // Each side its own noise, the same every time.
     let mut dither = [Dither(0x9E37_79B9_7F4A_7C15), Dither(0xD1B5_4A32_D192_ED03)];
     let mut bytes = Vec::with_capacity(BLOCK * 8);
@@ -335,6 +344,13 @@ fn convert(
             let frame = raw.map(|b| f32::from_le_bytes(b) * gain);
             feed.push(frame[0], frame[1]);
             true_peak = true_peak.max(points.push(frame[0], frame[1]));
+            if frame.iter().any(|v| v.abs() > 1.0) {
+                if last_over.is_none_or(|last| i - last > apart) {
+                    overs += 1;
+                }
+                first_over.get_or_insert(i);
+                last_over = Some(i);
+            }
             for (v, dither) in frame.into_iter().zip(&mut dither) {
                 sample_peak = sample_peak.max(v.abs());
                 match spec.sample {
@@ -361,6 +377,8 @@ fn convert(
         // The points between samples also pass through the samples, within
         // the filter's error.
         true_peak: true_peak.max(sample_peak),
+        overs,
+        first_over,
     })
 }
 
@@ -567,6 +585,10 @@ mod tests {
             assert_eq!(out[..5_000], sound[..]);
             assert!(out[5_000..].iter().flatten().all(|&v| v == 0.0));
             assert_eq!(answer["over"], false);
+            assert_eq!(
+                (&answer["overs"], &answer["firstOver"]),
+                (&json!(0), &Value::Null)
+            );
             assert_eq!(answer["samplePeak"], -6.02);
             assert_eq!(answer["latencyCapped"], false);
         }
@@ -692,6 +714,21 @@ mod tests {
     }
 
     #[test]
+    fn overs_far_apart_are_places_of_their_own() {
+        let mut e = Engine::new("places");
+        let mut sound = tone(48_000, 0.5);
+        for at in [1_000, 1_001, 3_000, 20_000] {
+            sound[at][1] = -1.2;
+        }
+        e.clip("c", &sound, json!({}));
+        let (answer, _) = e.render(BAR / 2, 24);
+        assert_eq!(
+            (&answer["overs"], &answer["firstOver"]),
+            (&json!(2), &json!(1_000))
+        );
+    }
+
+    #[test]
     fn an_over_is_kept_in_floats_and_said() {
         for (bits, top) in [(32, 1.5), (24, 1.0)] {
             let mut e = Engine::new(&format!("over-{bits}"));
@@ -701,6 +738,11 @@ mod tests {
             assert!((peak - top).abs() < 1e-3, "{peak}");
             assert_eq!(answer["over"], true);
             assert_eq!(answer["samplePeak"], 3.52, "before it is cut off");
+            // A tone goes over again and again: one place.
+            assert_eq!(
+                (&answer["overs"], &answer["firstOver"]),
+                (&json!(1), &json!(0))
+            );
             assert!(answer["truePeak"].as_f64().unwrap() >= 3.52);
             // Two sines of peak 1.5: 1.5² = 3.5 dB, less the K-weighting.
             let loudness = answer["loudness"].as_f64().unwrap();
