@@ -840,7 +840,7 @@ function Lufs({
                 aria-describedby={wrong ? `${id}-wrong` : undefined}
                 min={MIN_LUFS}
                 max={MAX_LUFS}
-                step={0.5}
+                step="any"
                 value={typed}
                 disabled={busy}
                 onChange={(e) => {
