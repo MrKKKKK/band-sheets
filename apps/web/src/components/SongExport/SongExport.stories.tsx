@@ -3,7 +3,12 @@ import { useState } from 'react';
 import { expect, screen, userEvent, waitFor, within } from 'storybook/test';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import { createSongTextStore } from '../../lib/engine/songText';
-import { EXPORT_SONG } from '../../lib/songExport/exportFixture';
+import {
+  BLOB,
+  EXPORT_SET,
+  EXPORT_SONG,
+  exportSetSongOf,
+} from '../../lib/songExport/exportFixture';
 import {
   createFakeExports,
   type FakeExports,
@@ -13,27 +18,28 @@ import { WorkspaceFrame } from '../Workspace/WorkspaceFrame';
 
 let exports: FakeExports;
 
-function Frame() {
+function Frame({ set = false }: { set?: boolean }) {
   const [commands] = useState(() => (exports = createFakeExports()));
   const [engine] = useState(createFakeAudioEngine);
   const [view, setView] = useState<WorkspaceView>('mix');
   const [text] = useState(() => {
     const store = createSongTextStore();
-    store.set(EXPORT_SONG);
+    store.set(set ? EXPORT_SET : EXPORT_SONG);
     return store;
   });
   return (
     <WorkspaceFrame
-      title="夜の坂道"
+      title={set ? '2026冬ライブ' : '夜の坂道'}
       transport={{ tempo: 120, timeSig: '4/4', key: 'C' }}
       place="同期フォルダに保存"
-      view={view}
+      view={set ? 'score' : view}
       onView={setView}
       inboxCount={0}
       side={null}
       engine={engine}
       songText={text}
-      songId="s1"
+      songId={set ? 'set-1' : 's1'}
+      songOf={exportSetSongOf}
       exports={commands}
       mineCount={3}
     >
@@ -286,5 +292,72 @@ export const StemsClipped: Story = {
     const d = await beginStems(canvasElement);
     exports.finishStems({ vo: 1.58, gt: 0.8 });
     await expect(await d.findByRole('alert')).toHaveTextContent('2 本');
+  },
+};
+
+const openSet = async () => {
+  await screen.findByTestId('workspace-status').catch(() => null);
+  await userEvent.keyboard('{Control>}[KeyE]{/Control}');
+  return within(await screen.findByRole('dialog'));
+};
+const beginSet = async () => {
+  const d = await openSet();
+  await userEvent.click(
+    await d.findByRole('button', { name: '3 曲を書き出す…' }),
+  );
+  await d.findByTestId('export-progress');
+  return d;
+};
+
+export const SetChoices: Story = {
+  args: { set: true },
+  play: async () => {
+    exports.lacking = {
+      plugins: ['vst3:0123456789ABCDEF0123456789ABCDEF'],
+      blobs: [BLOB],
+    };
+    const d = await openSet();
+    await d.findByText('01 夜の坂道：録音が届いていません');
+    await expect(
+      await d.findByRole('button', { name: '3 曲を書き出す…' }),
+    ).toBeEnabled();
+  },
+};
+
+export const SetWriting: Story = {
+  args: { set: true },
+  play: async () => {
+    const d = await beginSet();
+    exports.endSong();
+    exports.set({ phase: 'writing', progress: 0.5 });
+    await d.findByText(/書き出し中 \d+%/);
+  },
+};
+
+export const SetGivingUp: Story = {
+  args: { set: true },
+  play: async () => {
+    const d = await beginSet();
+    exports.endSong();
+    await d.findByText(/2 曲目/);
+    await userEvent.click(d.getByRole('button', { name: 'やめる' }));
+    await expect(await d.findByRole('alertdialog')).toBeVisible();
+    await expect(d.getByRole('button', { name: '続ける' })).toHaveFocus();
+  },
+};
+
+export const SetDone: Story = {
+  args: { set: true },
+  play: async () => {
+    const d = await beginSet();
+    exports.endSong({
+      result: { lufs: -14, gain: 1.2, loudness: -15.3, capped: true },
+      notes: { inserts: [], clips: [{ id: 'take-1', state: 'waiting' }] },
+    });
+    exports.endSong({ result: { samplePeak: 1.2, truePeak: 1.4, overs: 3 } });
+    exports.endSong({ failure: { reason: 'engine' }, at: 3 });
+    await expect(await d.findByTestId('export-set-files')).toHaveTextContent(
+      '音が割れています',
+    );
   },
 };

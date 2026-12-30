@@ -514,6 +514,17 @@ export function Root({
           : localSongText(storage, wsSetId),
     [wsSetId, handedSet, songs, storage],
   );
+  // A setlist's songs as files (#328).
+  const openExport = useRef<(() => void) | null>(null);
+  const songOf = useCallback(
+    (id: string) => {
+      const entry = songs.find((s) => s.songId === id);
+      return entry
+        ? { title: entry.title, text: localSongText(storage, id) }
+        : null;
+    },
+    [songs, storage],
+  );
   const wsSetAt = route.screen === 'set' ? (route.at ?? null) : null;
   // null = shown as elsewhere (`SetPlayScreen`): the text is not on this
   // device yet, or the song is missing.
@@ -1142,6 +1153,8 @@ export function Root({
                       : undefined,
               onSongInfo: setSongInfo,
               onSongText: songText.set,
+              onExport:
+                engine && exports ? () => openExport.current?.() : undefined,
               onSongEditor: songText.setEditor,
               onInboxCount: setInboxWaiting,
               newDraft:
@@ -1550,6 +1563,8 @@ export function Root({
         notice={aiChip}
         imports={imports}
         exports={exports}
+        songOf={songOf}
+        openExportRef={openExport}
         mineCount={mineCount}
         onOpenSettings={(page) =>
           setDesktopSettingsOpen({ register: null, page })

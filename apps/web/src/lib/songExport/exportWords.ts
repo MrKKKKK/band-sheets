@@ -1,6 +1,10 @@
 /** What the export's screen says (#328): notices, results and faults. */
 import type { MessageKey, Translate } from '../i18n/i18n';
-import { formatClock, formatFileSize } from '../import/format';
+import {
+  formatClock,
+  formatDurationJa,
+  formatFileSize,
+} from '../import/format';
 import { partLabel } from '../engine/session';
 import type { MixStrip } from '../engine/mixView';
 import {
@@ -12,6 +16,7 @@ import {
 import type { InsertEditor } from '../engine/engine';
 import {
   clippedStems,
+  setSongLevel,
   lowerBy,
   lowerStemBy,
   shortBy,
@@ -20,6 +25,8 @@ import {
   type ExportInsert,
   type ExportInsertState,
   type ExportResult,
+  type ExportSetSong,
+  type ExportView,
   type ExportStem,
   type ExportStemsResult,
 } from './songExport';
@@ -184,7 +191,7 @@ export function contentLine(result: ExportResult, t: Translate): string {
   ].join(' · ');
 }
 
-/** A stem's file, without its extension: 「01 ドラム」. */
+/** A stem's or a setlist's song's file, without its extension: 「01 ドラム」. */
 export const stemName = (number: number, name: string) =>
   `${String(number).padStart(2, '0')} ${name}`;
 
@@ -374,4 +381,106 @@ export function failureLines(
         help: t('export.fail.other.help'),
       };
   }
+}
+
+/** 「曲B（録音なし）」. */
+export const setSongName = (
+  song: Pick<ExportSetSong, 'title' | 'played'>,
+  t: Translate,
+) =>
+  song.played === 'same'
+    ? song.title
+    : t(
+        song.played === 'silent'
+          ? 'export.set.played.silent'
+          : 'export.set.played.original',
+        { title: song.title },
+      );
+
+const count = (songs: readonly ExportSetSong[], level: string) =>
+  songs.filter((s) => setSongLevel(s) === level).length;
+
+/** 「6 曲を書き出しました（1 分 12 秒） · 1 曲は失敗」. */
+export function setDoneLine(view: ExportView, t: Translate): string {
+  const songs = view.songs.filter((s) => !s.kept);
+  const done = songs.filter((s) => s.state === 'done').length;
+  const also = (n: number, key: MessageKey) =>
+    n > 0 ? [t(key, { count: String(n) })] : [];
+  return [
+    done > 0
+      ? t('export.set.done', {
+          count: String(done),
+          time: formatDurationJa(view.elapsedMs / 1000),
+        })
+      : t('export.set.done.none'),
+    ...also(count(songs, 'clipped'), 'export.set.done.clipped'),
+    ...also(count(songs, 'risky'), 'export.set.done.risky'),
+    ...also(count(songs, 'short'), 'export.set.done.short'),
+    ...(done > 0 ? also(count(songs, 'failed'), 'export.set.done.failed') : []),
+  ].join(' · ');
+}
+
+/** 「WAV 24 bit 48 kHz · 6 曲 · 合計 29:42 · 513 MB」; '' for none. */
+export function setContentLine(view: ExportView, t: Translate): string {
+  const results = view.songs.flatMap((s) => (s.result ? [s.result] : []));
+  if (results.length === 0) return '';
+  const [one] = results;
+  const sum = (of: (r: ExportResult) => number) =>
+    results.reduce((n, r) => n + of(r), 0);
+  return t('export.set.content', {
+    format: [
+      formatLabel(one.format, t),
+      one.bits === null
+        ? t('export.kbps.value', { kbps: String(one.kbps) })
+        : bitsLabel(one.bits, t),
+      rateLabel(one.rate),
+    ].join(' '),
+    count: String(results.length),
+    time: formatClock(sum((r) => r.frames / r.rate)),
+    size: formatFileSize(sum((r) => r.size)),
+  });
+}
+
+/** What the result's last column says of a song. */
+export function setSongLine(
+  song: ExportSetSong,
+  from: ExportSong | null,
+  t: Translate,
+): { mark: string; text: string } {
+  const level = setSongLevel(song);
+  if (level === 'failed' || !song.result)
+    return {
+      mark: '×',
+      text: song.failure
+        ? failureLines(song.failure, song.at, from, t).what
+        : '',
+    };
+  const { result } = song;
+  const db = lowerBy(result).toFixed(1);
+  const passed = passedBy(song.notes.inserts, result).length;
+  const silent = song.notes.clips.length;
+  const without = [
+    ...(silent > 0
+      ? [t('export.set.without.clips', { count: String(silent) })]
+      : []),
+    ...(passed > 0
+      ? [t('export.set.without.inserts', { count: String(passed) })]
+      : []),
+  ].join('');
+  if (level === 'clipped')
+    return {
+      mark: '!',
+      text:
+        t('export.set.clipped', { peak: signedDb(result.samplePeak), db }) +
+        without,
+    };
+  if (level === 'risky')
+    return { mark: '!', text: t('export.set.risky', { db }) + without };
+  if (level === 'short')
+    return {
+      mark: '△',
+      text:
+        t('export.set.short', { short: shortBy(result).toFixed(1) }) + without,
+    };
+  return { mark: '✓', text: without };
 }

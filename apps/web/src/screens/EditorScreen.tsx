@@ -40,6 +40,7 @@ import { VersionPickerDialog } from '../components/VersionPicker/VersionPickerDi
 import type { DriveSession, FailReason } from '../hooks/useDriveSession';
 import { useDeviceSync } from '../hooks/useDeviceSync';
 import { useSongDocument } from '../hooks/useSongDocument';
+import { useT } from '../hooks/useT';
 import { findEntry, textFields, upsertEntry } from '../hooks/useSongLibrary';
 import { isSetId } from '../lib/setlist';
 import { transportInfo, type TransportInfo } from '../lib/workspace';
@@ -113,6 +114,8 @@ export type EditorScreenProps = {
    * Called on each key: keep it cheap (no React state).
    */
   onSongText?: (text: string) => void;
+  /** 「音声で書き出す…」 of a setlist (#328, the desktop's workspace). */
+  onExport?: () => void;
   /**
    * Registers how the workspace changes the open song's text (D6-2: a
    * recorded take's lines), applied as one edit; null when it closes.
@@ -154,6 +157,7 @@ export function EditorScreen({
   panel,
   onSongInfo,
   onSongText,
+  onExport,
   onSongEditor,
   onInboxCount,
   newDraft = null,
@@ -186,6 +190,7 @@ export function EditorScreen({
         : null;
   // A setlist (#178) is edited by its own screen, without proposals or sketches.
   const isSet = isSetId(songId);
+  const t = useT();
   const { storage } = session;
   /** The songs a setlist can take (read when it opens). */
   const songs = useMemo(
@@ -438,6 +443,13 @@ export function EditorScreen({
         data-testid="open-proposals"
       >
         提案・受信箱{waiting > 0 ? `（${waiting}）` : ''}
+      </Button>
+      {saveUi}
+    </>
+  ) : isSet && onExport ? (
+    <>
+      <Button onClick={onExport} data-testid="set-export">
+        {t('export.set.button')}
       </Button>
       {saveUi}
     </>

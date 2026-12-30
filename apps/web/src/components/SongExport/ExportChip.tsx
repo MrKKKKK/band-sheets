@@ -9,6 +9,7 @@ import { fileName } from '../../lib/songExport/exportWords';
 import {
   isOver,
   levelOfView,
+  setProgress,
   wholePercent,
 } from '../../lib/songExport/songExport';
 import styles from './SongExport.module.css';
@@ -31,17 +32,26 @@ export function ExportChip({
   if (!view) return null;
   const over = isOver(view.phase);
   const level = levelOfView(view) ?? 'clipped';
+  const failed = view.songs.filter((s) => s.state === 'failed').length;
+  // Without a song in it the folder is gone again.
+  const written =
+    view.songs.length === 0 || view.songs.some((s) => s.state === 'done');
   const text =
     view.phase === 'failed'
       ? t('export.chip.failed')
-      : t(
-          level === 'clipped'
-            ? 'export.chip.clipped'
-            : level === 'risky'
-              ? 'export.chip.risky'
-              : 'export.chip.done',
-          { file: fileName(view.path) },
-        );
+      : failed > 0
+        ? t('export.set.chip.failed', {
+            name: fileName(view.path),
+            count: String(failed),
+          })
+        : t(
+            level === 'clipped'
+              ? 'export.chip.clipped'
+              : level === 'risky'
+                ? 'export.chip.risky'
+                : 'export.chip.done',
+            { file: fileName(view.path) },
+          );
   const tone =
     level === 'clipped'
       ? styles.bad
@@ -76,13 +86,18 @@ export function ExportChip({
             <span className={styles.chipBar} aria-hidden="true">
               <span style={{ width: `${percent ?? 0}%` }} />
             </span>
-            {percent === null
-              ? t('export.chip.preparing')
-              : t('export.chip.running', { percent: String(percent) })}
+            {view.songs.length > 0
+              ? t('export.set.chip.running', {
+                  now: String(setProgress(view).now),
+                  count: String(setProgress(view).count),
+                })
+              : percent === null
+                ? t('export.chip.preparing')
+                : t('export.chip.running', { percent: String(percent) })}
           </>
         )}
       </button>
-      {view.phase === 'done' ? (
+      {view.phase === 'done' && written ? (
         <button
           type="button"
           onClick={() => void commands.reveal().catch(() => {})}

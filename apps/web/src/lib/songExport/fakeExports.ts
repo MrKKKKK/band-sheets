@@ -8,6 +8,9 @@ import {
   type ExportPicked,
   type ExportRequest,
   type ExportResult,
+  type ExportLacks,
+  type ExportSetRequest,
+  type ExportSetSong,
   type ExportStemsResult,
   type ExportTarget,
   type ExportView,
@@ -46,6 +49,20 @@ export interface FakeExports extends ExportCommands {
   readonly picked: number;
   readonly requests: ExportRequest[];
   readonly revealed: number;
+  /** What this PC lacks of what `lacks` is asked. */
+  lacking: ExportLacks;
+  readonly setRequests: ExportSetRequest[];
+  /** The next song of the setlist begins, or the first one. */
+  nextSong(): void;
+  /** The song being written is done, or failed; then the next, or the end. */
+  endSong(end?: {
+    result?: Partial<ExportResult>;
+    failure?: Partial<ExportFailure>;
+    at?: number;
+    notes?: ExportView['notes'];
+  }): void;
+  /** The last `cancel` took the written songs away too. */
+  removed: boolean;
   /** What `start` fails with, once. */
   failStart: string | null;
   set(change: Partial<ExportView>): void;
@@ -60,6 +77,10 @@ export function createFakeExports(): FakeExports {
   let picked = 0;
   let revealed = 0;
   const requests: ExportRequest[] = [];
+  const setRequests: ExportSetRequest[] = [];
+  /** Where the setlists' folders are made. */
+  let setPlace: string | null = null;
+  const setPath = (name: string) => setPlace ?? `C:\\Users\\me\\Music\\${name}`;
   const fake: FakeExports = {
     view: null,
     kept: {
@@ -81,6 +102,9 @@ export function createFakeExports(): FakeExports {
     },
     stemPicks: [],
     requests,
+    setRequests,
+    lacking: { plugins: [], blobs: [] },
+    removed: false,
     failStart: null,
     get picked() {
       return picked;
@@ -154,11 +178,130 @@ export function createFakeExports(): FakeExports {
         result: null,
         stemsResult: null,
         failure: null,
+        songs: [],
       };
       return { ...fake.view };
     },
+    setTarget: async (_set, name) => ({ ...fake.kept, path: setPath(name) }),
+    pickSet: async (_set, name) => {
+      picked += 1;
+      const next = fake.picks.shift();
+      if (next === undefined) return { path: setPath(name) };
+      if (next && 'path' in next) setPlace = next.path;
+      return next;
+    },
+    lacks: async (wanted) => ({
+      plugins: wanted.plugins.filter((p) => fake.lacking.plugins.includes(p)),
+      blobs: wanted.blobs.filter((b) => fake.lacking.blobs.includes(b)),
+    }),
+    startSet: async (request) => {
+      if (fake.view && !isOver(fake.view.phase))
+        throw new Error('another file is being written');
+      setRequests.push(request);
+      last += 1;
+      const old = request.again && fake.view ? fake.view : null;
+      const { extension } = EXPORT_FORMATS[request.format];
+      const songs = request.songs.map((s): ExportSetSong => ({
+        song: s.song,
+        number: s.number,
+        title: s.title,
+        played: s.played,
+        file: `${String(s.number).padStart(2, '0')} ${s.title}.${extension}`,
+        seconds: s.seconds,
+        state: 'waiting',
+        kept: false,
+        elapsedMs: 0,
+        notes: { inserts: [], clips: [] },
+        result: null,
+        failure: null,
+        at: null,
+      }));
+      const { format, bits, kbps, rate, align, lufs } = request;
+      fake.kept = { ...fake.kept, format, bits, kbps, rate, align, lufs };
+      fake.view = {
+        id: last,
+        song: request.song,
+        path: old?.path ?? setPath(request.folder),
+        stems: 0,
+        phase: 'preparing',
+        progress: 0,
+        elapsedMs: 0,
+        plugins: 0,
+        clips: 0,
+        notes: { inserts: [], clips: [] },
+        result: null,
+        stemsResult: null,
+        failure: null,
+        songs: old
+          ? old.songs.map(
+              (was) =>
+                songs.find((s) => s.number === was.number) ?? {
+                  ...was,
+                  kept: true,
+                },
+            )
+          : songs,
+      };
+      fake.nextSong();
+      return { ...fake.view };
+    },
+    nextSong: () => {
+      const songs = fake.view?.songs ?? [];
+      const n = songs.findIndex((s) => s.state === 'waiting');
+      if (n < 0) return fake.set({ phase: 'done', progress: 1 });
+      fake.set({
+        phase: 'preparing',
+        progress: 0,
+        songs: songs.map((s, i) => (i === n ? { ...s, state: 'writing' } : s)),
+      });
+    },
+    endSong: ({ result, failure, at, notes } = {}) => {
+      const { format, bits, kbps, rate, align, lufs } = fake.kept;
+      const whole = EXPORT_FORMATS[format].bits !== undefined;
+      fake.set({
+        elapsedMs: (fake.view?.elapsedMs ?? 0) + 9_000,
+        songs: (fake.view?.songs ?? []).map((s) =>
+          s.state !== 'writing'
+            ? s
+            : {
+                ...s,
+                elapsedMs: 9_000,
+                notes: notes ?? s.notes,
+                ...(failure
+                  ? {
+                      state: 'failed',
+                      at: at ?? null,
+                      failure: {
+                        reason: 'other',
+                        message: '',
+                        insert: null,
+                        short: null,
+                        ...failure,
+                      },
+                    }
+                  : {
+                      state: 'done',
+                      result: {
+                        ...FAKE_RESULT,
+                        format,
+                        bits: whole ? bits : null,
+                        kbps: whole ? null : kbps,
+                        rate,
+                        frames: Math.round(s.seconds * rate),
+                        ...(align
+                          ? { lufs, gain: lufs - -13.8, loudness: lufs }
+                          : {}),
+                        ...result,
+                      },
+                    }),
+              },
+        ),
+      });
+      fake.nextSong();
+    },
     status: async () => (fake.view ? { ...fake.view } : null),
-    cancel: async () => {
+    cancel: async (remove = false) => {
+      fake.removed = remove;
       if (fake.view && !isOver(fake.view.phase))
         fake.set({ phase: 'cancelled' });
     },

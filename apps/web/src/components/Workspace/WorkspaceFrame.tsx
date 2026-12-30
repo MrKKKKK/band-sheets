@@ -114,6 +114,7 @@ import { useSongExport } from '../../hooks/useSongExport';
 import type { ExportCommands } from '../../lib/songExport/songExport';
 import { ExportChip } from '../SongExport/ExportChip';
 import { ExportDialog } from '../SongExport/ExportDialog';
+import { SetExportDialog, type SongOf } from '../SongExport/SetExportDialog';
 import type { ImportCommands } from '../../lib/audioImport/audioImport';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import styles from './WorkspaceFrame.module.css';
@@ -134,6 +135,10 @@ export type WorkspaceFrameProps = {
   imports?: ImportCommands | null;
   /** Writing the song to a file (#328, the desktop app). */
   exports?: ExportCommands | null;
+  /** A setlist's songs on this device, for writing them to files; stable. */
+  songOf?: SongOf | null;
+  /** Filled by the frame: opens the export's dialog (Ctrl+E). */
+  openExportRef?: RefObject<(() => void) | null>;
   /** My changes not in the mainline; null = the song is not synced. */
   mineCount?: number | null;
   /** The project list as a side view. */
@@ -227,6 +232,8 @@ export function WorkspaceFrame({
   plugins = null,
   imports: importCommands = null,
   exports: exportCommands = null,
+  songOf = null,
+  openExportRef,
   mineCount = null,
   side,
   onOpenSettings,
@@ -356,7 +363,7 @@ export function WorkspaceFrame({
     return () => onRecording(false);
   }, [taking, onRecording]);
   // Writing the song to a file (#328): followed in every mode, begun only
-  // from 制作 (a setlist plays its songs in other keys and tempos).
+  // from 制作: the open song, or the songs of the open setlist.
   const exporting = useSongExport(engine ? exportCommands : null);
   const [exportOpen, setExportOpen] = useState(false);
   const [exportChecking, setExportChecking] = useState(0);
@@ -366,6 +373,13 @@ export function WorkspaceFrame({
     songText !== null &&
     songId !== null &&
     !isSetId(songId);
+  const exportableSet =
+    exporting !== null &&
+    !session &&
+    songText !== null &&
+    songOf !== null &&
+    songId !== null &&
+    isSetId(songId);
   const openExport = () => {
     setExportOpen(true);
     if (!exportable || audio.recording !== null) return;
@@ -376,10 +390,21 @@ export function WorkspaceFrame({
       .catch(() => {})
       .finally(() => setExportChecking((n) => n - 1));
   };
+  const openingExport = useRef(openExport);
+  useLayoutEffect(() => {
+    openingExport.current = openExport;
+  });
+  useEffect(() => {
+    if (!openExportRef) return;
+    openExportRef.current = () => openingExport.current();
+    return () => {
+      openExportRef.current = null;
+    };
+  }, [openExportRef]);
   const exportKey = useRef<(e: KeyboardEvent) => void>(() => {});
   useLayoutEffect(() => {
     exportKey.current = (e) => {
-      if (!exportable || !isExportShortcut(e)) return;
+      if (!(exportable || exportableSet) || !isExportShortcut(e)) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
       openExport();
@@ -1160,7 +1185,21 @@ export function WorkspaceFrame({
           </span>
         ) : null}
       </footer>
-      {exporting && exportOpen ? (
+      {exporting &&
+      exportOpen &&
+      (exporting.view ? exporting.view.songs.length > 0 : exportableSet) ? (
+        <SetExportDialog
+          key={songId}
+          exports={exporting}
+          source={
+            exportableSet
+              ? { setId: songId, title, songText, songOf, storage }
+              : null
+          }
+          recording={recording !== null}
+          onClose={() => setExportOpen(false)}
+        />
+      ) : exporting && exportOpen ? (
         <ExportDialog
           key={songId}
           exports={exporting}

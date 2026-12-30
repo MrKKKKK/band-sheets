@@ -28,6 +28,8 @@ import type { PluginCommands } from './lib/plugins/plugins';
 import type { AiImportCommands } from './lib/mcp/aiImport';
 import { createFakeAiImport } from './lib/mcp/fakeAiImport';
 import { createFakeAudioEngine } from './lib/engine/fakeAudioEngine';
+import { createFakeExports } from './lib/songExport/fakeExports';
+import type { ExportCommands } from './lib/songExport/songExport';
 import type { EngineCommands } from './lib/engine/engine';
 import {
   createFakeDriveClient,
@@ -111,6 +113,8 @@ function setup(
     aiImport?: AiImportCommands;
     plugins?: PluginCommands;
     engine?: EngineCommands;
+    /** Writing to files (#328). */
+    exports?: ExportCommands;
     /** Show the desktop's first-run setup (D1-3); done by default. */
     firstRun?: boolean;
   } = {},
@@ -143,6 +147,7 @@ function setup(
       aiImport={o.aiImport ?? null}
       plugins={o.plugins ?? null}
       engine={o.engine ?? null}
+      exports={o.exports ?? null}
       {...o.hum}
     />,
   );
@@ -2485,6 +2490,44 @@ describe('Root setlists (#178)', () => {
     );
     await new Promise((r) => setTimeout(r, 300));
     expect(screen.getByTestId('set-row-0')).toHaveTextContent('きらきら星');
+  });
+});
+
+describe('Root setlist export (#328)', () => {
+  it('writes the setlist that is open, with the songs of this device', async () => {
+    const desktop = fakeDesktop(core, fakeFolder(), 'dme');
+    await desktop.open('s1');
+    await desktop.importText('s1', '{title: きらきら星}\n{key: C}\n');
+    await desktop.adoptOwn('s1');
+    await desktop.save('s1');
+    await desktop.close('s1');
+    const exports = createFakeExports();
+    const { user } = setup({
+      status: 'unconfigured',
+      desktop,
+      engine: createFakeAudioEngine(),
+      exports,
+    });
+    await user.click(await screen.findByRole('tab', { name: /^セットリスト/ }));
+    await user.click(
+      screen.getByRole('button', { name: 'セットリストを作る' }),
+    );
+    await user.click(
+      await screen.findByRole('button', { name: 'きらきら星を加える' }),
+    );
+    await user.click(screen.getByRole('button', { name: '音声で書き出す…' }));
+    const dialog = await screen.findByRole('dialog', {
+      name: 'セットリスト・アルバムを書き出す',
+    });
+    await user.click(
+      await within(dialog).findByRole('button', { name: '1 曲を書き出す…' }),
+    );
+    await waitFor(() => expect(exports.setRequests).toHaveLength(1));
+    expect(exports.setRequests[0]).toMatchObject({
+      song: 'set-new-1',
+      folder: '新しいセットリスト',
+      songs: [{ song: 's1', number: 1, title: 'きらきら星', played: 'same' }],
+    });
   });
 });
 
