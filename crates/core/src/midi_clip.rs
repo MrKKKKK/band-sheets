@@ -149,8 +149,21 @@ impl std::fmt::Display for NotMidi {
 
 impl std::error::Error for NotMidi {}
 
+/// A clip as it is read: nothing about it is sure yet.
+#[derive(Deserialize)]
+struct Given {
+    notes: Vec<Note>,
+    events: Vec<Event>,
+}
+
+impl From<Given> for MidiClip {
+    fn from(given: Given) -> Self {
+        Self::new(given.notes, given.events)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(from = "Given")]
 pub struct MidiClip {
     /// By start, then channel and key; two of one channel and key never
     /// overlap.
@@ -222,8 +235,11 @@ impl MidiClip {
     /// drum `kit`'s hits that are only the shock of the pedal go now: later
     /// the clip has no real time to tell them by.
     pub fn from_take(messages: &[Recorded], len: u32, kit: Option<&Kit>) -> Self {
+        if len == 0 {
+            return Self::default();
+        }
         let end = i64::from(len);
-        let is_on = |b: &[u8; 3]| b[0] & 0xF0 == 0x90 && b[2] > 0;
+        let is_on = |b: &[u8; 3]| b[0] & 0xF0 == 0x90 && b[1] < 0x80 && (1..0x80).contains(&b[2]);
         let mut shock = vec![false; messages.len()];
         if let Some(kit) = kit {
             let hits: Vec<usize> = (0..messages.len())
@@ -310,6 +326,9 @@ impl MidiClip {
     /// began before is left out, one that goes on is cut, the controllers
     /// begin with their values at `start`.
     pub fn cut(&self, start: u32, len: u32) -> Self {
+        if len == 0 {
+            return Self::default();
+        }
         let end = start.saturating_add(len);
         let notes = (self.notes.iter())
             .filter(|n| n.at >= start && n.at < end)
@@ -461,7 +480,10 @@ impl MidiClip {
         let Timing::Metrical(per_quarter) = smf.header.timing else {
             return Err(NotMidi("its time is not in beats".into()));
         };
-        let per_quarter = u64::from(per_quarter.as_int()).max(1);
+        let per_quarter = u64::from(per_quarter.as_int());
+        if per_quarter == 0 {
+            return Err(NotMidi("it says no resolution".into()));
+        }
         // The parser passes over what it cannot read.
         let ended = |track: &Vec<TrackEvent>| {
             let end = TrackEventKind::Meta(midly::MetaMessage::EndOfTrack);
@@ -479,7 +501,7 @@ impl MidiClip {
             let mut now = 0;
             for event in track {
                 ticks += u64::from(event.delta.as_int());
-                let scaled = ticks * u64::from(TICKS_PER_QUARTER) / per_quarter;
+                let scaled = ticks.saturating_mul(u64::from(TICKS_PER_QUARTER)) / per_quarter;
                 now = u32::try_from(scaled).unwrap_or(MAX_TICK).min(MAX_TICK);
                 let TrackEventKind::Midi { channel, message } = event.kind else {
                     continue;
@@ -602,7 +624,7 @@ fn changed(message: MidiMessage) -> Change {
 /// could not tell their ends apart. The earlier ends where the next begins;
 /// of two that begin together the stronger stays.
 fn apart(mut notes: Vec<Note>) -> Vec<Note> {
-    notes.sort_by_key(|n| (n.channel, n.key, n.at, n.velocity, n.len));
+    notes.sort_by_key(|n| (n.channel, n.key, n.at, n.velocity, n.len, n.release));
     let mut out: Vec<Note> = Vec::with_capacity(notes.len());
     for note in notes {
         if let Some(last) = out.last_mut()
@@ -701,6 +723,13 @@ mod tests {
             ]
             .concat()
         );
+        // Two that differ in their release alone.
+        let (mut a, b) = (n(0, 5, 60, 1), n(0, 5, 60, 1));
+        a.release = 9;
+        assert_eq!(
+            MidiClip::new(vec![a, b], vec![]),
+            MidiClip::new(vec![b, a], vec![])
+        );
         // However the notes were given.
         let (a, b) = (n(0, 5, 60, 1), n(0, 5, 62, 1));
         assert_eq!(
@@ -727,6 +756,32 @@ mod tests {
             assert!(MidiClip::from_smf(&bytes[..cut]).is_err(), "{cut}");
         }
         assert!(MidiClip::from_smf(b"RIFF....WAVEfmt ").is_err());
+        let mut none = bytes.clone();
+        none[12..14].fill(0);
+        assert!(MidiClip::from_smf(&none).is_err());
+    }
+
+    #[test]
+    fn a_clip_read_from_json_is_put_in_order() {
+        let text = r#"{"notes":[
+            {"at":900,"len":0,"channel":17,"key":200,"velocity":0,"release":255},
+            {"at":4294967295,"len":4294967295,"channel":0,"key":1,"velocity":1,"release":0},
+            {"at":0,"len":5,"channel":0,"key":1,"velocity":1,"release":0}],
+            "events":[{"at":5,"channel":0,"change":{"type":"bend","value":65535}},
+            {"at":1,"channel":99,"change":{"type":"control","number":255,"value":255}}]}"#;
+        let clip: MidiClip = serde_json::from_str(text).unwrap();
+        assert_eq!(MidiClip::from_smf(&clip.to_smf()).unwrap(), clip);
+        let again = serde_json::to_string(&clip).unwrap();
+        assert_eq!(serde_json::from_str::<MidiClip>(&again).unwrap(), clip);
+    }
+
+    #[test]
+    fn a_clip_of_no_length_is_empty() {
+        let clip = MidiClip::new(vec![n(0, 9, 60, 1)], vec![cc(0, 64, 1)]);
+        assert_eq!(clip.cut(0, 0), MidiClip::default());
+        assert_eq!(clip.cut(5, 0), MidiClip::default());
+        let take = played(&[(-10, [0x90, 60, 1]), (-5, [0xB0, 1, 1])]);
+        assert_eq!(MidiClip::from_take(&take, 0, None), MidiClip::default());
     }
 
     #[test]
