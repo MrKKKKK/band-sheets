@@ -547,28 +547,41 @@ impl First<'_> {
         // Frames kept, and of the song up to the last one that is heard.
         let mut kept = 0u64;
         let mut heard = 0u64;
+        // What an earlier sound gives past what there is of every sound:
+        // counted once the others are there too.
+        let mut ahead: Vec<u64> = Vec::new();
         let mut bytes = Vec::with_capacity(BLOCK * 8);
         loop {
             watch.check()?;
             renderer.render(&mut block);
             for (n, latency) in self.latencies.iter().enumerate() {
                 bytes.clear();
+                let mut last = 0;
                 for i in 0..BLOCK {
                     // A damaged clip may hold a NaN.
                     let frame = pick(renderer, &block, n, i);
                     let frame = frame.map(|v| if v.is_finite() { v } else { 0.0 });
                     if frame.iter().any(|v| v.abs() >= QUIET) {
-                        heard = heard.max((kept + i as u64 + 1).saturating_sub(*latency));
+                        last = (kept + i as u64 + 1).saturating_sub(*latency);
                     }
                     for v in frame {
                         bytes.extend_from_slice(&v.to_le_bytes());
                     }
                 }
                 out.write_all(&bytes).map_err(&failed)?;
+                if last > 0 {
+                    ahead.push(last);
+                }
             }
             kept += BLOCK as u64;
             // What there is of every sound.
             let written = kept.saturating_sub(latest);
+            ahead.retain(|&last| {
+                if last <= written {
+                    heard = heard.max(last);
+                }
+                last > written
+            });
             watch.set(self.share * (written as f64 / end as f64).min(1.0));
             let over = heard.max(end);
             if written >= over + quiet || written >= longest {
@@ -842,6 +855,7 @@ impl Second<'_> {
             each(&block)?;
             at += n;
         }
+        tick(1.0)?;
         Ok(Measured {
             loudness: cells.integrated(),
             sample_peak,
@@ -1487,6 +1501,75 @@ mod tests {
                 let off = (s[side] - m[side]).abs();
                 assert!(off < 1e-6, "{i}: {s:?} {m:?}");
             }
+        }
+    }
+
+    /// Sounds again long after what it was given.
+    struct Echo(u32);
+
+    impl Effect for Echo {
+        fn process(&mut self, input: [&[f32]; 2], output: [&mut [f32]; 2], playing: bool) {
+            for i in 0..input[0].len() {
+                self.0 += u32::from(playing);
+                let v = if self.0 == 150_000 { 0.5 } else { 0.0 };
+                output[0][i] = v;
+                output[1][i] = v;
+            }
+        }
+    }
+
+    #[test]
+    fn a_late_return_does_not_make_the_stems_longer() {
+        // The echo comes more than a second after bar 1 (96 000 frames), so
+        // it is not kept, though the track gives it before the return, half a
+        // second late, has given that second.
+        let mut e = Engine::new("echo");
+        e.clip("c", &tone(1_000, 0.25), json!({}));
+        e.call(
+            "channel.set",
+            json!({ "project": "s", "kind": "return", "id": "rv" }),
+        );
+        e.insert("track", json!("t"), || (Box::new(Echo(0)), 0));
+        e.insert("return", json!("rv"), || (Box::new(Hush), 24_000));
+        let ids = [("track", "t"), ("return", "rv")];
+        let Reply::Render(_, job) = stems(&mut e, &ids, json!({})) else {
+            panic!("a job")
+        };
+        let done = job.run(&mut e.renderer, RATE, &e.watch);
+        let answer = e.server.render_done(&json!(1), done);
+        assert_eq!(answer["result"]["frames"], 96_000, "{answer}");
+    }
+
+    struct Hush;
+
+    impl Effect for Hush {
+        fn process(&mut self, _: [&[f32]; 2], output: [&mut [f32]; 2], _playing: bool) {
+            for o in output {
+                o.fill(0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_stems_own_plugins_can_be_too_late() {
+        for (kind, id, late) in [
+            ("master", Value::Null, false),
+            ("return", json!("rv"), false),
+            ("track", json!("t"), true),
+        ] {
+            let mut e = Engine::new(&format!("capped-{kind}"));
+            e.clip("c", &tone(1_000, 0.25), json!({}));
+            e.clip("d", &tone(1_000, 0.25), json!({ "track": "plain" }));
+            let rv = json!({ "project": "s", "kind": "return", "id": "rv" });
+            e.call("channel.set", rv);
+            // Longer than a delay goes: the others cannot wait for it.
+            e.insert(kind, id, || (Box::new(Hush), RATE * 3));
+            let Reply::Render(_, job) = stems(&mut e, &ALL[1..], json!({})) else {
+                panic!("a job")
+            };
+            let done = job.run(&mut e.renderer, RATE, &e.watch);
+            let answer = e.server.render_done(&json!(1), done);
+            assert_eq!(answer["result"]["latencyCapped"], late, "{kind}");
         }
     }
 

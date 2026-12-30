@@ -1312,7 +1312,7 @@ impl Server {
         // An insert it stopped (NaN) is among the troubled ones.
         self.empty_trash();
         self.render = Render::Done;
-        let done = match done {
+        let written = match done {
             Ok(done) => done.into(),
             Err(why) => {
                 return json!({ "jsonrpc": "2.0", "id": id, "error": {
@@ -1349,7 +1349,7 @@ impl Server {
                 "rate": done.rate,
                 "format": done.format.name(),
                 "bits": done.format.bits(),
-                "latencyCapped": self.latency_capped(),
+                "latencyCapped": self.latency_capped(matches!(written, Written::Stems(_))),
                 "inserts": inserts,
             })
         };
@@ -1359,7 +1359,7 @@ impl Server {
             }
             a
         };
-        let answer = match &done {
+        let answer = match &written {
             Written::Song(done) => join(
                 join(file(done), levels(done)),
                 json!({
@@ -1381,15 +1381,23 @@ impl Server {
         result(id, answer)
     }
 
-    /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]).
-    fn latency_capped(&self) -> bool {
+    /// Some path is later than the delays go ([`MAX_DELAY_SECONDS`]);
+    /// for `stems` only their own count, not what comes after the faders.
+    fn latency_capped(&self, stems: bool) -> bool {
         let projects = self.latencies_of_projects();
         let cap = self.delay_cap();
         compensate::plan(&projects, &self.decks, u64::MAX)
             .0
             .iter()
-            // The click is not in the file.
-            .any(|(at, frames)| *frames > cap && !matches!(at, DelayAt::Click(_)))
+            .any(|(at, frames)| {
+                *frames > cap
+                    && match at {
+                        // The click is not in the file.
+                        DelayAt::Click(_) => false,
+                        DelayAt::Chain { chain, .. } => !stems || *chain < MAX_CHANNELS,
+                        _ => !stems,
+                    }
+            })
     }
 
     fn latencies_of_projects(&self) -> [Option<ProjectLatency>; MAX_PROJECTS] {
@@ -4571,7 +4579,7 @@ mod tests {
             Reply::Render(_, Job::Song(spec)) => assert_eq!(spec.latency, 120_000),
             other => panic!("{other:?}"),
         }
-        assert!(!s.latency_capped());
+        assert!(!s.latency_capped(false));
         std::fs::remove_file(path).unwrap();
     }
 
