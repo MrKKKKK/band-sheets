@@ -145,6 +145,8 @@ pub fn run() {
             import::import_discard,
             export::export_target,
             export::export_pick,
+            export::export_stems_target,
+            export::export_pick_stems,
             export::export_start,
             export::export_status,
             export::export_cancel,

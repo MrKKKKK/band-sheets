@@ -230,3 +230,61 @@ export const DiskFull: Story = {
     await expect(await d.findByRole('alert')).toHaveTextContent('42 MB');
   },
 };
+
+const openStems = async (canvasElement: HTMLElement) => {
+  const d = await open(canvasElement);
+  await userEvent.click(await d.findByRole('button', { name: 'ステム' }));
+  await d.findByTestId('export-stems');
+  return d;
+};
+const beginStems = async (canvasElement: HTMLElement) => {
+  const d = await openStems(canvasElement);
+  await userEvent.click(
+    await d.findByRole('button', { name: /本を書き出す…$/ }),
+  );
+  await d.findByText('準備しています…', { selector: 'strong' });
+  return d;
+};
+
+export const Stems: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(
+      await c.findByRole('button', { name: /ギター.*ミュート/ }),
+    );
+    const { path } = exports.keptStems;
+    exports.keptStems = {
+      ...exports.keptStems,
+      path: `${path} (2)`,
+      last: path,
+    };
+    const d = await openStems(canvasElement);
+    await expect(d.getByRole('checkbox', { name: 'ギター' })).toBeDisabled();
+    await expect(await d.findByText(/もうあるので/)).toBeInTheDocument();
+  },
+};
+
+export const StemsWriting: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await beginStems(canvasElement);
+    exports.set({ phase: 'writing', progress: 0.58, elapsedMs: 9000 });
+    await d.findByText('書き出しています', { selector: 'strong' });
+    await expect(d.getByText(/いっしょに書いています/)).toBeVisible();
+  },
+};
+
+export const StemsDone: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await beginStems(canvasElement);
+    exports.finishStems();
+    await d.findByText(/^✓/);
+  },
+};
+
+export const StemsClipped: Story = {
+  play: async ({ canvasElement }) => {
+    const d = await beginStems(canvasElement);
+    exports.finishStems({ vo: 1.58, gt: 0.8 });
+    await expect(await d.findByRole('alert')).toHaveTextContent('2 本');
+  },
+};

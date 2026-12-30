@@ -1,7 +1,7 @@
 /**
- * 「書き出し › ミックス・マスター」 (#328, docs/export-design.md; canvas 「ICE
- * デスクトップUI案」 › ExMix…): the song as it sounds in the MIX view into
- * one audio file. One dialog, four contents: the choices with what to know
+ * 「書き出し › ミックス・マスター」 and 「ステム」 (#328, docs/export-design.md;
+ * canvas 「ICE デスクトップUI案」 › ExMix…, ExStem…): the song as it sounds in
+ * the MIX view into one audio file, or each channel into its own. One dialog, four contents: the choices with what to know
  * before, how far it is, the result with its levels, what went wrong. The
  * writing goes on when it is closed (`ExportChip` shows it).
  */
@@ -27,6 +27,7 @@ import {
   namedClips,
   readExportSong,
   silentStrips,
+  stemRows,
   troubledInserts,
   type ExportMix,
   type ExportSong,
@@ -41,35 +42,45 @@ import {
   fileName,
   formatLabel,
   insertLines,
-  passedBy,
   rateLabel,
   lufsText,
   riskyLines,
   shortLines,
   signedDb,
   silentLine,
+  stemName,
+  stripName,
 } from '../../lib/songExport/exportWords';
 import {
+  DEFAULT_LUFS,
   EXPORT_FORMATS,
   EXPORT_LUFS,
   MAX_LUFS,
   MIN_LUFS,
+  clippedStems,
   levelOf,
+  levelOfView,
   lufsOk,
   shortBy,
   withFormat,
   type ExportFormat,
+  type ExportStems,
   type ExportTarget,
   type ExportView,
+  type StemsTarget,
 } from '../../lib/songExport/songExport';
 import { Dialog } from '../Dialog/Dialog';
+import { FootButton, LeftOut, Notice } from './ExportParts';
+import { radios } from './radios';
+import { StemChoices, StemResult } from './Stems';
 import styles from './SongExport.module.css';
 
 /** What can be exported (the canvas' left side); the others come later. */
-const KINDS: readonly { label: MessageKey; here?: boolean }[] = [
+type Kind = 'stems' | 'mix';
+const KINDS: readonly { label: MessageKey; kind?: Kind }[] = [
   { label: 'export.kind.web' },
-  { label: 'export.kind.stems' },
-  { label: 'export.kind.mix', here: true },
+  { label: 'export.kind.stems', kind: 'stems' },
+  { label: 'export.kind.mix', kind: 'mix' },
   { label: 'export.kind.midi' },
   { label: 'export.kind.bandsheet' },
 ];
@@ -119,6 +130,17 @@ export function ExportDialog(props: ExportDialogProps) {
   const [picked, setPicked] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
+  const [chosenKind, setKind] = useState<Kind>(
+    view && view.stems > 0 ? 'stems' : 'mix',
+  );
+  const kind: Kind = view ? (view.stems > 0 ? 'stems' : 'mix') : chosenKind;
+  const [stems, setStems] = useState<StemsTarget | null>(null);
+  const [stemsPicked, setStemsPicked] = useState(false);
+  /** Into the folder that is there. */
+  const [wantsOver, setWantsOver] = useState(false);
+  const overwrite = wantsOver && stems !== null && stems.last !== null;
+  /** The channels not to write, by their strips' keys. */
+  const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
   /** 「やめる」 was pressed here. */
   const [cancelled, setCancelled] = useState(false);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -150,6 +172,28 @@ export function ExportDialog(props: ExportDialogProps) {
       gone = true;
     };
   }, [commands, songId, title, t]);
+
+  const folder = t('export.stems.folder', { title });
+  const choosing = view === null;
+  // Again after each run: its folder is there then.
+  useEffect(() => {
+    if (songId === null || kind !== 'stems') return;
+    let gone = false;
+    commands.stemsTarget(songId, folder).then(
+      (next) => {
+        if (gone) return;
+        setStems((was) =>
+          was ? { ...was, path: next.path, last: next.last } : next,
+        );
+      },
+      (e: unknown) => {
+        if (!gone) setProblem(t('export.problem', { message: String(e) }));
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [commands, songId, folder, kind, choosing, t]);
 
   const phase = view?.phase ?? 'choose';
   const stage =
@@ -188,6 +232,14 @@ export function ExportDialog(props: ExportDialogProps) {
       setBusy(false);
     }
   };
+  const refused = (why: 'syncFolder' | 'exists') =>
+    setProblem(
+      t(
+        why === 'syncFolder'
+          ? 'export.refused.syncFolder'
+          : 'export.refused.exists',
+      ),
+    );
   /** 「名前を付けて保存」; whether a place was chosen. */
   const pick = async () => {
     if (!source || !target) return false;
@@ -199,36 +251,106 @@ export function ExportDialog(props: ExportDialogProps) {
     if (!answer) return false;
     if ('refused' in answer) {
       setPicked(false);
-      setProblem(
-        t(
-          answer.refused === 'syncFolder'
-            ? 'export.refused.syncFolder'
-            : 'export.refused.exists',
-        ),
-      );
+      refused(answer.refused);
       return false;
     }
     setTarget((was) => was && { ...was, path: answer.path });
     setPicked(true);
     return true;
   };
-  const begin = async (left: InsertEditor[]) => {
+  /** Where the stems' folder is made; always a new one. */
+  const pickStems = async () => {
+    if (!source) return false;
+    const answer = await commands.pickStems(source.songId, folder);
+    if (!answer) return false;
+    if ('refused' in answer) {
+      setStemsPicked(false);
+      refused(answer.refused);
+      return false;
+    }
+    setStems((was) => was && { ...was, ...answer });
+    setWantsOver(false);
+    setStemsPicked(true);
+    return true;
+  };
+  /** The song as it is now. */
+  const readNow = () => {
     const text = source?.songText.get();
-    const now = typeof text === 'string' ? readExportSong(text) : null;
+    return typeof text === 'string' ? readExportSong(text) : null;
+  };
+  const begin = async (skip: InsertEditor[]) => {
+    const now = readNow();
     if (!source || !now || !target || closed.current) return;
     const request = await exportRequest(now, source.mix, {
       song: source.songId,
       project: source.project,
       choice: target,
-      skip: left,
+      skip,
     });
     if (closed.current) return;
     await exports.start(request, source.title);
   };
-  const go = (ask: boolean, left: InsertEditor[] = []) =>
+  /** `last` = the run it is again: its channels, whatever is ticked here. */
+  const beginStems = async (
+    skip: InsertEditor[],
+    over: boolean,
+    last: ExportStems | null = null,
+    to = stems,
+  ) => {
+    const now = readNow();
+    if (!source || !now || !to || closed.current) return;
+    const again =
+      last && new Set(last.channels.map((c) => `${c.kind}:${c.id}`));
+    const channels = stemRows(now, source.mix)
+      .filter(({ silent, strip }) =>
+        silent ? false : again ? again.has(strip.key) : !left.has(strip.key),
+      )
+      .map(({ strip, number }) => ({
+        strip,
+        name: stemName(number, stripName(strip, now, t)),
+      }));
+    if (channels.length === 0) {
+      setProblem(t('export.stems.none'));
+      return;
+    }
+    const { format, bits, rate } = to;
+    const request = await exportRequest(now, source.mix, {
+      song: source.songId,
+      project: source.project,
+      choice: {
+        format,
+        bits,
+        rate,
+        kbps: 320,
+        align: false,
+        lufs: DEFAULT_LUFS,
+      },
+      skip,
+      stems: { folder, overwrite: over, channels },
+    });
+    if (closed.current) return;
+    await exports.start(request, source.title);
+  };
+  const go = (ask: boolean, skip: InsertEditor[] = []) =>
     act(async () => {
-      if (ask && !(await pick())) return;
-      await begin(left);
+      if (kind === 'mix') {
+        if (ask && !(await pick())) return;
+        await begin(skip);
+        return;
+      }
+      if (ask && !(await pickStems())) return;
+      const last = view ? (exports.job?.stems ?? null) : null;
+      await beginStems(skip, !ask && (last?.overwrite ?? overwrite), last);
+    });
+  /** The same stems again, in 32 bits: nothing is cut off there. */
+  const inFloat = () =>
+    act(async () => {
+      if (!stems) return;
+      const to: StemsTarget = { ...stems, format: 'wav', bits: 32 };
+      setStems(to);
+      const last = exports.job?.stems ?? null;
+      const skip = exports.job?.skip ?? [];
+      await beginStems(skip, last?.overwrite ?? false, last, to);
     });
   const close = () => {
     if (phase === 'done' || phase === 'failed')
@@ -246,6 +368,8 @@ export function ExportDialog(props: ExportDialogProps) {
   /** The file made stays: where the next one goes is asked again. */
   const another = async () => {
     setPicked(false);
+    setStemsPicked(false);
+    setWantsOver(false);
     await exports.dismiss();
   };
   const openMix = (master: boolean) => {
@@ -254,17 +378,33 @@ export function ExportDialog(props: ExportDialogProps) {
   };
   const reveal = () => act(() => commands.reveal());
 
-  const canBegin = source !== null && from !== null && target !== null;
+  const canBegin =
+    source !== null &&
+    from !== null &&
+    (kind === 'mix' ? target : stems) !== null;
   const ofThis = view === null || view.song === songId;
   const beginOff =
-    !canBegin || busy || recording || (target.align && !lufsOk(target.lufs));
+    !canBegin ||
+    busy ||
+    recording ||
+    (kind === 'mix' && target !== null && target.align && !lufsOk(target.lufs));
+
+  const placeRow: MessageKey =
+    kind === 'stems' ? 'export.row.folder' : 'export.row.file';
 
   const said = stageSaid(view, cancelled && exports.gaveUp);
 
   let content: ReactNode;
   let footer: ReactNode;
   if (!view) {
-    const silent = from && source ? silentStrips(from, source.mix) : null;
+    // The stems' own list says which channels are silent.
+    const silent =
+      from && source && kind === 'mix' ? silentStrips(from, source.mix) : null;
+    const rows =
+      from && source && kind === 'stems' ? stemRows(from, source.mix) : [];
+    const count = rows.filter(
+      (row) => !row.silent && !left.has(row.strip.key),
+    ).length;
     const silentCount = silent
       ? silent.strips.length + (silent.master ? 1 : 0)
       : 0;
@@ -275,30 +415,31 @@ export function ExportDialog(props: ExportDialogProps) {
             source.project,
             source.insertStates,
             source.liveInserts,
-          )
+          ).filter((i) => kind === 'mix' || i.kind !== 'master')
         : [];
     const late =
       from && source ? namedClips(from, source.mix, source.waitingClips) : [];
     const broken =
       from && source ? namedClips(from, source.mix, source.failedClips) : [];
     const notices = [silentCount, troubled.length, late.length, broken.length];
-    const count = notices.filter((n) => n > 0).length;
+    const known = notices.filter((n) => n > 0).length;
+    const asks = kind === 'stems' ? !stemsPicked && !overwrite : !picked;
     content = (
       <>
         {source && from ? (
           <SongRows source={source} from={from} title={source.title} />
         ) : null}
-        {count > 0 && source && from && silent ? (
+        {known > 0 && source && from ? (
           <section
             className={styles.warn}
             aria-label={t('export.warn.title')}
             data-testid="export-notices"
           >
             <p className={styles.warnHead}>
-              {t('export.warn.head', { count: String(count) })}
+              {t('export.warn.head', { count: String(known) })}
             </p>
             <ul>
-              {silentCount > 0 ? (
+              {silent && silentCount > 0 ? (
                 <Notice
                   mark="M"
                   what={t('export.warn.silent', { count: String(silentCount) })}
@@ -341,7 +482,22 @@ export function ExportDialog(props: ExportDialogProps) {
             </ul>
           </section>
         ) : null}
-        {target ? (
+        {kind === 'stems' && from && stems ? (
+          <StemChoices
+            from={from}
+            rows={rows}
+            left={left}
+            target={stems}
+            overwrite={overwrite}
+            picked={stemsPicked}
+            busy={busy}
+            onLeft={setLeft}
+            onChange={setStems}
+            onOverwrite={setWantsOver}
+            onPick={() => void act(async () => void (await pickStems()))}
+          />
+        ) : null}
+        {kind === 'mix' && target ? (
           <Choices
             target={target}
             picked={picked}
@@ -354,7 +510,9 @@ export function ExportDialog(props: ExportDialogProps) {
             onPick={() => void act(async () => void (await pick()))}
           />
         ) : null}
-        <p className={styles.kept}>{t('export.kept')}</p>
+        <p className={styles.kept}>
+          {t(kind === 'stems' ? 'export.stems.kept' : 'export.kept')}
+        </p>
       </>
     );
     footer = (
@@ -366,16 +524,22 @@ export function ExportDialog(props: ExportDialogProps) {
               ? t('export.gaveUp')
               : source?.checking
                 ? t('export.checking')
-                : count > 0
-                  ? t('export.warn.foot', { count: String(count) })
+                : known > 0
+                  ? t('export.warn.foot', { count: String(known) })
                   : ''}
         </span>
         <FootButton label={t('export.close')} onClick={close} />
         <FootButton
-          label={t(picked ? 'export.begin' : 'export.beginAsk')}
-          onClick={() => void go(!picked)}
+          label={
+            kind === 'stems'
+              ? t(asks ? 'export.stems.beginAsk' : 'export.stems.begin', {
+                  count: String(count),
+                })
+              : t(asks ? 'export.beginAsk' : 'export.begin')
+          }
+          onClick={() => void go(asks)}
           primary
-          disabled={beginOff}
+          disabled={beginOff || (kind === 'stems' && count === 0)}
         />
       </>
     );
@@ -387,7 +551,7 @@ export function ExportDialog(props: ExportDialogProps) {
         <dl className={styles.rows}>
           <dt>{t('export.row.song')}</dt>
           <dd>{name}</dd>
-          <dt>{t('export.row.file')}</dt>
+          <dt>{t(placeRow)}</dt>
           <dd className={styles.path}>{view.path}</dd>
         </dl>
         <Progress exports={exports} view={view} />
@@ -433,6 +597,43 @@ export function ExportDialog(props: ExportDialogProps) {
         <FootButton label={t('export.close')} onClick={close} primary />
       </>
     );
+  } else if (view.phase === 'done' && view.stemsResult) {
+    const cut = clippedStems(view.stemsResult).length > 0;
+    content = (
+      <StemResult
+        view={view}
+        result={view.stemsResult}
+        from={ofThis ? from : null}
+      />
+    );
+    footer = (
+      <>
+        {ofThis && source ? (
+          <>
+            {cut ? (
+              <FootButton
+                label={t('export.stems.float')}
+                onClick={() => void inFloat()}
+                start
+                disabled={beginOff}
+              />
+            ) : null}
+            <FootButton
+              label={t('export.again')}
+              onClick={() => void act(another)}
+              start={!cut}
+              disabled={busy}
+            />
+          </>
+        ) : null}
+        <FootButton
+          label={t('export.reveal')}
+          onClick={() => void reveal()}
+          disabled={busy}
+        />
+        <FootButton label={t('export.close')} onClick={close} primary />
+      </>
+    );
   } else {
     const failure = view.failure;
     const at =
@@ -455,7 +656,7 @@ export function ExportDialog(props: ExportDialogProps) {
           <span className={styles.muted}>{lines?.help}</span>
         </div>
         <dl className={styles.rows}>
-          <dt>{t('export.row.file')}</dt>
+          <dt>{t(placeRow)}</dt>
           <dd className={styles.path}>{view.path}</dd>
         </dl>
       </>
@@ -510,7 +711,7 @@ export function ExportDialog(props: ExportDialogProps) {
       open
       frame
       onClose={close}
-      title={t('export.title')}
+      title={t(kind === 'stems' ? 'export.stems.heading' : 'export.title')}
       initialFocusRef={heading}
     >
       <nav className={styles.nav} aria-label={t('export.kinds')}>
@@ -520,11 +721,17 @@ export function ExportDialog(props: ExportDialogProps) {
             <li key={k.label}>
               <button
                 type="button"
-                disabled={!k.here}
-                aria-current={k.here ? 'true' : undefined}
+                disabled={!k.kind || (stage === 'preparing' && k.kind !== kind)}
+                aria-current={k.kind === kind ? 'true' : undefined}
+                onClick={() => {
+                  if (!k.kind || k.kind === kind || busy) return;
+                  setKind(k.kind);
+                  setProblem('');
+                  if (view) void act(another);
+                }}
               >
                 {t(k.label)}
-                {k.here ? null : <small>{t('export.later')}</small>}
+                {k.kind ? null : <small>{t('export.later')}</small>}
               </button>
             </li>
           ))}
@@ -536,9 +743,11 @@ export function ExportDialog(props: ExportDialogProps) {
         </p>
         <div className={styles.head}>
           <h2 ref={heading} tabIndex={-1}>
-            {t('export.heading')}
+            {t(kind === 'stems' ? 'export.stems.heading' : 'export.heading')}
           </h2>
-          <p className={styles.muted}>{t('export.lead')}</p>
+          <p className={styles.muted}>
+            {t(kind === 'stems' ? 'export.stems.lead' : 'export.lead')}
+          </p>
         </div>
         {content}
         {problem ? (
@@ -560,36 +769,6 @@ function useExportSong(source: ExportSource | null): ExportSong | null {
   return useMemo(
     () => (has && typeof text === 'string' ? readExportSong(text) : null),
     [has, text],
-  );
-}
-
-function FootButton({
-  label,
-  onClick,
-  primary = false,
-  start = false,
-  disabled = false,
-}: {
-  label: string;
-  onClick(): void;
-  primary?: boolean;
-  /** At the left end. */
-  start?: boolean;
-  disabled?: boolean;
-}) {
-  return (
-    <button
-      type="button"
-      className={[
-        styles.button,
-        primary ? styles.primary : '',
-        start ? styles.start : '',
-      ].join(' ')}
-      disabled={disabled}
-      onClick={onClick}
-    >
-      {label}
-    </button>
   );
 }
 
@@ -630,31 +809,6 @@ function SongRows({
   );
 }
 
-function Notice({
-  mark,
-  what,
-  note,
-  end,
-}: {
-  mark: string;
-  what: string;
-  note: string;
-  end?: ReactNode;
-}) {
-  return (
-    <li>
-      <span className={styles.mark} aria-hidden="true">
-        {mark}
-      </span>
-      <span className={styles.notice}>
-        <strong>{what}</strong>
-        <span className={styles.muted}>{note}</span>
-      </span>
-      {end}
-    </li>
-  );
-}
-
 function Choices({
   target,
   picked,
@@ -670,31 +824,7 @@ function Choices({
 }) {
   const t = useT();
   const id = useId();
-  const radio = (
-    name: string,
-    label: string,
-    checked: boolean,
-    choose: () => void,
-  ) => (
-    <label key={label} className={styles.radio}>
-      <input
-        type="radio"
-        name={`${id}-${name}`}
-        checked={checked}
-        disabled={busy}
-        onChange={choose}
-      />
-      {label}
-    </label>
-  );
-  const group = (label: string, radios: ReactNode) => (
-    <div role="radiogroup" aria-label={label} className={styles.group}>
-      <span className={styles.groupName} aria-hidden="true">
-        {label}
-      </span>
-      <div className={styles.radios}>{radios}</div>
-    </div>
-  );
+  const { radio, group } = radios(`${id}-`, busy);
   const offers = EXPORT_FORMATS[target.format];
   return (
     <div className={styles.choices}>
@@ -883,7 +1013,7 @@ function stageSaid(
   if (!view) return cancelled ? 'export.gaveUp' : null;
   if (view.phase === 'failed') return null;
   if (view.phase !== 'done') return phaseLabel(view);
-  const level = view.result ? levelOf(view.result) : 'ok';
+  const level = levelOfView(view);
   if (level === 'clipped') return null;
   if (level === 'risky') return 'export.risky.title';
   return view.result && shortBy(view.result) > 0
@@ -969,6 +1099,11 @@ function Progress({
           </li>
         ))}
       </ol>
+      {view.stems > 0 ? (
+        <p className={styles.muted}>
+          {t('export.stems.together', { count: String(view.stems) })}
+        </p>
+      ) : null}
     </section>
   );
 }
@@ -982,8 +1117,6 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
   const short =
     level === 'ok' && shortBy(result) > 0 ? shortLines(result, t) : null;
   const aligned = alignedLine(result, t);
-  const passed = passedBy(view.notes.inserts, result);
-  const silent = view.notes.clips;
   const tone =
     level === 'clipped' ? styles.red : level === 'risky' ? styles.yellow : '';
   const tile = (label: string, value: string, unit: string, color = '') => (
@@ -1054,39 +1187,7 @@ function Result({ view, from }: { view: ExportView; from: ExportSong | null }) {
           level === 'clipped' ? styles.red : '',
         )}
       </dl>
-      {passed.length > 0 || silent.length > 0 || result.latencyCapped ? (
-        <section
-          className={styles.warn}
-          aria-label={t('export.left.title')}
-          data-testid="export-left"
-        >
-          <ul>
-            {passed.length > 0 ? (
-              <Notice
-                mark="P"
-                what={t('export.left.inserts', {
-                  count: String(passed.length),
-                })}
-                note={insertLines(passed, from, t)}
-              />
-            ) : null}
-            {silent.length > 0 ? (
-              <Notice
-                mark="…"
-                what={t('export.left.clips', { count: String(silent.length) })}
-                note={silent.map((c) => c.id).join(t('export.warn.join'))}
-              />
-            ) : null}
-            {result.latencyCapped ? (
-              <Notice
-                mark="P"
-                what={t('export.left.latency')}
-                note={t('export.left.latency.note')}
-              />
-            ) : null}
-          </ul>
-        </section>
-      ) : null}
+      <LeftOut view={view} result={result} from={from} />
     </>
   );
 }
