@@ -27,11 +27,14 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use band_sheets_core::DraftWritten;
-use band_sheets_core::mcp::{self, Activity, Backend, DraftRequest, SongInfo, SongRead};
+use band_sheets_core::mcp::{
+    self, Activity, Backend, DraftRequest, ImportAnswer, ImportRequest, SongInfo, SongRead,
+};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, Manager, State};
 
+use crate::ai_import::{Asks, WAIT, song_name};
 use crate::sync::Sync;
 
 /// The port tried first; any free one when it cannot be bound.
@@ -47,7 +50,7 @@ const MAX_BODY: usize = 8 * 1024 * 1024;
 const RECENT: usize = 50;
 const IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-fn now_ms() -> u64 {
+pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_millis() as u64)
@@ -243,6 +246,10 @@ impl Server {
             ("", _) => "AI".into(),
             (c, _) => c.to_string(),
         };
+        self.note(client, text, failed);
+    }
+
+    fn note(&self, client: String, text: String, failed: bool) {
         if let Ok(mut recent) = self.recent.lock() {
             recent.push_front(Access {
                 at: now_ms(),
@@ -337,14 +344,18 @@ fn serve(mut stream: TcpStream, server: &Server, port: u16, backend: &mut impl B
 }
 
 /// The app's songs as the server's backend.
-struct AppBackend<'a>(&'a Sync);
+struct AppBackend<'a> {
+    sync: &'a Sync,
+    asks: &'a Asks,
+    server: &'a Server,
+}
 
 impl Backend for AppBackend<'_> {
     fn list_songs(&mut self) -> Result<Vec<SongInfo>, String> {
-        self.0.mcp_songs()
+        self.sync.mcp_songs()
     }
     fn read_song(&mut self, song: &str) -> Result<SongRead, String> {
-        self.0.mcp_read(song)
+        self.sync.mcp_read(song)
     }
     fn write_draft(
         &mut self,
@@ -352,7 +363,29 @@ impl Backend for AppBackend<'_> {
         draft: &DraftRequest,
     ) -> Result<(DraftWritten, String), String> {
         let client = if client.is_empty() { "AI" } else { client };
-        self.0.mcp_draft(client, draft, now_ms())
+        self.sync.mcp_draft(client, draft, now_ms())
+    }
+    fn takes_imports(&self) -> bool {
+        self.asks.listens()
+    }
+    fn import_audio(
+        &mut self,
+        client: &str,
+        request: &ImportRequest,
+    ) -> Result<ImportAnswer, String> {
+        let title = self.sync.mcp_read(&request.song)?.title;
+        let id = self.asks.ask(client, &title, request)?;
+        // Logged when asked, with the files' places: the answer can be long
+        // in coming.
+        let name = song_name(&title, &request.song);
+        let files = request.files.join("、");
+        let client = if client.is_empty() { "AI" } else { client };
+        let text = format!("「{name}」に音声ファイルを読み込む許可を求める：{files}");
+        self.server.note(client.into(), text, false);
+        self.asks.wait(id, WAIT)
+    }
+    fn import_status(&mut self, request: u32) -> Result<ImportAnswer, String> {
+        self.asks.wait(request, WAIT)
     }
 }
 
@@ -415,6 +448,11 @@ impl Mcp {
         }
     }
 
+    /// A line of the access log the app writes itself.
+    pub fn note(&self, client: &str, text: String, failed: bool) {
+        self.server.note(client.into(), text, failed);
+    }
+
     pub fn status(&self) -> McpStatus {
         let exe = std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -469,8 +507,15 @@ pub fn state(app: &AppHandle) -> Mcp {
     let mcp = Mcp::start(
         &[PORT, 0],
         Arc::new(move |stream, server, port| {
-            if let Some(sync) = handle.try_state::<Sync>() {
-                serve(stream, server, port, &mut AppBackend(sync.inner()));
+            if let (Some(sync), Some(asks)) =
+                (handle.try_state::<Sync>(), handle.try_state::<Asks>())
+            {
+                let mut backend = AppBackend {
+                    sync: sync.inner(),
+                    asks: asks.inner(),
+                    server,
+                };
+                serve(stream, server, port, &mut backend);
             }
         }),
     );
@@ -752,6 +797,99 @@ mod tests {
         let out = lines(mcp.port, &mut bridge, &[read]);
         assert_eq!(out[0]["result"]["structuredContent"]["title"], "曲A");
         assert_eq!(mcp.status().recent[0].client, "test-client");
+    }
+
+    #[test]
+    fn an_ai_asks_for_audio_files_and_gets_a_draft() {
+        use crate::import::tests::{engine, media};
+        use crate::import::{Imports, Step};
+        let dir = std::env::temp_dir().join(format!("bs-mcp-import-{}", now_ms()));
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let sync = Arc::new(Sync::new(dir.join("config").join("sync.json")).unwrap());
+        sync.set_root(Some(root.clone())).unwrap();
+        sync.open("song-1", false).unwrap();
+        sync.with("song-1", |p| p.edit(|s| s.import_text("{title: 曲A}\n")))
+            .unwrap();
+        sync.with("song-1", |p| p.adopt_own()).unwrap();
+        sync.save("song-1").unwrap();
+        let imports = Arc::new(Imports::new(engine(), Some(dir.join("work"))));
+        let asks = Arc::new(Asks::new(imports.clone()));
+        let (s, a) = (sync.clone(), asks.clone());
+        let mcp = Mcp::start(
+            &[0],
+            Arc::new(move |stream, server, port| {
+                let mut backend = AppBackend {
+                    sync: &s,
+                    asks: &a,
+                    server,
+                };
+                serve(stream, server, port, &mut backend);
+            }),
+        );
+        let mut bridge = Bridge::default();
+        let burst = media("burst.ogg");
+        let mut import = json!({ "jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {
+            "name": "import_audio",
+            "arguments": { "song": "song-1", "files": ["C:/m/burst.ogg"], "title": "歌" } } });
+        import["params"]["arguments"]["files"][0] = json!(burst.canonicalize().map_or_else(
+            |_| burst.display().to_string(),
+            |p| {
+                p.display()
+                    .to_string()
+                    .trim_start_matches(r"\\?\")
+                    .to_string()
+            }
+        ));
+        // No page yet: the tool is not there.
+        let out = lines(mcp.port, &mut bridge, &[init(1), import.clone()]);
+        assert_eq!(out[1]["error"]["code"], -32602);
+
+        let page = {
+            let (asks, sync, imports) = (asks.clone(), sync.clone(), imports.clone());
+            let first = asks.next(None, Duration::ZERO).seq;
+            std::thread::spawn(move || {
+                let ask = asks.next(Some(first), Duration::from_secs(20)).ask.unwrap();
+                assert_eq!((&*ask.client, &*ask.song_title), ("test-client", "曲A"));
+                assert_eq!(ask.files[0].name, "burst.ogg");
+                let batch = asks.allow(ask.id).unwrap().batch;
+                while !matches!(
+                    imports.status(batch).unwrap().files[0].step,
+                    Step::Read { .. }
+                ) {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                asks.store(ask.id, &[0], |work| sync.put_blob_file(work))
+                    .unwrap();
+                asks.draft(ask.id, vec!["burst.ogg".into()], vec![], |ask| {
+                    let read = sync.mcp_read(&ask.song)?;
+                    let draft = DraftRequest {
+                        song: ask.song.clone(),
+                        revision: read.revision,
+                        text: format!("{}{{x_track: a1 | burst | audio}}\n", read.text),
+                        title: ask.title.clone(),
+                    };
+                    Ok(sync.mcp_draft(&ask.client, &draft, 5)?.0.writer)
+                })
+                .unwrap();
+            })
+        };
+        let out = lines(mcp.port, &mut bridge, &[import]);
+        page.join().unwrap();
+        let said = &out[0]["result"]["structuredContent"];
+        assert_eq!(said["state"], "done", "{out:?}");
+        assert_eq!(said["imported"], json!(["burst.ogg"]));
+        assert_eq!(std::fs::read_dir(root.join("blobs")).unwrap().count(), 1);
+        let inbox = sync
+            .with("song-1", band_sheets_core::report::inbox)
+            .unwrap();
+        assert_eq!(inbox[0].draft.as_ref().unwrap().client, "test-client");
+        let asked = &mcp.status().recent[0];
+        assert!(
+            asked.text.contains("許可を求める") && asked.text.contains("burst.ogg"),
+            "{asked:?}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
