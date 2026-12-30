@@ -202,6 +202,15 @@ impl Midi {
         self.shared.takes.monitor(tracks, &kits);
     }
 
+    /// With the machine's ports (a measurement by hand).
+    #[cfg(test)]
+    pub fn with_ports(file: PathBuf) -> Self {
+        Self {
+            no_ports: false,
+            ..Self::new(file)
+        }
+    }
+
     /// A message as if `device` had sent it.
     #[cfg(test)]
     pub fn feed(&self, device: &str, bytes: &[u8]) {

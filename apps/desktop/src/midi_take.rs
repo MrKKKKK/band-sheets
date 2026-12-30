@@ -31,6 +31,24 @@ const MAX_MESSAGES: usize = 1_000_000;
 /// A note that waited longer for the engine is not played any more.
 const STALE: Duration = Duration::from_millis(300);
 
+/// How much of a loopback's offset is the input's side (ms), measured with an
+/// aD5 whose sound and MIDI were recorded together through a ZOOM L-12: the
+/// offset was 58.4 ms, the MIDI 50.7 ms late (docs/midi-design.md §1).
+const INPUT_SIDE_MS: f64 = 8.0;
+
+/// How much later than what was heard a message comes (ms): the output's side
+/// of the loopback's offset; 0 where none was measured.
+fn late_ms(loopback: Option<f64>) -> f64 {
+    loopback.map_or(0.0, |ms| (ms - INPUT_SIDE_MS).max(0.0))
+}
+
+/// When what was heard as a message came (`us` on this module's clock) went
+/// out, on the engine's clock (ns).
+fn heard_ns(us: u64, clock: i64, late_ms: f64) -> u64 {
+    let ns = (us * 1_000) as i64 + clock - (late_ms * 1e6) as i64;
+    u64::try_from(ns).unwrap_or(0)
+}
+
 /// A MIDI track that listens to a port: to be recorded, or to sound.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MidiTrackWant {
@@ -124,6 +142,8 @@ struct Running {
     messages: Vec<Message>,
     /// The engine's clock less this module's (ns).
     clock: i64,
+    /// The loopback's offset for the setup it is recorded with.
+    loopback: Option<f64>,
     log: Log,
 }
 
@@ -307,7 +327,14 @@ impl Takes {
         });
     }
 
-    fn begin(&self, tracks: Vec<MidiTrackWant>, clock: i64, tick: &Value, log: Log) {
+    fn begin(
+        &self,
+        tracks: Vec<MidiTrackWant>,
+        clock: i64,
+        loopback: Option<f64>,
+        tick: &Value,
+        log: Log,
+    ) {
         let mut devices: Vec<String> = Vec::new();
         for want in &tracks {
             if !devices.contains(&want.device) {
@@ -316,6 +343,7 @@ impl Takes {
         }
         let head = json!({
             "tracks": tracks, "devices": devices, "tick": tick, "clockNs": clock,
+            "lateMs": late_ms(loopback),
         });
         let _ = log.lines.send(head.to_string());
         self.forget();
@@ -324,6 +352,7 @@ impl Takes {
             devices,
             messages: Vec::new(),
             clock,
+            loopback,
             log,
         });
     }
@@ -370,12 +399,13 @@ pub fn record_start(
     let hub = midi.takes();
     let log = Log::new(engine.takes_dir().ok_or("no folder for takes")?)?;
     // From here on only the count-in is missed, and only its first moment.
+    let loopback = engine.audio_settings().latency_offset();
     let started = engine
         .clock_offset(|| hub.now_us() * 1_000)
         .and_then(|clock| Ok((clock, engine.record_start(takes, true)?)));
     match started {
         Ok((clock, answer)) => {
-            hub.begin(tracks, clock, &answer["tick"], log);
+            hub.begin(tracks, clock, loopback, &answer["tick"], log);
             Ok(answer)
         }
         Err(e) => {
@@ -386,10 +416,11 @@ pub fn record_start(
 }
 
 /// Stops the recording: the takes as [`Engine::record_stop`] stores them
-/// with `put`, and with MIDI tracks `midi: {len, tracks: [{project, track,
+/// with `put`, and with MIDI tracks `midi: {len, measured, tracks: [{project, track,
 /// blob, kit?} | {project, track, empty: true} | {project, track, error}],
 /// path?}` (`len` in ticks; `kit` = the text for the track's line when it had
-/// none; `path` = where what was played stays when a clip was not stored).
+/// none; `measured` = whether a loopback's offset said how late the messages
+/// are; `path` = where what was played stays when a clip was not stored).
 pub fn record_stop(
     engine: &Engine,
     midi: &Midi,
@@ -401,7 +432,7 @@ pub fn record_stop(
         return engine.record_stop(&[], put);
     };
     let times: Vec<u64> = (run.messages.iter())
-        .map(|m| u64::try_from((m.us * 1_000) as i64 + run.clock).unwrap_or(0))
+        .map(|m| heard_ns(m.us, run.clock, late_ms(run.loopback)))
         .collect();
     let mut answer = match engine.record_stop(&times, put) {
         Ok(answer) => answer,
@@ -450,7 +481,9 @@ pub fn record_stop(
         })
         .collect();
     let path = run.log.close();
-    answer["midi"] = json!({ "len": len, "tracks": tracks });
+    answer["midi"] = json!({
+        "len": len, "measured": run.loopback.is_some(), "tracks": tracks,
+    });
     if kept {
         answer["midi"]["path"] = json!(path.to_string_lossy());
     } else {
@@ -550,6 +583,17 @@ mod tests {
     }
 
     #[test]
+    fn a_message_belongs_to_what_was_heard_as_it_came() {
+        assert_eq!(late_ms(None), 0.0);
+        assert_eq!(late_ms(Some(58.5)), 50.5);
+        assert_eq!(late_ms(Some(3.0)), 0.0);
+        // A second here is 0.4 s there; the sound had left 50 ms before.
+        let there = heard_ns(1_000_000, -600_000_000, 50.0);
+        assert_eq!(there, 350_000_000);
+        assert_eq!(heard_ns(0, -1, 50.0), 0);
+    }
+
+    #[test]
     fn a_monitored_kit_follows_its_changes() {
         let takes = Takes::new();
         let mut kits = Kits::default();
@@ -616,6 +660,7 @@ mod tests {
         let len = done["midi"]["len"].as_u64().unwrap();
         assert!((2_800..6_000).contains(&len), "{done}");
         assert_eq!(done["takes"], json!([]));
+        assert_eq!(done["midi"]["measured"], false);
         assert_eq!(
             done["midi"]["tracks"],
             json!([
@@ -660,5 +705,135 @@ mod tests {
         assert!(failed.contains(log.to_str().unwrap()), "{failed}");
         std::fs::remove_file(&log).unwrap();
         engine.shutdown();
+    }
+
+    /// The first moment (ms from the window's start) a hit is heard: over a
+    /// tenth of the window's peak, and well over what was there before.
+    fn onset(samples: &[f32], rate: f64) -> Option<f64> {
+        let peak = |s: &[f32]| s.iter().fold(0.0_f32, |p, v| p.max(v.abs()));
+        let quiet = peak(&samples[..samples.len() / 20]);
+        let loudest = peak(samples);
+        if loudest < 0.002 || loudest < quiet * 8.0 {
+            return None;
+        }
+        let over = (loudest * 0.1).max(quiet * 2.0);
+        let first = samples.iter().position(|v| v.abs() >= over)?;
+        Some(first as f64 / rate * 1_000.0)
+    }
+
+    #[test]
+    fn an_onset_is_where_the_sound_begins() {
+        let mut samples = vec![0.0005_f32; 9_600];
+        for (i, v) in samples.iter_mut().enumerate().skip(4_800) {
+            *v = 0.5 * (-((i - 4_800) as f32) / 2_000.0).exp();
+        }
+        assert_eq!(onset(&samples, 48_000.0), Some(100.0));
+        assert_eq!(onset(&vec![0.001; 9_600], 48_000.0), None);
+        // Another drum still rings.
+        assert_eq!(onset(&vec![0.2; 9_600], 48_000.0), None);
+    }
+
+    /// By hand, with drums on MIDI whose sound goes into the input: how far
+    /// a hit's MIDI is from its sound (docs/midi-design.md §1; about 0 now
+    /// that `late_ms` is taken off). Records 30 hits, two minutes at most,
+    /// every channel, with `MIDI_TIMING_AUDIO` (a copy of audio.json) into
+    /// `MIDI_TIMING_DIR`; what is there already is only read.
+    #[test]
+    #[ignore = "needs an instrument and someone who plays it"]
+    fn how_far_midi_is_from_its_sound() {
+        use crate::engine::tests::{counted_in, engine_with};
+        use std::collections::BTreeMap;
+        let dir = PathBuf::from(std::env::var("MIDI_TIMING_DIR").expect("MIDI_TIMING_DIR"));
+        let answer = dir.join("answer.json");
+        if !answer.exists() {
+            std::fs::create_dir_all(&dir).unwrap();
+            let settings = std::env::var("MIDI_TIMING_AUDIO").expect("a copy of audio.json");
+            let engine = engine_with(Some(settings.into()));
+            let midi = Midi::with_ports(dir.join("midi.json"));
+            let device = midi.inputs().inputs.into_iter();
+            let mut device = device.filter(|d| d.to_ascii_lowercase().contains("ad5"));
+            let device = device.next_back().expect("no aD5");
+            engine.start().unwrap();
+            let tempo = json!({ "bpm": 120, "beatsPerBar": 4 });
+            engine.call("transport.tempo", tempo).unwrap();
+            let channels = std::env::var("MIDI_TIMING_CHANNELS").map_or(14, |c| c.parse().unwrap());
+            let takes: Vec<WantedTake> = (1..=channels)
+                .map(|c| WantedTake { channels: vec![c] })
+                .collect();
+            let tracks = vec![want("m1", &device, "drums")];
+            let started = record_start(&engine, &midi, &takes, tracks).unwrap();
+            println!("{started}");
+            counted_in(&engine);
+            println!("PLAY");
+            let hits = || {
+                let run = midi.takes().running.lock().unwrap();
+                let messages = run.as_ref().map_or(&[][..], |r| &r.messages);
+                let on = |m: &&Message| m.bytes[0] & 0xF0 == 0x90 && m.bytes[2] > 0;
+                messages.iter().filter(on).count()
+            };
+            let until = Instant::now() + Duration::from_secs(120);
+            while hits() < 30 && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(200));
+            }
+            println!("{} hits", hits());
+            std::thread::sleep(Duration::from_millis(500));
+            let mut n = 0;
+            let done = record_stop(
+                &engine,
+                &midi,
+                |take| {
+                    n += 1;
+                    let name = format!("{n}.{}", take.extension().unwrap().to_str().unwrap());
+                    std::fs::copy(take, dir.join(&name)).map_err(|e| e.to_string())?;
+                    Ok(name)
+                },
+                |clip| {
+                    std::fs::write(dir.join("a.mid"), clip).map_err(|e| e.to_string())?;
+                    Ok("a.mid".into())
+                },
+            )
+            .unwrap();
+            engine.shutdown();
+            std::fs::write(&answer, done.to_string()).unwrap();
+        }
+        let done: Value = serde_json::from_slice(&std::fs::read(&answer).unwrap()).unwrap();
+        println!("{done}");
+        let clip = MidiClip::from_smf(&std::fs::read(dir.join("a.mid")).unwrap()).unwrap();
+        let rate = done["rate"].as_f64().unwrap();
+        let start = done["in"].as_f64().unwrap();
+        // 120 bpm: 1920 ticks a second.
+        let hits: Vec<(f64, u8)> = (clip.notes().iter())
+            .map(|n| (f64::from(n.at) / 1_920.0, n.key))
+            .collect();
+        for take in done["takes"].as_array().unwrap() {
+            let path = dir.join(take["blob"].as_str().unwrap());
+            let mut audio = ice_engine::audio::open(&path).unwrap();
+            let frames = audio.info.frames;
+            let samples = ice_engine::audio::read_range(&path, &mut audio, 0, frames).unwrap();
+            let mut by_note: BTreeMap<u8, Vec<f64>> = BTreeMap::new();
+            for (i, &(at, key)) in hits.iter().enumerate() {
+                // Only a hit alone: nothing 200 ms before or 150 ms after.
+                let alone = (i == 0 || at - hits[i - 1].0 > 0.2)
+                    && hits.get(i + 1).is_none_or(|n| n.0 - at > 0.15);
+                let from = start + (at - 0.12) * rate;
+                let to = from + 0.24 * rate;
+                if !alone || from < 0.0 || to >= samples.len() as f64 {
+                    continue;
+                }
+                if let Some(ms) = onset(&samples[from as usize..to as usize], rate) {
+                    by_note.entry(key).or_default().push(ms - 120.0);
+                }
+            }
+            let mut all: Vec<f64> = by_note.values().flatten().copied().collect();
+            println!("{} ({} hits)", path.display(), all.len());
+            for (key, found) in by_note.iter_mut().chain([(&255, &mut all)]) {
+                found.sort_by(f64::total_cmp);
+                if let (Some(low), Some(high)) = (found.first(), found.last()) {
+                    let middle = found[found.len() / 2];
+                    let n = found.len();
+                    println!("  {key}: {middle:.1} ms ({low:.1} – {high:.1}, {n})");
+                }
+            }
+        }
     }
 }
