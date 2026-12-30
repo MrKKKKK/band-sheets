@@ -143,7 +143,7 @@ fn clean(dir: &Path) {
     for entry in entries.filter_map(Result::ok) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
-        if name.starts_with("import-") && name.ends_with(".wav") {
+        if name.starts_with("import-") && (name.ends_with(".wav") || name.ends_with(".flac")) {
             let _ = std::fs::remove_file(entry.path());
         }
     }
@@ -423,20 +423,24 @@ impl Imports {
                 }
             }
         }
-        // Copied without the lock: the page goes on asking.
+        // Compressed and copied without the lock: the page goes on asking.
+        let gone = || !self.lock().batches.contains_key(&batch);
+        let paths: Vec<_> = works.iter().map(|(_, work)| work.clone()).collect();
+        let smaller = crate::flac::smaller(&paths, gone);
         let mut stored: Vec<(usize, Result<String, String>)> = Vec::new();
-        for (id, work) in &works {
+        for ((id, _), work) in works.iter().zip(&smaller) {
             // Discarded meanwhile: no more copies.
-            if !self.lock().batches.contains_key(&batch) {
+            if gone() {
                 break;
             }
-            let blob = put(work);
+            let blob = put(work.path());
             let failed = blob.is_err();
             stored.push((*id, blob));
             if failed {
                 break;
             }
         }
+        drop(smaller);
         let failed = stored.iter().find_map(|(_, b)| b.as_ref().err().cloned());
         let mut inner = self.lock();
         let Some((_, items)) = inner.batches.get_mut(&batch) else {
@@ -666,6 +670,7 @@ pub mod tests {
         let work = dir.join("imports");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join("import-1-1.wav"), "left behind").unwrap();
+        std::fs::write(work.join("import-1-1.flac"), "left behind").unwrap();
         std::fs::write(work.join("other.txt"), "not ours").unwrap();
         let imports = Arc::new(Imports::new(engine(), Some(work.clone())));
         assert_eq!(works(&work), 1);
@@ -758,14 +763,15 @@ pub mod tests {
         let done = imports
             .store(batch, &[0, 1], room(needs), |work| {
                 assert!(work.is_file());
-                Ok(format!("{}.wav", std::fs::metadata(work).unwrap().len()))
+                let frames = ice_engine::audio::open(work).unwrap().info.frames;
+                Ok(format!("{frames}.{}", work.extension().unwrap().display()))
             })
             .unwrap();
         let Stored::Files { files } = done else {
             panic!("{done:?}")
         };
         assert!(
-            matches!(&files[0].step, Step::Stored { blob, .. } if blob == "264644.wav"),
+            matches!(&files[0].step, Step::Stored { blob, .. } if blob == "44100.flac"),
             "{files:?}"
         );
         assert_eq!(works(&work), 1 + 1);

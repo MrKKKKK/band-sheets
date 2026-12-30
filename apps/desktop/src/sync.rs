@@ -520,7 +520,7 @@ impl Sync {
         ))
     }
 
-    /// Where blob `name` (`<sha256>.wav`, checked) is in the sync root
+    /// Where blob `name` (`<sha256>.flac`, checked) is in the sync root
     /// (D6-2): `None` while the sync app has not brought it yet.
     pub fn blob_path(&self, name: &str) -> Result<Option<PathBuf>, String> {
         let lib = {
@@ -541,14 +541,19 @@ impl Sync {
         Ok(self.lock()?.settings.root.is_some())
     }
 
-    /// Stores a recorded take as a blob in the sync root (D6-2) and gives
-    /// its name; the take's file stays (the caller removes it).
+    /// Stores a recording (a WAV or a `.flac`, D10) as a blob in the sync
+    /// root (D6-2) and gives its name; the file stays (the caller removes
+    /// it).
     pub fn put_blob_file(&self, take: &Path) -> Result<String, String> {
         let lib = {
             let inner = self.lock()?;
             self.library(&inner)?
         };
-        lib.put_blob_file(take).map_err(err)
+        let kind = match take.extension() {
+            Some(e) if e == "flac" => band_sheets_core::BlobKind::Flac,
+            _ => band_sheets_core::BlobKind::Audio,
+        };
+        lib.put_blob_file_as(take, kind).map_err(err)
     }
 
     /// Stores a plugin's state the engine wrote (D7-3b) as a `.state` blob.

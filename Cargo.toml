@@ -17,3 +17,7 @@ opt-level = "s"
 lto = true
 codegen-units = 1
 # no `strip`: wasm-bindgen reads the target_features section (it drops names itself)
+
+# Unusably slow otherwise: takes are compressed as they are stored (#308).
+[profile.dev.package.flac-codec]
+opt-level = 3

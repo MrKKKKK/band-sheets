@@ -2,6 +2,7 @@ mod ai_import;
 mod drops;
 mod engine;
 mod export;
+mod flac;
 mod import;
 mod mcp;
 mod midi;

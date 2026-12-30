@@ -1522,9 +1522,10 @@ impl Engine {
             .map(|t| t.get("path").and_then(Value::as_str).map(PathBuf::from))
             .collect::<Option<_>>()
             .ok_or("the engine gave no path")?;
-        for (take, path) in takes.iter_mut().zip(paths) {
+        let smaller = crate::flac::smaller(&paths, || false);
+        for ((take, path), smaller) in takes.iter_mut().zip(paths).zip(&smaller) {
             let channels = take.get("channels").cloned();
-            *take = match put(&path) {
+            *take = match put(smaller.path()) {
                 Ok(blob) => {
                     let _ = std::fs::remove_file(&path);
                     json!({ "blob": blob, "channels": channels })
@@ -1634,11 +1635,11 @@ pub fn state(config_dir: Option<PathBuf>, local_dir: Option<PathBuf>) -> Engine 
     let program = std::env::current_exe()
         .map(|p| p.with_file_name(name))
         .unwrap_or_else(|_| PathBuf::from(name));
-    Engine::new(
-        program,
-        config_dir.map(|d| d.join("audio.json")),
-        local_dir.map(|d| d.join("takes")),
-    )
+    let takes = local_dir.map(|d| d.join("takes"));
+    if let Some(dir) = &takes {
+        crate::flac::clean(dir);
+    }
+    Engine::new(program, config_dir.map(|d| d.join("audio.json")), takes)
 }
 
 #[tauri::command(async)]
@@ -3263,10 +3264,11 @@ pub mod tests {
         let last = paths.last().unwrap().clone();
         let done = engine
             .record_stop(|take| {
-                if take == last {
+                assert!(take.extension().is_some_and(|e| e == "flac"));
+                if take == last.with_extension("flac") {
                     return Err("disk full".into());
                 }
-                stored.push(std::fs::metadata(take).unwrap().len());
+                stored.push(ice_engine::audio::open(take).unwrap().info);
                 Ok("blob.wav".into())
             })
             .unwrap();
@@ -3285,8 +3287,12 @@ pub mod tests {
                 assert_eq!(take["error"], "disk full");
                 assert_eq!(take["path"], path.to_str().unwrap());
                 assert!(path.exists(), "it is kept");
-                let len = std::fs::metadata(path).unwrap().len();
-                assert!(len > 44 && stored.iter().all(|l| *l == len), "{stored:?}");
+                let info = ice_engine::audio::open(path).unwrap().info;
+                assert!(
+                    info.frames > 0 && stored.iter().all(|i| *i == info),
+                    "{stored:?}"
+                );
+                assert!(!path.with_extension("flac").exists());
                 std::fs::remove_file(path).unwrap();
             } else {
                 assert_eq!(take, &json!({ "blob": "blob.wav", "channels": [1] }));
