@@ -323,9 +323,7 @@ export function WorkspaceFrame({
     onWentOn,
     {
       played,
-      settle: async () => {
-        await midiEditor?.editor.settle();
-      },
+      settle: async () => (await midiEditor?.editor.settle()) ?? true,
     },
   );
   const changeMutes = (next: PartMutes, chosen: SessionScene | null = null) => {

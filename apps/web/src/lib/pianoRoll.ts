@@ -125,6 +125,8 @@ export function stretchOf(
   return [id, from, to - from, key, velocity];
 }
 
+/** A note is drawn, and hit, at least this wide. */
+export const NOTE_MIN_PX = 4;
 /** How near an edge (px) stretches the note in place of moving it. */
 const EDGE_PX = 5;
 
@@ -139,11 +141,13 @@ export function noteAt(
   const key = keyOfY(y);
   const hit = notes.findLast(([, at, len, k]) => {
     const left = (at - from) * scale;
-    return k === key && x >= left && x <= left + Math.max(4, len * scale);
+    return (
+      k === key && x >= left && x <= left + Math.max(NOTE_MIN_PX, len * scale)
+    );
   });
   if (!hit) return null;
   const left = (hit[1] - from) * scale;
-  const width = Math.max(4, hit[2] * scale);
+  const width = Math.max(NOTE_MIN_PX, hit[2] * scale);
   // A short note keeps a middle to be moved by.
   const edge = Math.min(EDGE_PX, width / 4);
   return {
@@ -173,7 +177,10 @@ export function notesInBox(
       const x = (at - from) * scale;
       const y = yOfKey(key);
       return (
-        x <= right && x + len * scale >= left && y <= bottom && y + KEY_H >= top
+        x <= right &&
+        x + Math.max(NOTE_MIN_PX, len * scale) >= left &&
+        y <= bottom &&
+        y + KEY_H >= top
       );
     })
     .map(([id]) => id);

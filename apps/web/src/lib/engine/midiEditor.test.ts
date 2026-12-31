@@ -156,6 +156,7 @@ describe('the MIDI clip open in the piano roll (D11)', () => {
     s.late.clear();
     await pass(MIDI_FILE_EVERY_MS);
     expect(s.key()).toBe(72);
+    expect(s.editor.get()?.replaced).toBe(true);
   });
 
   it('writes nothing over a version that came in while the file was stored', async () => {

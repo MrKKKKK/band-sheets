@@ -365,8 +365,8 @@ export function useWorkspaceEngine(
   /** The MIDI clip open in the piano roll (D11). */
   editing: {
     played: PlayedEdit | null;
-    /** Before a take: what is not in a file yet is written. */
-    settle(): Promise<unknown>;
+    /** Before a take: what is not in a file yet is written; false = it cannot be. */
+    settle(): Promise<boolean>;
   } | null = null,
 ): WorkspaceEngine {
   const t = useT();
@@ -1627,7 +1627,11 @@ export function useWorkspaceEngine(
         wantedMidi.length > 0 && wanted.length === 0 && now?.loop
           ? loopTicks(now.loop, beats)
           : null;
-      await editingRef.current?.settle();
+      if ((await editingRef.current?.settle()) === false) {
+        // What is played over it would go onto the clip as it was.
+        setMessage(t('workspace.record.clipNotSaved'));
+        return;
+      }
       const place = placeOfTick(
         song,
         loop ? loop.start : tickAt(now?.seconds ?? 0, bpm),

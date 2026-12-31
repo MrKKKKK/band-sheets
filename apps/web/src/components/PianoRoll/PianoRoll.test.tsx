@@ -160,6 +160,9 @@ describe('PianoRoll', () => {
       notes: [{ at: 1920, len: 720, key: 72, velocity: 100 }],
     });
     await screen.findByTestId('note-2');
+    // No longer than the clip.
+    await drag(roll, at(3800, 72), at(3900, 72));
+    expect(last()).toMatchObject({ notes: [{ at: 3600, len: 240 }] });
     fireEvent.click(screen.getByRole('button', { name: '消す' }));
     await drag(roll, at(1800, 72), at(2900, 72));
     expect(last()).toEqual({ op: 'remove', ids: [2] });
@@ -191,6 +194,13 @@ describe('PianoRoll', () => {
     fireEvent.keyDown(roll, { key: 'Escape' });
     fireEvent.pointerUp(roll, at(1200, 60));
     expect(commands.changes).toEqual([]);
+    // A frame given up: what was chosen before is again; Tab waits meanwhile.
+    fireEvent.pointerDown(roll, { button: 0, ...at(2000, 70) });
+    fireEvent.pointerMove(roll, at(3000, 72));
+    expect(fireEvent.keyDown(roll, { key: 'Tab' })).toBe(false);
+    fireEvent.keyDown(roll, { key: 'Escape' });
+    // The grid's list has its own Esc.
+    fireEvent.keyDown(screen.getByTestId('piano-roll-grid'), { key: 'Escape' });
     fireEvent.keyDown(roll, { key: 'ArrowUp' });
     await waitFor(() => expect(commands.changes).toHaveLength(1));
     fireEvent.keyDown(roll, { key: 'Escape' });

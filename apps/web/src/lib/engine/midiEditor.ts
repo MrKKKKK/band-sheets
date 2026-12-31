@@ -122,7 +122,10 @@ export function createMidiEditor({
       if (edit !== undefined) await commands.close(edit).catch(() => {});
       return;
     }
-    const replaced = Boolean(state.view?.unsaved) && wanted.blob !== blob;
+    // Also while the other file has not come yet.
+    const replaced =
+      (Boolean(state.view?.unsaved) && wanted.blob !== blob) ||
+      (state.view === null && state.replaced);
     asked = JSON.stringify(wanted);
     blob = wanted.blob;
     // A save that waited was the last file's.
@@ -130,6 +133,8 @@ export function createMidiEditor({
     const empty = { clip: id, saveError: '', replaced };
     try {
       const view = await commands.open(wanted);
+      if (gone && 'edit' in view)
+        await commands.close(view.edit).catch(() => {});
       if (gone || state?.clip !== id) return;
       if ('waiting' in view) {
         set({ ...empty, view: null, waiting: true, error: '' });

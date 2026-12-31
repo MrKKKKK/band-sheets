@@ -41,6 +41,7 @@ import {
   keyOfY,
   neighbour,
   NEW_VELOCITY,
+  NOTE_MIN_PX,
   noteAt,
   notesInBox,
   ROLL_H,
@@ -81,7 +82,12 @@ type Drag = { x0: number; y0: number; moved: boolean } & (
       edge: 'start' | 'end';
       ticks: number;
     }
-  | { kind: 'frame'; box: Box; before: ReadonlySet<number> }
+  | {
+      kind: 'frame';
+      box: Box;
+      before: ReadonlySet<number>;
+      was: ReadonlySet<number>;
+    }
   | { kind: 'draw'; at: number; len: number; key: number }
   | { kind: 'erase'; ids: ReadonlySet<number>; x: number; y: number }
   | {
@@ -178,11 +184,15 @@ export function PianoRoll({
   // Ctrl + wheel zooms where the pointer is.
   const scaleRef = useRef(scale);
   const keepAt = useRef<{ tick: number; x: number } | null>(null);
+  const ours = useRef<number | null>(null);
   useLayoutEffect(() => {
     scaleRef.current = scale;
     const el = scroller.current;
-    if (el && keepAt.current)
+    if (el && keepAt.current) {
       el.scrollLeft = keepAt.current.tick * scale - keepAt.current.x;
+      // Not scrolled by hand: the view goes on following.
+      ours.current = el.scrollLeft;
+    }
     keepAt.current = null;
   }, [scale]);
   useEffect(() => {
@@ -193,8 +203,13 @@ export function PianoRoll({
       e.preventDefault();
       if (e.deltaY === 0) return;
       const x = e.clientX - el.getBoundingClientRect().left - KEYS_PX;
-      keepAt.current = { tick: (el.scrollLeft + x) / scaleRef.current, x };
-      setZoom(scaleStep(scaleRef.current, e.deltaY < 0 ? 1 : -1));
+      const now = scaleRef.current;
+      const next = scaleStep(now, e.deltaY < 0 ? 1 : -1);
+      if (next === now) return;
+      // Several turns may come before one is drawn.
+      keepAt.current ??= { tick: (el.scrollLeft + x) / now, x };
+      scaleRef.current = next;
+      setZoom(next);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
@@ -220,7 +235,6 @@ export function PianoRoll({
   const clipStart = clip.tick - clip.in;
   const x = (tick - clip.tick) * scale;
   const inside = tick >= clip.tick && tick < clip.tick + clip.len;
-  const ours = useRef<number | null>(null);
   const lastLeft = useRef(0);
   useEffect(() => {
     const el = scroller.current;
@@ -268,11 +282,15 @@ export function PianoRoll({
     }
   };
   const [failure, setFailure] = useState('');
+  const copying = useRef(false);
   const change = async (what: MidiEdit) => {
     if (recording) {
       say(t('arrange.edit.recording'));
       return;
     }
+    // The first copies are not chosen yet: these would land on them.
+    if (what.op === 'duplicate' && copying.current) return;
+    if (what.op === 'duplicate') copying.current = true;
     const before = editor.get()?.view?.rev;
     try {
       const next = await editor.change(what);
@@ -294,11 +312,16 @@ export function PianoRoll({
         what.op === 'move' && what.ids.length === 1
           ? next.notes.find(([id]) => id === what.ids[0])
           : undefined;
+      const copy = next.notes.find(([id]) => id === next.made[0]);
+      const seen = one ?? (what.op === 'duplicate' ? copy : undefined);
+      if (seen) reveal(seen);
       say(one ? noteWords(one) : words(what, count));
     } catch (e) {
       const message = t('pianoRoll.changeFailed', { error: String(e) });
       setFailure(message);
       say(message);
+    } finally {
+      if (what.op === 'duplicate') copying.current = false;
     }
   };
   const noteWords = ([, at, , key, velocity]: EditedNote) => {
@@ -330,13 +353,14 @@ export function PianoRoll({
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.nativeEvent.isComposing) return;
     const onNotes = e.target === surface.current;
-    const field = (e.target as Element).tagName === 'SELECT';
+    // The grid's list keeps its keys, Esc too.
+    if ((e.target as Element).tagName === 'SELECT') return;
     const what = rollKey(e, ids, grid);
     if (!what) return;
     if (what.do === 'close') {
       e.preventDefault();
       e.stopPropagation();
-      if (dragRef.current) show(null);
+      if (dragRef.current) onCancel();
       else void close();
       return;
     }
@@ -344,7 +368,11 @@ export function PianoRoll({
       what.do === 'edit' &&
       (what.edit.op === 'undo' || what.edit.op === 'redo');
     // The buttons and the grid keep their own keys.
-    if (!ready || field || (!onNotes && !history)) return;
+    if (!ready || (!onNotes && !history)) return;
+    if (dragRef.current) {
+      e.preventDefault();
+      return;
+    }
     if (what.do === 'next' || what.do === 'previous') {
       const next = neighbour(notes, selected, what.do === 'next' ? 1 : -1);
       // Past the last one Tab goes on to what follows the notes.
@@ -356,7 +384,6 @@ export function PianoRoll({
       return;
     }
     e.preventDefault();
-    if (dragRef.current) return;
     if (what.do !== 'edit') {
       setSelected(new Set(notes.map(([id]) => id)));
       say(t('pianoRoll.selected', { count: String(notes.length) }));
@@ -444,7 +471,8 @@ export function PianoRoll({
     if (tool === 'draw') {
       if (p.x >= width) return;
       const at = lineAt(p.x);
-      show({ ...start, kind: 'draw', at, len: grid, key: keyOfY(p.y) });
+      const len = Math.min(end, at + grid) - at;
+      show({ ...start, kind: 'draw', at, len, key: keyOfY(p.y) });
       return;
     }
     const before =
@@ -454,6 +482,7 @@ export function PianoRoll({
       kind: 'frame',
       box: { x0: p.x, y0: p.y, x1: p.x, y1: p.y },
       before,
+      was: selected,
     });
     setSelected(before);
   };
@@ -474,8 +503,8 @@ export function PianoRoll({
       const ticks = e.altKey ? Math.round(dx / scale) : steps(dx);
       show({ ...d, moved, ticks });
     } else if (d.kind === 'draw') {
-      const to = Math.min(end, lineAt(p.x) + grid);
-      show({ ...d, moved, len: Math.max(1, to - d.at, grid) });
+      const to = Math.max(d.at, lineAt(p.x)) + grid;
+      show({ ...d, moved, len: Math.min(end, to) - d.at });
     } else if (d.kind === 'erase') {
       const over = notesInBox(
         notes,
@@ -544,7 +573,11 @@ export function PianoRoll({
         say(t('pianoRoll.selected', { count: String(framed(d).size) }));
     }
   };
-  const onCancel = () => show(null);
+  const onCancel = () => {
+    const d = dragRef.current;
+    if (d?.kind === 'frame') setSelected(d.was);
+    show(null);
+  };
 
   /** The bars a stroke draws: the chosen notes' when it began on one of them. */
   const drawable = (px: number) => {
@@ -652,6 +685,7 @@ export function PianoRoll({
           left: Math.max(0, (lead[1] - from) * scale),
           top: Math.max(0, yOfKey(lead[3]) - 24),
         }}
+        aria-hidden="true"
         data-testid="piano-roll-drag"
       >
         {parts.filter(Boolean).join(' · ')}
@@ -965,7 +999,7 @@ const Notes = memo(function Notes({ notes, selected, scale, from }: Drawn) {
           className={selected.has(id) || id < 0 ? styles.chosen : undefined}
           x={(at - from) * scale}
           y={yOfKey(key) + 1}
-          width={Math.max(4, len * scale - 1)}
+          width={Math.max(NOTE_MIN_PX, len * scale - 1)}
           height={KEY_H - 2}
           rx={3}
           fillOpacity={0.45 + (velocity / 127) * 0.55}

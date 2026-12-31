@@ -5,6 +5,7 @@
   "workspace.transport.play": "Workspace top band: accessible name of the ▶ button (play).",
   "workspace.transport.record": "Workspace top band: accessible name of the ● button (record).",
   "workspace.transport.recordStop": "Workspace transport: the ● button's label while a take is being recorded (pressing it stops and keeps the take).",
+  "workspace.record.clipNotSaved": "Status line after pressing record: the edits made in the piano roll could not be saved into the song, so no recording was started.",
   "workspace.record.speedOnly": "Workspace transport: tooltip of the disabled ● button when the session mode's practice speed is not 100 % (audio is not stretched, so takes are only recorded at the original speed).",
   "workspace.record.countingIn": "Workspace status line: a take is armed and the engine plays one bar of count-in clicks before recording.",
   "workspace.record.running": "Workspace status line while recording a take; {time} = elapsed time as m:ss.",

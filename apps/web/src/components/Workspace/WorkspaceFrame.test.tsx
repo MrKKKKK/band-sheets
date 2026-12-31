@@ -1812,6 +1812,10 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
           atStart = text.get()!;
           return recordStart(...args);
         };
+        engine.midiEdit.failNextSave('no room');
+        fireEvent.click(screen.getByRole('button', { name: '録音' }));
+        await screen.findByText(/保存できないので、録音を始めませんでした/);
+        expect(atStart).toBe('');
         await record(engine);
         expect(atStart).not.toContain(blob);
         // From its file again, and nothing can be changed.

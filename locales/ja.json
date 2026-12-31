@@ -5,6 +5,7 @@
   "workspace.transport.play": "再生",
   "workspace.transport.record": "録音",
   "workspace.transport.recordStop": "録音を止める",
+  "workspace.record.clipNotSaved": "ピアノロールで直した内容を保存できないので、録音を始めませんでした",
   "workspace.record.speedOnly": "練習の速さが 100 % でないときは、MIDI のトラックだけに録れます",
   "workspace.record.countingIn": "録音：カウントイン",
   "workspace.record.running": "録音中 {time}",
