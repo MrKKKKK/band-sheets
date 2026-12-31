@@ -1860,7 +1860,15 @@ function Arrange({
       (x) => x.id === track.id && !x.duplicate,
     );
     const drums = line?.sound === 'drums' ? (line.kit ?? '') : null;
-    return { id, track: name, tick: c.tick, in: start, len, line, drums };
+    return {
+      id,
+      track: name,
+      tick: c.tick,
+      in: start,
+      len,
+      trackId: track.id,
+      drums,
+    };
   })();
 
   const songWidth = xOfTick(read.engine.endTick, zoom);
@@ -2407,14 +2415,17 @@ function Arrange({
           clip={rolled}
           drums={rolled.drums}
           onKit={(kit) => {
-            const { line } = rolled;
-            const next = line && setTrackKitLine(line, kit);
-            if (!next) return false;
-            if (next === line.line) return true;
-            if (
-              edit((text) => replaceLines(text, [[line.line, next]])) === null
-            )
-              return false;
+            // Its line as it is now.
+            const written = edit((text) => {
+              const now = trackIn(text, rolled.trackId);
+              const line =
+                now?.track.sound === 'drums' && setTrackKitLine(now.track, kit);
+              if (!now || !line) return null;
+              return line === now.track.line
+                ? text
+                : replaceLines(text, [[now.track.line, line]]);
+            });
+            if (written === null) return false;
             setUndo(null);
             return true;
           }}

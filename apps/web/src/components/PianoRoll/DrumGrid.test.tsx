@@ -208,6 +208,42 @@ describe('the drum grid', () => {
     expect(screen.getByTestId('piano-roll-notes')).toHaveFocus();
   });
 
+  it('closes the window of another row first, however it was opened', async () => {
+    await setup();
+    const assign = screen.getByRole('button', {
+      name: 'ノート 47 を割り当てる…',
+    });
+    fireEvent.click(assign);
+    expect(await screen.findByTestId('kit-panel')).toHaveFocus();
+    await press(assign, 'Escape');
+    expect(screen.queryByTestId('kit-panel')).toBeNull();
+    expect(screen.getByTestId('piano-roll')).toBeInTheDocument();
+  });
+
+  it('takes a hit between two lines as the nearer one’s', async () => {
+    const { grid, commands } = await setup();
+    // The snare on the second beat, an 8th's grid later moved by a 16th.
+    for (let i = 0; i < 3; i++) await press(grid, 'Tab');
+    await press(grid, 'ArrowRight');
+    fireEvent.change(screen.getByTestId('piano-roll-grid'), {
+      target: { value: '480' },
+    });
+    await press(grid, 'Escape');
+    expect(live()).toBe('スネア、1 小節 2.25 拍目、強さ 80');
+    await press(grid, 'Enter');
+    expect(commands.changes.at(-1)).toEqual({ op: 'remove', ids: [2] });
+  });
+
+  it('puts one hit in for two quick Enters', async () => {
+    const { grid, commands } = await setup();
+    await press(grid, 'ArrowRight');
+    await act(async () => {
+      fireEvent.keyDown(grid, { key: 'Enter' });
+      fireEvent.keyDown(grid, { key: 'Enter' });
+    });
+    expect(commands.changes).toHaveLength(1);
+  });
+
   it('shows the clip as a piano roll too', async () => {
     await setup();
     fireEvent.click(screen.getByRole('button', { name: 'ピアノロール' }));

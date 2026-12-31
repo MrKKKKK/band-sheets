@@ -67,7 +67,9 @@ export function fakeTrackKit(
     (n) => !changes.some((c) => c.note === n.note),
   );
   const notes = [...same.map(zoned), ...changes];
-  const hats = notes.filter((n) => n.pad === 'hiHat').map((n) => n.note);
+  const hats = notes
+    .filter((n) => n.pad === 'hiHat' && n.zone !== 'foot')
+    .map((n) => n.note);
   const words = changes.map(
     (c) => `, ${c.note}=${c.pad ? `${c.pad}.${c.zone}` : '-'}`,
   );

@@ -392,6 +392,8 @@ export function PianoRoll({
   };
   const [failure, setFailure] = useState('');
   const copying = useRef(false);
+  /** Edits on their way: what the grid's keys go by is not there yet. */
+  const underWay = useRef(0);
   /** `choose` false: the hits it makes are not chosen. */
   const change = async (what: MidiEdit, choose = true) => {
     if (recording) {
@@ -402,6 +404,7 @@ export function PianoRoll({
     if (what.op === 'duplicate' && copying.current) return;
     if (what.op === 'duplicate') copying.current = true;
     const before = editor.get()?.view?.rev;
+    underWay.current += 1;
     try {
       const next = await editor.change(what);
       setFailure('');
@@ -440,12 +443,14 @@ export function PianoRoll({
         reveal(seen);
         toCursor(seen);
       }
+      if (one && what.op === 'add') toCursor(one);
       say(one ? noteWords(one, new Map(next.open)) : words(what, count));
     } catch (e) {
       const message = t('pianoRoll.changeFailed', { error: String(e) });
       setFailure(message);
       say(message);
     } finally {
+      underWay.current -= 1;
       if (what.op === 'duplicate') copying.current = false;
     }
   };
@@ -516,14 +521,21 @@ export function PianoRoll({
 
   /** The grid lines around the place of the keys, in the file's ticks. */
   const cell = (at = cursor?.at ?? from) => {
-    const here = Math.max(from, Math.min(end - 1, at)) + clipStart;
+    const here = Math.max(from, Math.min(end - 1, at));
+    const step = (tick: number, dir: 1 | -1) =>
+      gridStep(bars, tick + clipStart, grid, dir) - clipStart;
     // A clip may begin between two lines.
-    const tick = Math.max(from, gridStart(bars, here, grid) - clipStart);
-    const next = gridStep(bars, tick + clipStart, grid, 1) - clipStart;
-    const last = gridStep(bars, tick + clipStart, grid, -1) - clipStart;
+    let tick = Math.max(
+      from,
+      gridStart(bars, here + clipStart, grid) - clipStart,
+    );
+    let next = step(tick, 1);
+    // A hit just before a line is that line's.
+    if (next < end && here >= (tick + next) / 2)
+      [tick, next] = [next, step(next, 1)];
     return {
       tick,
-      before: tick <= from ? -Infinity : last,
+      before: tick <= from ? -Infinity : Math.max(from, step(tick, -1)),
       after: next >= end ? Infinity : next,
       next: Math.min(end, next),
     };
@@ -563,6 +575,11 @@ export function PianoRoll({
     if (what.do === 'deselect') {
       setSelected(new Set());
       sayCell(row, here.tick);
+      return;
+    }
+    if (what.do === 'nothing' || underWay.current > 0) return;
+    if (recording) {
+      say(t('arrange.edit.recording'));
       return;
     }
     const hits = hitsAt(notes, row, here);
@@ -626,11 +643,13 @@ export function PianoRoll({
       return;
     }
     const own = inGrid && ready && onNotes ? gridKey(e, ids.length > 0) : null;
-    if (own && !dragRef.current) {
+    // Esc ends a drag first, as in the roll.
+    if (own && (!dragRef.current || own.do !== 'deselect')) {
       e.preventDefault();
       // Not the view's either.
       e.stopPropagation();
-      if (own.do !== 'toggle' || !e.repeat) onGridKey(own);
+      const once = own.do === 'toggle' || own.do === 'strength';
+      if (!dragRef.current && !(once && e.repeat)) onGridKey(own);
       return;
     }
     const what = rollKey(e, ids, grid);
@@ -640,6 +659,7 @@ export function PianoRoll({
       e.stopPropagation();
       if (dragRef.current) onCancel();
       else if (quantizing) backToNotes();
+      else if (assigning) closeAssign();
       else void close();
       return;
     }
@@ -676,6 +696,7 @@ export function PianoRoll({
       return;
     }
     if (what.edit.op === 'move' && inGrid) {
+      if (underWay.current > 0) return;
       const by = geo.shift(chosen, what.edit.ticks, what.edit.keys, range);
       void change(moveHits(geo, notes, ids, by.ticks, by.keys));
       return;
@@ -733,7 +754,15 @@ export function PianoRoll({
     e.currentTarget.setPointerCapture?.(e.pointerId);
     const p = pointIn(e);
     const start = { x0: p.x, y0: p.y, moved: false };
-    const hit = noteAt(notes, p.x, p.y, scale, from, geo);
+    const near = noteAt(notes, p.x, p.y, scale, from, geo);
+    // Drawn small, a hit's mark goes over the next line: a hit can go there.
+    const hit =
+      near &&
+      inGrid &&
+      tool === 'draw' &&
+      cell(near.note[1]).tick !== cell(lineAt(p.x)).tick
+        ? null
+        : near;
     const under = rowOf(geo.keyAt(p.y));
     if (under)
       setCursor({
@@ -934,7 +963,7 @@ export function PianoRoll({
     }
     const d = dragRef.current;
     if (!down && d?.kind !== 'strength') return;
-    const was = d?.kind === 'strength' ? d : null;
+    const was = !down && d?.kind === 'strength' ? d : null;
     const values = new Map(was?.values);
     for (const [id, v] of drawnStrengths(
       strengthNotes.current,
@@ -1040,7 +1069,10 @@ export function PianoRoll({
           : t('pianoRoll.opening');
   const trouble = state?.saveError
     ? t('pianoRoll.saveFailed', { error: state.saveError })
-    : failure;
+    : failure ||
+      (inGrid && ready && kitError
+        ? t('pianoRoll.failed', { error: kitError })
+        : '');
   // Said once each.
   const news = state?.replaced
     ? t('pianoRoll.replaced')
@@ -1168,7 +1200,7 @@ export function PianoRoll({
           type="button"
           aria-label={t('pianoRoll.undo')}
           aria-keyshortcuts="Control+Z"
-          disabled={!view?.undo || recording}
+          disabled={!ready || !view?.undo || recording}
           onClick={() => void change({ op: 'undo' })}
         >
           ↶
@@ -1177,7 +1209,7 @@ export function PianoRoll({
           type="button"
           aria-label={t('pianoRoll.redo')}
           aria-keyshortcuts="Control+Shift+Z"
-          disabled={!view?.redo || recording}
+          disabled={!ready || !view?.redo || recording}
           onClick={() => void change({ op: 'redo' })}
         >
           ↷
@@ -1239,7 +1271,10 @@ export function PianoRoll({
               )}
             </div>
           </div>
-          <div className={styles.field} style={{ height: geo.height }}>
+          <div
+            className={styles.field}
+            style={{ height: inGrid && !rows ? 0 : geo.height }}
+          >
             {rows && row ? (
               <RowNames
                 rows={rows}
@@ -1369,6 +1404,7 @@ export function PianoRoll({
       </div>
       {assigning ? (
         <KitPanel
+          key={assigning.note}
           commands={kitCommands}
           device=""
           hit={assigning}

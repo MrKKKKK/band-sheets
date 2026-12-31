@@ -4,7 +4,7 @@
  * where on it) it is. A choice is kept and used at once, so hitting it again
  * shows the pad light up. Kept per instrument on this PC (`midi_set_kit`).
  */
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useT } from '../../hooks/useT';
 import {
   PAD_NAMES,
@@ -43,6 +43,7 @@ export function KitPanel({
   onClose,
 }: KitPanelProps) {
   const t = useT();
+  const title = useId();
   const [kit, setKit] = useState<KitView | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -119,11 +120,11 @@ export function KitPanel({
       onPointerDown={(e) => {
         if (e.button === 0) onHold(true);
       }}
-      aria-labelledby="kit-panel-title"
+      aria-labelledby={title}
       data-testid="kit-panel"
     >
       <header className={styles.head}>
-        <Heading id="kit-panel-title">{t('visualizer.assign.title')}</Heading>
+        <Heading id={title}>{t('visualizer.assign.title')}</Heading>
         <button type="button" onClick={onClose}>
           {t('visualizer.assign.close')}
         </button>
