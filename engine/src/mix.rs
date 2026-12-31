@@ -408,6 +408,12 @@ pub enum Command {
         part: usize,
         data: Option<Box<PartData>>,
     },
+    /// Other notes for a part, while the ones that sound go on.
+    PartNotes {
+        project: usize,
+        part: usize,
+        data: Box<PartData>,
+    },
     /// Mutes and gains of a project's parts (and MIDI tracks) at once (a
     /// scene); `None` keeps that one as it is.
     Mix {
@@ -450,9 +456,10 @@ pub enum Command {
     },
     /// Record from here: once the input flows, count in this many beats of
     /// clicks (the click on or off), then play. The loop is off until
-    /// `Disarm`.
+    /// `Disarm`, unless the recording is `looped` (only MIDI).
     Arm {
         count_in_beats: u32,
+        looped: bool,
     },
     /// Recording ends: the transport stops (also during the count-in).
     Disarm,
@@ -666,6 +673,8 @@ pub struct Shared {
     pub record_started: AtomicBool,
     pub record_start_frame: AtomicU64,
     pub record_start_ns: AtomicU64,
+    /// How often the loop went back under the recording.
+    pub record_laps: AtomicU32,
     /// When each loopback click went to the output (set before
     /// `probe_done`, Release).
     pub probe_ns: [AtomicU64; CLICKS],
@@ -706,6 +715,7 @@ impl Default for Shared {
             count_left: AtomicU32::new(0),
             counting_in: AtomicBool::new(false),
             record_started: AtomicBool::new(false),
+            record_laps: AtomicU32::new(0),
             record_start_frame: AtomicU64::new(0),
             record_start_ns: AtomicU64::new(0),
             probe_ns: std::array::from_fn(|_| AtomicU64::new(0)),
@@ -829,6 +839,7 @@ impl Shared {
         self.input_dropped.store(0, Ordering::Relaxed);
         self.counting_in.store(false, Ordering::Relaxed);
         self.record_started.store(false, Ordering::Relaxed);
+        self.record_laps.store(0, Ordering::Relaxed);
         self.probe_done.store(false, Ordering::Relaxed);
         self.take_cuts();
     }
@@ -1034,6 +1045,10 @@ struct Arm {
     beats: u32,
     /// Frames of the count-in rendered so far.
     counted: Option<u64>,
+    /// The loop goes on under it (a pass is a take).
+    looped: bool,
+    /// Frames the loop went back so far: the recording's frames go on.
+    wrapped: u64,
 }
 
 /// A count before playing ([`Command::CountIn`]).
@@ -1688,7 +1703,10 @@ impl Renderer {
                     self.fade = Some(Fade { left: total, total });
                 }
             }
-            Command::Arm { count_in_beats } => {
+            Command::Arm {
+                count_in_beats,
+                looped,
+            } => {
                 self.count = None;
                 self.halt();
                 self.fade = None;
@@ -1697,6 +1715,8 @@ impl Renderer {
                 self.arm = Some(Arm {
                     beats: count_in_beats.max(1),
                     counted: None,
+                    looped,
+                    wrapped: 0,
                 });
             }
             Command::Probe { every_frames } => {
@@ -1755,6 +1775,25 @@ impl Renderer {
                     self.rewind_next();
                 }
                 self.next = next;
+            }
+            Command::PartNotes {
+                project,
+                part,
+                data,
+            } => {
+                let old = if project < MAX_PROJECTS && part < SOURCES {
+                    let deck = self.deck(project);
+                    let tick = deck.frame as f64 / deck.tick_frames(self.sample_rate);
+                    let slot = &mut self.parts[project][part];
+                    let old = slot.data.replace(data);
+                    slot.find(tick);
+                    old
+                } else {
+                    Some(data)
+                };
+                if let Some(old) = old {
+                    self.discard(Trash::Part(old));
+                }
             }
             Command::Part {
                 project,
@@ -2050,6 +2089,8 @@ impl Renderer {
         let Some(Arm {
             beats,
             counted: Some(counted),
+            wrapped,
+            ..
         }) = self.arm
         else {
             return;
@@ -2057,7 +2098,7 @@ impl Renderer {
         let deck = &self.decks[self.now];
         let made = if deck.playing {
             let start = self.shared.record_start_frame.load(Ordering::Relaxed);
-            deck.frame as i64 - start as i64
+            (deck.frame + wrapped) as i64 - start as i64
         } else {
             let total = f64::from(beats) * deck.beat_frames(self.sample_rate);
             counted as i64 - total.round() as i64
@@ -2293,7 +2334,7 @@ impl Renderer {
     /// bus), each project's test tone into its bus. `first` = the block's
     /// place in the buffer.
     fn sources(&mut self, first: usize, n: usize) {
-        let looping = if self.arm.is_some() {
+        let looping = if self.arm.is_some_and(|a| !a.looped) {
             None
         } else {
             self.loop_frames()
@@ -2396,6 +2437,10 @@ impl Renderer {
                 {
                     self.decks[deck].frame = start;
                     self.resync(deck);
+                    if let Some(arm) = &mut self.arm {
+                        arm.wrapped += end - start;
+                        self.shared.record_laps.fetch_add(1, Ordering::Relaxed);
+                    }
                 }
             }
         }
@@ -2806,7 +2851,11 @@ mod tests {
             delay: Some(Delay::new(24_000)),
         })
         .unwrap();
-        tx.push(Command::Arm { count_in_beats: 1 }).unwrap();
+        tx.push(Command::Arm {
+            count_in_beats: 1,
+            looped: false,
+        })
+        .unwrap();
         shared.input_flowing.store(true, Ordering::Relaxed);
         let mut beat = vec![0.0; 24_000];
         r.render(&mut beat);
@@ -3550,7 +3599,11 @@ mod tests {
     #[test]
     fn a_recording_drops_the_next_song() {
         let (mut r, mut tx, _) = two_songs(0);
-        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        tx.push(Command::Arm {
+            count_in_beats: 4,
+            looped: false,
+        })
+        .unwrap();
         r.render(&mut []);
         assert_eq!(r.next, None);
     }
@@ -3639,12 +3692,71 @@ mod tests {
     }
 
     #[test]
+    fn a_looped_recording_counts_on_while_the_loop_goes_back() {
+        let (mut r, mut tx, shared) = renderer(1);
+        // Bar 2 of 4/4 at 120 bpm, 48 kHz: a lap is 96 000 frames.
+        tx.push(Command::Seek(96_000)).unwrap();
+        tx.push(Command::Loop(Some((2, 3)))).unwrap();
+        tx.push(Command::Arm {
+            count_in_beats: 1,
+            looped: true,
+        })
+        .unwrap();
+        shared.input_flowing.store(true, Ordering::Relaxed);
+        r.render(&mut vec![0.0; 24_010]);
+        assert!(shared.record_started.load(Ordering::Relaxed));
+        assert_eq!(shared.record_laps.load(Ordering::Relaxed), 0);
+        tx.take_stamps().for_each(drop);
+        r.render(&mut vec![0.0; 2 * 96_000]);
+        r.render(&mut [0.0; 10]);
+        assert_eq!(shared.record_laps.load(Ordering::Relaxed), 2);
+        assert!(shared.frame.load(Ordering::Relaxed) < 96_100);
+        let frames: Vec<i64> = tx.take_stamps().map(|s| s.frame).collect();
+        assert_eq!(frames[1] - frames[0], 2 * 96_000);
+        assert!((1..10).contains(&frames[0]), "{frames:?}");
+        shared.reset_recording();
+        assert_eq!(shared.record_laps.load(Ordering::Relaxed), 0);
+    }
+
+    #[test]
+    fn other_notes_leave_the_ones_that_sound() {
+        let (mut r, mut tx, _) = renderer(1);
+        let notes = |notes| part_of(notes).unwrap();
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        tx.push(Command::Part {
+            project: 0,
+            part: 0,
+            data: part_of(&[(0, 3_840, 69)]),
+        })
+        .unwrap();
+        tx.push(Command::Play).unwrap();
+        r.render(&mut vec![0.0; 9_600]);
+        tx.push(Command::PartNotes {
+            project: 0,
+            part: 0,
+            data: notes(&[(0, 480, 72), (3_840, 480, 72)]),
+        })
+        .unwrap();
+        r.render(&mut vec![0.0; 9_600]);
+        assert_eq!(r.synth.sounding(), 1, "no cut, and nothing that is over");
+        tx.empty_trash();
+    }
+
+    #[test]
     fn a_recording_waits_for_the_input_counts_in_one_bar_then_plays() {
         let (mut r, mut tx, shared) = renderer(1);
         // 120 bpm, 4/4 at 48 kHz: a beat is 24 000 frames, a bar 96 000.
         tx.push(Command::Seek(96_000)).unwrap();
         tx.push(Command::Loop(Some((2, 3)))).unwrap();
-        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        tx.push(Command::Arm {
+            count_in_beats: 4,
+            looped: false,
+        })
+        .unwrap();
         let mut out = vec![0.0; 24_000];
         r.render(&mut out);
         assert!(out.iter().all(|&v| v == 0.0), "no input yet: silent");
@@ -3740,7 +3852,11 @@ mod tests {
     fn a_recording_stopped_during_the_count_in_never_starts() {
         let (mut r, mut tx, shared) = renderer(1);
         shared.input_flowing.store(true, Ordering::Relaxed);
-        tx.push(Command::Arm { count_in_beats: 4 }).unwrap();
+        tx.push(Command::Arm {
+            count_in_beats: 4,
+            looped: false,
+        })
+        .unwrap();
         let mut out = vec![0.0; 24_000];
         r.render(&mut out);
         tx.push(Command::Disarm).unwrap();

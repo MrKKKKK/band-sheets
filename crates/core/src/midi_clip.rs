@@ -17,6 +17,10 @@ pub const TICKS_PER_QUARTER: u16 = 960;
 /// A note played up to this much before the clip (a sixteenth) is its first.
 const EARLY: i64 = TICKS_PER_QUARTER as i64 / 4;
 
+/// In a loop, a note played up to this much before a pass begins (a 64th) is
+/// that pass's first: a sixteenth would take the last one of the pattern.
+const EARLY_PASS: i64 = TICKS_PER_QUARTER as i64 / 16;
+
 /// The last tick a file can hold in one step.
 const MAX_TICK: u32 = (1 << 28) - 1;
 
@@ -320,6 +324,72 @@ impl MidiClip {
         }
         held.0.extend(events);
         Self::new(notes, held.0)
+    }
+
+    /// A take of `len` ticks played over a loop of `lap`: the clip of each
+    /// pass in which a note was played, with its number from 0. A note goes
+    /// to the pass it began in and ends with it.
+    pub fn passes(
+        messages: &[Recorded],
+        len: u32,
+        lap: u32,
+        kit: Option<&Kit>,
+    ) -> Vec<(u32, Self)> {
+        let (whole, lap) = (i64::from(len), i64::from(lap.max(1)));
+        let last = (whole - 1).max(0) / lap;
+        let pass_of = |tick: i64| tick.div_euclid(lap).clamp(0, last);
+        let mut passes: Vec<Vec<Recorded>> = vec![Vec::new(); last as usize + 1];
+        let mut played = vec![false; passes.len()];
+        // Where each key's last press went: its end goes there too.
+        let mut down: HashMap<(u8, u8), i64> = HashMap::new();
+        // What the controllers say, the latest of each last.
+        let mut held: Vec<[u8; 3]> = Vec::new();
+        let mut now = 0;
+        for m in messages {
+            let [status, a, b] = m.bytes;
+            let key = (status & 0xF, a);
+            let kind = status & 0xF0;
+            // Each pass begins with the controllers as they are.
+            while now < pass_of(m.tick) {
+                now += 1;
+                let base = now * lap;
+                passes[now as usize].extend(held.iter().map(|&bytes| Recorded {
+                    us: m.us,
+                    tick: base,
+                    bytes,
+                }));
+            }
+            let pass = match kind {
+                0x90 if b > 0 => {
+                    let pass = pass_of(m.tick + EARLY_PASS);
+                    played[pass as usize] = true;
+                    down.insert(key, pass);
+                    pass
+                }
+                0x80 | 0x90 => down.remove(&key).unwrap_or(now),
+                _ => {
+                    let slot = |x: &[u8; 3]| {
+                        let by_key = matches!(kind, 0xA0 | 0xB0);
+                        x[0] == status && (!by_key || x[1] == a)
+                    };
+                    held.retain(|x| !slot(x));
+                    held.push(m.bytes);
+                    now
+                }
+            };
+            passes[pass as usize].push(*m);
+        }
+        let taken = passes.into_iter().zip(played).enumerate();
+        taken
+            .filter(|(_, (_, played))| *played)
+            .map(|(n, (mut messages, _))| {
+                let base = n as i64 * lap;
+                messages.iter_mut().for_each(|m| m.tick -= base);
+                let len = (whole - base).min(lap) as u32;
+                (n as u32, Self::from_take(&messages, len, kit))
+            })
+            .filter(|(_, clip)| !clip.notes.is_empty())
+            .collect()
     }
 
     /// Its ticks `start..start + len` as a clip of their own: a note that
@@ -673,6 +743,47 @@ mod tests {
             bytes,
         };
         messages.iter().map(one).collect()
+    }
+
+    #[test]
+    fn a_loops_passes_are_clips_of_their_own() {
+        let take = played(&[
+            (-100, [0x90, 60, 70]),
+            (200, [0x80, 60, 64]),
+            (300, [0xB0, 64, 127]),
+            // The pattern's last sixteenth stays, a hit just before the
+            // next beat 1 is the next pass's, with its end.
+            (1_680, [0x90, 61, 80]),
+            (1_700, [0x80, 61, 64]),
+            (1_880, [0x90, 62, 90]),
+            (1_900, [0x80, 62, 64]),
+            // Held over the end: cut there.
+            (3_000, [0x90, 64, 90]),
+            (4_000, [0x80, 64, 64]),
+            // Nothing in the third pass but a pedal; the fourth is cut short.
+            (4_200, [0xB0, 64, 0]),
+            (5_800, [0x90, 65, 90]),
+            (5_990, [0x90, 66, 90]),
+        ]);
+        let passes = MidiClip::passes(&take, 6_000, 1_920, None);
+        let notes = |i: usize| -> Vec<(u32, u32, u8)> {
+            let notes = passes[i].1.notes().iter();
+            notes.map(|n| (n.at, n.len, n.key)).collect()
+        };
+        let numbers: Vec<u32> = passes.iter().map(|p| p.0).collect();
+        assert_eq!(numbers, [0, 1, 3]);
+        assert_eq!(notes(0), [(0, 240, 60), (1_680, 20, 61)]);
+        assert_eq!(notes(1), [(0, 20, 62), (1_080, 840, 64)]);
+        assert_eq!(notes(2), [(40, 200, 65), (230, 10, 66)]);
+        assert_eq!(passes[0].1.events(), [cc(300, 64, 127)]);
+        assert_eq!(passes[1].1.events(), [cc(0, 64, 127)]);
+        assert_eq!(passes[2].1.events(), [cc(0, 64, 0)]);
+
+        // Shorter than a pass, and stopped before the next beat 1.
+        let one = MidiClip::passes(&take, 1_890, 1_920, None);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].1.notes().last().unwrap().key, 62);
+        assert!(MidiClip::passes(&[], 6_000, 1_920, None).is_empty());
     }
 
     #[test]

@@ -186,6 +186,15 @@
 //!   (before the first beat: less than 0; `len` = at the stop), see
 //!   [`crate::take_clock`]. Without takes the answer is `{tick, limited,
 //!   takes: [], midi}` or `{cancelled: true}`.
+//! - Recording MIDI in a loop (protocol 31, docs/midi-design.md §4):
+//!   `record.start {midi: true, loop: true}`, without takes, begins at the
+//!   loop's first beat and goes on looping. The ticks count on
+//!   from pass to pass, `midi` has `lap` = a pass in ticks, and the meters'
+//!   `recording` the `pass` it is in (from 1). `record.ticks {times}` →
+//!   `{len, ticks, lap?}` as `record.stop`'s `midi`, while it records (null
+//!   in the count-in). `midi.set {…, keep: true}` gives a track other notes
+//!   without cutting the ones that sound (what was played in a pass, for the
+//!   next one).
 //! - An input in exclusive mode (protocol 21) opens on its own thread:
 //!   `record.start`, `latency.measure` and `input.monitor` answer once it is
 //!   open. Until then the first two hold the transport as a take does, and
@@ -302,7 +311,7 @@ use crate::send::{
 use crate::synth::{Instrument, MAX_PARTS};
 use crate::take_clock::TakeClock;
 
-pub const PROTOCOL: u32 = 30;
+pub const PROTOCOL: u32 = 31;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -691,6 +700,17 @@ impl Stopped {
     }
 }
 
+/// `times`, none given = none; None when it is no list of times.
+fn read_times(params: &Map<String, Value>) -> Option<Vec<u64>> {
+    match params.get("times") {
+        None | Some(Value::Null) => Some(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= MAX_TIMES => {
+            list.iter().map(Value::as_u64).collect()
+        }
+        Some(_) => None,
+    }
+}
+
 /// The most times `record.stop` takes.
 const MAX_TIMES: usize = 1_000_000;
 
@@ -753,6 +773,8 @@ pub struct Server {
     serial: u64,
     /// The tick a take being recorded starts at.
     recording: Option<u64>,
+    /// A pass in ticks, while the loop goes on under the recording.
+    lap: Option<u64>,
     /// Its buffers' times, for what was played on MIDI.
     clock: Option<TakeClock>,
     /// The recording ended by itself (meters say so until `record.stop`).
@@ -893,6 +915,7 @@ impl Server {
             channels_sent: [[ChannelSettings::default(); MAX_CHANNELS]; MAX_PROJECTS],
             serial: 0,
             recording: None,
+            lap: None,
             clock: None,
             recording_ended: None,
             recording_offset: None,
@@ -1837,14 +1860,16 @@ impl Server {
                 }
                 Err((code, why)) => Reply::Answer(error(&id, code, why)),
             },
+            "record.ticks" => Reply::Answer(match read_times(params) {
+                _ if self.recording.is_none() => error(&id, -32005, "not recording"),
+                None => error(&id, -32602, "times is a list of ns"),
+                Some(times) => {
+                    let told = self.heard_at(&times);
+                    result(&id, told.unwrap_or(Value::Null))
+                }
+            }),
             "record.stop" => {
-                let times = match params.get("times") {
-                    None | Some(Value::Null) => Some(Vec::new()),
-                    Some(Value::Array(list)) if list.len() <= MAX_TIMES => {
-                        list.iter().map(Value::as_u64).collect()
-                    }
-                    Some(_) => None,
-                };
+                let times = read_times(params);
                 if self.recording.is_none() && self.input_waits != Some(Waiting::Take) {
                     return Reply::Answer(error(&id, -32005, "not recording"));
                 }
@@ -2446,6 +2471,7 @@ impl Server {
                 "limited": self.recording_ended == Some(Ended::Limit),
                 "failed": self.recording_ended == Some(Ended::Failed),
                 "dropped": self.shared.input_dropped.load(Ordering::Relaxed),
+                "pass": self.lap.map(|_| self.shared.record_laps.load(Ordering::Relaxed) + 1),
             })
         });
         let (send_peak, send_cut) = self.shared.take_send_peak();
@@ -2716,7 +2742,10 @@ impl Server {
 
     /// `record.start`'s checks: the takes, and the tick they start at (the
     /// transport's place now).
-    fn record_start(&self, p: &Map<String, Value>) -> Result<(Vec<TakeFile>, u64), (i64, String)> {
+    fn record_start(
+        &mut self,
+        p: &Map<String, Value>,
+    ) -> Result<(Vec<TakeFile>, u64), (i64, String)> {
         let midi = p.get("midi").and_then(Value::as_bool) == Some(true);
         let none = |takes: &Value| takes.as_array().is_some_and(Vec::is_empty);
         let takes = if midi && p.get("takes").is_none_or(none) {
@@ -2734,7 +2763,22 @@ impl Server {
         let rate = f64::from(self.info.sample_rate);
         let tick_frames = rate * 60.0 / (self.tempos[self.now].0 * f64::from(TICKS_PER_QUARTER));
         let frame = self.shared.place().1 as f64;
-        Ok((takes, (frame / tick_frames).round() as u64))
+        let tick = (frame / tick_frames).round() as u64;
+        self.lap = None;
+        if p.get("loop").and_then(Value::as_bool) == Some(true) {
+            let invalid = |why: &str| (-32602, why.to_string());
+            if !takes.is_empty() {
+                return Err(invalid("only MIDI is recorded in a loop"));
+            }
+            let (from, to) = self.loop_bars.ok_or_else(|| invalid("no loop is set"))?;
+            let bar = u64::from(self.tempos[self.now].1) * u64::from(TICKS_PER_QUARTER);
+            let tick = u64::from(from - 1) * bar;
+            let frame = (tick as f64 * tick_frames).round() as u64;
+            self.send(Command::Seek(frame))?;
+            self.lap = Some(u64::from(to - from) * bar);
+            return Ok((takes, tick));
+        }
+        Ok((takes, tick))
     }
 
     /// The input is open and its `channels` are being written (none: only
@@ -2744,6 +2788,7 @@ impl Server {
         self.take_stamps();
         self.send(Command::Arm {
             count_in_beats: self.tempos[self.now].1,
+            looped: self.lap.is_some(),
         })?;
         // The audio thread dropped it too.
         self.next = None;
@@ -2789,7 +2834,11 @@ impl Server {
         if len <= 0 {
             return None;
         }
-        Some(json!({ "len": len, "ticks": clock.ticks(times)? }))
+        let mut told = json!({ "len": len, "ticks": clock.ticks(times)? });
+        if let Some(lap) = self.lap {
+            told["lap"] = json!(lap);
+        }
+        Some(told)
     }
 
     /// Keeps the audio thread's stamps while recording.
@@ -3159,10 +3208,11 @@ impl Server {
                 .as_bool()
                 .ok_or_else(|| invalid("mute is true or false"))?;
         }
+        let keep = p.get("keep").and_then(Value::as_bool) == Some(true);
         self.has_output()?;
         let slot = self.take_track(project, id)?;
         // One that did not get its notes keeps no slot.
-        self.send_midi(project, slot, mix, data)
+        self.send_midi(project, slot, mix, data, keep)
             .inspect_err(|_| self.free_tracks(project))?;
         self.sync_channels(project)?;
         self.sync_chains(project)?;
@@ -3177,6 +3227,7 @@ impl Server {
         slot: usize,
         mix: PartMix,
         data: Option<PartData>,
+        keep: bool,
     ) -> Result<(), (i64, String)> {
         let part = FIRST_TRACK + slot;
         // The mute first: a muted track's new notes never sound.
@@ -3187,10 +3238,19 @@ impl Server {
             notes.mute = mix.mute;
         }
         if let Some(data) = data {
-            self.send(Command::Part {
-                project,
-                part,
-                data: Some(Box::new(data.clone())),
+            let sent = Box::new(data.clone());
+            self.send(if keep {
+                Command::PartNotes {
+                    project,
+                    part,
+                    data: sent,
+                }
+            } else {
+                Command::Part {
+                    project,
+                    part,
+                    data: Some(sent),
+                }
             })?;
             let mute = mix.mute;
             self.midi[project][slot] = Some(StoredNotes { data, mute });
@@ -5735,6 +5795,58 @@ mod tests {
     }
 
     #[test]
+    fn midi_is_recorded_while_the_loop_goes_on() {
+        let (mut s, mut r) = engine();
+        let start = |s: &mut Server, more: Value| {
+            let mut p = json!({ "midi": true, "loop": true });
+            p.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            let line = json!({ "jsonrpc": "2.0", "id": 1, "method": "record.start", "params": p });
+            s.handle(&line.to_string())
+        };
+        let refused =
+            |reply: Reply| matches!(reply, Reply::Answer(v) if v["error"]["code"] == -32602);
+        assert!(refused(start(&mut s, json!({}))), "no loop");
+        let bars = json!({ "on": true, "startBar": 2, "endBar": 3 });
+        call(&mut s, "transport.loop", bars);
+        let takes = json!({ "takes": [{ "path": "C:/a.wav", "channels": [1] }] });
+        assert!(refused(start(&mut s, takes)), "only MIDI");
+        assert!(matches!(
+            start(&mut s, json!({})),
+            Reply::RecordStart { tick: 3_840, .. }
+        ));
+        s.shared.reset_recording();
+        s.shared.input_flowing.store(true, Ordering::Relaxed);
+        s.begin_recording(3_840, Vec::new()).unwrap();
+        let ticks = |s: &mut Server| call(s, "record.ticks", json!({ "times": [1] }));
+        assert_eq!(ticks(&mut s)["result"], Value::Null, "counting in");
+
+        // The count-in's bar, then one and a half of the loop's.
+        for _ in 0..500 {
+            r.render(&mut [0.0; 960]);
+        }
+        let recording = &s.meters(Instant::now())["params"]["recording"];
+        assert_eq!(recording["pass"], 2, "{recording}");
+        s.take_stamps();
+        let clock = s.clock.as_mut().unwrap();
+        for (i, stamp) in clock.stamps.iter_mut().enumerate() {
+            stamp.ns = i as u64 * 10_000_000;
+        }
+        while s.shared.now_ns() < 5_000_000_000 {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let told = ticks(&mut s)["result"].clone();
+        assert_eq!(told["lap"], 3_840);
+        assert!(
+            (5_700..5_800).contains(&told["len"].as_i64().unwrap()),
+            "{told}"
+        );
+        assert_eq!(s.end_recording(&[]).unwrap().midi.unwrap()["lap"], 3_840);
+        assert_eq!(ticks(&mut s)["error"]["code"], -32005);
+    }
+
+    #[test]
     fn a_key_played_now_sounds_on_its_track_while_stopped() {
         let (mut s, mut r) = engine();
         call(&mut s, "project.set", json!({ "id": "p" }));
@@ -5753,6 +5865,10 @@ mod tests {
         let set = json!({ "project": "p", "track": "m1", "instrument": "lead", "notes": [] });
         call(&mut s, "midi.set", set);
         assert_eq!(note(&mut s, 128).0, Some(-32602));
+        let kept = json!({ "project": "p", "track": "m1", "instrument": "lead",
+                           "notes": [[960, 480, 60, 90]], "keep": true });
+        call(&mut s, "midi.set", kept);
+        assert_eq!(s.midi[0][0].as_ref().unwrap().data.notes.len(), 1);
         let (fault, peak) = note(&mut s, 100);
         assert!(fault.is_none() && peak > 0.02, "{fault:?} {peak}");
         let (_, peak) = note(&mut s, 0);
