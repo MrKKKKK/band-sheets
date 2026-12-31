@@ -1729,6 +1729,27 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
           ),
         ).toBeInTheDocument();
         expect(stop).toHaveBeenCalledTimes(1);
+
+        // The next recording goes on.
+        act(() => engine.set({ state: 'running' }));
+        const button = screen.getByRole('button', { name: '録音' });
+        await waitFor(() => expect(button).toBeEnabled());
+        await record(engine);
+        expect(stop).toHaveBeenCalledTimes(1);
+
+        // Also one that dies before the meters showed it.
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await waitFor(() => expect(stop).toHaveBeenCalledTimes(2));
+        act(() => engine.set({ meters: null }));
+        await screen.findByRole('button', { name: '録音' });
+        const start = engine.recordStart;
+        engine.recordStart = async (...takes) => {
+          const answer = await start(...takes);
+          engine.set({ state: 'restarting', meters: null });
+          return answer;
+        };
+        fireEvent.click(screen.getByRole('button', { name: '録音' }));
+        await waitFor(() => expect(stop).toHaveBeenCalledTimes(3));
       });
 
       it('records MIDI alone at a practice speed', async () => {

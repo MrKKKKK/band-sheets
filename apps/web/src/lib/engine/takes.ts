@@ -21,7 +21,7 @@ import {
   type MidiSound,
 } from '../timeline';
 import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
-import { atOfPlace, resolveClips } from './timeline';
+import { atOfPlace, resolveClips, tickOf } from './timeline';
 
 /** One take of `engine_record_start`: the input's channels, one or two. */
 export interface WantedTake {
@@ -148,7 +148,7 @@ export interface PlacedMidi {
   /** The track as it was, for a song that no longer has it. */
   name: string;
   sound: MidiSound;
-  /** The kit it was played with, when the track's line names none. */
+  /** The kit it was played with: written when the track's line has none. */
   kit?: string;
 }
 
@@ -254,7 +254,9 @@ export function addTakes(
     ),
   ];
 
-  const start = times.tick;
+  // Where the clips are: `times.tick` went through seconds, and may be a
+  // tick early.
+  const start = tickOf(engine, place);
   const audioEnd = start + ticksOf(times.len, times.rate, engine.tempo);
   for (const p of resolveClips(song, engine)) {
     const c = p.clip;
@@ -267,7 +269,7 @@ export function addTakes(
       from +
       (p.midi ? c.len : ticksOf(c.len, c.rate ?? times.rate, engine.tempo));
     const end = p.midi ? start + midi.len : audioEnd;
-    if (from >= end || start >= to) continue;
+    if (end <= start || from >= end || start >= to) continue;
     const i = lines.indexOf(c.line);
     if (i >= 0) lines[i] = setClipField(c, 'mute', '1');
   }

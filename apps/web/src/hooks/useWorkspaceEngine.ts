@@ -978,6 +978,9 @@ export function useWorkspaceEngine(
   const takeTracks = useRef<{ id: string | null; name: string }[]>([]);
   // … and the MIDI tracks recorded with them (D11).
   const takeMidi = useRef<(WantedMidi & { name: string })[]>([]);
+  // The take in the meters: seen there, and asked to stop (once is enough
+  // when the engine died).
+  const takeLife = useRef({ seen: false, asked: false });
   // Plugin windows opened in this song (D7-3b): when one closes (`seen` =
   // the status listed it), its plugin's state is stored and its line names
   // it. Only these: a plugin nobody opened keeps the state its line names.
@@ -1212,6 +1215,7 @@ export function useWorkspaceEngine(
   const stopTake = useCallback(async () => {
     if (!engine || taskRunning.current) return;
     taskRunning.current = true;
+    takeLife.current.asked = true;
     setRecordBusy(true);
     // Hashing and copying long takes can take a while (not after a count-in
     // that was stopped: nothing is kept then).
@@ -1296,7 +1300,7 @@ export function useWorkspaceEngine(
                 track: made.track,
                 name: want?.name ?? made.track,
                 sound: want?.sound ?? 'chords',
-                kit: made.kit,
+                kit: made.kit ?? want?.kit,
               },
             ]
           : [],
@@ -1483,6 +1487,7 @@ export function useWorkspaceEngine(
         })),
       );
       recordingRef.current = true;
+      takeLife.current = { seen: false, asked: false };
       takePlace.current = place;
       takeSong.current = inSong;
       takeTracks.current = wanted;
@@ -1548,14 +1553,18 @@ export function useWorkspaceEngine(
 
   // An engine that died took the recording with it: asked for all the same,
   // which says where what was recorded until then is.
-  const takeSeen = useRef(false);
+  const engineDown = status !== null && status.state !== 'running';
   useEffect(() => {
-    if (recordingMeters) takeSeen.current = true;
-    else if (takeSeen.current && !recordBusy) {
-      takeSeen.current = false;
-      if (takePlace.current) void stopTake();
-    }
-  }, [recordingMeters, recordBusy, stopTake]);
+    const life = takeLife.current;
+    if (recordingMeters) life.seen = true;
+    else if (
+      takePlace.current &&
+      !recordBusy &&
+      !life.asked &&
+      (life.seen || engineDown)
+    )
+      void stopTake();
+  }, [recordingMeters, recordBusy, engineDown, stopTake]);
 
   // Leaving the workspace or switching songs stops a take (the mic
   // closes) and stores it; only the song it began in gets its line.

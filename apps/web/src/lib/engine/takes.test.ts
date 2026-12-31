@@ -217,6 +217,26 @@ describe('addTakes', () => {
       expect(midi(out, [drums({ kit: 'gm' })])).not.toContain('kit: gm');
     });
 
+    it('leaves a clip that ends where the new one starts', () => {
+      const line = `{x_clip: c1 | m1 | ${OLD} | bar: 1.1 | in: 0 | len: ${BAR}}`;
+      const text = `${BASE}{x_track: m1 | ドラム | midi | sound: drums}\n${line}\n`;
+      const song = parseSong(text);
+      const engine = songToEngine(song);
+      // The engine's tick may be rounded down.
+      const times = { rate: 0, in: 0, len: 0, tick: BAR - 1 };
+      const out = addTakes(
+        text,
+        song,
+        engine,
+        times,
+        [],
+        { bar: 2, beat: 1 },
+        '録音',
+        { len: BAR, clips: [drums()] },
+      );
+      expect(out).toContain(`${line}\n{x_clip: midi-1 |`);
+    });
+
     it('makes a track that is gone again', () => {
       const text = `${BASE}{x_track: m1 | 声 | audio}\n`;
       expect(midi(text, [drums({ kit: 'ad5' })])).toContain(

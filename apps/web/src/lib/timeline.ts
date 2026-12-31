@@ -782,7 +782,7 @@ export function setTrackKitLine(
   track: TimelineTrack,
   kit: string,
 ): string | undefined {
-  return setTrackSetting(track, 'kit', cleanField(kit));
+  return setTrackSetting(track, 'kit', cleanField(kit) || undefined);
 }
 
 /**
