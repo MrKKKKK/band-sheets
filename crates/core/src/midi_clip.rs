@@ -409,7 +409,7 @@ impl MidiClip {
                         passes[now as usize].push(*m);
                     }
                     let tick = m.tick.max(start);
-                    let to = if over && next > now {
+                    let to = if over && next > now && !played[next as usize] {
                         &mut waiting
                     } else {
                         &mut passes[next as usize]
@@ -844,6 +844,8 @@ mod tests {
             let sounding = (passes[1].1).sounding(&Sound::Drums(&Kit::from_text("ad5")));
             let keys: Vec<_> = sounding.iter().map(|s| (s.at, s.key)).collect();
             assert_eq!(keys, [(0, 42), (480, 46)]);
+            // What came between the early note and beat 1 stays too.
+            assert!(passes[1].1.events().contains(&cc(1, 1, 30)));
         }
 
         // A pass with only an early note has them too.
