@@ -1,12 +1,17 @@
 //! A `.mid` file from another program (issue #340, D11, docs/midi-design.md
 //! §4): which tracks it makes in a song, each with its clip, and the tempo
-//! it was written at. Desktop only, like [`crate::midi_clip`].
+//! it was written at. And the way back: a song's tracks as a file for another
+//! program. Desktop only, like [`crate::midi_clip`].
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use midly::{Format, MetaMessage, Smf, TrackEvent, TrackEventKind};
+use midly::num::{u15, u24, u28};
+use midly::{Format, Header, MetaMessage, Smf, Timing, TrackEvent, TrackEventKind};
 
-use crate::midi_clip::{MidiClip, NotMidi, TICKS_PER_QUARTER, file_tick, open, read_track};
+use crate::midi_clip::{
+    MidiClip, NotMidi, TICKS_PER_QUARTER, end_of_track, file_tick, open, read_track,
+};
+use crate::play::Kit;
 
 /// The channel General MIDI keeps for drums (the tenth).
 const DRUMS: u8 = 9;
@@ -89,6 +94,88 @@ impl MidiFile {
     pub fn end(&self) -> u32 {
         self.tracks.iter().map(|t| t.clip.end()).max().unwrap_or(0)
     }
+}
+
+/// A track of a song, to be written.
+pub struct SongTrack<'a> {
+    pub name: &'a str,
+    /// Of a drum track.
+    pub kit: Option<Kit>,
+    /// Each as it plays: where in the song, what (cut), and how long.
+    pub clips: Vec<(u32, MidiClip, u32)>,
+}
+
+/// A file of format 1, and how many notes are in it: a track with the title,
+/// the tempo and the time signatures (`bars`, every bar's from the first on),
+/// then the song's, each on a channel of its own, drums on the tenth.
+pub fn write(title: &str, bpm: f64, bars: &[(u32, u32)], tracks: &[SongTrack]) -> (Vec<u8>, usize) {
+    let meta = |delta, meta| TrackEvent {
+        delta: u28::new(delta),
+        kind: TrackEventKind::Meta(meta),
+    };
+    let us = (60e6 / bpm)
+        .round()
+        .clamp(1.0, f64::from(u24::max_value().as_int()));
+    let mut conductor = vec![
+        meta(0, MetaMessage::TrackName(title.as_bytes())),
+        meta(0, MetaMessage::Tempo(u24::new(us as u32))),
+    ];
+    let (mut waited, mut now) = (0, None);
+    for &(num, den) in bars {
+        // A file can say no other ones.
+        let sayable = (1..=255).contains(&num) && den.is_power_of_two() && den <= 64;
+        if sayable && now != Some((num, den)) {
+            now = Some((num, den));
+            let power = den.trailing_zeros() as u8;
+            // The click is on the written beat.
+            let click = (96 / den).max(1) as u8;
+            let signature = MetaMessage::TimeSignature(num as u8, power, click, 8);
+            conductor.push(meta(std::mem::take(&mut waited), signature));
+        }
+        let ticks = f64::from(num) * f64::from(TICKS_PER_QUARTER) * 4.0 / f64::from(den.max(1));
+        waited = waited
+            .saturating_add(ticks.round() as u32)
+            .min(u28::max_value().as_int());
+    }
+    conductor.push(end_of_track());
+    let mut written = vec![conductor];
+    let mut count = 0;
+    let mut channels = (0..16).filter(|c| *c != DRUMS).cycle();
+    for track in tracks {
+        let channel = match track.kit {
+            Some(_) => DRUMS,
+            None => channels.next().unwrap_or(0),
+        };
+        let mut clips: Vec<_> = track.clips.iter().collect();
+        clips.sort_by_key(|(at, ..)| *at);
+        let mut whole = MidiClip::default();
+        // Where the clips so far end: what they still hold is let go of
+        // there, unless the next one begins before (they lie over each other).
+        let mut end = 0;
+        for (at, clip, len) in clips {
+            if *at >= end {
+                whole = whole.let_go(end);
+            }
+            whole = whole.with(&clip.for_others(*len, channel, track.kit.as_ref()), *at);
+            end = end.max(at.saturating_add(*len));
+        }
+        whole = whole.let_go(end);
+        count += whole.notes().len();
+        let mut events = vec![meta(0, MetaMessage::TrackName(track.name.as_bytes()))];
+        events.extend(whole.track_events());
+        events.push(end_of_track());
+        written.push(events);
+    }
+    let smf = Smf {
+        header: Header::new(
+            Format::Parallel,
+            Timing::Metrical(u15::new(TICKS_PER_QUARTER)),
+        ),
+        tracks: written,
+    };
+    let mut out = Vec::new();
+    smf.write(&mut out).expect("a Vec takes every byte");
+    (out, count)
 }
 
 fn metas<'a>(track: &'a [TrackEvent<'a>]) -> impl Iterator<Item = (u64, MetaMessage<'a>)> {
@@ -346,5 +433,112 @@ mod tests {
         assert_eq!(there.events()[0].at, 2880);
         // The song's own tempo changes nothing.
         assert_eq!(in_seconds(&clip, &[(0, 500_000)], 120.0), clip);
+    }
+
+    #[test]
+    fn a_song_is_written_for_other_programs() {
+        use crate::midi_clip::{Event, Note};
+        let note = |at, len, key| Note {
+            at,
+            len,
+            channel: 3,
+            key,
+            velocity: 90,
+            release: 64,
+        };
+        let pedal = |at, value| Event {
+            at,
+            channel: 3,
+            change: Change::Control { number: 64, value },
+        };
+        let keys = MidiClip::new(
+            vec![note(0, 480, 60), note(960, 1920, 64)],
+            vec![pedal(0, 127)],
+        );
+        let kit = Kit::from_text("ad5, 49=-");
+        // An aD5's own snare rim, and a pad that is taken out.
+        let drums = MidiClip::new(vec![note(0, 10, 38), note(480, 10, 49)], vec![pedal(5, 9)]);
+        let (bytes, count) = write(
+            "夜の坂道",
+            96.0,
+            &[(4, 4), (4, 4), (7, 8), (4, 4)],
+            &[
+                SongTrack {
+                    name: "ピアノ",
+                    kit: None,
+                    // Not in their order; the first is cut in its last note.
+                    clips: vec![(3840, keys.clone(), 960), (0, keys, 1920)],
+                },
+                SongTrack {
+                    name: "ドラム",
+                    kit: Some(kit),
+                    clips: vec![(3840, drums, 3840)],
+                },
+                SongTrack {
+                    name: "ベース",
+                    kit: None,
+                    clips: vec![(0, MidiClip::new(vec![note(0, 1, 40)], vec![]), 960)],
+                },
+            ],
+        );
+        assert_eq!(count, 5);
+        let file = MidiFile::read(&bytes).unwrap();
+        assert_eq!(file.tempos, [(0, 625_000)]);
+        let names: Vec<_> = file
+            .tracks
+            .iter()
+            .map(|t| (t.name.as_str(), t.drums))
+            .collect();
+        assert_eq!(
+            names,
+            [("ピアノ", false), ("ドラム", true), ("ベース", false)]
+        );
+        let piano = &file.tracks[0].clip;
+        let places: Vec<_> = piano
+            .notes()
+            .iter()
+            .map(|n| (n.at, n.len, n.channel))
+            .collect();
+        assert_eq!(places, [(0, 480, 0), (960, 960, 0), (3840, 480, 0)]);
+        let pedals: Vec<_> = (piano.events().iter())
+            .map(|e| match e.change {
+                Change::Control { number: 64, value } => (e.at, value),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(pedals, [(0, 127), (1920, 0), (3840, 127), (4800, 0)]);
+
+        // Two that lie over each other: the pedal stays down in the later.
+        let held = |at| {
+            (
+                at,
+                MidiClip::new(vec![note(0, 9, 60)], vec![pedal(0, 127)]),
+                960,
+            )
+        };
+        let over = SongTrack {
+            name: "",
+            kit: None,
+            clips: vec![held(0), held(480)],
+        };
+        let (over, _) = write("", 120.0, &[], &[over]);
+        let over = MidiFile::read(&over).unwrap();
+        let events = over.tracks[0].clip.events();
+        let places: Vec<_> = events.iter().map(|e| e.at).collect();
+        assert_eq!(places, [0, 480, 1440]);
+        let hits = &file.tracks[1].clip;
+        assert_eq!((hits.notes().len(), hits.events().len()), (1, 0));
+        assert_eq!((hits.notes()[0].at, hits.notes()[0].channel), (3840, DRUMS));
+        assert_eq!(file.tracks[2].clip.notes()[0].channel, 1);
+
+        let smf = Smf::parse(&bytes).unwrap();
+        assert_eq!(smf.header.format, Format::Parallel);
+        let signatures: Vec<_> = metas(&smf.tracks[0])
+            .filter_map(|(at, meta)| match meta {
+                MetaMessage::TimeSignature(num, power, ..) => Some((at, num, power)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(signatures, [(0, 4, 2), (7680, 7, 3), (11040, 4, 2)]);
     }
 }

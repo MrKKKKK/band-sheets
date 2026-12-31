@@ -52,3 +52,18 @@ export const exportSetSongOf = (id: string) =>
     s2: { title: '曲A', text: songB('曲A', 120) },
     gone: { title: '新曲（仮）', text: null },
   })[id] ?? null;
+
+/** 2 bars of 3/4 with MIDI tracks: a muted clip, and a track without any. */
+export const MIDI_SONG = `{title: 夜の坂道}
+{tempo: 96}
+{time: 3/4}
+{start_of_verse: A}
+[C]------|[G]------|
+{end_of_verse}
+{x_track: m1 | ピアノ | midi | sound: chords}
+{x_track: m2 | aD5 | midi | sound: drums | kit: ad5}
+{x_track: m3 | 空 | midi}
+{x_clip: midi-1 | m1 | ${'e'.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 2880}
+{x_clip: midi-2 | m1 | ${'f'.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 2880 | mute: 1}
+{x_clip: midi-3 | m2 | ${'f'.repeat(64)}.mid | bar: 2.1 | in: 0 | len: 960}
+`;

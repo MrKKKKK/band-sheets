@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { createFakeAudioEngine } from '../../lib/engine/fakeAudioEngine';
 import { createSongTextStore } from '../../lib/engine/songText';
-import { EXPORT_SONG } from '../../lib/songExport/exportFixture';
+import { EXPORT_SONG, MIDI_SONG } from '../../lib/songExport/exportFixture';
 import {
   createFakeExports,
   type FakeExports,
@@ -15,9 +15,9 @@ import {
   type WorkspaceMode,
 } from '../Workspace/WorkspaceFrame';
 
-const songText = () => {
+const songText = (text: string) => {
   const store = createSongTextStore();
-  store.set(EXPORT_SONG);
+  store.set(text);
   return store;
 };
 
@@ -27,14 +27,16 @@ function Frame({
   initialView = 'score',
   mode = 'production',
   mine = 3,
+  song = EXPORT_SONG,
 }: {
   exports: FakeExports;
   engine?: ReturnType<typeof createFakeAudioEngine>;
   initialView?: WorkspaceView;
   mode?: WorkspaceMode;
   mine?: number | null;
+  song?: string;
 }) {
-  const [text] = useState(songText);
+  const [text] = useState(() => songText(song));
   const [on] = useState(engine);
   const [view, setView] = useState(initialView);
   return (
@@ -546,5 +548,83 @@ describe('writing its stems (#328)', () => {
     await go();
     expect(await screen.findByRole('alert')).toHaveTextContent('同期フォルダ');
     expect(exports.requests).toHaveLength(0);
+  });
+});
+
+describe('writing the MIDI tracks to a .mid (#340)', () => {
+  it('writes all of them and says what is in the file', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} song={MIDI_SONG} />);
+    await open();
+    await press('MIDI');
+    expect(
+      await screen.findByRole('radio', { name: 'MIDI のトラック全部（2 本）' }),
+    ).toBeChecked();
+    expect(screen.queryByRole('radio', { name: /^選んだ/ })).toBeNull();
+    await press('書き出す…');
+    await seen('✓ 書き出しました');
+    expect(screen.getByRole('dialog')).toHaveTextContent(
+      '2 トラック · 音符 200 個',
+    );
+    expect(screen.getByTestId('export-path')).toHaveTextContent('夜の坂道.mid');
+    expect(exports.midiRequests[0].tracks.map((t) => t.id)).toEqual([
+      'm1',
+      'm2',
+    ]);
+    await press('フォルダーを開く');
+    expect(exports.revealed).toBe(1);
+    await press('設定を変えてもう一度');
+    expect(await button('書き出す…')).toBeEnabled();
+  });
+
+  it('writes only the track chosen in the MIX view', async () => {
+    const exports = createFakeExports();
+    render(<Frame exports={exports} song={MIDI_SONG} initialView="mix" />);
+    await userEvent.click(await screen.findByRole('button', { name: 'aD5' }));
+    await open();
+    await press('MIDI');
+    await userEvent.click(
+      await screen.findByRole('radio', { name: '選んだトラック（aD5）' }),
+    );
+    await press('書き出す…');
+    await seen('✓ 書き出しました');
+    expect(exports.midiRequests[0].name).toBe('夜の坂道 - aD5');
+  });
+
+  it('stays with the choices when nothing was written', async () => {
+    const exports = createFakeExports();
+    exports.midiAnswers = [
+      null,
+      { refused: 'syncFolder' },
+      { refused: 'empty', waiting: ['midi-1'], failed: [] },
+      { refused: 'empty', waiting: [], failed: [] },
+    ];
+    render(<Frame exports={exports} song={MIDI_SONG} />);
+    await open();
+    await press('MIDI');
+    await press('書き出す…');
+    expect(screen.queryByRole('alert')).toBeNull();
+    await press('書き出す…');
+    expect(await screen.findByRole('alert')).toHaveTextContent('同期フォルダ');
+    await press('書き出す…');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '読めないクリップ：ピアノ の midi-1（1 小節目）',
+      ),
+    );
+    await press('書き出す…');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '音符がありませんでした。',
+      ),
+    );
+  });
+
+  it('has nothing to write without MIDI tracks', async () => {
+    render(<Frame exports={createFakeExports()} />);
+    await open();
+    await press('MIDI');
+    await screen.findByText('この曲には MIDI のトラックがありません。');
+    expect(await button('書き出す…')).toBeDisabled();
   });
 });

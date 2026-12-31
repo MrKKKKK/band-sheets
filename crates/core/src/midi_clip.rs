@@ -21,6 +21,9 @@ const EARLY: i64 = TICKS_PER_QUARTER as i64 / 4;
 /// that pass's first: a sixteenth would take the last one of the pattern.
 const EARLY_PASS: i64 = TICKS_PER_QUARTER as i64 / 16;
 
+/// The bend of a wheel at rest.
+const NO_BEND: u16 = 0x2000;
+
 /// The last tick a file can hold in one step.
 const MAX_TICK: u32 = (1 << 28) - 1;
 
@@ -513,10 +516,76 @@ impl MidiClip {
         out
     }
 
-    /// The Standard MIDI File (format 0). At one tick the ends of notes
+    /// Its first `len` ticks for another program's file, on `channel`: drums
+    /// as the General MIDI keys they sound as, and without the kit's own
+    /// controllers; keys as they are.
+    pub(crate) fn for_others(&self, len: u32, channel: u8, kit: Option<&Kit>) -> Self {
+        let clip = self.cut(0, len);
+        if let Some(kit) = kit {
+            let hits = clip.sounding(&Sound::Drums(kit)).into_iter();
+            let notes = hits.map(|h| Note {
+                at: h.at,
+                len: h.len,
+                channel,
+                key: h.key,
+                velocity: h.velocity,
+                release: RELEASE,
+            });
+            return Self::new(notes.collect(), Vec::new());
+        }
+        let notes = clip.notes.iter().map(|n| Note { channel, ..*n });
+        let events = clip.events.iter().map(|e| Event { channel, ..*e });
+        Self::new(notes.collect(), events.collect())
+    }
+
+    /// What a controller of its one channel still holds is let go of at
+    /// `at`: a pedal must not reach into what comes later.
+    pub(crate) fn let_go(mut self, at: u32) -> Self {
+        let mut held = Held::default();
+        self.events.iter().for_each(|e| held.put(*e));
+        let rest = held.0.iter().filter_map(|e| {
+            let change = match e.change {
+                // The modulation wheel and the pedals.
+                Change::Control {
+                    number: number @ (1 | 64..=69),
+                    value: 1..,
+                } => Some(Change::Control { number, value: 0 }),
+                Change::Bend { value } if value != NO_BEND => Some(Change::Bend { value: NO_BEND }),
+                Change::ChannelPressure { value: 1.. } => {
+                    Some(Change::ChannelPressure { value: 0 })
+                }
+                _ => None,
+            };
+            change.map(|change| Event {
+                at,
+                channel: e.channel,
+                change,
+            })
+        });
+        self.events.extend(rest);
+        Self::new(self.notes, self.events)
+    }
+
+    /// The Standard MIDI File (format 0).
+    pub fn to_smf(&self) -> Vec<u8> {
+        let mut track = self.track_events();
+        track.push(end_of_track());
+        let mut out = Vec::new();
+        let smf = Smf {
+            header: Header::new(
+                Format::SingleTrack,
+                Timing::Metrical(u15::new(TICKS_PER_QUARTER)),
+            ),
+            tracks: vec![track],
+        };
+        smf.write(&mut out).expect("a Vec takes every byte");
+        out
+    }
+
+    /// As a file's track, without its end. At one tick the ends of notes
     /// come first, then the other messages, then the notes, so that a
     /// controller sent just before a note is there when it begins.
-    pub fn to_smf(&self) -> Vec<u8> {
+    pub(crate) fn track_events(&self) -> Vec<TrackEvent<'static>> {
         let mut messages: Vec<(u32, u8, u8, MidiMessage)> = Vec::new();
         for n in &self.notes {
             let key = u7::new(n.key);
@@ -556,7 +625,7 @@ impl MidiClip {
         // Stable: the order above holds within one kind.
         messages.sort_by_key(|(at, rank, ..)| (*at, *rank));
         let mut last = 0;
-        let mut track: Vec<TrackEvent> = messages
+        messages
             .into_iter()
             .map(|(at, _, channel, message)| TrackEvent {
                 delta: u28::new(at - std::mem::replace(&mut last, at)),
@@ -565,21 +634,7 @@ impl MidiClip {
                     message,
                 },
             })
-            .collect();
-        track.push(TrackEvent {
-            delta: u28::new(0),
-            kind: TrackEventKind::Meta(midly::MetaMessage::EndOfTrack),
-        });
-        let mut out = Vec::new();
-        let smf = Smf {
-            header: Header::new(
-                Format::SingleTrack,
-                Timing::Metrical(u15::new(TICKS_PER_QUARTER)),
-            ),
-            tracks: vec![track],
-        };
-        smf.write(&mut out).expect("a Vec takes every byte");
-        out
+            .collect()
     }
 
     /// Reads a file of any resolution, all its tracks together. A file cut
@@ -602,6 +657,13 @@ impl MidiClip {
             Change::Program { program } => Some(program),
             _ => None,
         })
+    }
+}
+
+pub(crate) fn end_of_track() -> TrackEvent<'static> {
+    TrackEvent {
+        delta: u28::new(0),
+        kind: TrackEventKind::Meta(midly::MetaMessage::EndOfTrack),
     }
 }
 

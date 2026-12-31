@@ -454,10 +454,13 @@ export function WorkspaceFrame({
   const [loopBars, setLoopBars] = useState({ first: 1, last: 4 });
   // The MIX view's chosen strip (the arrange view opens one).
   const [mixStrip, setMixStrip] = useState<string | null>(null);
+  // The arrange view's chosen track, for the export of 「MIDI」.
+  const [arrangeTrack, setArrangeTrack] = useState<string | null>(null);
   const [mixStripFor, setMixStripFor] = useState(songId);
   if (mixStripFor !== songId) {
     setMixStripFor(songId);
     setMixStrip(null);
+    setArrangeTrack(null);
   }
   const meters = audio.status?.meters ?? null;
   const loopOn = Boolean(meters?.loop);
@@ -1197,6 +1200,7 @@ export function WorkspaceFrame({
             loop={audio.loop}
             loopPass={audio.recordingPass}
             onInstrument={() => void heard.read()}
+            onSelectTrack={setArrangeTrack}
             onOpenMix={(key) => {
               setMixStrip(key);
               onView('mix');
@@ -1292,6 +1296,12 @@ export function WorkspaceFrame({
                   failedClips: audio.failedClips,
                   checking: exportChecking > 0,
                   mine: mineCount,
+                  selectedTracks: [
+                    view === 'mix' && mixStrip?.startsWith('track:')
+                      ? mixStrip.slice('track:'.length)
+                      : null,
+                    arrangeTrack,
+                  ].filter((id) => id !== null),
                 }
               : null
           }

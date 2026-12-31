@@ -7,6 +7,7 @@ import {
   BLOB,
   EXPORT_SET,
   EXPORT_SONG,
+  MIDI_SONG,
   exportSetSongOf,
 } from '../../lib/songExport/exportFixture';
 import {
@@ -18,13 +19,19 @@ import { WorkspaceFrame } from '../Workspace/WorkspaceFrame';
 
 let exports: FakeExports;
 
-function Frame({ set = false }: { set?: boolean }) {
+function Frame({
+  set = false,
+  song = EXPORT_SONG,
+}: {
+  set?: boolean;
+  song?: string;
+}) {
   const [commands] = useState(() => (exports = createFakeExports()));
   const [engine] = useState(createFakeAudioEngine);
   const [view, setView] = useState<WorkspaceView>('mix');
   const [text] = useState(() => {
     const store = createSongTextStore();
-    store.set(set ? EXPORT_SET : EXPORT_SONG);
+    store.set(set ? EXPORT_SET : song);
     return store;
   });
   return (
@@ -292,6 +299,42 @@ export const StemsClipped: Story = {
     const d = await beginStems(canvasElement);
     exports.finishStems({ vo: 1.58, gt: 0.8 });
     await expect(await d.findByRole('alert')).toHaveTextContent('2 本');
+  },
+};
+
+const openMidi = async (canvasElement: HTMLElement) => {
+  const c = within(canvasElement);
+  await userEvent.click(await c.findByRole('button', { name: 'aD5' }));
+  const d = await open(canvasElement);
+  await userEvent.click(await d.findByRole('button', { name: 'MIDI' }));
+  return d;
+};
+
+export const Midi: Story = {
+  args: { song: MIDI_SONG },
+  play: async ({ canvasElement }) => {
+    const d = await openMidi(canvasElement);
+    await expect(
+      await d.findByRole('radio', { name: '選んだトラック（aD5）' }),
+    ).toBeVisible();
+  },
+};
+
+export const MidiDone: Story = {
+  args: { song: MIDI_SONG },
+  play: async ({ canvasElement }) => {
+    const d = await openMidi(canvasElement);
+    exports.midiAnswers = [
+      {
+        path: 'C:\\Users\\me\\Music\\夜の坂道.mid',
+        tracks: 2,
+        notes: 1204,
+        waiting: ['midi-3'],
+        failed: [],
+      },
+    ];
+    await userEvent.click(await d.findByRole('button', { name: '書き出す…' }));
+    await expect(await d.findByTestId('export-left')).toHaveTextContent('aD5');
   },
 };
 
