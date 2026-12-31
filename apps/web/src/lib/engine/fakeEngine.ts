@@ -2,6 +2,7 @@
 import {
   DEFAULT_AUDIO_SETTINGS,
   type AudioSettings,
+  type BlobNote,
   type BlobPeaks,
   type EngineDevices,
   type EngineCommands,
@@ -117,6 +118,32 @@ export interface FakeEngine extends EngineCommands {
   calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Sets what `status()` answers next (merged). */
   set(over: Partial<EngineStatus>): void;
+}
+
+/** `settings` with a MIDI track's port kept as the desktop does. */
+export function withTrackMidi(
+  settings: AudioSettings,
+  song: string,
+  track: string,
+  device: string | null,
+): AudioSettings {
+  const kept = (settings.trackMidi ?? []).filter(
+    (x) => x.song !== song || x.track !== track,
+  );
+  return {
+    ...settings,
+    trackMidi: device === null ? kept : [...kept, { song, track, device }],
+  };
+}
+
+/** Made-up notes of a MIDI clip's file: `bars` bars of eighths, C3 … G3. */
+export function fakeNotes(bars = 8): BlobNote[] {
+  return Array.from({ length: bars * 8 }, (_, i) => [
+    i * 480,
+    400,
+    [60, 64, 67, 64][i % 4],
+    100,
+  ]);
 }
 
 /**
@@ -276,7 +303,12 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     },
     audioSettings: async () => audio,
     setAudio: async (settings) => {
-      audio = { ...settings, trackInputs: audio.trackInputs, send: audio.send };
+      audio = {
+        ...settings,
+        trackInputs: audio.trackInputs,
+        trackMidi: audio.trackMidi,
+        send: audio.send,
+      };
       if (state.state === 'running')
         state = { ...state, hello: helloFor(audio) };
       return state;
@@ -297,6 +329,10 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       };
       return audio;
     },
+    setTrackMidi: async (song, track, device) => {
+      audio = withTrackMidi(audio, song, track, device);
+      return audio;
+    },
     setSend: async (send) => {
       audio = { ...audio, send };
       return { bridge: null };
@@ -315,6 +351,8 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       if (missingBlobs.has(blob)) return { waiting: true };
       return fakeBlobPeaks(blob);
     },
+    midiNotes: async (blob) =>
+      missingBlobs.has(blob) ? { waiting: true } : { notes: fakeNotes() },
     insertState: async (who) => {
       stateCalls.push(who);
       if (state.state !== 'running')

@@ -4,6 +4,7 @@ import { expect, userEvent, within } from 'storybook/test';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { useAudioImport } from '../../hooks/useAudioImport';
 import {
   createFakeImports,
@@ -42,6 +43,32 @@ const SONG = `{title: スラーの確認}
 {x_clip: lost | zz | ${GUITAR} | bar: 2.1 | in: 0 | len: 100}
 `;
 
+const NOTES = `${'12'.repeat(32)}.mid`;
+const LATE_MIDI = `${'34'.repeat(32)}.mid`;
+const BAD_MIDI = `${'56'.repeat(32)}.mid`;
+const MIDI = createFakeMidi({
+  inputs: ['aD5', 'nanoKONTROL2'],
+  mappings: [
+    {
+      action: 'viewer.next',
+      trigger: { kind: 'cc', number: 64, channel: 1 },
+      device: 'nanoKONTROL2',
+    },
+  ],
+});
+
+/** Three MIDI tracks (D11), a clip in each state. */
+const MIDI_SONG = `${SONG}{x_track: dr | aD5 | midi | sound: drums | kit: ad5}
+{x_track: pf | ピアノ | midi}
+{x_track: ld | リード | midi | sound: lead}
+{x_clip: midi-1 | dr | ${NOTES} | at: Intro#1 1.1 | bar: 1.1 | in: 0 | len: 15360}
+{x_clip: midi-2 | dr | ${NOTES} | at: A#1 3.1 | bar: 5.1 | in: 0 | len: 15360 | mute: 1}
+{x_clip: midi-3 | pf | ${NOTES} | at: A#1 1.1 | bar: 3.1 | in: 0 | len: 15360}
+{x_clip: midi-6 | pf | ${LATE_MIDI} | at: サビ#1 1.1 | bar: 7.1 | in: 0 | len: 15360}
+{x_clip: midi-4 | ld | ${NOTES} | at: Intro#1 1.1 | bar: 1.1 | in: 0 | len: 11520}
+{x_clip: midi-7 | ld | ${BAD_MIDI} | at: A#1 3.1 | bar: 5.1 | in: 0 | len: 15360}
+`;
+
 const nothing = async () => {};
 
 function Arrange({
@@ -61,6 +88,14 @@ function Arrange({
   const [engine] = useState(() => {
     const e = createFakeEngine({ state: 'running' });
     e.missingBlobs.add(LATE);
+    e.missingBlobs.add(LATE_MIDI);
+    void e.setTrackMidi('song-1', 'dr', 'aD5');
+    void e.setTrackMidi('song-1', 'ld', '電子ピアノ（USB MIDI）');
+    const notes = e.midiNotes;
+    e.midiNotes = async (blob) => {
+      if (blob === BAD_MIDI) throw new Error('not MIDI');
+      return notes(blob);
+    };
     return e;
   });
   const imports = useAudioImport({
@@ -97,6 +132,7 @@ function Arrange({
         solo={solo}
         onSolo={setSolo}
         imports={imports}
+        midi={MIDI}
         {...props}
       />
     </div>
@@ -127,6 +163,40 @@ export const Default: Story = {
     );
     await userEvent.click(c.getByTestId('clip-stem'));
     await expect(c.getByLabelText('音量（dB）')).toHaveValue(-6);
+  },
+};
+
+/** D11: MIDI tracks with their clips' notes, and the add-track menu. */
+export const MidiTracks: Story = {
+  args: { text: MIDI_SONG },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('notes-midi-1');
+    await expect(
+      await c.findByText('入力：つながっていません'),
+    ).toBeInTheDocument();
+    await userEvent.click(c.getByRole('button', { name: /^aD5\s*MIDI/ }));
+    await expect(c.getByLabelText('入力の機器')).toHaveValue('aD5');
+    await userEvent.click(c.getByTestId('arrange-add-track'));
+    // Over the timeline, not under it.
+    const add = c.getByRole('button', { name: /^MIDI のトラック/ });
+    const r = add.getBoundingClientRect();
+    await expect(
+      add.contains(
+        document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2),
+      ),
+    ).toBe(true);
+  },
+};
+
+/** D11: a MIDI clip in the inspector. */
+export const MidiClip: Story = {
+  args: { text: MIDI_SONG },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('notes-midi-3');
+    await userEvent.click(c.getByTestId('clip-midi-3'));
+    await expect(c.getByText('4 小節')).toBeInTheDocument();
   },
 };
 

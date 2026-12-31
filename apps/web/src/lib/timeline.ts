@@ -549,8 +549,12 @@ export function trackLine(track: {
   id: string;
   name: string;
   kind: string;
+  sound?: MidiSound;
 }): string {
-  return `{x_track: ${[track.id, cleanField(track.name), cleanField(track.kind)].join(' | ')}}`;
+  const { id, name, kind, sound } = track;
+  const fields = [id, cleanField(name), cleanField(kind)];
+  if (sound) fields.push(`sound: ${sound}`);
+  return `{x_track: ${fields.join(' | ')}}`;
 }
 
 /** A new clip line. `fields` in order; empty values are left out. */
@@ -670,10 +674,13 @@ export function cleanTrackName(name: string): string {
 }
 
 /** The first free number n for a new audio track `a<n>` (its name uses it too). */
-export function newTrackNumber(tracks: readonly TimelineTrack[]): number {
+export function newTrackNumber(
+  tracks: readonly TimelineTrack[],
+  letter: 'a' | 'm' = 'a',
+): number {
   const taken = new Set(tracks.map((t) => t.id));
   let n = 1;
-  while (taken.has(`a${n}`)) n++;
+  while (taken.has(`${letter}${n}`)) n++;
   return n;
 }
 
@@ -714,6 +721,40 @@ export function renameTrackLine(
   return `${m[1]}${fields.join('|')}${m[3]}`;
 }
 
+/** The track's line with one setting changed (undefined takes it off). */
+function setTrackSetting(
+  track: TimelineTrack,
+  key: 'role' | 'sound',
+  value: string | undefined,
+): string | undefined {
+  const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
+  if (!m) return undefined;
+  const fields = m[2].split('|');
+  while (value !== undefined && fields.length < 3) {
+    fields[fields.length - 1] = `${fields[fields.length - 1].trimEnd()} `;
+    fields.push(' ');
+  }
+  const isIt = (f: string) =>
+    f.split(':', 1)[0].trim().toLowerCase() === key && f.includes(':');
+  let placed = false;
+  const kept = fields.filter((f, i) => {
+    if (i < 3 || !isIt(f)) return true;
+    if (placed || value === undefined) return false;
+    placed = true;
+    return true;
+  });
+  const out = kept.map((f, i) =>
+    i >= 3 && isIt(f) && value !== undefined ? ` ${key}: ${value} ` : f,
+  );
+  if (!placed && value !== undefined) {
+    out[out.length - 1] = `${out[out.length - 1].trimEnd()} `;
+    out.push(` ${key}: ${value}`);
+  }
+  const last = out.length - 1;
+  out[last] = out[last].trimEnd();
+  return `${m[1]}${out.join('|')}${m[3]}`;
+}
+
 /**
  * The track's line with `role: <role>` (undefined takes it off): the first
  * `role:` setting changes in place, repeats go, a new one goes at the end;
@@ -723,31 +764,15 @@ export function setTrackRoleLine(
   track: TimelineTrack,
   role: TrackRole | undefined,
 ): string | undefined {
-  const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
-  if (!m) return undefined;
-  const fields = m[2].split('|');
-  while (role !== undefined && fields.length < 3) {
-    fields[fields.length - 1] = `${fields[fields.length - 1].trimEnd()} `;
-    fields.push(' ');
-  }
-  const isRole = (f: string) => /^\s*role\s*:/i.test(f);
-  let placed = false;
-  const kept = fields.filter((f, i) => {
-    if (i < 3 || !isRole(f)) return true;
-    if (placed || role === undefined) return false;
-    placed = true;
-    return true;
-  });
-  const out = kept.map((f, i) =>
-    i >= 3 && isRole(f) && role !== undefined ? ` role: ${role} ` : f,
-  );
-  if (!placed && role !== undefined) {
-    out[out.length - 1] = `${out[out.length - 1].trimEnd()} `;
-    out.push(` role: ${role}`);
-  }
-  const last = out.length - 1;
-  out[last] = out[last].trimEnd();
-  return `${m[1]}${out.join('|')}${m[3]}`;
+  return setTrackSetting(track, 'role', role);
+}
+
+/** The line of a MIDI track with its sound changed; the rest as written. */
+export function setTrackSoundLine(
+  track: TimelineTrack,
+  sound: MidiSound,
+): string | undefined {
+  return setTrackSetting(track, 'sound', sound);
 }
 
 /**

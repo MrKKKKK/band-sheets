@@ -81,7 +81,7 @@ import {
   runSessionAction,
   togglePart,
 } from '../../lib/engine/session';
-import { useMidiActions } from '../../hooks/useMidiActions';
+import { useMidi, useMidiActions } from '../../hooks/useMidiActions';
 import { useMidiMappings } from '../../hooks/useMidiMappings';
 import {
   MIDI_ACTIONS,
@@ -669,6 +669,7 @@ export function WorkspaceFrame({
     if (loopOn) audio.setLoop(next);
   };
   const running = audio.status?.state === 'running';
+  const midi = useMidi();
   const hello = audio.status?.hello ?? null;
   const recording = audio.recording;
   const elapsed = Math.floor(audio.recordedSeconds);
@@ -1124,6 +1125,7 @@ export function WorkspaceFrame({
             onSolo={audio.setSolo}
             isSet={songId !== null && isSetId(songId)}
             imports={imports}
+            midi={midi}
             onOpenMix={(key) => {
               setMixStrip(key);
               onView('mix');

@@ -17,11 +17,15 @@ import {
 import {
   formatAt,
   formatBarBeat,
+  MIDI_KIND,
   RETURN_KIND,
+  isClipTrack,
   setClipFields,
+  type MidiSound,
   type TimelineTrack,
 } from './timeline';
 import type { PartMutes } from './engine/session';
+import type { BlobNote } from './engine/engine';
 
 /** Pixels per quarter note, the zoom steps (− / ＋, Ctrl + wheel). */
 export const ARRANGE_ZOOMS = [4, 6, 8, 12, 16, 24, 32, 48, 64] as const;
@@ -90,13 +94,21 @@ export interface ArrangeClip {
   tick: number;
   /** Its length in ticks at the song's own tempo. */
   ticks: number;
-  /** The blob's sample rate used for the length. */
+  /**
+   * The blob's sample rate used for the length. A MIDI clip's `in` / `len`
+   * are ticks (D11): as many of them a second as the song's tempo has, so
+   * that all that moves and trims clips works on both.
+   */
   rate: number;
+  /** On a MIDI track. */
+  midi?: true;
 }
 
 export interface ArrangeTrack {
   id: string;
   name: string;
+  /** A MIDI track's sound (D11); none = an audio track. */
+  sound?: MidiSound;
   clips: ArrangeClip[];
 }
 
@@ -105,11 +117,11 @@ export interface ArrangeModel {
   bars: ArrangeBar[];
   /** Where the drawing ends (the song, or the last clip, whichever is later). */
   endTick: number;
-  /** The audio tracks in the text's order, each with the clips that play. */
+  /** The audio and MIDI tracks in the text's order, each with the clips that play. */
   tracks: ArrangeTrack[];
   /**
-   * Clips that do not play (timeline-design.md §2: a missing or non-audio
-   * track, no place, no range, a repeated id, a bad blob name): the
+   * Clips that do not play (timeline-design.md §2: a missing track or
+   * one of another kind, no place, no range, a repeated id, a bad blob name): the
    * 「その他」 row.
    */
   others: ClipPlace[];
@@ -133,6 +145,11 @@ export function framesToTicks(
   return (frames / rate) * (tempo / 60) * TICKS_PER_QUARTER;
 }
 
+/** Ticks a second at `tempo`: a MIDI clip's `rate`. */
+export function tickRate(tempo: number): number {
+  return (tempo / 60) * TICKS_PER_QUARTER;
+}
+
 /**
  * The view of a song. `rateOf` = a blob's rate when its peaks came (for
  * clip lines without `rate`).
@@ -143,12 +160,13 @@ export function arrangeModel(
   rateOf: (blob: string) => number | undefined = () => undefined,
 ): ArrangeModel {
   const places = resolveClips(song, engine);
-  const audio = (song.timeline?.tracks ?? []).filter(
-    (t) => !t.duplicate && t.kind === 'audio',
+  const used = (song.timeline?.tracks ?? []).filter(
+    (t) => !t.duplicate && isClipTrack(t),
   );
-  const tracks: ArrangeTrack[] = audio.map((t) => ({
+  const tracks: ArrangeTrack[] = used.map((t) => ({
     id: t.id,
     name: t.name,
+    ...(t.kind === MIDI_KIND ? { sound: t.sound ?? 'chords' } : {}),
     clips: [],
   }));
   const others: ClipPlace[] = [];
@@ -160,9 +178,19 @@ export function arrangeModel(
       others.push(place);
       continue;
     }
-    const rate = clip.rate ?? rateOf(clip.blob) ?? ASSUMED_RATE;
-    const ticks = framesToTicks(clip.len ?? 0, rate, engine.tempo);
-    track.clips.push({ place, tick, ticks, rate });
+    const rate = place.midi
+      ? tickRate(engine.tempo)
+      : (clip.rate ?? rateOf(clip.blob) ?? ASSUMED_RATE);
+    const ticks = place.midi
+      ? (clip.len ?? 0)
+      : framesToTicks(clip.len ?? 0, rate, engine.tempo);
+    track.clips.push({
+      place,
+      tick,
+      ticks,
+      rate,
+      ...(place.midi ? { midi: true } : {}),
+    });
     endTick = Math.max(endTick, tick + ticks);
   }
   const seen = new Map<string, number>();
@@ -201,13 +229,13 @@ export function arrangeModel(
     tracks,
     others,
     otherTracks: (song.timeline?.tracks ?? []).filter(
-      (t) => t.duplicate || (t.kind !== 'audio' && t.kind !== RETURN_KIND),
+      (t) => t.duplicate || (!isClipTrack(t) && t.kind !== RETURN_KIND),
     ),
     parts: engine.parts,
   };
 }
 
-/** A row's key for M / S: a score part or an audio track. */
+/** A row's key for M / S: a score part or a track. */
 export type RowKey = `part:${string}` | `track:${string}`;
 
 export const partKey = (id: string): RowKey => `part:${id}`;
@@ -252,7 +280,7 @@ export function soundingPartMutes(
   );
 }
 
-/** The audio tracks that do not sound (M, or left out by a solo). */
+/** The tracks that do not sound (M, or left out by a solo). */
 export function silentTracks(
   trackIds: readonly string[],
   mutes: PartMutes,
@@ -304,20 +332,59 @@ export interface NoteMark {
 }
 
 /** A part's notes as thin lines (canvas 「譜面から」: the notes' places only). */
-export function noteMarks(part: EnginePart): NoteMark[] {
-  if (part.notes.length === 0) return [];
+export function noteMarks({
+  notes,
+}: {
+  notes: readonly (readonly [number, number, number, number])[];
+}): NoteMark[] {
+  if (notes.length === 0) return [];
   let low = Infinity;
   let high = -Infinity;
-  for (const [, , key] of part.notes) {
+  for (const [, , key] of notes) {
     low = Math.min(low, key);
     high = Math.max(high, key);
   }
   const span = high - low;
-  return part.notes.map(([tick, ticks, key]) => ({
+  return notes.map(([tick, ticks, key]) => ({
     tick,
     ticks,
     y: span === 0 ? 0.5 : (high - key) / span,
   }));
+}
+
+/**
+ * The notes of a MIDI clip's file that the clip plays (as the core's
+ * `MidiClip::cut`), from the clip's start.
+ */
+export function clipNotes(
+  notes: readonly BlobNote[],
+  from: number,
+  len: number,
+): BlobNote[] {
+  return notes
+    .filter(([at]) => at >= from && at < from + len)
+    .map(([at, ticks, key, velocity]) => [
+      at - from,
+      Math.min(ticks, from + len - at),
+      key,
+      velocity,
+    ]);
+}
+
+/** How long `ticks` from `tick` are, in whole bars and beats of the song. */
+export function barsAndBeats(
+  song: EngineSong,
+  tick: number,
+  ticks: number,
+): { bars: number; beats: number } {
+  const from = placeOfTick(song, tick);
+  const to = placeOfTick(song, tick + ticks);
+  const bars = to.bar - from.bar;
+  const beats = to.beat - from.beat;
+  if (beats >= 0 || bars === 0) return { bars, beats: Math.max(0, beats) };
+  const size = song.barSizes[from.bar - 1] ??
+    song.barSizes.at(-1) ?? { num: 4 };
+  return { bars: bars - 1, beats: beats + size.num };
 }
 
 /**
@@ -435,8 +502,12 @@ export function trimmedShape(
 ): ClipShape {
   const shape = shapeOf(c);
   const { rate } = c;
-  const toTicks = (frames: number) => framesToTicks(frames, rate, song.tempo);
-  const toFrames = (ticks: number) => ticksToFrames(ticks, rate, song.tempo);
+  // A MIDI clip is kept in ticks: exact.
+  const toTicks = (frames: number) =>
+    c.midi ? frames : framesToTicks(frames, rate, song.tempo);
+  const toFrames = (ticks: number) =>
+    c.midi ? ticks : ticksToFrames(ticks, rate, song.tempo);
+  const slack = c.midi ? 0 : SLACK;
   if (edge === 'end') {
     const most =
       blobFrames === undefined
@@ -459,8 +530,8 @@ export function trimmedShape(
     const moved = toFrames(start - c.tick);
     const beat = toFrames(nextBeat(song, start) - start);
     return (
-      shape.in + moved >= -SLACK &&
-      shape.len - moved >= Math.min(shape.len, beat) - SLACK
+      shape.in + moved >= -slack &&
+      shape.len - moved >= Math.min(shape.len, beat) - slack
     );
   };
   let start = snapTick(song, tick);

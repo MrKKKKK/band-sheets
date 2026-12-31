@@ -23,6 +23,11 @@
  * system (`import_drops`; onto an audio track's row, else a new track each)
  * or picked (「音声ファイルを読み込む…」, Ctrl+Shift+I: at the playhead's beat).
  * `ImportParts` draws them; `lib/audioImport/importer.ts` does the work.
+ *
+ * MIDI tracks (D11, #340, docs/midi-design.md; canvas › Midi…): rows and
+ * clips like the audio ones (`MidiParts`), their notes in place of a
+ * waveform; a clip stays among the tracks of its kind. The inspector chooses
+ * the instrument they listen to (`useTrackMidi`) and what they sound as.
  */
 import { insertsByChannel } from '../../lib/engine/inserts';
 import {
@@ -33,14 +38,25 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
 } from 'react';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong } from '../../hooks/useArrangeSong';
-import { useBlobPeaks, type PeaksEntry } from '../../hooks/useBlobPeaks';
+import {
+  useBlobNotes,
+  useBlobPeaks,
+  type NotesEntry,
+  type PeaksEntry,
+} from '../../hooks/useBlobPeaks';
+import { useTrackMidi, type TrackMidiPorts } from '../../hooks/useTrackMidi';
+import { portForNewTrack, soundOfPort } from '../../lib/midi/trackMidi';
+import { AddTrack, ClipNotes, MidiInputField, TrackIcon } from './MidiParts';
 import {
   DEFAULT_ARRANGE_ZOOM,
   arrangeModel,
+  barsAndBeats,
   beatStart,
+  clipNotes,
   followScroll,
   framesToTicks,
   gainValue,
@@ -72,7 +88,11 @@ import {
   inputChoices,
   type InputChoice,
 } from '../../lib/engine/trackInputs';
-import { TICKS_PER_QUARTER, type EnginePart } from '../../lib/engine/songParts';
+import {
+  TICKS_PER_QUARTER,
+  type EnginePart,
+  type EngineSong,
+} from '../../lib/engine/songParts';
 import type { SongTextSource } from '../../lib/engine/songText';
 import {
   partLabel,
@@ -90,7 +110,10 @@ import {
 import {
   addTrackLine,
   formatBarBeat,
+  MIDI_KIND,
+  MIDI_SOUNDS,
   insertLine,
+  isClipTrack,
   moveTrackLine,
   newTrackNumber,
   removeLine,
@@ -100,7 +123,9 @@ import {
   replaceLines,
   setClipField,
   setTrackRoleLine,
+  setTrackSoundLine,
   trackLine,
+  type MidiSound,
   type TimelineClip,
   type TimelineTrack,
   type TrackRole,
@@ -158,8 +183,15 @@ export type ArrangeViewProps = {
    */
   engine: Pick<
     EngineCommands,
-    'peaks' | 'audioSettings' | 'devices' | 'setTrackInput'
+    | 'peaks'
+    | 'midiNotes'
+    | 'audioSettings'
+    | 'devices'
+    | 'setTrackInput'
+    | 'setTrackMidi'
   > | null;
+  /** The MIDI ports, for the MIDI tracks' instruments; null = none here. */
+  midi?: TrackMidiPorts | null;
   /** The open song's id (the tracks' input channels are kept per song). */
   songId?: string | null;
   /** The engine runs (peaks are only asked then). */
@@ -235,8 +267,22 @@ const PROBLEM_KEYS: Record<ClipProblem, MessageKey> = {
   notAudio: 'arrange.problem.notAudio',
 };
 
-function seconds(clip: ArrangeClip): string {
-  return ((clip.place.clip.len ?? 0) / clip.rate).toFixed(1);
+/** 「2 小節 1 拍」: `ticks` from `tick` in the song's bars. */
+function musicalLength(
+  song: EngineSong,
+  tick: number,
+  ticks: number,
+  t: Translate,
+): string {
+  const { bars, beats } = barsAndBeats(song, tick, ticks);
+  const words = { bars: String(bars), beats: String(beats) };
+  if (bars === 0)
+    return beats === 0
+      ? t('arrange.length.short')
+      : t('arrange.length.beats', words);
+  return beats === 0
+    ? t('arrange.length.bars', words)
+    : t('arrange.length.barsBeats', words);
 }
 
 /** A clip being dragged: what it would become, drawn before it is written. */
@@ -306,6 +352,7 @@ function Arrange({
   onSolo,
   onOpenMix,
   imports = null,
+  midi = null,
 }: ArrangeViewProps & {
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
 }) {
@@ -362,26 +409,42 @@ function Arrange({
     )?.focus();
   });
   // Only the clips that play have their waveform asked for.
-  const blobs = useMemo(
-    () =>
-      arrangeModel(read.song, read.engine).tracks.flatMap((tr) =>
-        tr.clips.map((c) => c.place.clip.blob),
-      ),
-    [read],
-  );
+  const [blobs, midiBlobs] = useMemo(() => {
+    const { tracks } = arrangeModel(read.song, read.engine);
+    const of = (midi: boolean) =>
+      tracks
+        .filter((tr) => (tr.sound !== undefined) === midi)
+        .flatMap((tr) => tr.clips.map((c) => c.place.clip.blob));
+    return [of(false), of(true)];
+  }, [read]);
   const peaks = useBlobPeaks(engine, running, blobs);
+  const notes = useBlobNotes(engine, midiBlobs);
+  const isMidi = (id: string) =>
+    read.song.timeline?.tracks.find((x) => x.id === id)?.kind === MIDI_KIND;
   const inputs = useTrackInputs(engine, running, songId, [
     ...new Set([
-      ...(selected?.kind === 'track' ? [selected.id] : []),
-      ...armed,
+      ...(selected?.kind === 'track' && !isMidi(selected.id)
+        ? [selected.id]
+        : []),
+      ...armed.filter((id) => !isMidi(id)),
     ]),
   ]);
+  const [adding, setAdding] = useState(false);
+  const instruments = useTrackMidi(
+    engine,
+    midi,
+    songId,
+    adding ||
+      (read.song.timeline?.tracks.some((x) => x.kind === MIDI_KIND) ?? false),
+  );
   const model: ArrangeModel = arrangeModel(read.song, read.engine, (blob) => {
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
-  // R goes with its track (deleted here or in the editor).
-  const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
+  // R goes with its track (deleted here or in the editor, or MIDI now).
+  const armedLeft = armed.filter((id) =>
+    model.tracks.some((x) => x.id === id && x.sound === undefined),
+  );
   const armedGone = armedLeft.length < armed.length;
   const armedKey = armedLeft.join(' ');
   useEffect(() => {
@@ -477,6 +540,20 @@ function Arrange({
         say(t('arrange.inspector.inputFailed', { error: String(e) })),
     );
   };
+  const setInstrument = (id: string, device: string | null) => {
+    if (recording) return;
+    const track = trackName(id);
+    instruments.set(id, device).then(
+      () =>
+        say(
+          device === null
+            ? t('arrange.edit.midiInputNone', { track })
+            : t('arrange.edit.midiInput', { track, device }),
+        ),
+      (e: unknown) =>
+        say(t('arrange.inspector.inputFailed', { error: String(e) })),
+    );
+  };
   const toggleSolo = (key: RowKey) =>
     onSolo(solo.includes(key) ? solo.filter((k) => k !== key) : [...solo, key]);
 
@@ -521,11 +598,17 @@ function Arrange({
       c.place.clip,
       line,
       trimmed
-        ? t('arrange.edit.trimmed', {
-            clip,
-            ...placeWords(shape.tick),
-            seconds: (shape.len / c.rate).toFixed(1),
-          })
+        ? c.midi
+          ? t('arrange.edit.trimmedMidi', {
+              clip,
+              ...placeWords(shape.tick),
+              length: musicalLength(read.engine, shape.tick, shape.ticks, t),
+            })
+          : t('arrange.edit.trimmed', {
+              clip,
+              ...placeWords(shape.tick),
+              seconds: (shape.len / c.rate).toFixed(1),
+            })
         : shape.track !== c.place.clip.track
           ? t('arrange.edit.movedTrack', {
               clip,
@@ -613,7 +696,7 @@ function Arrange({
 
   // --- Tracks (§4): each change reads the text it is given again ----------
 
-  /** The audio track `id` (the first with it) in `text`'s timeline. */
+  /** The track `id` (the first with it) in `text`'s timeline. */
   const trackIn = (text: string, id: string) => {
     const timeline = parseSong(text).timeline;
     const track = timeline?.tracks.find((x) => x.id === id && !x.duplicate);
@@ -650,10 +733,62 @@ function Arrange({
       focusAfter.current = { track: made.id };
     }
   };
+  /** Adds a MIDI track that listens to the instrument chosen last. */
+  const addMidiTrack = (device: string | null) => {
+    const made = { id: '', name: '' };
+    const done = writeText(
+      (text) => {
+        const timeline = parseSong(text).timeline;
+        const n = newTrackNumber(timeline?.tracks ?? [], 'm');
+        made.id = `m${n}`;
+        made.name = t('arrange.track.newMidiName', { n: String(n) });
+        const line = trackLine({
+          id: made.id,
+          name: made.name,
+          kind: MIDI_KIND,
+          sound: soundOfPort(device),
+        });
+        return addTrackLine(text, timeline, line);
+      },
+      () =>
+        device === null
+          ? t('arrange.edit.trackAdded', { name: made.name })
+          : t('arrange.edit.midiTrackAdded', { name: made.name, device }),
+    );
+    if (!done) return;
+    setSelected({ kind: 'track', id: made.id });
+    focusAfter.current = { track: made.id };
+    if (device !== null) {
+      instruments
+        .set(made.id, device)
+        .catch((e: unknown) =>
+          say(t('arrange.inspector.inputFailed', { error: String(e) })),
+        );
+    }
+  };
+  // Written as the view is once the ports were read (a take may have begun).
+  const latest = useRef<{ add: typeof addMidiTrack; songId: string | null }>(
+    null,
+  );
+  useEffect(() => {
+    latest.current = { add: addMidiTrack, songId };
+    return () => {
+      latest.current = null;
+    };
+  });
+  const startMidiTrack = async () => {
+    const now = await instruments.read();
+    // Only into the song it was asked for.
+    if (latest.current?.songId !== songId) return;
+    latest.current.add(
+      now && portForNewTrack(now.ports, now.controls, now.kept),
+    );
+  };
   const [renaming, setRenaming] = useState<string | null>(null);
   // A take starting closes a rename (nothing is written while it runs).
   if (recording && renaming !== null) setRenaming(null);
-  /** Renames audio track `id` (nothing when the name, cleaned, is empty or the same). */
+  if (recording && adding) setAdding(false);
+  /** Renames track `id` (nothing when the name, cleaned, is empty or the same). */
   const renameTrack = (id: string, name: string) => {
     const clean = cleanTrackName(name);
     const found = trackIn(read.text, id);
@@ -684,6 +819,24 @@ function Arrange({
       t('arrange.edit.trackRole', {
         name: found.track.name || id,
         role: t(ROLE_LABEL[role ?? guessRole(found.track.name)]),
+      }),
+    );
+  };
+  /** What a MIDI track sounds as. */
+  const setTrackSound = (id: string, sound: MidiSound) => {
+    const found = trackIn(read.text, id);
+    if (!found || found.track.sound === sound) return;
+    writeText(
+      (text) => {
+        const now = trackIn(text, id);
+        const line = now && setTrackSoundLine(now.track, sound);
+        return now && line
+          ? replaceLines(text, [[now.track.line, line]])
+          : null;
+      },
+      t('arrange.edit.trackSound', {
+        name: found.track.name || id,
+        sound: t(ROLE_LABEL[sound]),
       }),
     );
   };
@@ -718,7 +871,7 @@ function Arrange({
       focusAfter.current = { find: '[data-testid="arrange-add-track"]' };
     }
   };
-  /** Puts audio track `id` before `before` (null = last). */
+  /** Puts track `id` before `before` (null = last). */
   const moveTrack = (id: string, before: string | null) => {
     const order = model.tracks.map((x) => x.id);
     const from = order.indexOf(id);
@@ -732,9 +885,9 @@ function Arrange({
     const done = edit((text) => {
       const now = trackIn(text, id);
       if (!now) return null;
-      // Only among the audio tracks in use: other lines stay where they are.
+      // Only among the tracks in use: other lines stay where they are.
       const used = now.timeline.tracks.filter(
-        (x) => !x.duplicate && x.kind === 'audio',
+        (x) => !x.duplicate && isClipTrack(x),
       );
       const target = before === null ? null : used.find((x) => x.id === before);
       if (target === undefined) return null;
@@ -744,7 +897,7 @@ function Arrange({
       // tracks in use must be the same lines, in the new order.
       const lineOf = new Map(used.map((x) => [x.id, x.line]));
       const after = (parseSong(next).timeline?.tracks ?? [])
-        .filter((x) => !x.duplicate && x.kind === 'audio')
+        .filter((x) => !x.duplicate && isClipTrack(x))
         .map((x) => x.line);
       if (after.join('\n') !== want.map((x) => lineOf.get(x)).join('\n')) {
         blocked = true;
@@ -901,10 +1054,15 @@ function Arrange({
       // The row under the pointer, not the dragged clip itself (drawn
       // over that row once it is there).
       const self = e.currentTarget;
-      const lane = document
+      const under = document
         .elementsFromPoint?.(e.clientX, e.clientY)
         .find((el) => !self.contains(el))
         ?.closest<HTMLElement>('[data-track-id]');
+      // Only onto a track of its kind: else it stays where it was last.
+      const lane =
+        under && isMidi(under.dataset.trackId!) === Boolean(c.midi)
+          ? under
+          : undefined;
       const own = self.parentElement;
       const track = lane?.dataset.trackId ?? shape.track;
       if (lane && own) {
@@ -918,7 +1076,8 @@ function Arrange({
         read.engine,
         d.mode,
         (d.mode === 'start' ? c.tick : c.tick + c.ticks) + ticks,
-        entry?.state === 'ready' ? entry.frames : undefined,
+        // A MIDI clip may be longer than its notes: silence.
+        c.midi ? Infinity : entry?.state === 'ready' ? entry.frames : undefined,
       );
     }
     const next = { ...d, moved: true, shape, dy };
@@ -980,8 +1139,10 @@ function Arrange({
             .map((e) => e.closest<HTMLElement>('[data-track-row]'))
             .find(Boolean)
         : undefined;
+    const over = row?.dataset.trackRow;
     return {
-      track: row?.dataset.trackRow ?? null,
+      // Audio does not go onto a MIDI track: a new one.
+      track: over === undefined || isMidi(over) ? null : over,
       place: placeOfTick(read.engine, tick),
       tick,
     };
@@ -1033,7 +1194,8 @@ function Arrange({
   const pickFiles = async () => {
     if (!importer || !importCommands || cannotPick) return;
     const place = placeOfTick(read.engine, tick);
-    const chosen = selected?.kind === 'track' ? selected.id : null;
+    const chosen =
+      selected?.kind === 'track' && !isMidi(selected.id) ? selected.id : null;
     setPicking(true);
     try {
       const batch = await importCommands.pick();
@@ -1222,13 +1384,13 @@ function Arrange({
   const rowHead = (
     key: RowKey,
     name: string,
-    kind: string,
+    kind: ReactNode,
     muted: boolean,
     onMute: () => void,
     isSelected: boolean,
     onSelect: () => void,
     tone: string,
-    /** An audio track: its name can be dragged and renamed. */
+    /** A track: its name can be dragged and renamed. */
     trackId?: string,
   ) => (
     <div className={`${styles.head} ${styles[tone] ?? ''}`}>
@@ -1282,7 +1444,12 @@ function Arrange({
               }
             : {})}
         >
-          <span className={styles.nameText}>{name}</span>
+          <span className={styles.nameText}>
+            {trackId !== undefined ? (
+              <TrackIcon midi={tone === MIDI_KIND} />
+            ) : null}
+            {name}
+          </span>
           <span className={styles.kind}>{kind}</span>
         </button>
       )}
@@ -1304,7 +1471,8 @@ function Arrange({
       >
         S
       </button>
-      {trackId !== undefined ? (
+      {/* A MIDI track's R comes with recording it. */}
+      {trackId !== undefined && tone !== MIDI_KIND ? (
         <button
           type="button"
           className={styles.r}
@@ -1322,6 +1490,32 @@ function Arrange({
     </div>
   );
 
+  const midiKind = (id: string): ReactNode => {
+    const { now } = instruments;
+    if (!now) return t('arrange.kind.midi');
+    const device = instruments.deviceOf(id);
+    if (device === null) return t('arrange.kind.midiNoInput');
+    if (now.ports.includes(device))
+      return t('arrange.kind.midiInput', { device });
+    return (
+      <>
+        {t('arrange.kind.midi')} ·{' '}
+        <span className={styles.away}>{t('arrange.kind.midiAway')}</span>
+      </>
+    );
+  };
+
+  const notesNote = (entry: NotesEntry | undefined): string =>
+    entry?.state === 'ready'
+      ? ''
+      : entry?.state === 'failed'
+        ? t('arrange.clip.midiFailed')
+        : entry?.state === 'waiting'
+          ? t('arrange.clip.midiWaiting')
+          : engine
+            ? t('arrange.clip.midiReading')
+            : '';
+
   const clipNote = (entry: PeaksEntry | undefined): string =>
     !engine || !running
       ? t('arrange.clip.noEngine')
@@ -1331,8 +1525,13 @@ function Arrange({
           ? t('arrange.clip.waiting')
           : t('arrange.clip.reading');
 
-  const clipButton = (c: ArrangeClip) => {
+  const clipButton = (c: ArrangeClip, sound?: MidiSound) => {
     const { clip } = c.place;
+    const written = c.midi ? notes.get(clip.blob) : undefined;
+    const midiState = c.midi ? notesNote(written) : '';
+    const place = formatBarBeat(
+      clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 },
+    );
     const dragged = drag?.id === clip.id && drag.moved ? drag : null;
     const shape = dragged?.shape ?? shapeOf(c);
     const left = xOfTick(shape.tick, zoom);
@@ -1346,7 +1545,17 @@ function Arrange({
         type="button"
         className={`${styles.clip} ${clip.mute ? styles.clipMuted : ''} ${
           c.place.check ? styles.clipCheck : ''
-        } ${dragged ? styles.clipDragged : ''}`}
+        } ${dragged ? styles.clipDragged : ''} ${
+          sound
+            ? `${styles.midiClip} ${styles[sound]} ${
+                written?.state === 'failed'
+                  ? styles.midiFailed
+                  : written?.state === 'waiting'
+                    ? styles.midiWaiting
+                    : ''
+              }`
+            : ''
+        }`}
         style={{
           left,
           width: w,
@@ -1360,15 +1569,20 @@ function Arrange({
         onPointerUp={() => onClipPointerUp(c)}
         onPointerCancel={onClipPointerCancel}
         aria-label={[
-          t('arrange.clip.label', {
-            clip: clip.id,
-            place: formatBarBeat(
-              clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 },
-            ),
-            seconds: seconds(c),
-          }),
+          c.midi
+            ? t('arrange.clip.midiLabel', {
+                clip: clip.id,
+                place,
+                length: musicalLength(read.engine, c.tick, c.ticks, t),
+              })
+            : t('arrange.clip.label', {
+                clip: clip.id,
+                place,
+                seconds: ((clip.len ?? 0) / c.rate).toFixed(1),
+              }),
           c.place.check ? t('arrange.clip.check') : '',
           clip.mute ? t('arrange.clip.muted') : '',
+          midiState,
         ]
           .filter(Boolean)
           .join('、')}
@@ -1378,10 +1592,23 @@ function Arrange({
       >
         <span className={styles.clipName}>
           {c.place.check ? '⚠ ' : ''}
+          {written?.state === 'failed' ? '! ' : ''}
           {clip.id}
           {clip.mute ? ` · ${t('arrange.clip.muted')}` : ''}
+          {midiState ? ` · ${midiState}` : ''}
         </span>
-        {entry?.state === 'ready' ? (
+        {c.midi ? (
+          written?.state === 'ready' ? (
+            <ClipNotes
+              notes={written.notes}
+              from={shape.in}
+              len={shape.len}
+              zoom={zoom}
+              dots={sound === 'drums'}
+              testId={`notes-${clip.id}`}
+            />
+          ) : null
+        ) : entry?.state === 'ready' ? (
           <svg
             className={styles.wave}
             viewBox={`0 0 ${cols} ${WAVE_H}`}
@@ -1448,6 +1675,14 @@ function Arrange({
       model={model}
       selected={selected}
       peaks={peaks}
+      notes={notes}
+      instrumentField={(id) => (
+        <MidiInputField
+          now={instruments.now}
+          device={instruments.deviceOf(id)}
+          onChange={(device) => setInstrument(id, device)}
+        />
+      )}
       read={read}
       recording={recording}
       onOpenMix={onOpenMix}
@@ -1465,6 +1700,7 @@ function Arrange({
         settle,
         renameTrack,
         setTrackRole,
+        setTrackSound,
         stepTrack,
         deleteTrack,
       }}
@@ -1499,14 +1735,13 @@ function Arrange({
             ＋
           </button>
         </div>
-        <button
-          type="button"
-          onClick={addTrack}
+        <AddTrack
+          open={adding}
           disabled={recording}
-          data-testid="arrange-add-track"
-        >
-          {t('arrange.track.add')}
-        </button>
+          onOpen={setAdding}
+          onAudio={addTrack}
+          onMidi={() => void startMidiTrack()}
+        />
         {importer ? (
           <button
             type="button"
@@ -1718,11 +1953,13 @@ function Arrange({
                   {rowHead(
                     trackKey(track.id),
                     name,
-                    armed.includes(track.id) && inputs.known
-                      ? t('arrange.kind.input', {
-                          channels: channelsLabel(inputs.choiceOf(track.id)),
-                        })
-                      : t('arrange.kind.audio'),
+                    track.sound !== undefined
+                      ? midiKind(track.id)
+                      : armed.includes(track.id) && inputs.known
+                        ? t('arrange.kind.input', {
+                            channels: channelsLabel(inputs.choiceOf(track.id)),
+                          })
+                        : t('arrange.kind.audio'),
                     Boolean(trackMutes[track.id]),
                     () =>
                       onTrackMutes({
@@ -1731,7 +1968,7 @@ function Arrange({
                       }),
                     selected?.kind === 'track' && selected.id === track.id,
                     () => setSelected({ kind: 'track', id: track.id }),
-                    'audio',
+                    track.sound !== undefined ? MIDI_KIND : 'audio',
                     track.id,
                   )}
                   <div
@@ -1739,7 +1976,7 @@ function Arrange({
                     style={{ width }}
                     data-track-id={track.id}
                   >
-                    {track.clips.map(clipButton)}
+                    {track.clips.map((c) => clipButton(c, track.sound))}
                     {ghosts.filter((g) => g.track === track.id).map(ghostClip)}
                     {hoverAt?.track === track.id ? (
                       <DropMark
@@ -1912,6 +2149,7 @@ type ClipActions = {
   settle(place: ClipPlace, how: 'follow' | 'keep'): void;
   renameTrack(id: string, name: string): void;
   setTrackRole(id: string, role: TrackRole | undefined): void;
+  setTrackSound(id: string, sound: MidiSound): void;
   stepTrack(id: string, dir: -1 | 1): void;
   deleteTrack(track: TimelineTrack): void;
 };
@@ -1924,8 +2162,13 @@ function Inspector({
   actions,
   recording,
   input,
+  notes,
+  instrumentField,
   onOpenMix,
 }: {
+  notes: ReadonlyMap<string, NotesEntry>;
+  /** A MIDI track's 「入力の機器」. */
+  instrumentField(track: string): ReactNode;
   onOpenMix?(key: RowKey): void;
   model: ArrangeModel;
   selected: Selection;
@@ -1973,6 +2216,19 @@ function Inspector({
       ))}
     </dl>
   );
+  const noteCount = (clip: TimelineClip): [string, string] => {
+    const entry = notes.get(clip.blob);
+    return [
+      t('arrange.inspector.notes'),
+      entry?.state === 'ready'
+        ? t('arrange.inspector.count', {
+            count: String(
+              clipNotes(entry.notes, clip.in ?? 0, clip.len ?? 0).length,
+            ),
+          })
+        : '—',
+    ];
+  };
   let body;
   if (selected?.kind === 'track') {
     const track = model.tracks.find((x) => x.id === selected.id);
@@ -2008,7 +2264,12 @@ function Inspector({
             </button>
           </div>
           {rows([
-            [t('arrange.inspector.kind'), t('arrange.kind.audio')],
+            [
+              t('arrange.inspector.kind'),
+              track.sound === undefined
+                ? t('arrange.kind.audio')
+                : t('arrange.kind.midi'),
+            ],
             [
               t('arrange.inspector.clips'),
               t('arrange.inspector.count', {
@@ -2016,24 +2277,36 @@ function Inspector({
               }),
             ],
           ])}
-          <RoleField
-            name={track.name}
-            role={line.role}
-            onChange={(role) => actions.setTrackRole(track.id, role)}
-          />
-          <InputField
-            choice={input.choiceOf(track.id)}
-            known={input.known}
-            input={input.input}
-            onChange={(choice) => input.set(track.id, choice)}
-            onFocus={input.refresh}
-          />
-          {rows([
-            [
-              t('arrange.inspector.monitor'),
-              t('arrange.inspector.monitorDirect'),
-            ],
-          ])}
+          {track.sound === undefined ? (
+            <>
+              <RoleField
+                name={track.name}
+                role={line.role}
+                onChange={(role) => actions.setTrackRole(track.id, role)}
+              />
+              <InputField
+                choice={input.choiceOf(track.id)}
+                known={input.known}
+                input={input.input}
+                onChange={(choice) => input.set(track.id, choice)}
+                onFocus={input.refresh}
+              />
+              {rows([
+                [
+                  t('arrange.inspector.monitor'),
+                  t('arrange.inspector.monitorDirect'),
+                ],
+              ])}
+            </>
+          ) : (
+            <>
+              {instrumentField(track.id)}
+              <SoundField
+                sound={track.sound}
+                onChange={(sound) => actions.setTrackSound(track.id, sound)}
+              />
+            </>
+          )}
           {insertsRow(trackKey(track.id))}
           {openMix(trackKey(track.id))}
           <p className={styles.hint}>{t('arrange.track.hint')}</p>
@@ -2145,12 +2418,15 @@ function Inspector({
             ],
             [
               t('arrange.inspector.length'),
-              rate && clip.len !== undefined
-                ? t('arrange.inspector.seconds', {
-                    seconds: (clip.len / rate).toFixed(1),
-                  })
-                : '—',
+              arranged?.midi
+                ? musicalLength(read.engine, arranged.tick, arranged.ticks, t)
+                : rate && clip.len !== undefined
+                  ? t('arrange.inspector.seconds', {
+                      seconds: (clip.len / rate).toFixed(1),
+                    })
+                  : '—',
             ],
+            ...(arranged?.midi ? [noteCount(clip)] : []),
           ])}
           {place.problem ? (
             <p className={styles.warn}>{t(PROBLEM_KEYS[place.problem])}</p>
@@ -2177,11 +2453,13 @@ function Inspector({
                 </div>
               ) : null}
               <div className={styles.controls}>
-                <GainField
-                  key={clip.id}
-                  gain={clip.gain ?? 0}
-                  onCommit={(db) => actions.setGain(clip, db)}
-                />
+                {arranged?.midi ? null : (
+                  <GainField
+                    key={clip.id}
+                    gain={clip.gain ?? 0}
+                    onCommit={(db) => actions.setGain(clip, db)}
+                  />
+                )}
                 <button
                   type="button"
                   aria-pressed={clip.mute}
@@ -2257,6 +2535,38 @@ function RoleField({
           </option>
         ))}
       </select>
+    </div>
+  );
+}
+
+/** What a MIDI track sounds as: the built-in sound source's four (D11). */
+function SoundField({
+  sound,
+  onChange,
+}: {
+  sound: MidiSound;
+  onChange(sound: MidiSound): void;
+}) {
+  const t = useT();
+  const id = `${useId()}-sound`;
+  return (
+    <div className={styles.inputField}>
+      <label htmlFor={id}>{t('arrange.inspector.sound')}</label>
+      <select
+        id={id}
+        value={sound}
+        onChange={(e) => onChange(e.currentTarget.value as MidiSound)}
+        data-testid="arrange-track-sound"
+      >
+        {MIDI_SOUNDS.map((s) => (
+          <option key={s} value={s}>
+            {t(ROLE_LABEL[s])}
+          </option>
+        ))}
+      </select>
+      <span className={styles.inputNote}>
+        {t('arrange.inspector.soundNote')}
+      </span>
     </div>
   );
 }

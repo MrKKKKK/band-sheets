@@ -4,7 +4,9 @@ import {
   arrangeBars,
   arrangeModel,
   audible,
+  barsAndBeats,
   beatStart,
+  clipNotes,
   followScroll,
   framesToTicks,
   gainValue,
@@ -97,7 +99,7 @@ describe('arrangeModel', () => {
   it('puts the clips on their tracks and the rest in others', () => {
     const { parsed, engine } = song([
       '{x_track: a1 | 歌 | audio}',
-      '{x_track: m1 | MIDI | midi}',
+      '{x_track: m1 | 謎 | hologram}',
       '{x_track: rv | リバーブ | return}',
       `{x_clip: c1 | a1 | ${BLOB} | at: サビ#1 1.1 | bar: 3.1 | in: 0 | len: 96000}`,
       `{x_clip: c2 | m1 | ${BLOB} | bar: 1.1 | in: 0 | len: 100}`,
@@ -117,12 +119,84 @@ describe('arrangeModel', () => {
     expect(c4.ticks).toBe(BAR);
     expect(c4.rate).toBe(24000);
     expect(model.others.map((p) => [p.clip.id, p.problem])).toEqual([
-      ['c2', 'blobName'],
+      ['c2', 'notAudio'],
       ['c3', 'noPlace'],
     ]);
     // The drawing goes on to the last clip's end.
     expect(model.endTick).toBe(9 * BAR);
     expect(model.bars).toHaveLength(9);
+  });
+
+  it('draws, moves and trims a MIDI clip in ticks (D11)', () => {
+    const mid = `${'ab'.repeat(32)}.mid`;
+    const { parsed, engine } = song([
+      '{x_track: m1 | ドラム | midi | sound: drums}',
+      '{x_track: m2 | ピアノ | midi}',
+      `{x_clip: c1 | m1 | ${mid} | bar: 2.1 | in: 480 | len: ${2 * BAR + Q}}`,
+    ]);
+    const { tracks, otherTracks, others } = arrangeModel(parsed, engine);
+    expect(tracks.map((t) => t.sound)).toEqual(['drums', 'chords']);
+    expect([...otherTracks, ...others]).toEqual([]);
+    const [c1] = tracks[0].clips;
+    expect(c1).toMatchObject({ midi: true, tick: BAR, ticks: 2 * BAR + Q });
+    expect(barsAndBeats(engine, c1.tick, c1.ticks)).toEqual({
+      bars: 2,
+      beats: 1,
+    });
+    // Longer than its notes: silence.
+    const longer = trimmedShape(c1, engine, 'end', 5 * BAR, Infinity);
+    expect(shapeLine(c1, engine, longer)).toContain(
+      `in: 480 | len: ${4 * BAR}`,
+    );
+    // A beat on, exactly.
+    const later = trimmedShape(c1, engine, 'start', BAR + Q);
+    expect(shapeLine(c1, engine, later)).toContain(
+      `bar: 2.2 | in: ${480 + Q} | len: ${2 * BAR}`,
+    );
+    expect(shapeLine(c1, engine, movedShape(c1, engine, 0, 'm2'))).toMatch(
+      /c1 \| m2 \| .* \| bar: 1\.1/,
+    );
+  });
+
+  it('keeps a trimmed MIDI clip’s length exact at any tempo', () => {
+    const mid = `${'ab'.repeat(32)}.mid`;
+    const { parsed, engine } = song([
+      '{x_track: m1 | ピアノ | midi}',
+      `{x_clip: c1 | m1 | ${mid} | bar: 1.1 | in: 0 | len: ${3 * BAR}}`,
+    ]);
+    for (let tempo = 60; tempo <= 200; tempo++) {
+      const at = { ...engine, tempo };
+      const [c1] = arrangeModel(parsed, at).tracks[0].clips;
+      expect(trimmedShape(c1, at, 'end', BAR, Infinity)).toMatchObject({
+        len: BAR,
+        ticks: BAR,
+      });
+    }
+  });
+
+  it('counts lengths that end early in a bar', () => {
+    const { engine } = song([]);
+    expect(barsAndBeats(engine, 3 * Q, 2 * Q)).toEqual({ bars: 0, beats: 2 });
+    expect(barsAndBeats(engine, 0, 3 * Q)).toEqual({ bars: 0, beats: 3 });
+    expect(barsAndBeats(engine, 0, BAR)).toEqual({ bars: 1, beats: 0 });
+  });
+
+  it('gives a MIDI clip the notes that begin in it', () => {
+    expect(
+      clipNotes(
+        [
+          [0, 960, 60, 100],
+          [480, 100, 62, 90],
+          [900, 400, 64, 80],
+          [960, 10, 65, 70],
+        ],
+        480,
+        480,
+      ),
+    ).toEqual([
+      [0, 100, 62, 90],
+      [420, 60, 64, 80],
+    ]);
   });
 
   it('takes the rate of the peaks when the line has none', () => {

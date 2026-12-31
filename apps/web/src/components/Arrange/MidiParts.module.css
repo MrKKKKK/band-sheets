@@ -1,0 +1,73 @@
+.wave,
+.keys {
+  flex: none;
+  margin-right: 5px;
+  fill: none;
+  stroke: var(--arrange-audio-edge);
+  stroke-width: 1.2;
+}
+
+.keys {
+  stroke: var(--arrange-midi-edge);
+}
+
+.lines,
+.dots {
+  display: block;
+}
+
+.lines path,
+.dots path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+}
+
+.dots path {
+  stroke-width: 2.6;
+  stroke-linecap: round;
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 260px;
+  padding: 6px;
+  border-color: var(--frame-border);
+  background: var(--frame-surface);
+  color: var(--frame-text);
+}
+
+.menu.menu button {
+  display: flex;
+  align-items: center;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--frame-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu.menu button:hover,
+.menu.menu button:focus-visible {
+  background: var(--frame-active-bg);
+}
+
+.menu small {
+  margin-left: auto;
+  padding-left: 12px;
+  color: var(--frame-text-muted);
+}
+
+.menu p {
+  margin: 2px 0 0;
+  padding: 6px 8px 2px;
+  border-top: 1px solid var(--frame-border);
+  color: var(--frame-text-muted);
+  font-size: 11px;
+}

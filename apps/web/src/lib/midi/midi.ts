@@ -160,6 +160,8 @@ export function isSetAction(action: string): action is SetMidiAction {
 export interface MidiCommands {
   /** Opens every input port again (「機器を探す」) and lists them. */
   devices(): Promise<MidiDevices>;
+  /** The ports there are now; the ones open already stay as they are. */
+  inputs(): Promise<MidiDevices>;
   mappings(): Promise<MidiMappings>;
   /** Waits (≤ 60 s) for a control to move and maps the action to it; null = nothing moved or cancelled. */
   learn(action: MidiAction): Promise<MidiMapping | null>;
@@ -174,6 +176,7 @@ export function desktopMidi(invoke: DesktopInvoke): MidiCommands {
     invoke(`midi_${cmd}`, args) as Promise<T>;
   return {
     devices: () => call('devices'),
+    inputs: () => call('inputs'),
     mappings: () => call('mappings'),
     learn: (action) => call('learn', { action }),
     cancelLearn: () => call('learn_cancel'),
