@@ -359,13 +359,19 @@ impl MidiClip {
         // The pass that is on, and the one a note played now goes to: before
         // a pass begins its first notes come, so it gets the controllers then.
         let (mut now, mut next) = (0, 0);
+        // Laid over each other: controllers for the next pass, if a note of
+        // its own comes with them.
+        let mut waiting: Vec<Recorded> = Vec::new();
         // The shock is told by the pedal before it, maybe in another pass.
         let shock = shock_flags(messages, kit);
         for (m, _) in messages.iter().zip(shock).filter(|(_, shock)| !shock) {
             let [status, a, b] = m.bytes;
             let key = (status & 0xF, a);
             let kind = status & 0xF0;
-            now = pass_of(m.tick).max(now);
+            if pass_of(m.tick) > now {
+                now = pass_of(m.tick);
+                waiting.clear();
+            }
             while next < pass_of(m.tick + EARLY_PASS) {
                 next += 1;
                 if !over {
@@ -379,7 +385,9 @@ impl MidiClip {
             }
             match kind {
                 0x90 if b > 0 => {
-                    played[next as usize] = true;
+                    // One before the count-in's last sixteenth is no note.
+                    played[next as usize] |= m.tick >= -EARLY;
+                    passes[next as usize].append(&mut waiting);
                     down.insert(key, next);
                     passes[next as usize].push(*m);
                 }
@@ -401,7 +409,12 @@ impl MidiClip {
                         passes[now as usize].push(*m);
                     }
                     let tick = m.tick.max(start);
-                    passes[next as usize].push(Recorded { tick, ..*m });
+                    let to = if over && next > now {
+                        &mut waiting
+                    } else {
+                        &mut passes[next as usize]
+                    };
+                    to.push(Recorded { tick, ..*m });
                 }
             }
         }
@@ -825,15 +838,13 @@ mod tests {
             (1_920, [0xB0, 1, 20]),
             (2_400, [0x90, 46, 91]),
         ]);
-        let two = |over| {
+        for over in [false, true] {
             let passes = MidiClip::passes(&take, 3_840, 1_920, None, over);
             assert_eq!(passes.len(), 2);
-            passes[1].1.clone()
-        };
-        assert_eq!(two(false).notes().len(), 2);
-        let sounding = two(false).sounding(&Sound::Drums(&Kit::from_text("ad5")));
-        let keys: Vec<_> = sounding.iter().map(|s| (s.at, s.key)).collect();
-        assert_eq!(keys, [(0, 42), (480, 46)]);
+            let sounding = (passes[1].1).sounding(&Sound::Drums(&Kit::from_text("ad5")));
+            let keys: Vec<_> = sounding.iter().map(|s| (s.at, s.key)).collect();
+            assert_eq!(keys, [(0, 42), (480, 46)]);
+        }
 
         // A pass with only an early note has them too.
         let one = MidiClip::passes(&take, 1_925, 1_920, None, false);
@@ -843,6 +854,7 @@ mod tests {
         let take = played(&[
             (0, [0x90, 46, 80]),
             (900, [0xB0, 1, 0]),
+            (1_890, [0xB0, 64, 0]),
             (2_400, [0x90, 36, 91]),
         ]);
         let events = |over| {
@@ -851,8 +863,18 @@ mod tests {
                 .events()
                 .to_vec()
         };
-        assert_eq!(events(false), [cc(0, 1, 0)]);
+        assert_eq!(events(false), [cc(0, 1, 0), cc(0, 64, 0)]);
         assert_eq!(events(true), []);
+
+        // A note in the count-in is none: the pedal after it is still held.
+        let take = played(&[
+            (-500, [0x90, 60, 80]),
+            (-400, [0xB0, 64, 127]),
+            (0, [0x90, 62, 80]),
+        ]);
+        let first = &MidiClip::passes(&take, 1_920, 1_920, None, false)[0].1;
+        assert_eq!(first.events(), [cc(0, 64, 127)]);
+        assert_eq!(first.notes().len(), 1);
         assert!(MidiClip::passes(&take, 3_840, 0, None, true).is_empty());
         assert!(MidiClip::passes(&take, 0, 1_920, None, true).is_empty());
     }
