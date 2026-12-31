@@ -103,7 +103,7 @@ describe('engine helpers', () => {
     expect(sent).toEqual([
       [
         'engine_record_start',
-        { takes: [{ channels: [3] }, { channels: [1, 2] }] },
+        { takes: [{ channels: [3] }, { channels: [1, 2] }], midiTracks: [] },
       ],
       [
         'engine_set_track_input',

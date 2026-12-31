@@ -5,16 +5,20 @@
  * track (without one: the song's 「録音」 track, made when missing), placed
  * at the beat the recording started on, with every earlier clip of that
  * track it overlaps muted (the newer take is the one heard, like a retake
- * in a DAW).
+ * in a DAW). MIDI tracks (D11, docs/midi-design.md §4) are recorded along
+ * with them, or alone, and get their clips in the same edit.
  */
 import type { Song } from '../song';
 import {
   clipLine,
   formatAt,
   formatBarBeat,
+  MIDI_KIND,
   setClipField,
+  setTrackKitLine,
   trackLine,
   type BarBeat,
+  type MidiSound,
 } from '../timeline';
 import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
 import { atOfPlace, resolveClips } from './timeline';
@@ -24,18 +28,31 @@ export interface WantedTake {
   channels: number[];
 }
 
+/** A MIDI track of `engine_record_start`, recorded from the port `device`. */
+export interface WantedMidi {
+  /** The engine's project. */
+  project: string;
+  track: string;
+  /** The port's name. */
+  device: string;
+  sound: MidiSound;
+  /** As in the track's line; without it the port's own is used. */
+  kit?: string;
+}
+
 /** `engine_record_start`'s answer. */
 export interface RecordStarted {
   /** The tick the take starts at (the beat the transport was put on). */
   tick: number;
-  inputRate: number;
+  // Without audio takes no input is opened: nothing is said of it.
+  inputRate?: number;
   /** The input's name. */
-  input: string;
-  inputId: string | null;
+  input?: string;
+  inputId?: string | null;
   /** The chosen input was missing: the default one records. */
-  fallback: boolean;
+  fallback?: boolean;
   /** The channel of the one take is not on the input: channel 1 records. */
-  channelFallback: boolean;
+  channelFallback?: boolean;
   /** What is recorded, in the order asked for. */
   takes: WantedTake[];
 }
@@ -53,9 +70,32 @@ export interface UnstoredTake {
   channels: number[];
 }
 
+/** What became of one MIDI track of a recording. */
+export type RecordedMidiTrack = { track: string } & (
+  | {
+      blob: string;
+      /** For the track's line, which had none. */
+      kit?: string;
+    }
+  /** No note was played. */
+  | { empty: true }
+  | { error: string }
+);
+
+export interface RecordedMidi {
+  /** How long the recording is, in the song's ticks. */
+  len: number;
+  /** The setup's loopback offset placed what was played. */
+  measured: boolean;
+  tracks: RecordedMidiTrack[];
+  /** Where what was played stays when a clip could not be stored. */
+  path?: string;
+}
+
 /**
  * `engine_record_stop`'s answer (#303): takes of one length that start
- * together, in the order asked for.
+ * together, in the order asked for. Only MIDI recorded: no takes, and
+ * `rate`, `in`, `len` and `dropped` are 0.
  */
 export interface RecordedTakes {
   rate: number;
@@ -72,6 +112,8 @@ export interface RecordedTakes {
   /** Why it stopped by itself: a file could not be written on. */
   error?: string;
   takes: (StoredTake | UnstoredTake)[];
+  /** When MIDI tracks were asked for. */
+  midi?: RecordedMidi;
 }
 
 /** Nothing was recorded (stopped during the count-in, or `error`). */
@@ -99,6 +141,17 @@ export interface PlacedTake {
   track: string | null;
 }
 
+/** A stored MIDI clip and the track it was played on. */
+export interface PlacedMidi {
+  blob: string;
+  track: string;
+  /** The track as it was, for a song that no longer has it. */
+  name: string;
+  sound: MidiSound;
+  /** The kit it was played with, when the track's line names none. */
+  kit?: string;
+}
+
 /** Ticks a clip of `frames` at `rate` Hz lasts at the song's tempo. */
 function ticksOf(frames: number, rate: number, bpm: number): number {
   return (frames / rate) * (bpm / 60) * TICKS_PER_QUARTER;
@@ -114,8 +167,9 @@ function freeId(base: string, taken: ReadonlySet<string>): string {
  * `text` with a clip per take at `place`: on its audio track (the arrange
  * view's R, D6-3c) while the song still has it, else on the one named
  * `trackName` (added as `rec` when the song has none); the earlier clips of
- * those tracks they overlap muted, never each other's. One edit; everything
- * else as written.
+ * those tracks they overlap muted, never each other's. The clips of `midi`
+ * (`len` ticks) go on their MIDI tracks alike; one that is gone is made
+ * again. One edit; everything else as written.
  */
 export function addTakes(
   text: string,
@@ -125,55 +179,99 @@ export function addTakes(
   takes: readonly PlacedTake[],
   place: BarBeat,
   trackName: string,
+  midi: { len: number; clips: readonly PlacedMidi[] } = { len: 0, clips: [] },
 ): string {
-  if (takes.length === 0) return text;
+  if (takes.length === 0 && midi.clips.length === 0) return text;
   const tracks = song.timeline?.tracks ?? [];
   const clips = song.timeline?.clips ?? [];
   const audio = tracks.filter((t) => !t.duplicate && t.kind === 'audio');
   const named = audio.find((t) => t.name === trackName);
-  const recId = named?.id ?? freeId('rec', new Set(tracks.map((t) => t.id)));
+  const taken = new Set(tracks.map((t) => t.id));
+  const recId = named?.id ?? freeId('rec', taken);
   const trackIds = takes.map(({ track }) =>
     audio.some((t) => t.id === track) ? track! : recId,
   );
+  const newTracks: string[] = [];
+  if (!named && trackIds.includes(recId)) {
+    taken.add(recId);
+    newTracks.push(trackLine({ id: recId, name: trackName, kind: 'audio' }));
+  }
+  // A song saved with CRLF keeps its line ends.
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const lines = text.split(/\r?\n/);
+  const midiIds = midi.clips.map(({ track, name, sound, kit }) => {
+    const has = tracks.find(
+      (t) => !t.duplicate && t.kind === MIDI_KIND && t.id === track,
+    );
+    if (!has) {
+      const id = freeId(track, taken);
+      taken.add(id);
+      newTracks.push(trackLine({ id, name, kind: MIDI_KIND, sound, kit }));
+      return id;
+    }
+    const i = lines.indexOf(has.line);
+    if (kit && !has.kit && has.sound === 'drums' && i >= 0)
+      lines[i] = setTrackKitLine(has, kit) ?? has.line;
+    return track;
+  });
 
   const at = atOfPlace(engine, place);
   const clipIds = new Set(clips.map((c) => c.id));
-  let n = 1;
-  const added = takes.map(({ blob }, i) => {
-    while (clipIds.has(`take-${n}`)) n++;
-    const id = `take-${n++}`;
+  const added = (
+    kind: string,
+    blob: string,
+    track: string,
+    range: [string, string][],
+  ) => {
+    let n = 1;
+    while (clipIds.has(`${kind}-${n}`)) n++;
+    const id = `${kind}-${n}`;
+    clipIds.add(id);
     return clipLine({
       id,
-      track: trackIds[i],
+      track,
       blob,
       fields: [
         ['at', at ? formatAt(at) : ''],
         ['bar', formatBarBeat(place)],
+        ...range,
+      ],
+    });
+  };
+  const newClips = [
+    ...takes.map(({ blob }, i) =>
+      added('take', blob, trackIds[i], [
         ['in', String(times.in)],
         ['len', String(times.len)],
         ['rate', String(times.rate)],
-      ],
-    });
-  });
+      ]),
+    ),
+    ...midi.clips.map(({ blob }, i) =>
+      added('midi', blob, midiIds[i], [
+        ['in', '0'],
+        ['len', String(midi.len)],
+      ]),
+    ),
+  ];
 
-  // A song saved with CRLF keeps its line ends.
-  const eol = text.includes('\r\n') ? '\r\n' : '\n';
-  const lines = text.split(/\r?\n/);
   const start = times.tick;
-  const end = start + ticksOf(times.len, times.rate, engine.tempo);
+  const audioEnd = start + ticksOf(times.len, times.rate, engine.tempo);
   for (const p of resolveClips(song, engine)) {
     const c = p.clip;
     if (c.duplicate || c.mute || p.tick === undefined) continue;
-    if (c.len === undefined || !trackIds.includes(c.track)) continue;
+    if (c.len === undefined) continue;
+    const ids = p.midi ? midiIds : trackIds;
+    if (!ids.includes(c.track)) continue;
     const from = p.tick;
-    const to = from + ticksOf(c.len, c.rate ?? times.rate, engine.tempo);
+    const to =
+      from +
+      (p.midi ? c.len : ticksOf(c.len, c.rate ?? times.rate, engine.tempo));
+    const end = p.midi ? start + midi.len : audioEnd;
     if (from >= end || start >= to) continue;
     const i = lines.indexOf(c.line);
     if (i >= 0) lines[i] = setClipField(c, 'mute', '1');
   }
   if (lines.at(-1) === '') lines.pop();
-  if (!named && trackIds.includes(recId))
-    lines.push(trackLine({ id: recId, name: trackName, kind: 'audio' }));
-  lines.push(...added, '');
+  lines.push(...newTracks, ...newClips, '');
   return lines.join(eol);
 }

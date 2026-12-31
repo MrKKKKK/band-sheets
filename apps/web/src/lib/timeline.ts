@@ -550,10 +550,12 @@ export function trackLine(track: {
   name: string;
   kind: string;
   sound?: MidiSound;
+  kit?: string;
 }): string {
-  const { id, name, kind, sound } = track;
+  const { id, name, kind, sound, kit } = track;
   const fields = [id, cleanField(name), cleanField(kind)];
   if (sound) fields.push(`sound: ${sound}`);
+  if (kit) fields.push(`kit: ${cleanField(kit)}`);
   return `{x_track: ${fields.join(' | ')}}`;
 }
 
@@ -724,7 +726,7 @@ export function renameTrackLine(
 /** The track's line with one setting changed (undefined takes it off). */
 function setTrackSetting(
   track: TimelineTrack,
-  key: 'role' | 'sound',
+  key: 'role' | 'sound' | 'kit',
   value: string | undefined,
 ): string | undefined {
   const m = /^(\s*\{[^:]*:)([^]*?)(\}\s*)$/.exec(track.line);
@@ -773,6 +775,14 @@ export function setTrackSoundLine(
   sound: MidiSound,
 ): string | undefined {
   return setTrackSetting(track, 'sound', sound);
+}
+
+/** The line of a drum track with the kit it was played on (§6). */
+export function setTrackKitLine(
+  track: TimelineTrack,
+  kit: string,
+): string | undefined {
+  return setTrackSetting(track, 'kit', cleanField(kit));
 }
 
 /**

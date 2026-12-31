@@ -29,7 +29,8 @@
  * muted (their lines stay as they are). Both are this device's, forgotten
  * with the mutes; the session mode has no S, so the frame clears them there.
  *
- * Recording (D6-2, docs/recording-design.md §4): ● (stopped, at 100 %)
+ * Recording (D6-2, docs/recording-design.md §4): ● (stopped, at 100 %
+ * unless only MIDI tracks are armed, D11)
  * puts the transport on the start of its beat and records a take there
  * (the engine counts in one bar); ● again stops it and the takes go into
  * the open song as one edit (`addTakes` through `songText.edit`). A take
@@ -105,7 +106,13 @@ import {
   removeGoneMidi,
   type SentMidiTrack,
 } from '../lib/engine/midiTracks';
-import { addTakes, isCancelled, isStored } from '../lib/engine/takes';
+import {
+  addTakes,
+  isCancelled,
+  isStored,
+  type WantedMidi,
+} from '../lib/engine/takes';
+import { awayInstrument, trackMidiFor } from '../lib/midi/trackMidi';
 import {
   chainKey,
   loadInserts,
@@ -252,13 +259,15 @@ export type WorkspaceEngine = {
   record(): void;
   /** The setlist plays the song in another key or tempo: no ● then. */
   altered: boolean;
+  /** ● could record: only MIDI follows a practice speed (D11). */
+  recordable: boolean;
   /**
    * Before the setlist's next song (D8-5): fades the song out, stops and
    * puts the transport at the start without a loop. The live input and the
    * sending to SYNCROOM go on. False while a take is being recorded.
    */
   leaveSong(fadeMs?: number): Promise<boolean>;
-  /** The audio tracks ● records onto (the arrange view's R); none = 「録音」. */
+  /** The audio and MIDI tracks ● records onto (the arrange view's R); none = 「録音」. */
   armed: readonly string[];
   /** Arms these tracks (not while a take is being recorded). */
   setArmed(ids: readonly string[]): void;
@@ -967,6 +976,8 @@ export function useWorkspaceEngine(
   // The track each take goes on, in the order asked for (id null = the
   // 「録音」 track).
   const takeTracks = useRef<{ id: string | null; name: string }[]>([]);
+  // … and the MIDI tracks recorded with them (D11).
+  const takeMidi = useRef<(WantedMidi & { name: string })[]>([]);
   // Plugin windows opened in this song (D7-3b): when one closes (`seen` =
   // the status listed it), its plugin's state is stored and its line names
   // it. Only these: a plugin nobody opened keeps the state its line names.
@@ -1211,9 +1222,11 @@ export function useWorkspaceEngine(
       const at = takePlace.current;
       const inSong = takeSong.current;
       const tracks = takeTracks.current;
+      const played = takeMidi.current;
       takePlace.current = null;
       takeSong.current = null;
       takeTracks.current = [];
+      takeMidi.current = [];
       // The files are stored: a status that cannot be read loses no take.
       await showStatus(engine.status()).catch(() => {
         // What was asked for while it recorded would show the take again.
@@ -1247,7 +1260,7 @@ export function useWorkspaceEngine(
       const placed = to.flatMap(({ take, track }) =>
         isStored(take) ? [{ blob: take.blob, track: track.id }] : [],
       );
-      const notStored = (list: typeof firstOf) =>
+      const audioLost = (list: typeof firstOf) =>
         lost.length === 0
           ? ''
           : t(
@@ -1268,7 +1281,51 @@ export function useWorkspaceEngine(
                 ),
               },
             );
-      if (placed.length === 0) {
+      // The MIDI tracks: stored, silent (nothing was played) or lost.
+      const midi = (done.midi?.tracks ?? []).map((made) => ({
+        made,
+        want: played.find((x) => x.track === made.track),
+      }));
+      const nameOf = ({ made, want }: (typeof midi)[number]) =>
+        trackNames([want?.name ?? made.track], t);
+      const midiClips = midi.flatMap(({ made, want }) =>
+        'blob' in made
+          ? [
+              {
+                blob: made.blob,
+                track: made.track,
+                name: want?.name ?? made.track,
+                sound: want?.sound ?? 'chords',
+                kit: made.kit,
+              },
+            ]
+          : [],
+      );
+      const silent = midi.filter(({ made }) => 'empty' in made);
+      const midiLost = midi.filter(({ made }) => 'error' in made);
+      const notStored = (list: typeof firstOf) =>
+        [
+          audioLost(list),
+          midiLost.length > 0 &&
+            t('workspace.record.midiNotStored', {
+              tracks: list(midiLost.map(nameOf), t),
+              error: [
+                ...new Set(
+                  midiLost.flatMap(({ made }) =>
+                    'error' in made ? [made.error] : [],
+                  ),
+                ),
+              ].join(', '),
+              path: done.midi?.path ?? '',
+            }),
+          silent.length > 0 &&
+            t('workspace.record.midiEmpty', {
+              tracks: list(silent.map(nameOf), t),
+            }),
+        ]
+          .filter(Boolean)
+          .join(' ');
+      if (placed.length === 0 && midiClips.length === 0) {
         say(notStored(firstOf), notStored(allOf));
         return;
       }
@@ -1287,19 +1344,21 @@ export function useWorkspaceEngine(
             placed,
             place,
             t('workspace.record.trackName'),
+            { len: done.midi?.len ?? 0, clips: midiClips },
           );
         });
       const outcome = (list: typeof firstOf) =>
         !written
           ? t('workspace.record.notWritten', {
               blob: list(
-                placed.map((p) => p.blob),
+                [...placed, ...midiClips].map((p) => p.blob),
                 t,
               ),
             })
           : done.dropped > 0
             ? t('workspace.record.dropped', { frames: String(done.dropped) })
-            : done.measured === false
+            : (placed.length > 0 && done.measured === false) ||
+                (midiClips.length > 0 && done.midi?.measured === false)
               ? t('workspace.record.notMeasured')
               : '';
       const both = (list: typeof firstOf) =>
@@ -1310,6 +1369,8 @@ export function useWorkspaceEngine(
       const now = await showStatus(engine.status()).catch(() => null);
       if (now) {
         recordingRef.current = Boolean(now.meters?.recording);
+        // Nothing to try again: the engine lost it.
+        if (!recordingRef.current) takePlace.current = null;
       }
       setMessage(t('workspace.record.stopFailed', { error: String(e) }));
     } finally {
@@ -1325,6 +1386,7 @@ export function useWorkspaceEngine(
     const left = songsLeft.current;
     const songGone = () => songsLeft.current !== left;
     let wanted: { id: string | null; name: string; channels: number[] }[] = [];
+    let wantedMidi: (WantedMidi & { name: string })[] = [];
     try {
       await prepare();
       if (songGone()) return;
@@ -1343,9 +1405,38 @@ export function useWorkspaceEngine(
         const settings = await engine.audioSettings();
         if (songGone()) return;
         const names = parseSong(songText?.get() ?? '').timeline?.tracks ?? [];
-        wanted = armedNow.map((id) => ({
+        const nameOf = (id: string) =>
+          names.find((x) => x.id === id)?.name || id;
+        const midi = (song.midi ?? []).filter((m) => armedNow.includes(m.id));
+        const heard = midi.map(({ id, sound, kit }) => ({
+          project: projectRef.current,
+          track: id,
+          device: trackMidiFor(settings.trackMidi, songKeyRef.current, id),
+          sound,
+          ...(kit ? { kit } : {}),
+          name: nameOf(id),
+        }));
+        const deaf = heard.filter((x) => x.device === null);
+        if (deaf.length > 0) {
+          setMessage(
+            t('workspace.record.noInstrument', {
+              tracks: trackNames(
+                deaf.map((x) => x.name),
+                t,
+              ),
+            }),
+          );
+          return;
+        }
+        wantedMidi = heard.flatMap(({ device, ...x }) =>
+          device === null ? [] : [{ ...x, device }],
+        );
+        const audioIds = armedNow.filter(
+          (id) => !midi.some((m) => m.id === id),
+        );
+        wanted = audioIds.map((id) => ({
           id,
-          name: names.find((x) => x.id === id)?.name || id,
+          name: nameOf(id),
           channels: channelsOf(
             songKeyRef.current === null
               ? FIRST_INPUT
@@ -1354,6 +1445,11 @@ export function useWorkspaceEngine(
         }));
       } else {
         wanted = [{ id: null, name: '', channels: channelsOf(FIRST_INPUT) }];
+      }
+      // R may have been changed since ● was pressed.
+      if (speedRef.current !== 100 && wanted.length > 0) {
+        setMessage(t('workspace.record.speedOnly'));
+        return;
       }
       const shared = sharedInput(wanted);
       if (shared.length > 0) {
@@ -1378,17 +1474,25 @@ export function useWorkspaceEngine(
       const inSong = songKeyRef.current;
       const started = await engine.recordStart(
         wanted.map(({ channels }) => ({ channels })),
+        wantedMidi.map(({ project, track, device, sound, kit }) => ({
+          project,
+          track,
+          device,
+          sound,
+          kit,
+        })),
       );
       recordingRef.current = true;
       takePlace.current = place;
       takeSong.current = inSong;
       takeTracks.current = wanted;
+      takeMidi.current = wantedMidi;
       await showStatus(engine.status()).catch(() => {});
       setMessage(
         started.channelFallback
           ? t('workspace.record.channelFallback', {
               channel: String(wanted[0].channels[0]),
-              input: started.input,
+              input: started.input ?? '',
             })
           : '',
       );
@@ -1398,18 +1502,29 @@ export function useWorkspaceEngine(
       const lacking = wanted.filter(
         (x) => x.id !== null && x.channels.some((c) => missing.includes(c)),
       );
+      const away = awayInstrument(e);
       setMessage(
         inputFault(e) === 'cancelled'
           ? t('workspace.record.cancelled')
-          : lacking.length > 0
-            ? t('workspace.record.missingChannels', {
+          : away !== null
+            ? t('workspace.record.instrumentAway', {
                 tracks: trackNames(
-                  lacking.map((x) => x.name),
+                  wantedMidi
+                    .filter((x) => x.device === away)
+                    .map((x) => x.name),
                   t,
                 ),
-                channels: missing.join(', '),
+                device: away,
               })
-            : t('workspace.record.failed', { error: engineErrorText(e, t) }),
+            : lacking.length > 0
+              ? t('workspace.record.missingChannels', {
+                  tracks: trackNames(
+                    lacking.map((x) => x.name),
+                    t,
+                  ),
+                  channels: missing.join(', '),
+                })
+              : t('workspace.record.failed', { error: engineErrorText(e, t) }),
       );
     } finally {
       taskRunning.current = false;
@@ -1431,6 +1546,17 @@ export function useWorkspaceEngine(
     if (!recordingMeters) limitSeen.current = false;
   }, [recordingMeters, recordBusy, stopTake]);
 
+  // An engine that died took the recording with it: asked for all the same,
+  // which says where what was recorded until then is.
+  const takeSeen = useRef(false);
+  useEffect(() => {
+    if (recordingMeters) takeSeen.current = true;
+    else if (takeSeen.current && !recordBusy) {
+      takeSeen.current = false;
+      if (takePlace.current) void stopTake();
+    }
+  }, [recordingMeters, recordBusy, stopTake]);
+
   // Leaving the workspace or switching songs stops a take (the mic
   // closes) and stores it; only the song it began in gets its line.
   useEffect(() => {
@@ -1449,6 +1575,10 @@ export function useWorkspaceEngine(
   );
   // While a take runs the engine refuses the transport: so do we.
   const taking = Boolean(recordingMeters) || recordBusy;
+  const onlyMidi =
+    armed.length > 0 &&
+    armed.every((id) => engineSong?.midi?.some((m) => m.id === id));
+  const recordable = !altered && (speed === 100 || onlyMidi);
   // While a song fades out before the next one nothing starts in it.
   const leaving = useRef(false);
 
@@ -1710,10 +1840,10 @@ export function useWorkspaceEngine(
     record: () => {
       if (recordBusy || leaving.current) return;
       if (recordingMeters) void stopTake();
-      else if (speed === 100 && !altered && !playing && !counting)
-        void startTake();
+      else if (recordable && !playing && !counting) void startTake();
     },
     altered,
+    recordable,
     leaveSong: async (fadeMs = LEAVE_FADE_MS) => {
       if (taking || leaving.current) return false;
       if (!engine || !running) return true;

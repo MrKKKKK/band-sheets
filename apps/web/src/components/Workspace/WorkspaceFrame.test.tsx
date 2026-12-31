@@ -1,3 +1,4 @@
+import { cloneElement } from 'react';
 import {
   act,
   fireEvent,
@@ -1624,6 +1625,135 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
       expect(
         await screen.findByText(/テイクを保存しています/),
       ).toBeInTheDocument();
+    });
+
+    describe('MIDI tracks (D11)', () => {
+      const MIDI =
+        `${SONG}{x_track: g1 | ギター | audio}\n` +
+        '{x_track: m1 | ドラム | midi | sound: drums}\n' +
+        '{x_track: m2 | ピアノ | midi | sound: chords}\n';
+
+      it('records what is played along with audio, in one edit', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm1', 'aD5');
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const text = editable(MIDI);
+        render(arrange(engine, text));
+        arm('ドラム', 'ギター', 'ピアノ');
+        await record(engine);
+        expect(engine.recordChannels).toEqual([[[1]]]);
+        expect(engine.recordMidi[0]).toEqual([
+          expect.objectContaining({ track: 'm1', device: 'aD5' }),
+          expect.objectContaining({ track: 'm2', device: 'D1' }),
+        ]);
+        const edit = vi.spyOn(text, 'edit');
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await waitFor(() => expect(text.get()).toContain('midi-2 | m2 |'));
+        expect(text.get()).toContain('take-1 | g1 |');
+        expect(text.get()).toContain('midi-1 | m1 |');
+        expect(text.get()).toContain('sound: drums | kit: ad5}');
+        expect(edit).toHaveBeenCalledTimes(1);
+      });
+
+      it('records MIDI alone, and says which track heard nothing', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm1', 'aD5');
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const text = editable(MIDI);
+        render(arrange(engine, text));
+        arm('ドラム', 'ピアノ');
+        await record(engine);
+        expect(engine.recordChannels).toEqual([[]]);
+        engine.nextStop({
+          rate: 0,
+          in: 0,
+          len: 0,
+          tick: 0,
+          dropped: 0,
+          limited: false,
+          takes: [],
+          midi: {
+            len: 1920,
+            measured: false,
+            tracks: [
+              { track: 'm1', error: 'no room' },
+              { track: 'm2', empty: true },
+            ],
+            path: 'C:/takes/midi-1.jsonl',
+          },
+        });
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        expect(
+          await screen.findByText(
+            '「ドラム」に弾いたものを同期フォルダに保存できませんでした（no room）。弾いたものは C:/takes/midi-1.jsonl に残っています。 「ピアノ」では何も弾かれなかったので、クリップを作りませんでした。',
+          ),
+        ).toBeInTheDocument();
+        expect(text.get()).toBe(MIDI);
+      });
+
+      it('says which instrument is not chosen or not there', async () => {
+        const engine = four();
+        render(arrange(engine, editable(MIDI)));
+        arm('ピアノ');
+        fireEvent.click(screen.getByRole('button', { name: '録音' }));
+        expect(
+          await screen.findByText(/「ピアノ」の入力の機器が選ばれていません/),
+        ).toBeInTheDocument();
+        expect(engine.records).toEqual([]);
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        engine.awayPorts.add('D1');
+        fireEvent.click(screen.getByRole('button', { name: '録音' }));
+        expect(
+          await screen.findByText(
+            '「ピアノ」の入力の機器（D1）がつながっていません',
+          ),
+        ).toBeInTheDocument();
+      });
+
+      it('says where it is when the engine died while recording', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        render(arrange(engine, editable(MIDI)));
+        arm('ピアノ');
+        await record(engine);
+        const stop = vi.fn(async () => {
+          throw new Error('gone (MIDI: C:/takes/midi-1.jsonl)');
+        });
+        engine.recordStop = stop;
+        act(() => engine.set({ state: 'restarting', meters: null }));
+        expect(
+          await screen.findByText(
+            /録音を止めるときに失敗しました.*midi-1\.jsonl/,
+            {},
+            { timeout: 2000 },
+          ),
+        ).toBeInTheDocument();
+        expect(stop).toHaveBeenCalledTimes(1);
+      });
+
+      it('records MIDI alone at a practice speed', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const text = editable(MIDI);
+        const production = arrange(engine, text);
+        const view = render(cloneElement(production, { mode: 'session' }));
+        fireEvent.change(screen.getByLabelText('練習の速さ'), {
+          target: { value: '90' },
+        });
+        view.rerender(production);
+        const button = () => screen.getByRole('button', { name: '録音' });
+        arm('ギター', 'ピアノ');
+        expect(button()).toBeDisabled();
+        expect(button()).toHaveAttribute(
+          'title',
+          '練習の速さが 100 % でないときは、MIDI のトラックだけに録れます',
+        );
+        arm('ギター');
+        await waitFor(() => expect(button()).toBeEnabled());
+        fireEvent.click(button());
+        await screen.findByRole('button', { name: '録音を止める' });
+        expect(engine.recordMidi[0]).toHaveLength(1);
+      });
     });
 
     it('does not start when two armed tracks have the same input', async () => {
