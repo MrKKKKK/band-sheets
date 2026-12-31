@@ -552,6 +552,10 @@ export function PianoRoll({
         : t('drumGrid.empty', { row: rowName(r), ...placeWords(at) }),
     );
   };
+  const letGoOfHits = () => {
+    setSelected(new Set());
+    if (row) sayCell(row, cell().tick);
+  };
   const onGridKey = (what: GridKey) => {
     if (!rows || !row) return;
     const here = cell();
@@ -570,11 +574,6 @@ export function PianoRoll({
       const left = (at - from) * scale;
       revealBox(left, left + grid * scale, geo.y(next.key));
       sayCell(next, at);
-      return;
-    }
-    if (what.do === 'deselect') {
-      setSelected(new Set());
-      sayCell(row, here.tick);
       return;
     }
     if (what.do === 'nothing' || underWay.current > 0) return;
@@ -643,8 +642,7 @@ export function PianoRoll({
       return;
     }
     const own = inGrid && ready && onNotes ? gridKey(e, ids.length > 0) : null;
-    // Esc ends a drag first, as in the roll.
-    if (own && (!dragRef.current || own.do !== 'deselect')) {
+    if (own) {
       e.preventDefault();
       // Not the view's either.
       e.stopPropagation();
@@ -660,6 +658,7 @@ export function PianoRoll({
       if (dragRef.current) onCancel();
       else if (quantizing) backToNotes();
       else if (assigning) closeAssign();
+      else if (inGrid && ready && ids.length > 0) letGoOfHits();
       else void close();
       return;
     }
@@ -757,10 +756,7 @@ export function PianoRoll({
     const near = noteAt(notes, p.x, p.y, scale, from, geo);
     // Drawn small, a hit's mark goes over the next line: a hit can go there.
     const hit =
-      near &&
-      inGrid &&
-      tool === 'draw' &&
-      cell(near.note[1]).tick !== cell(lineAt(p.x)).tick
+      near && inGrid && tool === 'draw' && cell(near.note[1]).tick < lineAt(p.x)
         ? null
         : near;
     const under = rowOf(geo.keyAt(p.y));

@@ -209,12 +209,20 @@ describe('the drum grid', () => {
   });
 
   it('closes the window of another row first, however it was opened', async () => {
-    await setup();
+    const { grid } = await setup();
     const assign = screen.getByRole('button', {
       name: 'ノート 47 を割り当てる…',
     });
     fireEvent.click(assign);
     expect(await screen.findByTestId('kit-panel')).toHaveFocus();
+    await press(grid, 'Tab');
+    await press(grid, 'Escape');
+    expect(screen.queryByTestId('kit-panel')).toBeNull();
+    // The hit is still chosen: let go of next.
+    expect(screen.getByTestId('hit-0')).toHaveAttribute('data-chosen');
+    await press(grid, 'Escape');
+    expect(screen.getByTestId('hit-0')).not.toHaveAttribute('data-chosen');
+    fireEvent.click(assign);
     await press(assign, 'Escape');
     expect(screen.queryByTestId('kit-panel')).toBeNull();
     expect(screen.getByTestId('piano-roll')).toBeInTheDocument();

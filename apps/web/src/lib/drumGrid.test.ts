@@ -117,8 +117,6 @@ describe('the place of the keys', () => {
     });
     // The chosen hits move in its place.
     expect(gridKey(key('ArrowUp'), true)).toBeNull();
-    expect(gridKey(key('Escape'), true)).toEqual({ do: 'deselect' });
-    expect(gridKey(key('Escape'), false)).toBeNull();
     expect(gridKey(key('4'), false)).toEqual({ do: 'strength', velocity: 127 });
     expect(gridKey(key('ArrowDown', { altKey: true }), true)).toEqual({
       do: 'opening',

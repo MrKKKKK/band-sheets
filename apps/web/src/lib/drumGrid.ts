@@ -193,7 +193,7 @@ export const openingWords = (open: number): MessageKey =>
 /** What a key does in the grid before the roll's own keys. */
 export type GridKey =
   | { do: 'cursor'; ticks: -1 | 0 | 1; rows: -1 | 0 | 1 }
-  | { do: 'toggle' | 'deselect' | 'nothing' }
+  | { do: 'toggle' | 'nothing' }
   | { do: 'strength'; velocity: number }
   | { do: 'opening'; dir: 1 | -1 };
 
@@ -210,7 +210,6 @@ export function gridKey(e: Key, some: boolean): GridKey | null {
   // No octaves and no lengths here.
   if (e.shiftKey) return up || on ? { do: 'nothing' } : null;
   if (e.key === 'Enter') return { do: 'toggle' };
-  if (e.key === 'Escape' && some) return { do: 'deselect' };
   const velocity = STRENGTHS[['1', '2', '3', '4'].indexOf(e.key)];
   if (velocity) return { do: 'strength', velocity };
   if (some || (!up && !on)) return null;
