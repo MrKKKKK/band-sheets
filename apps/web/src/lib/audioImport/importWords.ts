@@ -1,14 +1,15 @@
 /** What the arrange view says and shows about an import (D12): pure. */
 import type { MessageKey, Translate } from '../i18n/i18n';
-import type { ImportDamage, ImportFile } from './audioImport';
-import type {
-  ImportJob,
-  ImportNotice,
-  ImportRow,
-  ImportState,
-  ImportTarget,
+import type { ImportDamage, ImportFile, ImportInfo } from './audioImport';
+import {
+  tells,
+  type ImportJob,
+  type ImportNotice,
+  type ImportRow,
+  type ImportState,
+  type ImportTarget,
 } from './importer';
-import type { ImportLimit } from './place';
+import { fileTempo, type ImportLimit } from './place';
 
 /** Why files over the window are not taken. */
 export type ImportRefusal =
@@ -61,11 +62,17 @@ export interface Ghost {
   text: string;
   /** Known once read. */
   frames?: { frames: number; rate: number };
+  /** … of a MIDI file. */
+  ticks?: number;
   /** Where it was dropped. */
   track: string | null;
   place: ImportTarget['place'];
   /** What its × gives up: a file being read, or one that waits for an answer. */
   giveUp: { file: number } | { row: string } | null;
+}
+
+function lengthOf(info: ImportInfo): Pick<Ghost, 'frames' | 'ticks'> {
+  return info.midi ? { ticks: info.midi.end } : { frames: info };
 }
 
 function jobGhost(
@@ -92,7 +99,7 @@ function jobGhost(
     default:
       return {
         name,
-        frames: file.info,
+        ...lengthOf(file.info),
         ...(file.info.damage
           ? { mark: 'asking', text: t('arrange.import.file.damaged') }
           : job.phase === 'recording'
@@ -137,7 +144,7 @@ export function importGhosts(state: ImportState, t: Translate): Ghost[] {
                 ? 'arrange.import.file.asking'
                 : 'arrange.import.file.storing',
             ),
-            ...(row.info ? { frames: row.info } : {}),
+            ...(row.info ? lengthOf(row.info) : {}),
             ...row.target,
             giveUp: row.state === 'asking' ? { row: row.key } : null,
           },
@@ -183,10 +190,12 @@ export function importCounts(rows: readonly ImportRow[]) {
 
 export function resultWords(rows: readonly ImportRow[], t: Translate): string {
   const { placed, asking, failed } = importCounts(rows);
+  const told = rows.filter((r) => r.state === 'placed' && tells(r)).length;
   return [
     ...(placed > 0
       ? [t('arrange.import.done', { count: String(placed) })]
       : []),
+    ...(told > 0 ? [t('arrange.import.told', { count: String(told) })] : []),
     ...(asking > 0
       ? [t('arrange.import.waitingAnswer', { count: String(asking) })]
       : []),
@@ -224,6 +233,7 @@ const REASONS: Record<string, MessageKey> = {
   damaged: 'arrange.import.reason.damaged',
   cannotOpen: 'arrange.import.reason.cannotOpen',
   empty: 'arrange.import.reason.empty',
+  noNotes: 'arrange.import.reason.noNotes',
   tooLong: 'arrange.import.reason.tooLong',
   noSpace: 'arrange.import.reason.noSpace',
   folder: 'arrange.import.refuse.folder',
@@ -258,4 +268,40 @@ export function damageWords(damage: ImportDamage, t: Translate): string[] {
   return lines.flatMap(([at, key]) =>
     at === undefined || at === null ? [] : [t(key, { time: clock(at) })],
   );
+}
+
+/** A tempo as the songs' are written: 「96」, 「92.5」. */
+function tempoText(bpm: number): string {
+  return String(Math.round(bpm * 10) / 10);
+}
+
+/** What a MIDI file became: its tracks, then its tempo when it is another. */
+export function midiWords(row: ImportRow, t: Translate): string[] {
+  const { midi, info } = row;
+  if (!midi || !info?.midi) return [];
+  const { clips, songTempo, as } = midi;
+  const names = (of: readonly { track: string }[]) =>
+    of.map((c) => c.track).join('・');
+  const count = String(clips.length);
+  const drums = clips.filter((c) => c.sound === 'drums');
+  const words = [
+    clips.length === 1
+      ? t('arrange.import.midi.track', { name: names(clips) })
+      : t('arrange.import.midi.tracks', { count, names: names(clips) }),
+    ...(drums.length > 0
+      ? [t('arrange.import.midi.drums', { names: names(drums) })]
+      : []),
+  ];
+  const tempo = fileTempo(info.midi);
+  if (songTempo === null || !tempo) return words;
+  const tempos = { file: tempoText(tempo.bpm), song: tempoText(songTempo) };
+  return [
+    ...words,
+    tempo.changes
+      ? t('arrange.import.midi.tempoChanges', tempos)
+      : t('arrange.import.midi.tempo', tempos),
+    as === 'beats'
+      ? t('arrange.import.midi.asBeats')
+      : t('arrange.import.midi.asSeconds'),
+  ];
 }

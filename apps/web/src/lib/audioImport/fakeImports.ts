@@ -6,6 +6,7 @@ import type {
   ImportDrops,
   ImportFile,
   ImportInfo,
+  MidiFileInfo,
   TooMuch,
 } from './audioImport';
 
@@ -18,6 +19,17 @@ export const FAKE_INFO: ImportInfo = {
   sourceChannels: 2,
   delayUnknown: false,
   damage: null,
+};
+
+/** A file of three tracks at 96. */
+export const FAKE_MIDI: MidiFileInfo = {
+  tracks: [
+    { name: 'Drums', drums: true, program: null },
+    { name: 'Bass', drums: false, program: 33 },
+    { name: '', drums: false, program: 4 },
+  ],
+  end: 4 * 3840 + 480,
+  tempos: [[0, 625_000]],
 };
 
 /** What becomes of a file by its name; default: read, 2 s long. */
@@ -39,6 +51,8 @@ export interface FakeImports extends ImportCommands {
   drag(names: string[], place: Partial<DropPlace>, folder?: boolean): void;
   leave(): void;
   drop(names: string[], place: Partial<DropPlace>, folder?: boolean): void;
+  /** What `midiSeconds` was asked: [tempos, bpm]. */
+  readonly seconds: [MidiFileInfo['tempos'], number][];
   /** Batches not discarded. */
   readonly batches: ReadonlyMap<number, ImportFile[]>;
   readonly stored: string[];
@@ -51,6 +65,14 @@ export function createFakeImports(
 ): FakeImports {
   const batches = new Map<number, ImportFile[]>();
   const stored: string[] = [];
+  const seconds: FakeImports['seconds'] = [];
+  let blobs = 0;
+  const newBlob = (ext: string) =>
+    `${(blobs++).toString(16).padStart(2, '0').repeat(32)}.${ext}`;
+  const tracksOf = (name: string) => {
+    const how = files[name];
+    return how && 'midi' in how ? (how.midi?.tracks.length ?? 1) : 1;
+  };
   let last = 0;
   let seq = 0;
   let drag: ImportDrops['drag'] = null;
@@ -96,6 +118,7 @@ export function createFakeImports(
   const fake: FakeImports = {
     batches,
     stored,
+    seconds,
     nextOver: null,
     failStart: null,
     nextPick: null,
@@ -135,14 +158,39 @@ export function createFakeImports(
       for (const id of ids) {
         const f = batches.get(batch)?.[id];
         if (f?.state !== 'read') throw new Error(`file ${id} is not read`);
-        const n = (stored.push(f.name) - 1).toString(16).padStart(2, '0');
-        const blob = `${n.repeat(32)}.wav`;
-        change(batch, id, { ...f, state: 'stored', blob });
+        stored.push(f.name);
+        const { midi } = f.info;
+        change(
+          batch,
+          id,
+          midi
+            ? {
+                ...f,
+                state: 'stored',
+                blob: '',
+                info: {
+                  ...f.info,
+                  midi: {
+                    ...midi,
+                    tracks: midi.tracks.map((x) => ({
+                      ...x,
+                      blob: newBlob('mid'),
+                    })),
+                  },
+                },
+              }
+            : { ...f, state: 'stored', blob: newBlob('wav') },
+        );
       }
       return { files: view(batch).files.filter((f) => ids.includes(f.id)) };
     },
     discard: async (batch) => {
       batches.delete(batch);
+    },
+    midiSeconds: async (names, tempos, bpm) => {
+      seconds.push([tempos, bpm]);
+      // As if every file were two bars long.
+      return names.map(() => ({ blob: newBlob('mid'), end: 7680 }));
     },
     drops: async (after) => {
       if (after === seq) await new Promise<void>((r) => waiting.push(r));
@@ -171,7 +219,8 @@ export function createFakeImports(
             change(batch, f.id, { id: f.id, name, state: 'reading', progress });
     },
     drag: (names, p, folder = false) => {
-      drag = { files: names, folder, ...place(p) };
+      const tracks = names.reduce((n, name) => n + tracksOf(name), 0);
+      drag = { files: names, tracks, folder, ...place(p) };
       news();
     },
     leave: () => {

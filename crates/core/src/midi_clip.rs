@@ -585,66 +585,94 @@ impl MidiClip {
     /// Reads a file of any resolution, all its tracks together. A file cut
     /// short is an error, never a clip that lacks its end.
     pub fn from_smf(bytes: &[u8]) -> Result<Self, NotMidi> {
-        let smf = Smf::parse(bytes).map_err(|e| NotMidi(e.to_string()))?;
-        let Timing::Metrical(per_quarter) = smf.header.timing else {
-            return Err(NotMidi("its time is not in beats".into()));
-        };
-        let per_quarter = u64::from(per_quarter.as_int());
-        if per_quarter == 0 {
-            return Err(NotMidi("it says no resolution".into()));
-        }
-        // The parser passes over what it cannot read.
-        let ended = |track: &Vec<TrackEvent>| {
-            let end = TrackEventKind::Meta(midly::MetaMessage::EndOfTrack);
-            track.last().is_some_and(|e| e.kind == end)
-        };
-        if !is_whole(bytes) || !smf.tracks.iter().all(ended) {
-            return Err(NotMidi("it is cut short".into()));
-        }
+        let (smf, per_quarter) = open(bytes)?;
         let mut notes = Vec::new();
         let mut events = Vec::new();
         for track in &smf.tracks {
-            let mut ticks = 0u64;
-            // The notes that sound, oldest first, by channel and key.
-            let mut down: BTreeMap<(u8, u8), Vec<(u32, u8)>> = BTreeMap::new();
-            let mut now = 0;
-            for event in track {
-                ticks += u64::from(event.delta.as_int());
-                let scaled = ticks.saturating_mul(u64::from(TICKS_PER_QUARTER)) / per_quarter;
-                now = u32::try_from(scaled).unwrap_or(MAX_TICK).min(MAX_TICK);
-                let TrackEventKind::Midi { channel, message } = event.kind else {
-                    continue;
-                };
-                let channel = channel.as_int();
-                let (key, release) = match message {
-                    MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
-                        let on = down.entry((channel, key.as_int())).or_default();
-                        on.push((now, vel.as_int()));
-                        continue;
-                    }
-                    MidiMessage::NoteOn { key, .. } => (key, RELEASE),
-                    MidiMessage::NoteOff { key, vel } => (key, vel.as_int()),
-                    other => {
-                        events.push(Event {
-                            at: now,
-                            channel,
-                            change: changed(other),
-                        });
-                        continue;
-                    }
-                };
-                let key = key.as_int();
-                let on = down.entry((channel, key)).or_default();
-                if !on.is_empty() {
-                    notes.push(note((channel, key), on.remove(0), now, release));
-                }
-            }
-            for (key, on) in down {
-                notes.extend(on.into_iter().map(|on| note(key, on, now, RELEASE)));
-            }
+            let read = read_track(track, per_quarter);
+            notes.extend(read.0);
+            events.extend(read.1);
         }
         Ok(Self::new(notes, events))
     }
+
+    /// The first instrument it asks for.
+    pub(crate) fn first_program(&self) -> Option<u8> {
+        self.events.iter().find_map(|e| match e.change {
+            Change::Program { program } => Some(program),
+            _ => None,
+        })
+    }
+}
+
+/// A whole file and its ticks a quarter.
+pub(crate) fn open(bytes: &[u8]) -> Result<(Smf<'_>, u64), NotMidi> {
+    let smf = Smf::parse(bytes).map_err(|e| NotMidi(e.to_string()))?;
+    let Timing::Metrical(per_quarter) = smf.header.timing else {
+        return Err(NotMidi("its time is not in beats".into()));
+    };
+    let per_quarter = u64::from(per_quarter.as_int());
+    if per_quarter == 0 {
+        return Err(NotMidi("it says no resolution".into()));
+    }
+    // The parser passes over what it cannot read.
+    let ended = |track: &Vec<TrackEvent>| {
+        let end = TrackEventKind::Meta(midly::MetaMessage::EndOfTrack);
+        track.last().is_some_and(|e| e.kind == end)
+    };
+    if !is_whole(bytes) || !smf.tracks.iter().all(ended) {
+        return Err(NotMidi("it is cut short".into()));
+    }
+    Ok((smf, per_quarter))
+}
+
+/// A place in a file of `per_quarter`, in our ticks.
+pub(crate) fn file_tick(ticks: u64, per_quarter: u64) -> u32 {
+    let scaled = ticks.saturating_mul(u64::from(TICKS_PER_QUARTER)) / per_quarter;
+    u32::try_from(scaled).unwrap_or(MAX_TICK).min(MAX_TICK)
+}
+
+pub(crate) fn read_track(track: &[TrackEvent], per_quarter: u64) -> (Vec<Note>, Vec<Event>) {
+    let mut notes = Vec::new();
+    let mut events = Vec::new();
+    let mut ticks = 0u64;
+    // The notes that sound, oldest first, by channel and key.
+    let mut down: BTreeMap<(u8, u8), Vec<(u32, u8)>> = BTreeMap::new();
+    let mut now = 0;
+    for event in track {
+        ticks += u64::from(event.delta.as_int());
+        now = file_tick(ticks, per_quarter);
+        let TrackEventKind::Midi { channel, message } = event.kind else {
+            continue;
+        };
+        let channel = channel.as_int();
+        let (key, release) = match message {
+            MidiMessage::NoteOn { key, vel } if vel.as_int() > 0 => {
+                let on = down.entry((channel, key.as_int())).or_default();
+                on.push((now, vel.as_int()));
+                continue;
+            }
+            MidiMessage::NoteOn { key, .. } => (key, RELEASE),
+            MidiMessage::NoteOff { key, vel } => (key, vel.as_int()),
+            other => {
+                events.push(Event {
+                    at: now,
+                    channel,
+                    change: changed(other),
+                });
+                continue;
+            }
+        };
+        let key = key.as_int();
+        let on = down.entry((channel, key)).or_default();
+        if !on.is_empty() {
+            notes.push(note((channel, key), on.remove(0), now, release));
+        }
+    }
+    for (key, on) in down {
+        notes.extend(on.into_iter().map(|on| note(key, on, now, RELEASE)));
+    }
+    (notes, events)
 }
 
 /// Whether every track the header counts is there to its last byte.

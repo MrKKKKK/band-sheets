@@ -278,6 +278,18 @@
   cursor: default;
 }
 
+.panel .retime {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.panel button[aria-pressed='true'] {
+  border-color: var(--frame-text);
+  font-weight: 500;
+}
+
 .panel ul {
   margin: 0;
   padding: 0;

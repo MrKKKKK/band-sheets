@@ -9,16 +9,19 @@ import type { ReactNode } from 'react';
 import { useT } from '../../hooks/useT';
 import {
   notesOf,
+  tells,
   type ImportNote,
   type ImportNotice,
   type ImportRow,
   type ImportState,
+  type MidiRow,
 } from '../../lib/audioImport/importer';
 import {
   damageWords,
   gb,
   importCounts,
   importWords,
+  midiWords,
   reasonWords,
   refusalWords,
   type Ghost,
@@ -218,7 +221,7 @@ export function ImportBand({
         : styles.good;
   // Something the list tells besides 「N つ読み込みました」.
   const more = rows.some(
-    (r) => r.state !== 'placed' || notesOf(r.info).length > 0,
+    (r) => r.state !== 'placed' || r.midi !== undefined || tells(r),
   );
   return (
     <div className={`${styles.band} ${tone}`} data-testid="import-band">
@@ -280,6 +283,7 @@ function rowWords(row: ImportRow, t: Translate): string[] {
   if (row.state === 'failed')
     return [reasonWords(row.reason ?? '', row.message ?? '', t)];
   if (row.state !== 'placed') return damageWords(row.info?.damage ?? {}, t);
+  if (row.midi) return midiWords(row, t);
   const notes = notesOf(row.info).map((n) =>
     t(NOTES[n], { count: String(row.info?.sourceChannels ?? 0) }),
   );
@@ -298,11 +302,14 @@ export function ImportResults({
   rows,
   recording,
   onAnswer,
+  onRetime,
   onClose,
 }: {
   rows: readonly ImportRow[];
   recording: boolean;
   onAnswer(key: string, put: boolean): void;
+  /** A MIDI file whose tempo is not the song's. */
+  onRetime(key: string, as: MidiRow['as']): void;
   onClose(): void;
 }) {
   const t = useT();
@@ -319,8 +326,7 @@ export function ImportResults({
       ? [t('arrange.import.notPlaced', { count: String(failed) })]
       : []),
   ].join(' · ');
-  const weight = (r: ImportRow) =>
-    ORDER[r.state] + (notesOf(r.info).length > 0 ? 0 : 0.5);
+  const weight = (r: ImportRow) => ORDER[r.state] + (tells(r) ? 0 : 0.5);
   return (
     <section
       className={styles.panel}
@@ -346,7 +352,8 @@ export function ImportResults({
         {[...rows]
           .sort((a, b) => weight(a) - weight(b))
           .map((row) => {
-            const note = notesOf(row.info).length > 0;
+            const note = tells(row);
+            const midi = row.midi;
             const [tone, mark] =
               row.state === 'failed'
                 ? [styles.failed, '×']
@@ -365,6 +372,32 @@ export function ImportResults({
                   {rowWords(row, t).map((line) => (
                     <span key={line}>{line}</span>
                   ))}
+                  {midi && midi.songTempo !== null ? (
+                    <span
+                      className={styles.retime}
+                      role="group"
+                      aria-label={t('arrange.import.midi.placing', {
+                        name: row.name,
+                      })}
+                    >
+                      {(['beats', 'seconds'] as const).map((as) => (
+                        <button
+                          key={as}
+                          type="button"
+                          aria-pressed={midi.as === as}
+                          disabled={recording}
+                          onClick={() => {
+                            if (!midi.busy && midi.as !== as)
+                              onRetime(row.key, as);
+                          }}
+                        >
+                          {as === 'beats'
+                            ? t('arrange.import.midi.beats')
+                            : t('arrange.import.midi.seconds')}
+                        </button>
+                      ))}
+                    </span>
+                  ) : null}
                 </span>
                 {row.state === 'asking' || row.state === 'placing' ? (
                   <span className={styles.answers}>

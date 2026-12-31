@@ -9,7 +9,7 @@ use band_sheets_core::play::Kit;
 use serde_json::{Map, Value, json};
 
 /// A clip's file is a few kilobytes; a larger one is not read.
-const MAX_FILE_BYTES: u64 = 16 << 20;
+pub const MAX_FILE_BYTES: u64 = 16 << 20;
 
 /// `midi.set` for the engine, and the clips that are not in it.
 #[derive(Debug, Default, PartialEq)]
@@ -116,7 +116,7 @@ pub fn midi_track(
     Ok(track)
 }
 
-fn read(
+pub fn read(
     name: &str,
     blob: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
 ) -> Result<Option<MidiClip>, String> {

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { parseSong } from '../parseSong';
 import { createSongTextStore } from '../engine/songText';
-import { createFakeImports, type FakeImports } from './fakeImports';
+import { createFakeImports, FAKE_MIDI, type FakeImports } from './fakeImports';
 import { createImporter, type ImportState } from './importer';
 
 const TEXT = '{title: t}\n{start_of_verse: A}\n[C]a\n{end_of_verse}\n';
@@ -246,5 +246,66 @@ describe('createImporter', () => {
     expect(left).toBe(2);
     expect(s.store.get()).toBe(TEXT);
     expect(files.batches.size).toBe(0);
+  });
+});
+
+describe('a MIDI file', () => {
+  it('is placed by the bars, by its seconds and back, and undone as a whole', async () => {
+    const files = createFakeImports({ 'groove.mid': { midi: FAKE_MIDI } });
+    const s = setup(files);
+    await s.importer.begin(await s.drop('groove.mid'), TARGET);
+    const row = () => s.importer.get().rows[0];
+    const { key } = row();
+    // The song has no tempo of its own: 100.
+    expect(row().midi).toMatchObject({ songTempo: 100, as: 'beats' });
+    expect(s.importer.get().open).toBe(true);
+    const placed = s.store.get()!;
+    expect(s.clips()).toBe(3);
+
+    expect(await s.importer.retime(key, 'seconds')).toBe(true);
+    expect(files.seconds).toEqual([[FAKE_MIDI.tempos, 100]]);
+    expect(row().midi).toMatchObject({ as: 'seconds', busy: false });
+    expect(parseSong(s.store.get()!).timeline?.clips[0].len).toBe(7680);
+    expect(await s.importer.retime(key, 'beats')).toBe(true);
+    expect(s.store.get()).toBe(placed);
+    await s.importer.retime(key, 'seconds');
+
+    expect(s.importer.get().canUndo).toBe(true);
+    expect(s.importer.undo()).toBe(true);
+    expect(s.store.get()).toBe(TEXT);
+  });
+
+  it('is left as it is once a clip was changed, and while recording', async () => {
+    const files = createFakeImports({ 'groove.mid': { midi: FAKE_MIDI } });
+    const s = setup(files);
+    await s.importer.begin(await s.drop('groove.mid'), TARGET);
+    const { key } = s.importer.get().rows[0];
+    s.at.recording = true;
+    expect(await s.importer.retime(key, 'seconds')).toBe(false);
+    s.at.recording = false;
+    const changed = s.store.get()!.replace('in: 0', 'in: 960');
+    s.store.set(changed);
+    expect(await s.importer.retime(key, 'seconds')).toBe(false);
+    expect(s.store.get()).toBe(changed);
+    expect(s.importer.get().rows[0].midi).toMatchObject({
+      as: 'beats',
+      busy: false,
+    });
+  });
+
+  it('stores nothing when its tracks do not fit', async () => {
+    const files = createFakeImports({ 'groove.mid': { midi: FAKE_MIDI } });
+    const s = setup(files);
+    const tracks = Array.from(
+      { length: 22 },
+      (_, i) => `{x_track: a${i} | t${i} | audio}\n`,
+    );
+    s.store.set(TEXT + tracks.join(''));
+    await s.importer.begin(await s.drop('groove.mid'), TARGET);
+    expect(files.stored).toEqual([]);
+    expect(s.importer.get().notice).toEqual({
+      kind: 'limit',
+      limit: { kind: 'tracks', left: 2, wanted: 3 },
+    });
   });
 });

@@ -8,6 +8,7 @@ import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { useAudioImport } from '../../hooks/useAudioImport';
 import {
   createFakeImports,
+  FAKE_MIDI,
   type FakeImports,
 } from '../../lib/audioImport/fakeImports';
 import type { RowKey } from '../../lib/arrange';
@@ -577,6 +578,50 @@ export const ImportPartial: Story = {
     );
     await expect(c.getByTestId('import-band')).toHaveTextContent(
       '2 つ読み込みました · 返事待ち 1 · 置けなかった 1',
+    );
+  },
+};
+
+const midiFiles = createFakeImports({ 'groove.mid': { midi: FAKE_MIDI } });
+export const ImportMidi: Story = {
+  args: { files: midiFiles },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    // Over an audio track: new ones all the same.
+    midiFiles.drag(['groove.mid'], over(canvasElement, 'vo', 1));
+    await expect(await c.findByTestId('import-new-track')).toBeVisible();
+    midiFiles.drop(['groove.mid'], over(canvasElement, 'vo', 1));
+    const results = await c.findByTestId('import-results');
+    await expect(results).toHaveTextContent(
+      '中の 3 つのトラック（Drums・Bass・groove 3）を、MIDI のトラック 3 本にしました。',
+    );
+    await expect(c.getByTestId('import-band')).toHaveTextContent(
+      '1 つ読み込みました · 知らせが 1 つ',
+    );
+    const seconds = within(results).getByRole('button', { name: '秒のまま' });
+    await userEvent.click(seconds);
+    await expect(seconds).toHaveAttribute('aria-pressed', 'true');
+    await expect(results).toHaveTextContent('秒のまま置いています');
+  },
+};
+
+const wideMidi = createFakeImports({
+  'full_song.mid': {
+    midi: {
+      ...FAKE_MIDI,
+      tracks: Array.from({ length: 25 }, () => FAKE_MIDI.tracks[1]),
+    },
+  },
+});
+export const ImportMidiRefused: Story = {
+  args: { files: wideMidi },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('arrange-import');
+    wideMidi.drag(['full_song.mid'], over(canvasElement, 'vo', 5));
+    await expect(await c.findByTestId('import-tag')).toHaveTextContent(
+      '25 本要ります',
     );
   },
 };

@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { parseSong } from '../parseSong';
 import { songToEngine } from '../engine/songParts';
-import { FAKE_INFO } from './fakeImports';
+import { FAKE_INFO, FAKE_MIDI } from './fakeImports';
 import {
   addImports,
   importLimit,
   MAX_AUDIO_TRACKS,
   newTrackNames,
+  placeImports,
+  replaceMidi,
   snapBar,
   sortByName,
+  soundOfTrack,
+  tempoDiffers,
   type PlacedImport,
 } from './place';
 
@@ -128,5 +132,92 @@ describe('addImports', () => {
     expect(
       addImports(text(...tracks), [file('a.wav'), file('b.wav')], at, '音声'),
     ).toEqual(limit);
+  });
+});
+
+describe('MIDI files', () => {
+  const at = { bar: 2, beat: 1 };
+  const blobs = ['c1', 'c2', 'c3'].map((b) => `${b.repeat(32)}.mid`);
+  const midi = {
+    ...FAKE_MIDI,
+    tracks: FAKE_MIDI.tracks.map((t, i) => ({ ...t, blob: blobs[i] })),
+  };
+  const song = file('groove.mid', {
+    // A MIDI file never goes onto the audio track it was dropped on.
+    track: 'a1',
+    blob: '',
+    info: { ...FAKE_INFO, midi },
+  });
+  const before = text('{x_track: a1 | Bass | audio}');
+  const placed = () => {
+    const out = placeImports(before, [song], at, '音声');
+    if (!out || !('text' in out)) throw new Error('not placed');
+    return out;
+  };
+
+  it('makes a MIDI track per track in it, all as long, in whole bars', () => {
+    const { timeline } = parseSong(placed().text);
+    expect(
+      timeline?.tracks.slice(1).map((t) => [t.id, t.name, t.sound, t.kit]),
+    ).toEqual([
+      ['m1', 'Drums', 'drums', 'gm'],
+      ['m2', 'Bass (2)', 'bass', undefined],
+      ['m3', 'groove 3', 'chords', undefined],
+    ]);
+    expect(
+      timeline?.clips.map((c) => [c.id, c.track, c.blob, c.in, c.len, c.bar]),
+    ).toEqual(
+      blobs.map((b, i) => [`midi-${i + 1}`, `m${i + 1}`, b, 0, 5 * 3840, at]),
+    );
+  });
+
+  it('tells a sound by the name before the instrument', () => {
+    const of = (name: string, program: number | null) =>
+      soundOfTrack({ name, program, drums: false });
+    expect(of('Drum Kit', 0)).toBe('drums');
+    expect(of('Vocal', 0)).toBe('lead');
+    expect([of('x', 0), of('x', 38), of('x', 73), of('x', 90)]).toEqual([
+      'chords',
+      'bass',
+      'lead',
+      'chords',
+    ]);
+    expect(of('', null)).toBe('chords');
+  });
+
+  it('counts the tracks in it for the limit, its clips for none', () => {
+    const tracks = Array.from(
+      { length: MAX_AUDIO_TRACKS - 2 },
+      (_, i) => `{x_track: a${i} | t${i} | audio}`,
+    );
+    expect(addImports(text(...tracks), [song], at, '音声')).toEqual({
+      kind: 'tracks',
+      left: 2,
+      wanted: 3,
+    });
+  });
+
+  it('puts other files in its clips while they are as written', () => {
+    const { text: now, midi: clips } = placed();
+    const files = blobs.map((b) => ({ blob: b.replace(/^c/, 'd'), end: 100 }));
+    const next = replaceMidi(now, clips[0], files, at)!;
+    expect(
+      parseSong(next.text).timeline?.clips.map((c) => [c.blob, c.len]),
+    ).toEqual(files.map((f) => [f.blob, 3840]));
+    // And back again.
+    const back = blobs.map((blob) => ({ blob, end: midi.end }));
+    expect(replaceMidi(next.text, next.clips, back, at)?.text).toBe(now);
+    const cut = now.replace('len: 19200', 'len: 960');
+    expect(replaceMidi(cut, clips[0], files, at)).toBeNull();
+  });
+
+  it('compares the tempo but for the rounding', () => {
+    const of = (...us: number[]) => ({
+      ...FAKE_MIDI,
+      tempos: us.map((u, i): [number, number] => [i * 960, u]),
+    });
+    expect(tempoDiffers(of(428_571), 140)).toBe(false);
+    expect(tempoDiffers(of(), 140)).toBe(false);
+    expect(tempoDiffers(of(500_000, 400_000), 120)).toBe(true);
   });
 });
