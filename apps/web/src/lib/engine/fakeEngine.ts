@@ -1,4 +1,5 @@
 /** The `engine_*` commands in memory, for tests and stories. */
+import { createFakeMidiEdit, type FakeMidiEdit } from './fakeMidiEdit';
 import {
   DEFAULT_AUDIO_SETTINGS,
   type AudioSettings,
@@ -83,6 +84,7 @@ export interface FakePart {
 }
 
 export interface FakeEngine extends EngineCommands {
+  midiEdit: FakeMidiEdit;
   /** Each project's parts by id. */
   parts: Record<string, Record<string, FakePart>>;
   /** Each project's clips by id: the `clip.set` params (D6-2). */
@@ -365,6 +367,9 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
     }),
     midiNotes: async (blob) =>
       missingBlobs.has(blob) ? { waiting: true } : { notes: fakeNotes() },
+    midiEdit: createFakeMidiEdit(async (blob) =>
+      missingBlobs.has(blob) ? { waiting: true } : { notes: fakeNotes() },
+    ),
     insertState: async (who) => {
       stateCalls.push(who);
       if (state.state !== 'running')

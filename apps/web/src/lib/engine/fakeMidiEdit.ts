@@ -1,0 +1,186 @@
+/** The open MIDI clips in memory, for tests and stories: the core's rules, roughly. */
+import { shiftOf, stretchOf } from '../pianoRoll';
+import type { BlobNotes } from './engine';
+import type {
+  EditedNote,
+  MidiEdit,
+  MidiEditClip,
+  MidiEditCommands,
+  MidiEditView,
+} from './midiEdit';
+
+type Open = MidiEditClip & {
+  notes: EditedNote[];
+  next: number;
+  rev: number;
+  saved: number;
+  undo: EditedNote[][];
+  redo: EditedNote[][];
+};
+
+export interface FakeMidiEdit extends MidiEditCommands {
+  changes: MidiEdit[];
+  opened: MidiEditClip[];
+  closed: number[];
+  /** The next save fails with this. */
+  failNextSave(message: string): void;
+}
+
+export function createFakeMidiEdit(
+  read: (blob: string) => Promise<BlobNotes>,
+): FakeMidiEdit {
+  const open = new Map<number, Open>();
+  let last = 0;
+  let files = 0;
+  let failSave = '';
+  const changes: MidiEdit[] = [];
+  const opened: MidiEditClip[] = [];
+  const closed: number[] = [];
+  const of = (edit: number) => {
+    const o = open.get(edit);
+    if (!o) throw new Error('the clip is not open');
+    return o;
+  };
+  const view = (edit: number, made: number[] = []): MidiEditView => {
+    const o = of(edit);
+    return {
+      edit,
+      rev: o.rev,
+      notes: o.notes,
+      made,
+      undo: o.undo.length > 0,
+      redo: o.redo.length > 0,
+      unsaved: o.rev !== o.saved,
+      recovered: false,
+    };
+  };
+  return {
+    changes,
+    opened,
+    closed,
+    failNextSave: (message) => {
+      failSave = message;
+    },
+    open: async (clip) => {
+      opened.push(clip);
+      for (const [id, o] of open) {
+        if (o.clip !== clip.clip || o.song !== clip.song) continue;
+        if (o.blob === clip.blob) {
+          Object.assign(o, { in: clip.in, len: clip.len });
+          return view(id);
+        }
+        open.delete(id);
+      }
+      const answer = await read(clip.blob);
+      if ('waiting' in answer) return answer;
+      last += 1;
+      open.set(last, {
+        ...clip,
+        notes: answer.notes.map((n, i) => [i, ...n] as const),
+        next: answer.notes.length,
+        rev: 0,
+        saved: 0,
+        undo: [],
+        redo: [],
+      });
+      return view(last);
+    },
+    change: async (edit, change) => {
+      changes.push(change);
+      const o = of(edit);
+      const before = o.notes;
+      const made: number[] = [];
+      if (change.op === 'undo' || change.op === 'redo') {
+        const [from, to] =
+          change.op === 'undo' ? [o.undo, o.redo] : [o.redo, o.undo];
+        const next = from.pop();
+        if (next) {
+          to.push(before);
+          o.notes = next;
+          o.rev += 1;
+        }
+        return view(edit);
+      }
+      const chosen = (n: EditedNote) =>
+        'ids' in change && change.ids.includes(n[0]);
+      const range = { from: o.in, end: o.in + o.len };
+      let next = before;
+      if (change.op === 'add') {
+        next = [
+          ...before,
+          ...change.notes.map((n) => {
+            made.push(o.next);
+            return [o.next++, n.at, n.len, n.key, n.velocity] as const;
+          }),
+        ];
+      } else if (change.op === 'remove')
+        next = before.filter((n) => !chosen(n));
+      else if (change.op === 'velocity') {
+        const values = new Map(change.values);
+        next = before.map(([id, at, len, key, v]) => [
+          id,
+          at,
+          len,
+          key,
+          values.get(id) ?? v,
+        ]);
+      } else if (change.op === 'stretch')
+        next = before.map((n) =>
+          chosen(n) ? stretchOf(n, change.start, change.end, range) : n,
+        );
+      else if (change.op === 'move' || change.op === 'duplicate') {
+        const those = before.filter(chosen);
+        const by = shiftOf(those, change.ticks, change.keys, range);
+        const moved = ([id, at, len, key, v]: EditedNote): EditedNote => [
+          id,
+          at + by.ticks,
+          len,
+          key + by.keys,
+          v,
+        ];
+        if (change.op === 'move')
+          next = before.map((n) => (chosen(n) ? moved(n) : n));
+        else if (by.ticks !== 0 || by.keys !== 0)
+          next = [
+            ...before,
+            ...those.map((n): EditedNote => {
+              made.push(o.next);
+              const [, ...rest] = moved(n);
+              return [o.next++, ...rest];
+            }),
+          ];
+      }
+      if (JSON.stringify(next) !== JSON.stringify(before)) {
+        o.undo.push(before);
+        o.redo = [];
+        o.notes = [...next].sort((a, b) => a[1] - b[1] || a[3] - b[3]);
+        o.rev += 1;
+      }
+      return view(edit, made);
+    },
+    save: async (edit) => {
+      const o = of(edit);
+      if (failSave) {
+        const message = failSave;
+        failSave = '';
+        throw new Error(message);
+      }
+      if (o.rev === o.saved) return { blob: o.blob, rev: o.rev };
+      files += 1;
+      return {
+        blob: `${files.toString(16).padStart(64, 'f')}.mid`,
+        rev: o.rev,
+      };
+    },
+    saved: async (edit, blob) => {
+      const o = of(edit);
+      o.blob = blob;
+      o.saved = o.rev;
+      return view(edit);
+    },
+    close: async (edit) => {
+      closed.push(edit);
+      open.delete(edit);
+    },
+  };
+}

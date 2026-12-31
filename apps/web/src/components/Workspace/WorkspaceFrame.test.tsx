@@ -1772,6 +1772,61 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         await waitFor(() => expect(midi.monitored.at(-1)).toEqual([]));
       });
 
+      it('plays the clip in the piano roll as it is, and saves it before a take', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const blob = `${'5'.repeat(64)}.mid`;
+        const text = editable(
+          `${MIDI}{x_clip: k1 | m2 | ${blob} | bar: 1.1 | in: 0 | len: 15360}\n`,
+        );
+        render(arrange(engine, text));
+        fireEvent.click(screen.getByRole('button', { name: '再生' }));
+        const sent = () =>
+          engine.calls
+            .filter((c) => c.method === 'midi.set')
+            .map(
+              (c) =>
+                (c.params as { track: string; clips?: { edit?: number }[] })
+                  .clips?.[0],
+            )
+            .findLast((c) => c !== undefined);
+        await waitFor(() => expect(sent()).toMatchObject({ blob }));
+        expect(sent()).not.toHaveProperty('edit');
+        fireEvent.doubleClick(screen.getByTestId('clip-k1'));
+        const roll = await screen.findByTestId('piano-roll-notes');
+        await screen.findByTestId('note-0');
+        fireEvent.keyDown(roll, { key: 'Tab' });
+        fireEvent.keyDown(roll, { key: 'ArrowUp' });
+        await waitFor(() => expect(sent()).toMatchObject({ edit: 1, rev: 1 }));
+        fireEvent.keyDown(roll, { key: 'ArrowUp' });
+        await waitFor(() => expect(sent()).toMatchObject({ edit: 1, rev: 2 }));
+        expect(text.get()).toContain(blob);
+        fireEvent.click(screen.getByRole('button', { name: '停止' }));
+        await waitFor(() =>
+          expect(engine.calls.at(-1)?.method).not.toBe('transport.play'),
+        );
+        arm('ピアノ');
+        let atStart = '';
+        const { recordStart } = engine;
+        engine.recordStart = (...args) => {
+          atStart = text.get()!;
+          return recordStart(...args);
+        };
+        engine.midiEdit.failNextSave('no room');
+        fireEvent.click(screen.getByRole('button', { name: '録音' }));
+        await screen.findByText(/保存できないので、録音を始めませんでした/);
+        expect(atStart).toBe('');
+        await record(engine);
+        expect(atStart).not.toContain(blob);
+        // From its file again, and nothing can be changed.
+        await waitFor(() => expect(sent()).not.toHaveProperty('edit'));
+        const changes = engine.midiEdit.changes.length;
+        fireEvent.keyDown(roll, { key: 'ArrowUp' });
+        expect(engine.midiEdit.changes).toHaveLength(changes);
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await screen.findByRole('button', { name: '録音' });
+      });
+
       it('adds what is played to the clip there with 重ね録り, and undoes it', async () => {
         const engine = four();
         await engine.setTrackMidi('s1', 'm2', 'D1');

@@ -82,6 +82,7 @@ import {
   togglePart,
 } from '../../lib/engine/session';
 import { useMidi, useMidiActions } from '../../hooks/useMidiActions';
+import { useMidiEditor } from '../../hooks/useMidiEditor';
 import { useLiveMidi } from '../../hooks/useLiveMidi';
 import { useMidiMonitor } from '../../hooks/useMidiMonitor';
 import { useMidiMappings } from '../../hooks/useMidiMappings';
@@ -301,6 +302,11 @@ export function WorkspaceFrame({
           },
     [nextId, nextText, nextTranspose, nextTempo, storage],
   );
+  const { midiEditor, played, setRecording } = useMidiEditor(
+    engine && !(songId && isSetId(songId)) ? engine.midiEdit : null,
+    songText,
+    songId,
+  );
   const audio = useWorkspaceEngine(
     engine,
     written,
@@ -315,6 +321,10 @@ export function WorkspaceFrame({
       ),
     nextSong,
     onWentOn,
+    {
+      played,
+      settle: async () => (await midiEditor?.editor.settle()) ?? true,
+    },
   );
   const changeMutes = (next: PartMutes, chosen: SessionScene | null = null) => {
     scene.current = sceneSet !== null ? chosen : null;
@@ -393,6 +403,7 @@ export function WorkspaceFrame({
     unnamed: t('arrange.kind.audio'),
   });
   const taking = audio.recording !== null;
+  useEffect(() => setRecording(taking), [taking, setRecording]);
   useEffect(() => {
     if (!taking || !onRecording) return;
     onRecording(true);
@@ -1196,6 +1207,7 @@ export function WorkspaceFrame({
             isSet={songId !== null && isSetId(songId)}
             imports={imports}
             midi={midi}
+            midiEditor={midiEditor}
             liveMidi={liveMidi}
             loop={audio.loop}
             loopPass={audio.recordingPass}

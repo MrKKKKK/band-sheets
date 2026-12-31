@@ -18,6 +18,34 @@ export interface EngineMidiClip {
   /** Ticks of the file: the first one played, and how many. */
   in: number;
   len: number;
+  /** Open in the piano roll with changes: these play, not the file. */
+  edit?: number;
+  /** Which of its changes (so that each is sent). */
+  rev?: number;
+}
+
+/** A clip with changes that are not in its file yet. */
+export interface PlayedEdit {
+  clip: string;
+  edit: number;
+  rev: number;
+}
+
+/** `tracks` with the clip that is being edited as it is now. */
+export function withPlayedEdit(
+  tracks: readonly EngineMidiTrack[],
+  played: PlayedEdit | null,
+): readonly EngineMidiTrack[] {
+  if (!played) return tracks;
+  const { clip: id, edit, rev } = played;
+  return tracks.map((t) =>
+    t.clips.some((c) => c.id === id)
+      ? {
+          ...t,
+          clips: t.clips.map((c) => (c.id === id ? { ...c, edit, rev } : c)),
+        }
+      : t,
+  );
 }
 
 export interface EngineMidiTrack {

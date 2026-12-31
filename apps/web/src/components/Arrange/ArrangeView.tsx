@@ -34,6 +34,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type KeyboardEvent,
@@ -181,6 +182,8 @@ import {
   ImportMemory,
   ImportResults,
 } from './ImportParts';
+import { PianoRoll } from '../PianoRoll/PianoRoll';
+import type { OpenMidi } from '../../hooks/useMidiEditor';
 import importStyles from './ImportParts.module.css';
 import styles from './ArrangeView.module.css';
 
@@ -208,6 +211,8 @@ export type ArrangeViewProps = {
   > | null;
   /** The MIDI ports, for the MIDI tracks' instruments; null = none here. */
   midi?: TrackMidiPorts | null;
+  /** The piano roll's clip (D11); null = no clip can be opened here. */
+  midiEditor?: OpenMidi | null;
   /** What is played on the MIDI tracks being recorded; null = nothing. */
   liveMidi?: LiveMidi | null;
   /** The loop's ticks; null while it is off. */
@@ -415,6 +420,7 @@ function Arrange({
   onSelectTrack,
   imports = null,
   midi = null,
+  midiEditor = null,
 }: ArrangeViewProps & {
   read: NonNullable<ReturnType<typeof useArrangeSong>>;
 }) {
@@ -491,7 +497,28 @@ function Arrange({
     return [of(false), of(true)];
   }, [read]);
   const peaks = useBlobPeaks(engine, running, blobs);
-  const notes = useBlobNotes(engine, midiBlobs);
+  const fileNotes = useBlobNotes(engine, midiBlobs);
+  // The clip open in the piano roll shows as it is there.
+  const openMidi = midiEditor?.state ?? null;
+  const openNotes = openMidi?.view?.notes;
+  const openEntry = useMemo(
+    (): NotesEntry | undefined =>
+      openNotes && {
+        state: 'ready',
+        notes: openNotes.map(([, ...note]) => note),
+      },
+    [openNotes],
+  );
+  const notesOf = (clip: TimelineClip): NotesEntry | undefined =>
+    (clip.id === openMidi?.clip ? openEntry : undefined) ??
+    fileNotes.get(clip.blob);
+  const [rollExpanded, setRollExpanded] = useState(false);
+  // Drawn once more after the roll has gone: the focus goes to its clip.
+  const [, rollClosed] = useReducer((n: number) => n + 1, 0);
+  const openRoll = (clip: TimelineClip) => {
+    setSelected({ kind: 'clip', id: clip.id });
+    void midiEditor?.editor.open(clip.id);
+  };
   const isMidi = (id: string) =>
     read.song.timeline?.tracks.find((x) => x.id === id)?.kind === MIDI_KIND;
   const inputs = useTrackInputs(engine, running, songId, [
@@ -1677,7 +1704,7 @@ function Arrange({
 
   /** 「midi-9 · 3 周目 · 消音」, with what is wrong with it. */
   const clipTitle = ({ midi, place: { clip, check } }: ArrangeClip) => {
-    const written = midi ? notes.get(clip.blob) : undefined;
+    const written = midi ? notesOf(clip) : undefined;
     const words = [
       clip.id,
       clip.pass !== undefined &&
@@ -1707,7 +1734,7 @@ function Arrange({
   };
   const clipButton = (c: ArrangeClip, sound?: MidiSound) => {
     const { clip } = c.place;
-    const written = c.midi ? notes.get(clip.blob) : undefined;
+    const written = c.midi ? notesOf(clip) : undefined;
     const midiState = c.midi ? notesNote(written) : '';
     const place = formatBarBeat(
       clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 },
@@ -1771,6 +1798,7 @@ function Arrange({
           .join('、')}
         title={c.place.check ? t('arrange.clip.check') : undefined}
         onClick={() => setSelected({ kind: 'clip', id: clip.id })}
+        onDoubleClick={c.midi && midiEditor ? () => openRoll(clip) : undefined}
         data-testid={`clip-${clip.id}`}
       >
         <span className={styles.clipName}>{clipTitle(c)}</span>
@@ -1817,6 +1845,19 @@ function Arrange({
     );
   };
 
+  // The clip in the piano roll, as its line says now.
+  const rolled = (() => {
+    if (!openMidi) return null;
+    const track = model.tracks.find((x) =>
+      x.clips.some((c) => c.midi && c.place.clip.id === openMidi.clip),
+    );
+    const c = track?.clips.find((x) => x.place.clip.id === openMidi.clip);
+    if (!track || !c) return null;
+    const { id, in: start = 0, len = 0 } = c.place.clip;
+    const name = track.name || track.id;
+    return { id, track: name, tick: c.tick, in: start, len };
+  })();
+
   const songWidth = xOfTick(read.engine.endTick, zoom);
   const partLane = (part: EnginePart) => {
     const marks = noteMarks(part);
@@ -1852,7 +1893,8 @@ function Arrange({
       model={model}
       selected={selected}
       peaks={peaks}
-      notes={notes}
+      notesOf={notesOf}
+      onOpenRoll={midiEditor ? openRoll : undefined}
       instrumentField={(id) => (
         <MidiInputField
           now={instruments.now}
@@ -2025,7 +2067,7 @@ function Arrange({
           {said}
         </p>
       </div>
-      <div className={styles.body}>
+      <div className={styles.body} hidden={rolled !== null && rollExpanded}>
         <div
           className={styles.scroller}
           ref={scroller}
@@ -2352,6 +2394,29 @@ function Arrange({
           ) : null
         ) : null}
       </div>
+      {rolled && midiEditor ? (
+        <PianoRoll
+          key={rolled.id}
+          open={midiEditor}
+          song={read.engine}
+          clip={rolled}
+          tick={tick}
+          playing={playing}
+          follow={follow}
+          onUnfollow={() => setFollow(false)}
+          locked={locked}
+          recording={recording}
+          expanded={rollExpanded}
+          onExpand={setRollExpanded}
+          say={say}
+          onSeek={onSeek}
+          onClosed={() => {
+            setRollExpanded(false);
+            focusAfter.current = { clip: rolled.id };
+            rollClosed();
+          }}
+        />
+      ) : null}
       {hover && (hover.refusal ? hover.target : hoverAt) ? (
         <DropTag
           x={hover.x}
@@ -2402,12 +2467,14 @@ function Inspector({
   actions,
   recording,
   input,
-  notes,
+  notesOf,
+  onOpenRoll,
   instrumentField,
   liveField,
   onOpenMix,
 }: {
-  notes: ReadonlyMap<string, NotesEntry>;
+  notesOf(clip: TimelineClip): NotesEntry | undefined;
+  onOpenRoll?(clip: TimelineClip): void;
   /** A MIDI track's 「入力の機器」. */
   instrumentField(track: string): ReactNode;
   liveField(track: string): ReactNode;
@@ -2459,7 +2526,7 @@ function Inspector({
     </dl>
   );
   const noteCount = (clip: TimelineClip): [string, string] => {
-    const entry = notes.get(clip.blob);
+    const entry = notesOf(clip);
     return [
       t('arrange.inspector.notes'),
       entry?.state === 'ready'
@@ -2711,6 +2778,21 @@ function Inspector({
                   {t('arrange.clip.mute')}
                 </button>
               </div>
+              {arranged?.midi && onOpenRoll ? (
+                <>
+                  <button
+                    type="button"
+                    className={styles.openMix}
+                    onClick={() => onOpenRoll(clip)}
+                    data-testid="arrange-open-roll"
+                  >
+                    {t('arrange.inspector.openRoll')}
+                  </button>
+                  <p className={styles.hint}>
+                    {t('arrange.inspector.openRollHint')}
+                  </p>
+                </>
+              ) : null}
               <p className={styles.hint}>{t('arrange.clip.keys')}</p>
             </>
           )}

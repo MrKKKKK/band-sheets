@@ -89,6 +89,7 @@ import {
   trackInputFor,
 } from '../lib/engine/trackInputs';
 import type { Translate } from '../lib/i18n/i18n';
+import { withPlayedEdit, type PlayedEdit } from '../lib/engine/midiTracks';
 import { isSaveShortcut } from '../lib/saveShortcut';
 import { SAVE_MAX_MS } from '../lib/sync/saveCadence';
 import { parseSong } from '../lib/parseSong';
@@ -361,8 +362,18 @@ export function useWorkspaceEngine(
   nextSong: NextSong | null = null,
   /** The engine went on to it: open it. */
   onWentOn: (() => void) | null = null,
+  /** The MIDI clip open in the piano roll (D11). */
+  editing: {
+    played: PlayedEdit | null;
+    /** Before a take: what is not in a file yet is written; false = it cannot be. */
+    settle(): Promise<boolean>;
+  } | null = null,
 ): WorkspaceEngine {
   const t = useT();
+  const editingRef = useRef(editing);
+  useEffect(() => {
+    editingRef.current = editing;
+  });
   const openingMutesRef = useRef(openingMutes);
   useEffect(() => {
     openingMutesRef.current = openingMutes;
@@ -666,7 +677,10 @@ export function useWorkspaceEngine(
     async (of: EngineSong) => {
       if (!engine) return;
       const clips = of.clips ?? [];
-      const midi = of.midi ?? [];
+      const midi = withPlayedEdit(
+        of.midi ?? [],
+        editingRef.current?.played ?? null,
+      );
       const at = projectRef.current;
       const silent = silentTracks(
         [...new Set([...clips.map((c) => c.track), ...midi.map((m) => m.id)])],
@@ -860,6 +874,24 @@ export function useWorkspaceEngine(
     [engine, sendClips, sendInserts, partMix, mutedReturns, t],
   );
 
+  // A clip being edited plays as it is now; once it is in its file, the file
+  // (the song is read at once then, not after the pause in typing).
+  const played = editing?.played ?? null;
+  const playedSent = useRef<PlayedEdit | null>(null);
+  const songNowRef = useRef(songNow);
+  useEffect(() => {
+    songNowRef.current = songNow;
+  });
+  useEffect(() => {
+    if (playedSent.current === played) return;
+    playedSent.current = played;
+    if (!running) return;
+    load(songNowRef.current())
+      .then(resendClips)
+      .catch((e: unknown) =>
+        setMessage(t('audio.callFailed', { error: String(e) })),
+      );
+  }, [running, played, load, resendClips, t]);
   // Clips follow the practice speed (muted unless 100 %), and those whose
   // file has not come are sent again until it has.
   useEffect(() => {
@@ -1595,6 +1627,14 @@ export function useWorkspaceEngine(
         wantedMidi.length > 0 && wanted.length === 0 && now?.loop
           ? loopTicks(now.loop, beats)
           : null;
+      if (songGone()) return;
+      const settled = await editingRef.current?.settle();
+      if (songGone()) return;
+      if (settled === false) {
+        // What is played over it would go onto the clip as it was.
+        setMessage(t('workspace.record.clipNotSaved'));
+        return;
+      }
       const place = placeOfTick(
         song,
         loop ? loop.start : tickAt(now?.seconds ?? 0, bpm),
