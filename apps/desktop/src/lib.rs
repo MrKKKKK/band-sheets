@@ -154,6 +154,7 @@ pub fn run() {
             midi_edit::midi_edit_save,
             midi_edit::midi_edit_saved,
             midi_edit::midi_edit_close,
+            midi_edit::midi_track_kit,
             drops::import_drops,
             import::import_pick,
             import::import_start,

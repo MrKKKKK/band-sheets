@@ -269,16 +269,7 @@ impl Kits {
     /// The kit a device is read with, as a song's track keeps it
     /// ([`Kit::from_text`]; #340): `ad5, 49=crash2.bow, 31=-`.
     pub fn text(&self, device: &str) -> String {
-        let mut text = Kit::base_name(device).to_string();
-        for change in self.changes(device) {
-            let to = match (change.pad, change.zone) {
-                (Some(pad), Some(zone)) => format!("{}.{}", name_of(pad), name_of(zone)),
-                (Some(pad), None) => name_of(pad),
-                (None, _) => "-".to_string(),
-            };
-            text += &format!(", {}={to}", change.note);
-        }
-        text
+        kit_text(Kit::base_name(device), self.changes(device))
     }
 
     /// The kit a device is read with.
@@ -290,6 +281,51 @@ impl Kits {
         KitView {
             notes: self.kit(device).notes(),
             changes: self.changes(device).to_vec(),
+        }
+    }
+}
+
+fn kit_text(base: &str, changes: &[KitChange]) -> String {
+    let mut text = base.to_string();
+    for change in changes {
+        let to = match (change.pad, change.zone) {
+            (Some(pad), Some(zone)) => format!("{}.{}", name_of(pad), name_of(zone)),
+            (Some(pad), None) => name_of(pad),
+            (None, _) => "-".to_string(),
+        };
+        text += &format!(", {}={to}", change.note);
+    }
+    text
+}
+
+/// A song's track's kit as the drum grid shows and changes it (#340).
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct TrackKit {
+    /// What the track's line keeps ([`Kit::from_text`]).
+    pub text: String,
+    #[serde(flatten)]
+    pub view: KitView,
+    /// The notes that say themselves how open the hi-hat is: (note, 0–1).
+    pub openings: Vec<(u8, f32)>,
+}
+
+impl TrackKit {
+    /// `text` as a line has it; `changes`, when given, are all of its changes
+    /// from now on.
+    pub fn new(text: &str, changes: Option<Vec<KitChange>>) -> Self {
+        let (base, first, written) = Kit::read_text(text);
+        let changes = tidy(&first, changes.unwrap_or(written));
+        let kit = first.changed(&changes);
+        let hat = |n: &&KitNote| n.pad == Pad::HiHat && n.zone != Zone::Foot;
+        let openings = kit.notes.iter().filter(hat);
+        let openings = openings.filter_map(|n| Some((n.note, n.open?))).collect();
+        Self {
+            text: kit_text(base, &changes),
+            view: KitView {
+                notes: kit.notes(),
+                changes,
+            },
+            openings,
         }
     }
 }
@@ -344,9 +380,51 @@ impl Kit {
         self.hit_opening.map(|o| (o.number, o.closed_at))
     }
 
-    /// A hi-hat's note that does not say itself how open it is.
+    /// How open (0–1) a hi-hat hit is, `told` the controller's value it is
+    /// read with; None = no hit of the hi-hat's, or its pedal.
+    pub(crate) fn opening(&self, note: u8, told: Option<u8>) -> Option<f32> {
+        let n = self.notes.iter().find(|n| n.note == note)?;
+        if n.pad != Pad::HiHat || n.zone == Zone::Foot {
+            return None;
+        }
+        n.open.or_else(|| Some(self.hit_opening?.read(told?)))
+    }
+
+    /// The controller's value that says `open`.
+    pub(crate) fn opening_value(&self, open: f32) -> Option<u8> {
+        let o = self.hit_opening?;
+        let (at_open, closed) = (f32::from(o.open_at), f32::from(o.closed_at));
+        let value = closed + (at_open - closed) * open.clamp(0.0, 1.0);
+        // To the open side: half open sounds open.
+        Some(if at_open < closed {
+            value.floor()
+        } else {
+            value.ceil()
+        } as u8)
+    }
+
+    /// The note this one becomes when it is hit as open as that, in a kit
+    /// with a note per opening.
+    pub(crate) fn opened(&self, note: u8, open: f32) -> Option<u8> {
+        self.notes.iter().find(|n| n.note == note)?.open?;
+        let hat = |n: &&KitNote| n.pad == Pad::HiHat && n.zone != Zone::Foot;
+        let far = |n: &KitNote| (n.open.unwrap_or(f32::INFINITY) - open).abs();
+        let hats = self.notes.iter().filter(hat).filter(|n| n.open.is_some());
+        // Half open is open, as it sounds.
+        hats.min_by(|a, b| {
+            far(a)
+                .total_cmp(&far(b))
+                .then(b.open.partial_cmp(&a.open).unwrap())
+        })
+        .map(|n| n.note)
+    }
+
+    /// A hi-hat's note that does not say itself how open it is (its pedal's
+    /// has no opening).
     pub(crate) fn asks_opening(&self, note: u8) -> bool {
-        let hat = |n: &KitNote| n.note == note && n.pad == Pad::HiHat && n.open.is_none();
+        let hat = |n: &KitNote| {
+            n.note == note && n.pad == Pad::HiHat && n.zone != Zone::Foot && n.open.is_none()
+        };
         self.notes.iter().any(hat)
     }
 }
@@ -420,10 +498,16 @@ impl Kit {
     /// Reads a track's `kit:` ([`Kits::text`]). General MIDI's when it names
     /// no kit known here; a change that does not read is left out.
     pub fn from_text(text: &str) -> Self {
+        let (_, first, changes) = Self::read_text(text);
+        first.changed(&changes)
+    }
+
+    /// The first kit's name, the kit, and what is changed in it.
+    fn read_text(text: &str) -> (&'static str, Self, Vec<KitChange>) {
         let mut fields = text.split(',').map(str::trim);
-        let first = match fields.next() {
-            Some(name) if name.eq_ignore_ascii_case("ad5") => Self::ad5(),
-            _ => Self::gm(),
+        let (base, first) = match fields.next() {
+            Some(name) if name.eq_ignore_ascii_case("ad5") => ("ad5", Self::ad5()),
+            _ => ("gm", Self::gm()),
         };
         let change = |field: &str| {
             let (note, to) = field.split_once('=')?;
@@ -444,7 +528,7 @@ impl Kit {
             })
         };
         let changes = tidy(&first, fields.filter_map(change).collect());
-        first.changed(&changes)
+        (base, first, changes)
     }
 
     /// ATV aD5, as measured (design §2). AUX 1 is the second crash, AUX 2
@@ -738,6 +822,24 @@ mod tests {
         assert_eq!(
             Kit::from_text(" AD5 ,38 = SNARE.sidestick,31=-, 49=hihat.foot,x, 200=kick, 5=bell"),
             kits.kit("aD5")
+        );
+        // The grid changes one note of it, the rest stays as written.
+        let kit = TrackKit::new("ad5, 49=crash2.bow, 31=-", None);
+        assert_eq!(kit.text, "ad5, 31=-, 49=crash2.bow");
+        assert!(kit.openings.is_empty());
+        let tom = KitChange {
+            note: 31,
+            pad: Some(Pad::Tom3),
+            zone: None,
+        };
+        let changes = [kit.view.changes.clone(), vec![tom]].concat();
+        let kit = TrackKit::new(&kit.text, Some(changes));
+        assert_eq!(kit.text, "ad5, 31=tom3.head, 49=crash2.bow");
+        assert_eq!(TrackKit::new(&kit.text, Some(vec![])).text, "ad5");
+        let gm = TrackKit::new("", None);
+        assert_eq!(
+            (gm.text.as_str(), gm.openings),
+            ("gm", vec![(42, 0.0), (46, 1.0)])
         );
         assert_eq!(Kit::from_text("td07"), Kit::gm());
         assert_eq!(Kit::from_text(""), Kit::gm());

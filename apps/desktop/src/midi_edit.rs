@@ -18,7 +18,7 @@ use std::time::{Duration, SystemTime};
 
 use band_sheets_core::midi_clip::MidiClip;
 use band_sheets_core::midi_edit::{Edit, Editing};
-use band_sheets_core::play::Kit;
+use band_sheets_core::play::{Kit, KitChange, TrackKit};
 use band_sheets_core::{is_timeline_id, validate_song};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -80,12 +80,31 @@ impl Open {
         draft(dir, &self.song, &self.clip, &self.blob)
     }
 
+    /// One more change, unless it is as it `was`; into the draft.
+    fn changed(&mut self, was: &MidiClip, dir: Option<&Path>) {
+        let now = self.editing.clip();
+        if now == *was {
+            return;
+        }
+        self.rev += 1;
+        // The edit is done all the same; it is only not safe yet.
+        if let Some(dir) = dir
+            && let Err(e) = put(&self.draft(dir), &now.to_smf())
+        {
+            log::warn!("midi edit: no draft: {e}");
+        }
+    }
+
     fn view(&self, id: u32, made: &[u32], recovered: bool) -> Value {
         let notes = self.editing.notes();
         let notes: Vec<Value> = notes
             .map(|(id, n)| json!([id, n.at, n.len, n.key, n.velocity]))
             .collect();
-        json!({ "edit": id, "rev": self.rev, "notes": notes, "made": made,
+        // Hundredths are finer than any pedal.
+        let open: Vec<Value> = (self.editing.openings())
+            .map(|(id, open)| json!([id, (f64::from(open) * 100.0).round() / 100.0]))
+            .collect();
+        json!({ "edit": id, "rev": self.rev, "notes": notes, "open": open, "made": made,
             "undo": self.editing.can_undo(), "redo": self.editing.can_redo(),
             "unsaved": self.rev != self.saved, "recovered": recovered })
     }
@@ -148,6 +167,11 @@ impl Edits {
                 of(o) && (o.blob == wanted.blob || stored)
             })?;
             open.editing.set_range(wanted.start, wanted.len);
+            let kit = wanted.kit.as_deref().map(Kit::from_text);
+            // Read by another kit it may have more to tell of the hi-hat.
+            let was = open.editing.clip();
+            open.editing.set_kit(kit.as_ref());
+            open.changed(&was, self.dir.as_deref());
             Some(open.view(*id, &[], false))
         };
         if let Some(view) = again(&mut self.lock()) {
@@ -196,16 +220,7 @@ impl Edits {
         let open = inner.open.get_mut(&id).ok_or("the clip is not open")?;
         let was = open.editing.clip();
         let made = open.editing.apply(edit).map_err(|e| e.to_string())?;
-        let now = open.editing.clip();
-        if now != was {
-            open.rev += 1;
-            // The edit is done all the same; it is only not safe yet.
-            if let Some(dir) = &self.dir
-                && let Err(e) = put(&open.draft(dir), &now.to_smf())
-            {
-                log::warn!("midi edit: no draft: {e}");
-            }
-        }
+        open.changed(&was, self.dir.as_deref());
         Ok(open.view(id, &made, false))
     }
 
@@ -280,7 +295,8 @@ impl Edits {
 
 /// Opens a clip: `{edit, rev, notes: [[id, at, len, key, velocity], …], made,
 /// undo, redo, unsaved, recovered}`, or `{waiting: true}`. `recovered` = it
-/// goes on from what an app that died had not saved.
+/// goes on from what an app that died had not saved. `open` = how open the
+/// hi-hat is at its hits, `[[id, 0–1], …]` (a drum track's `kit` tells which).
 #[tauri::command(async)]
 pub fn midi_edit_open(
     edits: Managed<'_, Edits>,
@@ -319,6 +335,14 @@ pub fn midi_edit_saved(
     blob: String,
 ) -> Result<Value, String> {
     edits.saved(edit, &blob)
+}
+
+/// A drum track's kit as its line has it (`text`, null = none yet), or with
+/// `changes` in place of all of its: `{text, notes, changes, openings}`. The
+/// page writes `text` into the line.
+#[tauri::command]
+pub fn midi_track_kit(text: Option<String>, changes: Option<Vec<KitChange>>) -> TrackKit {
+    TrackKit::new(text.as_deref().unwrap_or_default(), changes)
 }
 
 #[tauri::command(async)]
@@ -379,6 +403,15 @@ mod tests {
         assert_eq!((&view["rev"], &view["unsaved"]), (&json!(1), &json!(true)));
         assert_eq!(edits.clip(id).unwrap().notes()[0].key, 62);
         assert_eq!(drafts(), ["s1.midi-1.a.mid"]);
+        // Its track's line got a kit: the hi-hat's hits have an opening.
+        assert_eq!(view["open"], json!([]));
+        let mut drums = wanted("a.mid");
+        drums.kit = Some("ad5, 62=hiHat".into());
+        let view = edits.open(drums, &blob).unwrap();
+        assert_eq!(
+            (&view["edit"], &view["open"]),
+            (&json!(id), &json!([[0, 0.0]]))
+        );
         // The page was read again: the same one.
         assert_eq!(edits.open(wanted("a.mid"), &blob).unwrap()["edit"], id);
 
