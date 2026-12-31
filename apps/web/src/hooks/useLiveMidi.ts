@@ -17,7 +17,10 @@ export interface LiveMidi {
 
 export function useLiveMidi(
   engine: Pick<EngineCommands, 'recordedMidi'> | null,
-  /** Where the recording that runs began; null = none, or no MIDI in it. */
+  /**
+   * Where the recording that runs began; null = none, no MIDI in it, or it
+   * is still counting in (the playhead would not say where the notes are).
+   */
   start: number | null,
   /** The playhead. */
   tick: number,

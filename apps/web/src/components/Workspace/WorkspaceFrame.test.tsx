@@ -1669,9 +1669,25 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         const view = render(
           <MidiProvider commands={midi}>{arrange(engine, text)}</MidiProvider>,
         );
+        // The first call takes long; R goes off meanwhile.
+        const { monitor } = midi;
+        let release: (() => void) | null = null;
+        midi.monitor = async (tracks) => {
+          midi.monitor = monitor;
+          await new Promise<void>((done) => {
+            release = done;
+          });
+          return monitor(tracks);
+        };
         arm('ドラム', 'ピアノ');
-        // Only the one switched on; the engine starts for it.
-        await waitFor(() => expect(midi.monitored).toHaveLength(1));
+        await waitFor(() => expect(release).not.toBeNull());
+        arm('ピアノ');
+        await act(async () => release!());
+        // Only the one switched on, and nothing after it.
+        await waitFor(() => expect(midi.monitored).toHaveLength(2));
+        expect(midi.monitored[1]).toEqual([]);
+        arm('ピアノ');
+        await waitFor(() => expect(midi.monitored).toHaveLength(3));
         expect(midi.monitored[0]).toEqual([
           expect.objectContaining({ track: 'm2', device: 'D1' }),
         ]);

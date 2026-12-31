@@ -45,16 +45,24 @@ export function useMidiMonitor(o: {
     // Not again when it stops: its state says why.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [on]);
+  // One call at a time: an older list never comes after a newer one, or a
+  // track whose R went off would go on sounding.
   const sent = useRef('[]');
+  const calls = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
     if (!midi || sent.current === key) return;
     sent.current = key;
-    midi.monitor(JSON.parse(key) as WantedMidi[]).catch(() => {});
+    calls.current = calls.current
+      .then(() => midi.monitor(JSON.parse(key) as WantedMidi[]))
+      .catch(() => {});
   }, [midi, key]);
   useEffect(
     () => () => {
-      if (sent.current !== '[]') midi?.monitor([]).catch(() => {});
+      if (!midi || sent.current === '[]') return;
       sent.current = '[]';
+      calls.current = calls.current
+        .then(() => midi.monitor([]))
+        .catch(() => {});
     },
     [midi],
   );
