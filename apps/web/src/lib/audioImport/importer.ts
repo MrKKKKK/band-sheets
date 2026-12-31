@@ -18,10 +18,16 @@ import type {
   ImportInfo,
   TooMuch,
 } from './audioImport';
+import { parseSong } from '../parseSong';
+import { songToEngine } from '../engine/songParts';
 import {
-  addImports,
+  limitOf,
+  placeImports,
+  replaceMidi,
   sortByName,
+  tempoDiffers,
   type ImportLimit,
+  type PlacedClip,
   type PlacedImport,
 } from './place';
 
@@ -29,6 +35,17 @@ export interface ImportTarget {
   /** The audio track dropped on (one file); null = a new track each. */
   track: string | null;
   place: BarBeat;
+}
+
+/** What a MIDI file became in the song. */
+export interface MidiRow {
+  clips: readonly PlacedClip[];
+  /** The song's tempo then, when the file's is another. */
+  songTempo: number | null;
+  /** By the song's bars, or by the file's seconds. */
+  as: 'beats' | 'seconds';
+  /** It is being changed from one to the other. */
+  busy: boolean;
 }
 
 export interface ImportRow {
@@ -39,6 +56,7 @@ export interface ImportRow {
   target: ImportTarget;
   state: 'asking' | 'placing' | 'placed' | 'failed';
   info?: ImportInfo;
+  midi?: MidiRow;
   /** The desktop's reason, or `notWritten`. */
   reason?: string;
   message?: string;
@@ -153,33 +171,48 @@ export function createImporter(deps: ImporterDeps) {
     }
   });
 
+  /** What the rows of the MIDI files say, by key. */
+  const midiRows = new Map<string, MidiRow>();
+  const songTempo = (text: string) => songToEngine(parseSong(text)).tempo;
+
   /** One edit with these files; a limit, or false when nothing took it. */
   const write = (
     files: readonly PlacedImport[],
     place: BarBeat,
     keys: readonly string[],
   ): true | false | ImportLimit => {
-    let out: string | ImportLimit | null = null;
+    type Out = ReturnType<typeof placeImports>;
+    let out: Out = null;
     let before = '';
     // `stopText` would drop it on the change this makes.
     const last = undo;
     undo = null;
     const taken = songText.edit((text) => {
       before = text;
-      out = addImports(text, files, place, deps.unnamed());
-      return typeof out === 'string' ? out : text;
+      out = placeImports(text, files, place, deps.unnamed());
+      return out && 'text' in out ? out.text : text;
     });
     // TypeScript does not see the callback's assignment.
-    const result = out as string | ImportLimit | null;
-    if (!taken || typeof result !== 'string') {
+    const result = out as Out;
+    if (!taken || !result || !('text' in result)) {
       undo = last;
-      return taken && typeof result === 'object' && result ? result : false;
+      return taken && result && 'kind' in result ? result : false;
     }
+    const tempo = songTempo(before);
+    files.forEach(({ info }, i) => {
+      if (info.midi)
+        midiRows.set(keys[i], {
+          clips: result.midi[i],
+          songTempo: tempoDiffers(info.midi, tempo) ? tempo : null,
+          as: 'beats',
+          busy: false,
+        });
+    });
     // A damaged file put after the others: undone with them.
     const more = last?.after === before ? last : null;
     undo = {
       before: more?.before ?? before,
-      after: result,
+      after: result.text,
       keys: [...(more?.keys ?? []), ...keys],
     };
     set({ canUndo: true });
@@ -212,6 +245,18 @@ export function createImporter(deps: ImporterDeps) {
       if (left.length === 0 || gone) return nothing;
       // The names' order is the tracks' order.
       const order = sortByName(seen.files.filter((f) => left.includes(f.id)));
+      // Now that it is known how many tracks the MIDI files hold.
+      const text = songText.get();
+      const limit =
+        text === null
+          ? null
+          : limitOf(
+              parseSong(text),
+              order.flatMap((f) =>
+                'info' in f ? [{ info: f.info, track: target.track }] : [],
+              ),
+            );
+      if (limit) return { kind: 'limit', limit };
       // Without an engine nothing plays: its memory is checked when it does.
       await deps.prepare().catch(() => {});
       if (gone) return nothing;
@@ -371,7 +416,7 @@ export function createImporter(deps: ImporterDeps) {
       const { info } = f;
       if (info.damage) return [{ ...row, state: 'asking', info }];
       return typeof outcome === 'object' && outcome.written.includes(f.id)
-        ? [{ ...row, state: 'placed', info }]
+        ? [{ ...row, state: 'placed', info, midi: midiRows.get(row.key) }]
         : [{ ...row, state: 'failed', reason: 'notWritten' }];
     });
     const all = [...state.rows, ...rows];
@@ -459,6 +504,60 @@ export function createImporter(deps: ImporterDeps) {
       );
       forgetAnswered(row.batch);
     },
+    /**
+     * A MIDI file whose tempo is not the song's: 「秒のまま」, or by the bars
+     * again. False = its clips are not as they were written any more, or it
+     * could not be done.
+     */
+    async retime(key: string, as: MidiRow['as']): Promise<boolean> {
+      const row = state.rows.find((r) => r.key === key);
+      const midi = row?.midi;
+      const info = row?.info?.midi;
+      const text = songText.get();
+      if (!row || !midi || !info || midi.busy || text === null) return false;
+      if (gone || deps.recording()) return false;
+      if (midi.as === as) return true;
+      setRow(key, { midi: { ...midi, busy: true } });
+      let done: PlacedClip[] | null = null;
+      const tempo = songTempo(text);
+      try {
+        const beats = midiRows.get(key)!.clips.map((c) => c.blob);
+        const files =
+          as === 'beats'
+            ? beats.map((blob) => ({ blob, end: info.end }))
+            : await commands.midiSeconds(beats, info.tempos, tempo);
+        // Dismissed, or undone, meanwhile.
+        if (gone || !state.rows.some((r) => r.key === key)) return false;
+        const last = undo?.keys.includes(key) ? undo : null;
+        const after = last?.after;
+        let taken = false;
+        if (!deps.recording())
+          taken = songText.edit((now) => {
+            // Another tempo meanwhile: not the seconds asked for.
+            const next =
+              songTempo(now) === tempo || as === 'beats'
+                ? replaceMidi(now, midi.clips, files, row.target.place)
+                : null;
+            if (!next) return now;
+            done = next.clips;
+            // Still taken back with the import.
+            if (last?.after === now) last.after = next.text;
+            return next.text;
+          });
+        if (!taken) {
+          done = null;
+          if (last) last.after = after!;
+        }
+      } catch {
+        // Said by the caller.
+      }
+      setRow(key, {
+        midi: done
+          ? { ...midi, clips: done, as, songTempo: tempo, busy: false }
+          : { ...midi, busy: false },
+      });
+      return done !== null;
+    },
     /** 「元に戻す」: everything the last import wrote, at once. */
     undo(): boolean {
       const last = undo;
@@ -509,7 +608,12 @@ export function createImporter(deps: ImporterDeps) {
 
 /** Placed, with nothing to say about it. */
 export function plain(row: ImportRow): boolean {
-  return row.state === 'placed' && notesOf(row.info).length === 0;
+  return row.state === 'placed' && !tells(row);
+}
+
+/** There is something to know about how it was placed. */
+export function tells(row: ImportRow): boolean {
+  return notesOf(row.info).length > 0 || (row.midi?.songTempo ?? null) !== null;
 }
 
 export type ImportNote = 'channels' | 'delay' | 'quieter';

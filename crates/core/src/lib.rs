@@ -16,7 +16,8 @@
 //!   [`WebStore`], link files).
 //! - Issue #217: MIDI controls mapped to app actions ([`midi`]).
 //! - Issue #315: what is played on a MIDI instrument ([`play`]).
-//! - Issue #340: the notes of a MIDI clip and its file ([`midi_clip`]).
+//! - Issue #340: the notes of a MIDI clip and its file ([`midi_clip`]),
+//!   and the `.mid` files of other programs ([`midi_file`]).
 //! - Issue #218: an MCP server's messages ([`mcp`]); AI drafts as layers
 //!   ([`Project::write_draft`]).
 
@@ -29,6 +30,8 @@ pub mod mcp;
 pub mod midi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod midi_clip;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod midi_file;
 mod order;
 pub mod play;
 mod project;

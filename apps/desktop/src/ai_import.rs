@@ -315,7 +315,7 @@ impl Asks {
             paths
         };
         // Without the lock: a sleeping disk takes seconds to answer.
-        let batch = self.imports.offer(paths).batch;
+        let batch = self.imports.offer_audio(paths).batch;
         match Self::current(&mut self.lock(), id, true) {
             Ok(current) => current.batch = Some(batch),
             Err(e) => {
@@ -337,8 +337,13 @@ impl Asks {
         let batch = Self::current(&mut self.lock(), id, true)?.batch;
         // The clips' memory is not asked for: the engine may hold another
         // song, and a draft is not loaded before it is adopted.
-        self.imports
-            .store(batch.ok_or("nothing is read yet")?, files, None, put)
+        self.imports.store(
+            batch.ok_or("nothing is read yet")?,
+            files,
+            None,
+            put,
+            |_| Err("a MIDI file".into()),
+        )
     }
 
     /// Writes the draft with `write` (client, song, title); it ends the

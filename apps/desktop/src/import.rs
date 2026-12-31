@@ -5,6 +5,10 @@
 //!
 //! The page never names a file: what the person picked (or dropped) is a
 //! batch kept here, and the page knows its number and the files' names.
+//! A `.mid` file (D11, docs/midi-design.md §4) goes the same way, but is read
+//! here: it is told by its content, gives a clip for each of its tracks, and
+//! has no work file.
+//!
 //! Work files go when their file is stored, given up or failed; what an app
 //! that died left behind goes at the next start.
 
@@ -14,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use band_sheets_core::midi_file::{self, MidiFile};
 use serde::Serialize;
 use serde_json::Value;
 use tauri::{AppHandle, State as Managed};
@@ -24,8 +29,9 @@ use crate::sync::Sync;
 /// Files read at the same time.
 const AT_ONCE: usize = 2;
 
-/// A file that was read (what `--import` answers).
-#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+/// A file that was read (what `--import` answers; a MIDI file has only
+/// `midi`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Info {
     pub rate: u32,
@@ -40,6 +46,44 @@ pub struct Info {
     pub delay_unknown: bool,
     /// Seconds: `shiftedAt`, `holeAt`, `cutAt`; null = the file is whole.
     pub damage: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi: Option<MidiInfo>,
+}
+
+/// What a MIDI file makes in the song.
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct MidiInfo {
+    pub tracks: Vec<MidiTrackInfo>,
+    /// Where the last note of all tracks ends, in ticks.
+    pub end: u32,
+    /// `MidiFile::tempos`.
+    pub tempos: Vec<(u32, u32)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, serde::Deserialize)]
+pub struct MidiTrackInfo {
+    pub name: String,
+    pub drums: bool,
+    pub program: Option<u8>,
+    /// Its clip's file, once stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blob: Option<String>,
+}
+
+impl MidiInfo {
+    fn of(file: &MidiFile) -> Self {
+        let tracks = file.tracks.iter().map(|t| MidiTrackInfo {
+            name: t.name.clone(),
+            drums: t.drums,
+            program: t.program,
+            blob: None,
+        });
+        Self {
+            tracks: tracks.collect(),
+            end: file.end(),
+            tempos: file.tempos.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -57,7 +101,8 @@ pub enum Step {
         info: Info,
     },
     /// `reason`: the engine's (`cannotOpen`, `empty`, `unsupported`,
-    /// `damaged`, `tooLong`, `noSpace`, `cannotWrite`), `folder` or `engine`.
+    /// `damaged`, `tooLong`, `noSpace`, `cannotWrite`), `folder`, `engine`
+    /// or `noNotes` (a MIDI file).
     Failed {
         reason: String,
         message: String,
@@ -65,6 +110,7 @@ pub enum Step {
     Cancelled,
     Stored {
         info: Info,
+        /// Empty for a MIDI file: its tracks name theirs.
         blob: String,
     },
 }
@@ -106,6 +152,9 @@ struct Item {
     step: Step,
     work: Option<PathBuf>,
     child: Option<Child>,
+    /// Only audio is wanted (an AI's request).
+    audio: bool,
+    midi: Option<Arc<MidiFile>>,
 }
 
 #[derive(Default)]
@@ -149,6 +198,38 @@ fn clean(dir: &Path) {
     }
 }
 
+/// Whether it says that it is a MIDI file.
+fn is_midi(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 4];
+    std::fs::File::open(path)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .is_ok_and(|()| head == *b"MThd")
+}
+
+/// … or `Step::Failed`'s reason and message.
+fn read_midi(path: &Path) -> Result<MidiFile, (&'static str, String)> {
+    let cannot = |e: std::io::Error| ("cannotOpen", e.to_string());
+    if std::fs::metadata(path).map_err(cannot)?.len() > crate::midi_track::MAX_FILE_BYTES {
+        return Err(("tooLong", String::new()));
+    }
+    let bytes = std::fs::read(path).map_err(cannot)?;
+    let file = MidiFile::read(&bytes).map_err(|e| ("damaged", e.to_string()))?;
+    if file.tracks.is_empty() {
+        return Err(("noNotes", String::new()));
+    }
+    Ok(file)
+}
+
+/// How many new tracks a file needs; an audio file, or one that cannot be
+/// read, one.
+pub fn tracks_of(path: &Path) -> usize {
+    match is_midi(path) {
+        true => read_midi(path).map_or(1, |f| f.tracks.len()),
+        false => 1,
+    }
+}
+
 fn remove(work: Option<PathBuf>) {
     if let Some(work) = work {
         let _ = std::fs::remove_file(work);
@@ -173,6 +254,15 @@ impl Imports {
 
     /// Keeps the files the person chose; nothing is read yet.
     pub fn offer(&self, paths: Vec<PathBuf>) -> Batch {
+        self.keep(paths, false)
+    }
+
+    /// … of which only audio is read: a MIDI file is `unsupported`.
+    pub fn offer_audio(&self, paths: Vec<PathBuf>) -> Batch {
+        self.keep(paths, true)
+    }
+
+    fn keep(&self, paths: Vec<PathBuf>, audio: bool) -> Batch {
         let items = paths
             .into_iter()
             .map(|path| Item {
@@ -191,6 +281,8 @@ impl Imports {
                 path,
                 work: None,
                 child: None,
+                audio,
+                midi: None,
             })
             .collect();
         let mut inner = self.lock();
@@ -218,7 +310,7 @@ impl Imports {
     /// A reader: one waiting file after the other, until none is left.
     fn read_files(&self) {
         loop {
-            let (batch, id, path, work) = {
+            let (batch, id, path, work, audio) = {
                 let mut inner = self.lock();
                 let Some((batch, id)) = waiting(&inner) else {
                     inner.readers -= 1;
@@ -230,9 +322,25 @@ impl Imports {
                 let item = &mut inner.batches.get_mut(&batch).expect("waiting").1[id];
                 item.step = Step::Reading { progress: 0.0 };
                 item.work = Some(work.clone());
-                (batch, id, item.path.clone(), work)
+                (batch, id, item.path.clone(), work, item.audio)
             };
-            let step = self.read_file(batch, id, &path, &work);
+            let (step, midi) = if !audio && is_midi(&path) {
+                match read_midi(&path) {
+                    Ok(file) => {
+                        let info = Info {
+                            midi: Some(MidiInfo::of(&file)),
+                            ..Info::default()
+                        };
+                        (Step::Read { info }, Some(Arc::new(file)))
+                    }
+                    Err((reason, message)) => {
+                        let reason = reason.into();
+                        (Step::Failed { reason, message }, None)
+                    }
+                }
+            } else {
+                (self.read_file(batch, id, &path, &work), None)
+            };
             let mut inner = self.lock();
             let item = item(&mut inner, batch, id);
             let kept = match item {
@@ -240,6 +348,8 @@ impl Imports {
                 Some(item) if matches!(item.step, Step::Reading { .. }) => {
                     let kept = matches!(step, Step::Read { .. });
                     item.step = step;
+                    let kept = kept && midi.is_none();
+                    item.midi = midi;
                     if !kept {
                         item.work = None;
                     }
@@ -373,31 +483,41 @@ impl Imports {
     /// Puts files that were read (damaged ones, too, when the person wants
     /// them all the same) into `blobs/` with `put`: all of them or, when the
     /// clips' memory has no room for all (none =
-    /// not known), none.
+    /// not known), none. `put_midi` stores a MIDI track's clip.
     pub fn store(
         &self,
         batch: u32,
         ids: &[usize],
         room: Option<ClipRoom>,
         put: impl Fn(&Path) -> Result<String, String>,
+        put_midi: impl Fn(&[u8]) -> Result<String, String>,
     ) -> Result<Stored, String> {
         let mut works = Vec::new();
+        let mut midis = Vec::new();
         {
             let mut inner = self.lock();
             let (_, items) = inner.batches.get_mut(&batch).ok_or("no such batch")?;
             let mut needs = 0u64;
             for (n, &id) in ids.iter().enumerate() {
-                let Some(Item {
-                    step: Step::Read { info },
-                    work: Some(work),
-                    ..
-                }) = items.get(id)
-                else {
-                    return Err(format!("file {id} is not read"));
-                };
                 if ids[..n].contains(&id) {
                     return Err(format!("file {id} twice"));
                 }
+                let (info, work) = match items.get(id) {
+                    Some(Item {
+                        step: Step::Read { .. },
+                        midi: Some(midi),
+                        ..
+                    }) => {
+                        midis.push((id, midi.clone()));
+                        continue;
+                    }
+                    Some(Item {
+                        step: Step::Read { info },
+                        work: Some(work),
+                        ..
+                    }) => (info, work),
+                    _ => return Err(format!("file {id} is not read")),
+                };
                 works.push((id, work.clone()));
                 let rate = room.and_then(|r| r.rate).unwrap_or(info.rate);
                 needs = needs.saturating_add(ice_engine::clip::needs(
@@ -441,7 +561,23 @@ impl Imports {
             }
         }
         drop(smaller);
-        let failed = stored.iter().find_map(|(_, b)| b.as_ref().err().cloned());
+        let mut failed = stored.iter().find_map(|(_, b)| b.as_ref().err().cloned());
+        let mut clips: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+        for (id, file) in &midis {
+            if failed.is_some() || gone() {
+                break;
+            }
+            let blobs = file.tracks.iter().map(|t| match gone() {
+                true => Err("no such batch".into()),
+                false => put_midi(&t.clip.to_smf()),
+            });
+            match blobs.collect() {
+                Ok(blobs) => {
+                    clips.insert(*id, blobs);
+                }
+                Err(why) => failed = Some(why),
+            }
+        }
         let mut inner = self.lock();
         let Some((_, items)) = inner.batches.get_mut(&batch) else {
             // Discarded meanwhile.
@@ -459,6 +595,23 @@ impl Imports {
                 // One that failed: none is stored, all can be tried again
                 // (a blob already there is the same one).
                 Some(Ok(blob)) if failed.is_none() => Step::Stored { info, blob },
+                _ => Step::Read { info },
+            };
+        }
+        for (id, _) in &midis {
+            let item = &mut items[*id];
+            let Step::Storing { mut info } = item.step.clone() else {
+                continue;
+            };
+            item.step = match clips.remove(id) {
+                Some(blobs) if failed.is_none() => {
+                    let tracks = info.midi.iter_mut().flat_map(|m| &mut m.tracks);
+                    for (track, blob) in tracks.zip(blobs) {
+                        track.blob = Some(blob);
+                    }
+                    let blob = String::new();
+                    Step::Stored { info, blob }
+                }
                 _ => Step::Read { info },
             };
         }
@@ -503,6 +656,7 @@ fn give_up(item: &mut Item) -> Option<(Option<Child>, Option<PathBuf>)> {
     match item.step {
         Step::Waiting | Step::Reading { .. } | Step::Read { .. } => {
             item.step = Step::Cancelled;
+            item.midi = None;
             Some((item.child.take(), item.work.take()))
         }
         _ => None,
@@ -545,10 +699,12 @@ pub fn import_pick(app: AppHandle, imports: Managed<'_, Arc<Imports>>) -> Option
     let picked = app
         .dialog()
         .file()
-        .set_title("音声ファイルを選ぶ")
+        .set_title("音声か MIDI のファイルを選ぶ")
         .add_filter(
-            "音声ファイル",
-            &["wav", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "m4a"],
+            "音声と MIDI のファイル",
+            &[
+                "wav", "aif", "aiff", "aifc", "flac", "mp3", "ogg", "m4a", "mid", "midi",
+            ],
         )
         .add_filter("すべてのファイル", &["*"])
         .blocking_pick_files()?;
@@ -595,7 +751,38 @@ pub fn import_store(
         .clip_room()
         .inspect_err(|e| log::warn!("import: {e}"))
         .ok();
-    imports.store(batch, &files, room, |work| sync.put_blob_file(work))
+    imports.store(
+        batch,
+        &files,
+        room,
+        |work| sync.put_blob_file(work),
+        |clip| sync.put_midi(clip),
+    )
+}
+
+/// A MIDI file's clips again, as fast in a song of `bpm` as the file's
+/// `tempos` are: `[{blob, end}]` in the order of `blobs`.
+#[tauri::command(async)]
+pub fn import_midi_seconds(
+    sync: Managed<'_, Sync>,
+    blobs: Vec<String>,
+    tempos: Vec<(u32, u32)>,
+    bpm: f64,
+) -> Result<Vec<Value>, String> {
+    if !(1.0..=1000.0).contains(&bpm) {
+        return Err(format!("no tempo: {bpm}"));
+    }
+    if !tempos.is_sorted_by(|a, b| a.0 < b.0) || tempos.iter().any(|(_, us)| *us == 0) {
+        return Err("the tempos are out of order".into());
+    }
+    let clip = |name: &String| {
+        let read = crate::midi_track::read(name, &|name| sync.blob_path(name))?;
+        let clip = read.ok_or_else(|| format!("{name} has not come"))?;
+        let clip = midi_file::in_seconds(&clip, &tempos, bpm);
+        let blob = sync.put_midi(&clip.to_smf())?;
+        Ok(serde_json::json!({ "blob": blob, "end": clip.end() }))
+    };
+    blobs.iter().map(clip).collect()
 }
 
 #[tauri::command(async)]
@@ -664,6 +851,10 @@ pub mod tests {
         std::fs::write(path, bytes).unwrap();
     }
 
+    fn no_midi(_: &[u8]) -> Result<String, String> {
+        unreachable!()
+    }
+
     #[test]
     fn files_are_read_and_stored_together() {
         let dir = temp("store");
@@ -692,7 +883,7 @@ pub mod tests {
         let batch = offered.batch;
         assert!(
             imports
-                .store(batch, &[0], None, |_| unreachable!())
+                .store(batch, &[0], None, |_| unreachable!(), no_midi)
                 .is_err()
         );
         imports.start(batch).unwrap();
@@ -723,7 +914,7 @@ pub mod tests {
             })
         };
         assert_eq!(
-            imports.store(batch, &[0, 1], room(needs - 5), |_| unreachable!()),
+            imports.store(batch, &[0, 1], room(needs - 5), |_| unreachable!(), no_midi),
             Ok(Stored::TooMuch {
                 over: 5,
                 needs,
@@ -732,14 +923,20 @@ pub mod tests {
         );
         // The disk is full at the second one: both can be tried again.
         let puts = std::cell::Cell::new(0);
-        let full = imports.store(batch, &[0, 1], None, |_| {
-            puts.set(puts.get() + 1);
-            if puts.get() == 2 {
-                Err("full".into())
-            } else {
-                Ok("a.wav".into())
-            }
-        });
+        let full = imports.store(
+            batch,
+            &[0, 1],
+            None,
+            |_| {
+                puts.set(puts.get() + 1);
+                if puts.get() == 2 {
+                    Err("full".into())
+                } else {
+                    Ok("a.wav".into())
+                }
+            },
+            no_midi,
+        );
         assert_eq!(full, Err("full".into()));
         assert!(matches!(
             imports.status(batch).unwrap().files[0].step,
@@ -752,20 +949,32 @@ pub mod tests {
         imports.start(gone).unwrap();
         settled(&imports, gone);
         puts.set(0);
-        let over = imports.store(gone, &[0, 1], None, |_| {
-            puts.set(puts.get() + 1);
-            imports.discard(gone);
-            Ok("a.wav".into())
-        });
+        let over = imports.store(
+            gone,
+            &[0, 1],
+            None,
+            |_| {
+                puts.set(puts.get() + 1);
+                imports.discard(gone);
+                Ok("a.wav".into())
+            },
+            no_midi,
+        );
         assert!(over.is_err());
         assert_eq!(puts.get(), 1);
         assert_eq!(works(&work), 1 + 3);
         let done = imports
-            .store(batch, &[0, 1], room(needs), |work| {
-                assert!(work.is_file());
-                let frames = ice_engine::audio::open(work).unwrap().info.frames;
-                Ok(format!("{frames}.{}", work.extension().unwrap().display()))
-            })
+            .store(
+                batch,
+                &[0, 1],
+                room(needs),
+                |work| {
+                    assert!(work.is_file());
+                    let frames = ice_engine::audio::open(work).unwrap().info.frames;
+                    Ok(format!("{frames}.{}", work.extension().unwrap().display()))
+                },
+                no_midi,
+            )
             .unwrap();
         let Stored::Files { files } = done else {
             panic!("{done:?}")
@@ -782,6 +991,82 @@ pub mod tests {
         imports.discard(batch);
         assert!(imports.status(batch).is_err());
         assert_eq!(works(&work), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_midi_file_gives_a_clip_for_each_track() {
+        use band_sheets_core::midi_clip::{MidiClip, Note};
+        let dir = temp("midi");
+        let work = dir.join("imports");
+        let imports = Arc::new(Imports::new(engine(), Some(work.clone())));
+        let note = |channel, key| Note {
+            at: 0,
+            len: 480,
+            channel,
+            key,
+            velocity: 90,
+            release: 64,
+        };
+        let write = |name: &str, notes| {
+            let path = dir.join(name);
+            std::fs::write(&path, MidiClip::new(notes, vec![]).to_smf()).unwrap();
+            path
+        };
+        // Told by its content; the second one holds no notes.
+        let song = write("song", vec![note(0, 60), note(9, 36)]);
+        let empty = write("empty.mid", vec![]);
+        let cut = dir.join("cut.mid");
+        std::fs::write(&cut, &std::fs::read(&song).unwrap()[..40]).unwrap();
+        assert_eq!((tracks_of(&song), tracks_of(&cut)), (2, 1));
+
+        let files = vec![song.clone(), empty, cut, media("burst.ogg")];
+        let batch = imports.offer(files).batch;
+        imports.start(batch).unwrap();
+        let files = settled(&imports, batch);
+        for (i, why) in [(1, "noNotes"), (2, "damaged")] {
+            assert!(
+                matches!(&files[i].step, Step::Failed { reason, .. } if reason == why),
+                "{:?}",
+                files[i]
+            );
+        }
+        // Only the audio file has a work file.
+        assert_eq!(works(&work), 1);
+        // The disk is full at the second track: nothing is stored.
+        let puts = std::cell::Cell::new(0);
+        let put = |bytes: &[u8]| {
+            puts.set(puts.get() + 1);
+            if puts.get() == 2 {
+                return Err("full".to_owned());
+            }
+            let key = MidiClip::from_smf(bytes).unwrap().notes()[0].key;
+            Ok(format!("{key}.mid"))
+        };
+        let audio = |_: &Path| Ok("a.flac".to_owned());
+        let store = || imports.store(batch, &[0, 3], None, audio, put);
+        assert_eq!(store(), Err("full".into()));
+        assert_eq!(works(&work), 1);
+        let Ok(Stored::Files { files }) = store() else {
+            panic!("not stored")
+        };
+        let Step::Stored { info, .. } = &files[0].step else {
+            panic!("{files:?}")
+        };
+        let midi = info.midi.as_ref().unwrap();
+        let seen: Vec<_> = (midi.tracks.iter())
+            .map(|t| (t.drums, t.blob.as_deref()))
+            .collect();
+        assert_eq!(seen, [(false, Some("60.mid")), (true, Some("36.mid"))]);
+        assert_eq!((midi.end, works(&work)), (480, 0));
+
+        // An AI asks for audio only.
+        let batch = imports.offer_audio(vec![song]).batch;
+        imports.start(batch).unwrap();
+        assert!(matches!(
+            &settled(&imports, batch)[0].step,
+            Step::Failed { reason, .. } if reason == "unsupported"
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

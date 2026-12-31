@@ -32,6 +32,9 @@ pub struct Place {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Drag {
     pub files: Vec<String>,
+    /// The new tracks they need: a MIDI file one for each of its own, once
+    /// it was looked into (null = not yet).
+    pub tracks: Option<usize>,
     /// One of them is a folder.
     pub folder: bool,
     #[serde(flatten)]
@@ -63,6 +66,8 @@ struct Inner {
     dropped: Option<(u64, Dropped)>,
     waiting: usize,
     asked: Option<Instant>,
+    /// Counts the drags that came over the window.
+    drags: u64,
 }
 
 #[derive(Default)]
@@ -83,13 +88,32 @@ impl Drops {
         self.news.notify_all();
     }
 
-    fn enter(&self, files: Vec<String>, folder: bool, place: Place) {
+    /// Answers the drag's number, for [`Self::counted`].
+    fn enter(&self, files: Vec<String>, folder: bool, place: Place) -> u64 {
+        let mut drag = 0;
         self.change(|i| {
+            i.drags += 1;
+            drag = i.drags;
             i.drag = Some(Drag {
                 files,
+                tracks: None,
                 folder,
                 place,
             });
+        });
+        drag
+    }
+
+    fn counted(&self, drag: u64, tracks: usize) {
+        let inner = self.lock();
+        if inner.drags != drag || inner.drag.is_none() {
+            return;
+        }
+        drop(inner);
+        self.change(|i| {
+            if let Some(over) = i.drag.as_mut().filter(|_| i.drags == drag) {
+                over.tracks = Some(tracks);
+            }
         });
     }
 
@@ -204,11 +228,19 @@ pub fn window_event(app: &tauri::AppHandle, event: &DragDropEvent) {
     };
     match event {
         // Something dragged that is no file (text): not ours.
-        DragDropEvent::Enter { paths, position } if !paths.is_empty() => drops.enter(
-            paths.iter().map(|p| name(p)).collect(),
-            has_folder(paths),
-            at(position),
-        ),
+        DragDropEvent::Enter { paths, position } if !paths.is_empty() => {
+            let drag = drops.enter(
+                paths.iter().map(|p| name(p)).collect(),
+                has_folder(paths),
+                at(position),
+            );
+            // Read apart: a file of a synced folder may have to come first.
+            let (app, paths) = (app.clone(), paths.clone());
+            std::thread::spawn(move || {
+                let tracks = paths.iter().map(|p| crate::import::tracks_of(p)).sum();
+                app.state::<Drops>().counted(drag, tracks);
+            });
+        }
         DragDropEvent::Over { position } => drops.over(at(position)),
         DragDropEvent::Drop { paths, position } if !paths.is_empty() => {
             let imports = app.state::<std::sync::Arc<Imports>>();
@@ -258,9 +290,13 @@ mod tests {
         assert_eq!((now.drag, now.dropped), (None, None));
         drops.enter(vec!["a.wav".into()], false, at(2.0));
         drops.over(at(3.0));
+        // Looked into meanwhile; the first drag is long gone.
+        drops.counted(1, 9);
+        drops.counted(2, 5);
         let moved = drops.next(Some(now.seq), SOON, || false);
         let drag = moved.drag.expect("over the window");
         assert_eq!((drag.files.len(), drag.place.x), (1, 3.0));
+        assert_eq!(drag.tracks, Some(5));
         // Alt pressed without a move.
         let alt = drops.next(Some(moved.seq), Duration::from_secs(5), || true);
         assert!(alt.drag.expect("still over").place.alt);

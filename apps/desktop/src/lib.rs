@@ -152,6 +152,7 @@ pub fn run() {
             import::import_status,
             import::import_cancel,
             import::import_store,
+            import::import_midi_seconds,
             import::import_discard,
             export::export_target,
             export::export_pick,

@@ -161,6 +161,7 @@ import { listenDrops } from '../../lib/audioImport/dropFeed';
 import {
   GHOST_BARS,
   importLimit,
+  isMidiFile,
   newTrackNames,
   snapBar,
   sortByName,
@@ -1206,20 +1207,31 @@ function Arrange({
   const unnamedTrack = t('arrange.kind.audio');
   const [hover, setHover] = useState<Hover | null>(null);
   const [picking, setPicking] = useState(false);
-  /** Why `count` files cannot go to `track` now. */
+  /** Why files cannot go to `track` now; `tracks` = the new ones they need. */
   const refusalOf = (
-    count: number,
+    files: readonly string[],
     track: string | null,
     folder: boolean,
+    tracks: number | null = null,
   ): ImportRefusal | null => {
     if (recording) return { kind: 'recording' };
     if (folder) return { kind: 'folder' };
     if (importState?.job) return { kind: 'busy' };
-    const limit = importLimit(read.song, track === null ? count : 0, count);
+    const limit = limitFor(files, track, tracks);
     return limit && { kind: 'limit', limit };
   };
+  const limitFor = (
+    files: readonly string[],
+    track: string | null,
+    tracks: number | null,
+  ) =>
+    importLimit(
+      read.song,
+      track === null ? (tracks ?? files.length) : 0,
+      files.filter((name) => !isMidiFile(name)).length,
+    );
   /** Where files let go at `at` would go; null = not over the timeline. */
-  const targetAt = (at: DropPlace, count: number) => {
+  const targetAt = (at: DropPlace, files: readonly string[]) => {
     const el = scroller.current;
     if (!el) return null;
     const ratio = window.devicePixelRatio || 1;
@@ -1234,7 +1246,7 @@ function Arrange({
     );
     const tick = (at.alt ? snapTick : snapBar)(read.engine, under);
     const row =
-      count === 1
+      files.length === 1 && !isMidiFile(files[0])
         ? document
             .elementsFromPoint?.(x, y)
             .map((e) => e.closest<HTMLElement>('[data-track-row]'))
@@ -1251,11 +1263,9 @@ function Arrange({
   const onDrops = ({ drag: over, dropped }: ImportDrops) => {
     if (dropped) {
       const { batch, folder } = dropped;
-      const target = targetAt(dropped, batch.files.length);
-      if (
-        !target ||
-        refusalOf(batch.files.length, target.track, folder) !== null
-      )
+      const files = batch.files.map((f) => f.name);
+      const target = targetAt(dropped, files);
+      if (!target || refusalOf(files, target.track, folder) !== null)
         importer?.refuse(batch, null);
       else
         void importer?.begin(batch, {
@@ -1267,7 +1277,7 @@ function Arrange({
       setHover(null);
       return;
     }
-    const target = targetAt(over, over.files.length);
+    const target = targetAt(over, over.files);
     const ratio = window.devicePixelRatio || 1;
     setHover({
       x: over.x / ratio,
@@ -1275,7 +1285,12 @@ function Arrange({
       alt: over.alt,
       files: over.files,
       target,
-      refusal: refusalOf(over.files.length, target?.track ?? null, over.folder),
+      refusal: refusalOf(
+        over.files,
+        target?.track ?? null,
+        over.folder,
+        over.tracks,
+      ),
     });
   };
   const onDropsRef = useRef(onDrops);
@@ -1301,9 +1316,9 @@ function Arrange({
     try {
       const batch = await importCommands.pick();
       if (!batch || batch.files.length === 0) return;
-      const count = batch.files.length;
-      const track = count === 1 ? chosen : null;
-      const limit = importLimit(read.song, track === null ? count : 0, count);
+      const names = batch.files.map((f) => f.name);
+      const track = names.length === 1 && !isMidiFile(names[0]) ? chosen : null;
+      const limit = limitFor(names, track, null);
       if (
         batch.files.some((f) => f.state === 'failed' && f.reason === 'folder')
       )
@@ -1386,6 +1401,18 @@ function Arrange({
     };
     void importer?.answer(key, put);
   };
+  const retimeImport = async (key: string, as: 'beats' | 'seconds') => {
+    if (!importer) return;
+    if (await importer.retime(key, as))
+      say(
+        t(
+          as === 'beats'
+            ? 'arrange.import.midi.asBeats'
+            : 'arrange.import.midi.asSeconds',
+        ),
+      );
+    else failed();
+  };
   const undoImport = () => {
     toImportButton();
     if (importer?.undo()) say(t('arrange.import.undone'));
@@ -1407,6 +1434,7 @@ function Arrange({
   const ghosts = importState ? importGhosts(importState, t) : [];
   const ghostTick = (ghost: Ghost) => tickOf(read.engine, ghost.place);
   const ghostTicks = (ghost: Ghost) => {
+    if (ghost.ticks) return ghost.ticks;
     if (ghost.frames)
       return framesToTicks(
         ghost.frames.frames,
@@ -2304,6 +2332,7 @@ function Arrange({
               rows={importState.rows}
               recording={recording}
               onAnswer={answerImport}
+              onRetime={(key, as) => void retimeImport(key, as)}
               onClose={closeImport}
             />
           ) : null
