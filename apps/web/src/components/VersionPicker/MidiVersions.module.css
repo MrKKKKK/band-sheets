@@ -1,0 +1,98 @@
+.cards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+
+.card {
+  display: flex;
+  flex: 1 1 300px;
+  flex-direction: column;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  min-width: 0;
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid var(--border);
+  outline: 1px solid transparent;
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+}
+
+.on {
+  border-color: var(--accent);
+  outline-color: var(--accent);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 28px;
+}
+
+.head input {
+  accent-color: var(--accent);
+}
+
+.muted,
+.note {
+  color: var(--text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.note {
+  margin: 0;
+}
+
+.right {
+  text-align: right;
+}
+
+.picture,
+.empty {
+  border-radius: var(--radius-sm);
+  background: var(--frame-bg);
+}
+
+.picture {
+  display: block;
+}
+
+.empty {
+  display: grid;
+  place-items: center;
+  height: 96px;
+  color: var(--frame-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.picture line {
+  stroke: var(--frame-border);
+}
+
+.picture text {
+  fill: var(--frame-text-muted);
+  font-size: 10px;
+}
+
+.picture rect {
+  fill: var(--arrange-midi-edge);
+}
+
+.picture rect.changed {
+  fill: var(--frame-muted-text);
+  stroke: var(--frame-text);
+  stroke-width: 1.2;
+}
+
+.chosen {
+  color: var(--success);
+  font-weight: 500;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

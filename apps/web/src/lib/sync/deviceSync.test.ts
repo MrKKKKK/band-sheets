@@ -334,4 +334,53 @@ describe('DeviceSync', () => {
       result: 'stale',
     });
   });
+
+  it.each([true, false])(
+    'keeps both versions of a MIDI clip (D11), auto-adopt %s',
+    async (auto) => {
+      const clip = (file: string) =>
+        `{x_clip: midi-1 | m1 | ${file.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 960}`;
+      const song = `${SONG}{x_track: m1 | ピアノ | midi | sound: chords}\n${clip('0')}\n`;
+      const { drive, folderId } = await setup();
+      const a = sync(drive, folderId, 'wa');
+      await a.start(copy(song));
+      await a.save();
+      const b = sync(drive, folderId, 'wb');
+      await b.start(copy(song));
+      await b.save();
+      await a.pull();
+      await a.save();
+      await b.pull();
+
+      const text = (file: string) => song.replace(clip('0'), clip(file));
+      await a.edit(text('a'));
+      await b.edit(text('b'));
+      await a.save();
+      await b.save();
+      await a.pull();
+      await a.setAutoAdopt(auto);
+      const [c] = await a.conflicts();
+      const pick = (file: string) =>
+        c.candidates.find((x) => x.includes(file.repeat(64)))!;
+      const shown = await a.viewText();
+      const { view, result } = await a.choose(c.id, pick('b'), shown, [
+        pick('a'),
+      ]);
+      expect(result).toBe('chosen');
+      const kept = `${clip('a').replace('midi-1', 'midi-2').slice(0, -1)} | mute: 1}`;
+      expect(view).toBe(`${text('b')}${kept}\n`);
+      expect(await a.conflicts()).toEqual([]);
+      // In the mainline with the choice, whatever the switch.
+      expect(await a.mainlineText()).toBe(view);
+      await a.save();
+      await b.pull();
+      expect(await b.conflicts()).toEqual([]);
+      expect(await b.viewText()).toBe(view);
+      // One of them changed meanwhile: nothing is written.
+      expect(await a.choose(c.id, pick('b'), view, [pick('a')])).toEqual({
+        view,
+        result: 'stale',
+      });
+    },
+  );
 });

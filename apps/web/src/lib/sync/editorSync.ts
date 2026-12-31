@@ -11,6 +11,7 @@
  * in any order.
  */
 
+import { withKept } from './midiVersions';
 import type {
   SyncConflict,
   SyncInboxEntry,
@@ -301,23 +302,52 @@ export abstract class EditorSync {
    * which becomes the base of the next edit (the editor shows it at once),
    * and whether it chose: `stale` when `text` is no longer a candidate of
    * `id` (an edit or another device settled or changed it meanwhile).
+   *
+   * `keep` = 「両方残す」 (D11): other candidates of a MIDI clip that stay in
+   * the song as muted clips, written together with the choice (`stale` when
+   * one of them changed). They go where the choice goes: into the mainline
+   * on a mainline device, whatever 「自動で採用」 says.
    */
   choose(
     id: string,
     text: string,
     current: string,
+    keep: readonly string[] = [],
+    at: number = Date.now(),
   ): Promise<{ view: string; result: ChooseResult }> {
     return this.run(async () => {
       await this.applyText(current);
       const project = this.need();
       const still = (await project.conflicts()).some(
-        (c) => c.id === id && c.candidates.includes(text),
+        (c) =>
+          c.id === id && [text, ...keep].every((x) => c.candidates.includes(x)),
       );
-      if (still) await project.choose(id, text);
+      if (still) {
+        // Kept first: a failure between the two must not lose a version.
+        await this.keepMuted(keep, at);
+        await project.choose(id, text);
+      }
       const view = await project.viewText();
       this.imported = view;
       return { view, result: still ? 'chosen' : 'stale' };
     });
+  }
+
+  private async keepMuted(keep: readonly string[], at: number) {
+    if (keep.length === 0) return;
+    const project = this.need();
+    const before = await project.viewText();
+    const { text, ids } = withKept(before, keep);
+    await project.importEdit(before, text);
+    await this.adoptIfMainline();
+    const { device, isMainline } = await project.status();
+    if (!isMainline) return;
+    const mine = (await project.myProposals())
+      .filter((p) => p.place === 'clip' && ids.includes(p.label ?? ''))
+      .map((p) => p.id);
+    if (mine.length === 0) return;
+    await project.sendBlocks(mine, at);
+    await project.decide(device, mine, true, '', at);
   }
 
   /** The inbox, my proposals and the verdicts on them. */

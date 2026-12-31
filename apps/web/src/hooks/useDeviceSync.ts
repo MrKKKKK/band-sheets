@@ -90,7 +90,11 @@ export interface DeviceSyncView {
    * #149): the editor gets the new view through `onIncoming` at once.
    * `stale`: the place had changed meanwhile and nothing was chosen.
    */
-  choose(id: string, text: string): Promise<ChooseResult>;
+  choose(
+    id: string,
+    text: string,
+    keep?: readonly string[],
+  ): Promise<ChooseResult>;
   /** The inbox, my proposals and the verdicts (#173); null until sync started. */
   proposals: ProposalState | null;
   /** Verdicts on what I sent that this device has not shown yet. */
@@ -240,9 +244,7 @@ export function useDeviceSync(
   const cadenceRef = useRef<SaveCadence | null>(null);
   /** Ctrl+S / the save button: save now even without a pending edit. */
   const flushNow = useRef<() => void>(() => {});
-  const chooseNow = useRef<(id: string, text: string) => Promise<ChooseResult>>(
-    async () => 'stale',
-  );
+  const chooseNow = useRef<DeviceSyncView['choose']>(async () => 'stale');
   const actNow = useRef<(op: ProposalOp) => Promise<void>>(async () => {});
   /** Set while sync runs (or starts) for this song (#175). */
   const promoteNow = useRef<(() => Promise<void>) | null>(null);
@@ -516,10 +518,16 @@ export function useDeviceSync(
       cadence.touch();
       cadence.flush();
     };
-    chooseNow.current = async (id, text) => {
+    chooseNow.current = async (id, text, keep) => {
       if (!sync || stopped) return 'stale';
       const current = textRef.current;
-      const { view, result } = await sync.choose(id, text, current);
+      const { view, result } = await sync.choose(
+        id,
+        text,
+        current,
+        keep,
+        (live.current.o.now?.() ?? new Date()).getTime(),
+      );
       if (stopped) return result;
       // The dialog is modal: nothing was typed meanwhile.
       if (view !== current && textRef.current === current) {
@@ -615,7 +623,8 @@ export function useDeviceSync(
     if (cadence?.pending) cadence.flush();
   }, []);
   const choose = useCallback(
-    (id: string, text: string) => chooseNow.current(id, text),
+    (id: string, text: string, keep?: readonly string[]) =>
+      chooseNow.current(id, text, keep),
     [],
   );
 
