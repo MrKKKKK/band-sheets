@@ -441,10 +441,8 @@ function Arrange({
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
-  // R goes with its track (deleted here or in the editor, or MIDI now).
-  const armedLeft = armed.filter((id) =>
-    model.tracks.some((x) => x.id === id && x.sound === undefined),
-  );
+  // R goes with its track (deleted here or in the editor).
+  const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
   const armedGone = armedLeft.length < armed.length;
   const armedKey = armedLeft.join(' ');
   useEffect(() => {
@@ -1471,8 +1469,7 @@ function Arrange({
       >
         S
       </button>
-      {/* A MIDI track's R comes with recording it. */}
-      {trackId !== undefined && tone !== MIDI_KIND ? (
+      {trackId !== undefined ? (
         <button
           type="button"
           className={styles.r}

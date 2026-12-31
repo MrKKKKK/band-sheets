@@ -913,7 +913,7 @@ describe('ArrangeView: MIDI tracks (D11)', () => {
         '! p1 · 読めませんでした',
       ),
     );
-    expect(screen.queryByTestId('arrange-arm-m1')).not.toBeInTheDocument();
+    expect(screen.getByTestId('arrange-arm-m1')).toBeEnabled();
     expect(screen.queryByTestId('arrange-others')).toHaveTextContent('⚠ c3');
   });
 
@@ -995,19 +995,8 @@ describe('ArrangeView: MIDI tracks (D11)', () => {
     expect(live()).toHaveTextContent('MIDI 1 を足しました');
   });
 
-  it('takes R off a track that became MIDI, and adds nothing to another song', async () => {
-    const onArm = vi.fn();
-    const { user, store, view, props, midi } = editable(TEXT, {
-      armed: ['a1'],
-      onArm,
-    });
-    act(() =>
-      store.set(
-        TEXT.replace('{x_track: a1 | 歌 | audio}', '{x_track: a1 | 歌 | midi}'),
-      ),
-    );
-    await waitFor(() => expect(onArm).toHaveBeenCalledWith([]));
-
+  it('adds a MIDI track to no other song', async () => {
+    const { user, store, view, props, midi } = editable(TEXT);
     let answer: () => void = () => {};
     midi.inputs = () =>
       new Promise((done) => {
@@ -1015,7 +1004,7 @@ describe('ArrangeView: MIDI tracks (D11)', () => {
       });
     await user.click(screen.getByTestId('arrange-add-track'));
     await user.click(screen.getByRole('button', { name: /^MIDI のトラック/ }));
-    view.rerender(<ArrangeView {...props} armed={[]} songId="s2" />);
+    view.rerender(<ArrangeView {...props} songId="s2" />);
     const before = store.get();
     await act(async () => answer());
     expect(store.get()).toBe(before);

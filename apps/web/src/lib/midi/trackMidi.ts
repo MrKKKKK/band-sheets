@@ -42,3 +42,8 @@ export function soundOfPort(port: string | null): MidiSound {
     ? 'drums'
     : 'chords';
 }
+
+/** The port ● did not find (`engine_record_start`'s failure), if that. */
+export function awayInstrument(error: unknown): string | null {
+  return /no MIDI input: (.*)$/s.exec(String(error))?.[1] ?? null;
+}

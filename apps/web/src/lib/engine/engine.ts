@@ -5,7 +5,13 @@
  * sound stays in the engine.
  */
 import type { DesktopInvoke } from '../sync/desktopSync';
-import type { RecordStarted, RecordStopped, WantedTake } from './takes';
+import {
+  isCancelled,
+  type RecordStarted,
+  type RecordStopped,
+  type WantedMidi,
+  type WantedTake,
+} from './takes';
 
 export type EngineState =
   'stopped' | 'starting' | 'running' | 'restarting' | 'down';
@@ -389,9 +395,11 @@ export interface EngineCommands {
    * count-in once the input flows, then it plays (D6-2). Each take = one or
    * two input channels (from 1; #303). One mono take of a channel the input
    * lacks records the first, with `channelFallback`; otherwise that fails
-   * (`inputFault`). Fails without a sync folder.
+   * (`inputFault`). Fails without a sync folder. `midi` (D11) = the MIDI
+   * tracks recorded too; without `takes` no input is opened. A port that is
+   * not there fails (`awayInstrument`).
    */
-  recordStart(takes: WantedTake[]): Promise<RecordStarted>;
+  recordStart(takes: WantedTake[], midi?: WantedMidi[]): Promise<RecordStarted>;
   /**
    * Keeps the input channel `song`'s `track` records (null / 1 = the
    * first; `stereo`: with the next one) in this installation's audio
@@ -491,8 +499,11 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     setAudio: (settings) =>
       invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
-    recordStart: (takes) =>
-      invoke('engine_record_start', { takes }) as Promise<RecordStarted>,
+    recordStart: (takes, midi = []) =>
+      invoke('engine_record_start', {
+        takes,
+        midiTracks: midi,
+      }) as Promise<RecordStarted>,
     setTrackInput: (song, track, channel, stereo = false) =>
       invoke('engine_set_track_input', {
         song,
@@ -512,7 +523,13 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_send_bridge') as Promise<{ path: string | null }>,
     pickBridge: () =>
       invoke('engine_pick_bridge') as Promise<{ path: string | null }>,
-    recordStop: () => invoke('engine_record_stop') as Promise<RecordStopped>,
+    recordStop: async () => {
+      const done = (await invoke('engine_record_stop')) as RecordStopped;
+      // The engine leaves these out when no audio was recorded.
+      return isCancelled(done)
+        ? done
+        : Object.assign({ rate: 0, in: 0, len: 0, dropped: 0 }, done);
+    },
     measureLatency: () =>
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),

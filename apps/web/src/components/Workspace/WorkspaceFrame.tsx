@@ -684,7 +684,7 @@ export function WorkspaceFrame({
   const recordOff =
     off ||
     recording === 'busy' ||
-    (!recording && (active || audio.speed !== 100 || audio.altered));
+    (!recording && (active || !audio.recordable));
   // A take's own line, with what its start had to say (another channel).
   const statusLine =
     [recordLine, audio.message].filter(Boolean).join(' · ') ||
@@ -801,11 +801,11 @@ export function WorkspaceFrame({
             )}
             aria-pressed={recording !== null}
             title={
-              !recording && audio.speed !== 100
-                ? t('workspace.record.speedOnly')
-                : !recording && audio.altered
-                  ? t('session.set.altered')
-                  : undefined
+              recording || audio.recordable
+                ? undefined
+                : audio.speed !== 100
+                  ? t('workspace.record.speedOnly')
+                  : t('session.set.altered')
             }
             className={recording ? styles.rec : undefined}
             onClick={audio.record}

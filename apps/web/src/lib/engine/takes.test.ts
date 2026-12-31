@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { parseSong } from '../parseSong';
 import { songToEngine } from './songParts';
-import { addTakes, isCancelled, type TakeTimes } from './takes';
+import {
+  addTakes,
+  isCancelled,
+  type PlacedMidi,
+  type TakeTimes,
+} from './takes';
 import { placeOfTick, tickOf } from './timeline';
 
 const Q = 960;
@@ -168,5 +173,76 @@ describe('addTakes', () => {
     expect(isCancelled({ ...take(), dropped: 0, limited: false, takes })).toBe(
       false,
     );
+  });
+
+  describe('MIDI tracks (D11)', () => {
+    const MID = `${'12'.repeat(32)}.mid`;
+    const OLD = `${'34'.repeat(32)}.mid`;
+    const midi = (text: string, clips: PlacedMidi[], len = 2 * BAR) => {
+      const song = parseSong(text);
+      const engine = songToEngine(song);
+      const times = { rate: 0, in: 0, len: 0, tick: BAR };
+      const place = placeOfTick(engine, BAR);
+      return addTakes(text, song, engine, times, [], place, '録音', {
+        len,
+        clips,
+      });
+    };
+    const drums = (over: Partial<PlacedMidi> = {}): PlacedMidi => ({
+      blob: MID,
+      track: 'm1',
+      name: 'ドラム',
+      sound: 'drums',
+      ...over,
+    });
+
+    it('puts a clip in ticks, keeps the kit and mutes what it covers', () => {
+      const clip = (id: string, bar: string) =>
+        `{x_clip: ${id} | m1 | ${OLD} | bar: ${bar} | in: 0 | len: ${BAR}`;
+      const track = '{x_track: m1 | ドラム | midi | sound: drums';
+      const text =
+        `${BASE}${track}}\n` +
+        `${clip('midi-1', '1.1')}}\n${clip('c2', '3.4')}}\n${clip('c3', '4.1')}}\n`;
+      const out = midi(text, [drums({ kit: 'ad5, 31=-' })]);
+      expect(out).toBe(
+        `${BASE}${track} | kit: ad5, 31=-}\n` +
+          `${clip('midi-1', '1.1')}}\n${clip('c2', '3.4')} | mute: 1}\n${clip('c3', '4.1')}}\n` +
+          `{x_clip: midi-2 | m1 | ${MID} | at: A#1 2.1 | bar: 2.1 | in: 0 | len: ${2 * BAR}}\n`,
+      );
+      expect(parseSong(out).timeline?.tracks[0]).toMatchObject({
+        sound: 'drums',
+        kit: 'ad5, 31=-',
+      });
+      // A kit the line has stays.
+      expect(midi(out, [drums({ kit: 'gm' })])).not.toContain('kit: gm');
+    });
+
+    it('leaves a clip that ends where the new one starts', () => {
+      const line = `{x_clip: c1 | m1 | ${OLD} | bar: 1.1 | in: 0 | len: ${BAR}}`;
+      const text = `${BASE}{x_track: m1 | ドラム | midi | sound: drums}\n${line}\n`;
+      const song = parseSong(text);
+      const engine = songToEngine(song);
+      // The engine's tick may be rounded down.
+      const times = { rate: 0, in: 0, len: 0, tick: BAR - 1 };
+      const out = addTakes(
+        text,
+        song,
+        engine,
+        times,
+        [],
+        { bar: 2, beat: 1 },
+        '録音',
+        { len: BAR, clips: [drums()] },
+      );
+      expect(out).toContain(`${line}\n{x_clip: midi-1 |`);
+    });
+
+    it('makes a track that is gone again', () => {
+      const text = `${BASE}{x_track: m1 | 声 | audio}\n`;
+      expect(midi(text, [drums({ kit: 'ad5' })])).toContain(
+        '{x_track: m1-2 | ドラム | midi | sound: drums | kit: ad5}\n' +
+          `{x_clip: midi-1 | m1-2 | ${MID} |`,
+      );
+    });
   });
 });
