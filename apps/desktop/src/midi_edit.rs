@@ -103,6 +103,13 @@ fn put(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     }
     let temp = path.with_extension("tmp");
     std::fs::write(&temp, bytes)?;
+    // Something may look into the old one just now (a virus scanner).
+    for _ in 0..3 {
+        if std::fs::rename(&temp, path).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
     std::fs::rename(&temp, path)
 }
 
@@ -135,17 +142,28 @@ impl Edits {
             return Err(format!("not a clip: {}", wanted.clip));
         }
         let of = |o: &Open| o.song == wanted.song && o.clip == wanted.clip;
-        if let Some((id, open)) =
-            (self.lock().open.iter_mut()).find(|(_, o)| of(o) && o.blob == wanted.blob)
-        {
+        let again = |inner: &mut Inner| {
+            let (id, open) = inner.open.iter_mut().find(|(_, o)| {
+                let stored = o.stored.as_ref().is_some_and(|(b, _)| *b == wanted.blob);
+                of(o) && (o.blob == wanted.blob || stored)
+            })?;
             open.editing.set_range(wanted.start, wanted.len);
-            return Ok(open.view(*id, &[], false));
+            Some(open.view(*id, &[], false))
+        };
+        if let Some(view) = again(&mut self.lock()) {
+            return Ok(view);
         }
         let Some(clip) = read(&wanted.blob, blob)? else {
             return Ok(json!({ "waiting": true }));
         };
         let kit = wanted.kit.as_deref().map(Kit::from_text);
         let kit = kit.as_ref();
+        // From here on in one go: it may have been opened while the file was
+        // read, and its draft is being written by who has it open.
+        let mut inner = self.lock();
+        if let Some(view) = again(&mut inner) {
+            return Ok(view);
+        }
         let mut editing = Editing::new(&clip, wanted.start, wanted.len, kit);
         let dir = self.dir.as_ref();
         let left = dir.map(|d| draft(d, &wanted.song, &wanted.clip, &wanted.blob));
@@ -156,7 +174,6 @@ impl Edits {
             editing.recover(&left, kit);
         }
         let recovered = editing.can_undo();
-        let mut inner = self.lock();
         inner.open.retain(|_, o| !of(o));
         inner.last += 1;
         let id = inner.last;
@@ -207,9 +224,15 @@ impl Edits {
             (open.editing.clip(), open.rev)
         };
         let blob = store(&clip.to_smf())?;
-        if let Some(open) = self.lock().open.get_mut(&id) {
-            open.stored = Some((blob.clone(), rev));
+        // Closed meanwhile, its draft is of the file the line names: the line
+        // must stay as it is. A later save that was faster counts.
+        let mut inner = self.lock();
+        let open = inner.open.get_mut(&id).ok_or("the clip is not open")?;
+        let last = open.stored.as_ref().map_or(open.saved, |(_, rev)| *rev);
+        if rev < last.max(open.saved) {
+            return Err("a later save was stored".into());
         }
+        open.stored = Some((blob.clone(), rev));
         Ok(json!({ "blob": blob, "rev": rev }))
     }
 
@@ -222,13 +245,14 @@ impl Edits {
             open.blob = blob.into();
             open.saved = rev;
             if let (Some(before), Some(dir)) = (before, &self.dir) {
-                // Edited since: the draft is of the new file now.
-                if open.rev != rev
-                    && let Err(e) = put(&open.draft(dir), &open.editing.clip().to_smf())
-                {
-                    log::warn!("midi edit: no draft: {e}");
-                }
-                if open.rev == rev || before != open.draft(dir) {
+                let now = open.draft(dir);
+                // Edited since: the draft is of the new file now. The old one
+                // stays when that fails.
+                let kept = open.rev == rev
+                    || put(&now, &open.editing.clip().to_smf())
+                        .inspect_err(|e| log::warn!("midi edit: no draft: {e}"))
+                        .is_ok();
+                if kept && (open.rev == rev || before != now) {
                     let _ = std::fs::remove_file(before);
                 }
             }
@@ -389,6 +413,19 @@ mod tests {
         // Nothing to store.
         let none = |_: &[u8]| -> Result<String, String> { panic!("stored again") };
         assert_eq!(edits.save(id, none).unwrap()["blob"], "b.mid");
+
+        // Closed while it was being stored: the line must not name that.
+        let view = edits.open(wanted("a.mid"), &blob).unwrap();
+        let other = view["edit"].as_u64().unwrap() as u32;
+        assert_ne!(other, id);
+        edits.change(other, &up).unwrap();
+        let closing = |_: &[u8]| {
+            edits.close(other, true);
+            Ok("c.mid".to_string())
+        };
+        assert!(edits.save(other, closing).is_err());
+        let view = edits.open(wanted("b.mid"), &blob).unwrap();
+        let id = view["edit"].as_u64().unwrap() as u32;
 
         // Closed without being saved it can still be had, until given up.
         edits.change(id, &up).unwrap();

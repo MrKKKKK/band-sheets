@@ -20,7 +20,7 @@ struct Held {
     id: u32,
     note: Note,
     /// The value of the kit's controller this hi-hat hit was played with: it
-    /// goes where the hit goes.
+    /// goes where the hit goes (told only while it is on a hi-hat's key).
     opening: Option<u8>,
 }
 
@@ -149,8 +149,11 @@ pub struct Editing {
     notes: Vec<Held>,
     /// The other messages, as they were recorded: no edit changes them.
     events: Vec<Event>,
-    /// The controller that says how open the hi-hat is.
-    opening: Option<u8>,
+    /// The controller that says how open the hi-hat is, and its value before
+    /// it was told.
+    opening: Option<(u8, u8)>,
+    /// The keys that are read with it.
+    hats: Vec<u8>,
     /// The part of the file the clip shows.
     from: u32,
     end: u32,
@@ -163,28 +166,30 @@ impl Editing {
     /// `from` and `len` = the clip's part of the file, `kit` = a drum
     /// track's.
     pub fn new(clip: &MidiClip, from: u32, len: u32, kit: Option<&Kit>) -> Self {
+        let opening = kit.and_then(Kit::opening_controller);
+        let asks = |key: &u8| opening.is_some() && kit.is_some_and(|kit| kit.asks_opening(*key));
+        let hats: Vec<u8> = (0..0x80).filter(asks).collect();
         let mut events = clip.events().iter().peekable();
-        let mut told = None;
+        let mut told = opening.map(|(_, before)| before);
         let mut notes = Vec::with_capacity(clip.notes().len());
-        let controller = kit.and_then(Kit::opening_controller);
         for (id, note) in (0..).zip(clip.notes()) {
             while let Some(e) = events.next_if(|e| e.at <= note.at) {
-                told = opening_of(e, controller).or(told);
+                told = opening_of(e, opening).or(told);
             }
-            let hat = kit.is_some_and(|kit| kit.asks_opening(note.key));
             notes.push(Held {
                 id,
                 note: *note,
-                opening: told.filter(|_| hat),
+                opening: told.filter(|_| hats.contains(&note.key)),
             });
         }
         Self {
             next: notes.len() as u32,
             notes,
             events: clip.events().to_vec(),
-            opening: controller,
+            opening,
+            hats,
             from,
-            end: from.saturating_add(len),
+            end: end(from, len),
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -192,7 +197,7 @@ impl Editing {
 
     /// The clip was trimmed meanwhile.
     pub fn set_range(&mut self, from: u32, len: u32) {
-        (self.from, self.end) = (from, from.saturating_add(len));
+        (self.from, self.end) = (from, end(from, len));
     }
 
     /// Goes on from `clip`, which an app that died had come to: one step that
@@ -225,14 +230,15 @@ impl Editing {
     pub fn clip(&self) -> MidiClip {
         let mut events = Vec::with_capacity(self.events.len());
         let mut played = self.events.iter().peekable();
-        let mut told = None;
+        let mut told = self.opening.map(|(_, before)| before);
         for held in &self.notes {
             while let Some(e) = played.next_if(|e| e.at <= held.note.at) {
                 told = opening_of(e, self.opening).or(told);
                 events.push(*e);
             }
-            if let (Some(number), Some(value)) = (self.opening, held.opening)
+            if let (Some((number, _)), Some(value)) = (self.opening, held.opening)
                 && told != Some(value)
+                && self.hats.contains(&held.note.key)
             {
                 told = Some(value);
                 events.push(Event {
@@ -282,7 +288,7 @@ impl Editing {
                         id: self.next - 1,
                         note: Note {
                             at: n.at,
-                            len: n.len.min(LAST as u32),
+                            len: n.len,
                             channel,
                             key: n.key,
                             velocity: n.velocity,
@@ -314,18 +320,22 @@ impl Editing {
                         ..*h
                     });
                 }
-                self.shift(&mut copies.iter_mut().collect::<Vec<_>>(), *ticks, *keys);
+                if !self.shift(&mut copies.iter_mut().collect::<Vec<_>>(), *ticks, *keys) {
+                    // No room: they would only take the place of the others.
+                    return Ok(Vec::new());
+                }
                 notes.extend(copies);
                 made.iter().copied().collect()
             }
             Edit::Stretch { ids, start, end } => {
                 let ids = chosen(ids);
                 for Held { note, .. } in notes.iter_mut().filter(|h| ids.contains(&h.id)) {
-                    let (at, ends) = (i64::from(note.at), i64::from(note.at + note.len));
+                    let (at, ends) = (i64::from(note.at), i64::from(note.at) + i64::from(note.len));
                     let ends = ends.saturating_add(*end).clamp(at + 1, LAST + 1);
-                    // One that begins before the clip does not begin earlier.
+                    // One that begins outside of the clip goes no farther out.
                     let first = i64::from(self.from).min(at);
-                    let at = at.saturating_add(*start).clamp(first, ends - 1);
+                    let last = (i64::from(self.end) - 1).max(at).min(ends - 1);
+                    let at = at.saturating_add(*start).clamp(first, last);
                     (note.at, note.len) = (at as u32, (ends - at) as u32);
                 }
                 ids
@@ -380,8 +390,9 @@ impl Editing {
         self.next - 1
     }
 
-    /// Together, so that they stay as far from each other as they are.
-    fn shift(&self, notes: &mut [&mut Held], ticks: i64, keys: i32) {
+    /// Together, so that they stay as far from each other as they are;
+    /// whether there was room to move at all.
+    fn shift(&self, notes: &mut [&mut Held], ticks: i64, keys: i32) -> bool {
         let places = || notes.iter().map(|h| i64::from(h.note.at));
         let pitches = || notes.iter().map(|h| i32::from(h.note.key));
         let (Some(first), Some(last), Some(low), Some(high)) = (
@@ -390,25 +401,32 @@ impl Editing {
             pitches().min(),
             pitches().max(),
         ) else {
-            return;
+            return false;
         };
-        let end = i64::from(self.end).min(LAST + 1);
         // One that is out of the clip already goes no farther.
         let back = (i64::from(self.from) - first).min(0);
-        let on = (end - 1 - last).max(0);
+        let on = (i64::from(self.end) - 1 - last).max(0);
         let ticks = ticks.clamp(back, on);
         let keys = keys.clamp(-low, 0x7F - high);
         for h in notes {
             h.note.at = (i64::from(h.note.at) + ticks) as u32;
             h.note.key = (i32::from(h.note.key) + keys) as u8;
         }
+        ticks != 0 || keys != 0
     }
 }
 
+/// Where a clip ends that shows `len` from `from`.
+fn end(from: u32, len: u32) -> u32 {
+    from.saturating_add(len).min(LAST as u32 + 1)
+}
+
 /// What `event` says of the hi-hat.
-fn opening_of(event: &Event, controller: Option<u8>) -> Option<u8> {
+fn opening_of(event: &Event, opening: Option<(u8, u8)>) -> Option<u8> {
     match event.change {
-        Change::Control { number, value } if Some(number) == controller => Some(value),
+        Change::Control { number, value } if opening.is_some_and(|(n, _)| n == number) => {
+            Some(value)
+        }
         _ => None,
     }
 }
@@ -416,6 +434,9 @@ fn opening_of(event: &Event, controller: Option<u8>) -> Option<u8> {
 /// In order, two of one channel and key never together, as in a
 /// [`MidiClip`]; but of two that begin together the one just edited stays.
 fn apart(mut notes: Vec<Held>, touched: &HashSet<u32>) -> Vec<Held> {
+    for Held { note, .. } in &mut notes {
+        note.len = note.len.min(LAST as u32 + 1 - note.at);
+    }
     notes.sort_by_key(|h| {
         let n = &h.note;
         let edited = touched.contains(&h.id);
@@ -567,6 +588,62 @@ mod tests {
     }
 
     #[test]
+    fn the_ends_of_the_clip_and_of_the_file_hold() {
+        // Over the clip's end: its beginning stays in the clip.
+        let mut e = open(&[note(3000, 2000, 60, 90)]);
+        let ids = vec![0];
+        e.apply(&Edit::Stretch {
+            ids: ids.clone(),
+            start: 1500,
+            end: 0,
+        })
+        .unwrap();
+        assert_eq!(seen(&e), [(0, 3839, 1161, 60, 90)]);
+        // No room for a copy: nothing happens.
+        e.apply(&Edit::Undo).unwrap();
+        let far = open(&[note(3839, 1, 127, 90)]);
+        for (e, ticks, keys) in [(&mut e, 0, 0), (&mut { far }, 5, 5)] {
+            let before = (seen(e), e.can_undo());
+            let ids = ids.clone();
+            assert_eq!(e.apply(&Edit::Duplicate { ids, ticks, keys }), Ok(vec![]));
+            assert_eq!((seen(e), e.can_undo()), before);
+        }
+
+        // The last tick there is, with every number as far as it goes.
+        let last = LAST as u32;
+        let clip = MidiClip::new(vec![note(last - 3, 100, 60, 90)], vec![]);
+        let mut e = Editing::new(&clip, 0, u32::MAX, None);
+        let grid = Grid {
+            grid: 16,
+            strength: 100,
+            swing: 50,
+            bars: vec![],
+        };
+        for edit in [
+            Edit::Quantize { ids: vec![], grid },
+            Edit::Move {
+                ids: ids.clone(),
+                ticks: i64::MAX,
+                keys: i32::MAX,
+            },
+            Edit::Stretch {
+                ids: ids.clone(),
+                start: i64::MAX,
+                end: i64::MAX,
+            },
+            Edit::Stretch {
+                ids,
+                start: i64::MIN,
+                end: i64::MIN,
+            },
+        ] {
+            e.apply(&edit).unwrap();
+            let (clip, seen) = (e.clip(), seen(&e)[0]);
+            assert_eq!((clip.notes()[0].at, clip.notes()[0].len), (seen.1, seen.2));
+        }
+    }
+
+    #[test]
     fn an_edited_note_takes_the_place_of_another() {
         let mut e = open(&[note(0, 960, 60, 127), note(960, 480, 60, 20)]);
         e.apply(&Edit::Move {
@@ -679,6 +756,33 @@ mod tests {
         })
         .unwrap();
         assert_eq!(keys(&e).last(), Some(&(1920, 42)));
+
+        // On another drum's key it says nothing of the hi-hat.
+        let events = e.clip().events().len();
+        e.apply(&Edit::Duplicate {
+            ids: vec![1],
+            ticks: 2400,
+            keys: -8,
+        })
+        .unwrap();
+        assert_eq!(e.clip().events().len(), events);
+        e.apply(&Edit::Undo).unwrap();
+
+        // Played before anything was told (closed), copied behind an open one.
+        let first = MidiClip::new(
+            vec![note(5, 10, 46, 90), note(500, 10, 46, 90)],
+            vec![told(495, 32)],
+        );
+        let mut early = Editing::new(&first, 0, 3840, Some(&kit));
+        assert_eq!(early.clip(), first);
+        early
+            .apply(&Edit::Duplicate {
+                ids: vec![0],
+                ticks: 955,
+                keys: 0,
+            })
+            .unwrap();
+        assert_eq!(keys(&early), [(5, 42), (500, 46), (960, 42)]);
 
         // An app that died had come to this: one step from the file.
         let came = e.clip();

@@ -338,9 +338,10 @@ fn kit_notes(notes: &[(u8, Pad, Zone)]) -> Vec<KitNote> {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Kit {
-    /// The controller that tells how open the hi-hat is, before each hit.
-    pub(crate) fn opening_controller(&self) -> Option<u8> {
-        self.hit_opening.map(|o| o.number)
+    /// The controller that tells how open the hi-hat is, before each hit, and
+    /// the value a hit is read with before any was told (closed).
+    pub(crate) fn opening_controller(&self) -> Option<(u8, u8)> {
+        self.hit_opening.map(|o| (o.number, o.closed_at))
     }
 
     /// A hi-hat's note that does not say itself how open it is.
