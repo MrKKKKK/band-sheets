@@ -2,8 +2,15 @@
  * What the arrange view draws of MIDI tracks (D11, #340; canvas 「ICE
  * デスクトップUI案」 › MidiRows, MidiClipStates, MidiInspTrack).
  */
-import { memo, useId, useRef } from 'react';
-import { clipNotes, noteMarks, xOfTick } from '../../lib/arrange';
+import { memo, useId, useRef, useState } from 'react';
+import {
+  clipNotes,
+  noteMarks,
+  xOfTick,
+  type ArrangeClip,
+  type TakeGroup,
+} from '../../lib/arrange';
+import type { Translate } from '../../lib/i18n/i18n';
 import type { BlobNote } from '../../lib/engine/engine';
 import type { MidiPorts } from '../../hooks/useTrackMidi';
 import { useT } from '../../hooks/useT';
@@ -78,10 +85,13 @@ export function LiveClip({
   zoom,
   dots,
   testId,
+  pass = null,
 }: {
   notes: readonly BlobNote[];
   start: number;
   end: number;
+  /** Over the loop: which pass is on. */
+  pass?: number | null;
   zoom: number;
   dots: boolean;
   testId: string;
@@ -97,7 +107,11 @@ export function LiveClip({
       }}
       data-testid={testId}
     >
-      <span>{t('arrange.clip.liveMidi')}</span>
+      <span>
+        {pass === null
+          ? t('arrange.clip.liveMidi')
+          : t('arrange.clip.liveLoop', { pass: String(pass) })}
+      </span>
       <ClipNotes
         notes={notes}
         from={0}
@@ -106,6 +120,118 @@ export function LiveClip({
         dots={dots}
         testId={`${testId}-notes`}
       />
+    </div>
+  );
+}
+
+/** Dots drawn: with more passes the number says it. */
+const MAX_DOTS = 12;
+
+/** 「ループ録音 · 3 周目」 and a dot for each pass, the present one light. */
+export function LoopMark({ pass }: { pass: number }) {
+  const t = useT();
+  return (
+    <span className={styles.loopMark} data-testid="arrange-loop-take">
+      {t('arrange.loopTake', { pass: String(pass) })}
+      <span aria-hidden="true">
+        {Array.from({ length: Math.min(pass, MAX_DOTS) }, (_, i) => (
+          <i key={i} />
+        ))}
+      </span>
+    </span>
+  );
+}
+
+/** What a take is called among those of its place. */
+function takeName(
+  { place: { clip } }: ArrangeClip,
+  passes: boolean,
+  t: Translate,
+) {
+  return passes
+    ? t('arrange.takes.pass', { pass: String(clip.pass) })
+    : clip.id;
+}
+
+/**
+ * 「3 周 ▾」 / 「2 テイク ▾」 after a clip's name (over the clip, as a button
+ * holds no other): which take of that place sounds.
+ */
+export function TakePicker({
+  group,
+  label,
+  left,
+  width,
+  disabled,
+  onChoose,
+}: {
+  group: TakeGroup;
+  /** The clip's name as drawn: the button comes after it. */
+  label: string;
+  left: number;
+  width: number;
+  disabled: boolean;
+  onChoose(take: ArrangeClip, name: string): void;
+}) {
+  const t = useT();
+  const [open, setOpen] = useState(false);
+  // It does not come back by itself after a recording.
+  if (disabled && open) setOpen(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const { top, takes, passes } = group;
+  const { id } = top.place.clip;
+  const count = t(passes ? 'arrange.takes.passes' : 'arrange.takes.count', {
+    count: String(takes.length),
+  });
+  const shown = open && !disabled;
+  return (
+    <div
+      className={`${styles.takes} ${shown ? styles.takesOpen : ''}`}
+      style={{ left, width }}
+    >
+      <span className={styles.takesLabel} aria-hidden="true">
+        {label}
+      </span>
+      <button
+        ref={anchor}
+        type="button"
+        disabled={disabled}
+        aria-expanded={shown}
+        aria-haspopup="dialog"
+        aria-label={`${count} ${t('arrange.takes.choose', { clip: id })}`}
+        onClick={() => setOpen((o) => !o)}
+        data-testid={`takes-${id}`}
+      >
+        {count} ▾
+      </button>
+      <Popover
+        open={shown}
+        onClose={() => setOpen(false)}
+        anchorRef={anchor}
+        aria-label={t('arrange.takes.choose', { clip: id })}
+        className={`${styles.menu} ${styles.takesMenu}`}
+      >
+        {takes.map((take) => {
+          const { clip } = take.place;
+          const name = takeName(take, passes, t);
+          return (
+            <button
+              key={clip.id}
+              type="button"
+              aria-pressed={!clip.mute}
+              onClick={() => {
+                setOpen(false);
+                onChoose(take, name);
+              }}
+            >
+              <span>{name}</span>
+              <small>
+                {t(clip.mute ? 'arrange.clip.muted' : 'arrange.takes.sounds')}
+              </small>
+            </button>
+          );
+        })}
+      </Popover>
     </div>
   );
 }

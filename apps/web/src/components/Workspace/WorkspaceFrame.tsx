@@ -683,6 +683,14 @@ export function WorkspaceFrame({
     prepare: audio.prepare,
   });
   const take = meters?.recording;
+  const loopTake =
+    audio.recordingPass !== null && audio.loop
+      ? {
+          pass: audio.recordingPass,
+          lap: audio.loop.end - audio.loop.start,
+          overdub: audio.overdub,
+        }
+      : null;
   const liveMidi = useLiveMidi(
     engine,
     take?.started && audio.song?.midi?.some((m) => audio.armed.includes(m.id))
@@ -690,6 +698,7 @@ export function WorkspaceFrame({
       : null,
     tick,
     audio.bpm,
+    loopTake,
   );
   const hello = audio.status?.hello ?? null;
   const recording = audio.recording;
@@ -1151,6 +1160,8 @@ export function WorkspaceFrame({
             imports={imports}
             midi={midi}
             liveMidi={liveMidi}
+            loop={audio.loop}
+            loopPass={audio.recordingPass}
             onInstrument={() => void heard.read()}
             onOpenMix={(key) => {
               setMixStrip(key);

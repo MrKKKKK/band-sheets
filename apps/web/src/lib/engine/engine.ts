@@ -318,6 +318,8 @@ export interface EngineMeters {
     limited?: boolean;
     /** A file could not be written on: the transport stopped (#303). */
     failed?: boolean;
+    /** Over the loop: the pass that is on, from 1 (D11). */
+    pass?: number | null;
   } | null;
 }
 
@@ -415,7 +417,11 @@ export interface EngineCommands {
    * tracks recorded too; without `takes` no input is opened. A port that is
    * not there fails (`awayInstrument`).
    */
-  recordStart(takes: WantedTake[], midi?: WantedMidi[]): Promise<RecordStarted>;
+  recordStart(
+    takes: WantedTake[],
+    midi?: WantedMidi[],
+    loop?: { overdub: boolean } | null,
+  ): Promise<RecordStarted>;
   /**
    * Keeps the input channel `song`'s `track` records (null / 1 = the
    * first; `stereo`: with the next one) in this installation's audio
@@ -524,10 +530,11 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
     setAudio: (settings) =>
       invoke('engine_set_audio', { settings }) as Promise<EngineStatus>,
     call: (method, params) => invoke('engine_call', { method, params }),
-    recordStart: (takes, midi = []) =>
+    recordStart: (takes, midi = [], loop = null) =>
       invoke('engine_record_start', {
         takes,
         midiTracks: midi,
+        midiLoop: loop,
       }) as Promise<RecordStarted>,
     setTrackInput: (song, track, channel, stereo = false) =>
       invoke('engine_set_track_input', {

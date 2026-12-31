@@ -96,6 +96,8 @@ export interface FakeAudioEngine extends EngineCommands {
   recordChannels: number[][][];
   /** The MIDI tracks each `recordStart` asked for (D11). */
   recordMidi: WantedMidi[][];
+  /** How each `recordStart` goes over the loop; null = it does not. */
+  recordLoops: ({ overdub: boolean } | null)[];
   /** A key pressed (velocity 0: let go) on `device` at the playhead. */
   playNote(device: string, key: number, velocity: number): void;
   /** Ports `recordStart` does not find. */
@@ -207,6 +209,11 @@ export function createFakeAudioEngine(
   const records: FakeAudioEngine['records'] = [];
   const recordChannels: FakeAudioEngine['recordChannels'] = [];
   const recordMidi: FakeAudioEngine['recordMidi'] = [];
+  const recordLoops: FakeAudioEngine['recordLoops'] = [];
+  // Seconds the transport went on, also while it goes round a loop.
+  let clock = 0;
+  const loopSeconds = (loop: { startBar: number; endBar: number }) =>
+    [loop.startBar, loop.endBar].map((bar) => ((bar - 1) * 4 * 60) / bpm);
   const awayPorts = new Set<string>();
   let played: [string, number, number, number][] = [];
   let bpm = 120;
@@ -255,9 +262,10 @@ export function createFakeAudioEngine(
     records,
     recordChannels,
     recordMidi,
+    recordLoops,
     awayPorts,
     playNote: (device, key, velocity) => {
-      played.push([device, meters().seconds * 1e6, key, velocity]);
+      played.push([device, clock * 1e6, key, velocity]);
     },
     nextStop: (answer) => {
       stopAnswer = answer;
@@ -266,7 +274,7 @@ export function createFakeAudioEngine(
       if (meters().countIn) setMeters({ playing: true, countIn: null });
       const r = meters().recording;
       if (!r) return;
-      takeFrom = meters().seconds;
+      takeFrom = clock;
       setMeters({
         playing: true,
         recording: { ...r, countingIn: false, started: true },
@@ -389,10 +397,11 @@ export function createFakeAudioEngine(
       if (!r) return;
       setMeters({ playing: false, recording: { ...r, failed: true } });
     },
-    recordStart: async (takes, midi = []) => {
+    recordStart: async (takes, midi = [], loop = null) => {
       records.push('start');
       recordChannels.push(takes.map((t) => t.channels));
       recordMidi.push(midi);
+      recordLoops.push(loop);
       played = [];
       const m = meters();
       if (state.state !== 'running')
@@ -400,7 +409,10 @@ export function createFakeAudioEngine(
       if (m.playing || m.recording) throw new Error('playing: stop first');
       const away = midi.find((x) => awayPorts.has(x.device));
       if (away) throw new Error(`no MIDI input: ${away.device}`);
-      const tick = Math.round(m.seconds * (bpm / 60) * 960);
+      if (loop && (takes.length > 0 || !m.loop))
+        throw new Error('no loop is set');
+      const from = loop && m.loop ? loopSeconds(m.loop)[0] : m.seconds;
+      const tick = Math.round(from * (bpm / 60) * 960);
       const input = chosenInput(devices.inputs, settings);
       const alone = settings.inputMode === 'exclusive';
       // The desktop's words for the engine's fault.
@@ -415,7 +427,9 @@ export function createFakeAudioEngine(
         throw new Error(`input noChannel: ${missing.join(', ')}`);
       recordedTakes = channelFallback ? [{ channels: [1] }] : takes;
       setMeters({
+        seconds: from,
         recording: {
+          pass: loop ? 1 : null,
           tick,
           countingIn: true,
           started: false,
@@ -453,7 +467,7 @@ export function createFakeAudioEngine(
       if (!m.recording || midi.length === 0) return null;
       const devices = [...new Set(midi.map((x) => x.device))];
       return {
-        now: m.seconds * 1e6,
+        now: clock * 1e6,
         next: played.length,
         tracks: midi.map(({ track, device }) => ({
           track,
@@ -478,7 +492,11 @@ export function createFakeAudioEngine(
       if (answer instanceof Error) throw answer;
       if (answer) return answer;
       if (!m.recording.started) return { cancelled: true };
-      const seconds = Math.max(0.5, m.seconds - takeFrom);
+      const seconds = Math.max(0.5, clock - takeFrom);
+      const { pass } = m.recording;
+      const overdub = recordLoops.at(-1)?.overdub;
+      const [loopFrom, loopTo] = m.loop ? loopSeconds(m.loop) : [0, 0];
+      const lap = Math.round((loopTo - loopFrom) * (bpm / 60) * 960);
       const audio = recordedTakes.length > 0;
       const midi = recordMidi.at(-1) ?? [];
       return {
@@ -495,11 +513,22 @@ export function createFakeAudioEngine(
         })),
         ...(midi.length > 0 && {
           midi: {
-            len: Math.round(seconds * (bpm / 60) * 960),
+            len: pass ? lap : Math.round(seconds * (bpm / 60) * 960),
+            ...(pass ? { passes: pass } : {}),
             measured: latencyOffsetFor(settings) !== null,
             tracks: midi.map(({ track, sound, kit }, i) => ({
               track,
-              blob: `${(0xd1 + i).toString(16).repeat(32)}.mid`,
+              ...(pass && !overdub
+                ? {
+                    passes: Array.from({ length: pass }, (_, n) => ({
+                      pass: n + 1,
+                      blob: `${(0xa1 + 16 * i + n).toString(16).repeat(32)}.mid`,
+                    })),
+                  }
+                : {
+                    blob: `${(0xd1 + i).toString(16).repeat(32)}.mid`,
+                    ...(pass ? { laid: pass } : {}),
+                  }),
               ...(sound === 'drums' && !kit ? { kit: 'ad5' } : {}),
             })),
           },
@@ -512,7 +541,17 @@ export function createFakeAudioEngine(
     advance: (seconds) => {
       const m = meters();
       if (!m.playing) return;
+      clock += seconds;
       const to = m.seconds + seconds;
+      if (m.recording?.pass && m.loop) {
+        const [from, end] = loopSeconds(m.loop);
+        const laps = Math.floor((to - from) / (end - from));
+        setMeters({
+          seconds: to - laps * (end - from),
+          recording: { ...m.recording, pass: m.recording.pass + laps },
+        });
+        return;
+      }
       const end = endTick === null ? null : (endTick / 960) * (60 / bpm);
       const next = Object.keys(songs).find((id) => songs[id] === 'next');
       if (end === null || !next || m.loop || m.seconds >= end || to < end) {

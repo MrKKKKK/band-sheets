@@ -246,6 +246,75 @@ export const Overdub: Story = {
   },
 };
 
+const LAP = '| at: A#1 1.1 | bar: 3.1 | in: 0 | len: 15360 | pass:';
+const LOOP_SONG = MIDI_SONG.replace(
+  /\{x_clip: midi-3 .*\n/,
+  `{x_clip: midi-8 | pf | ${NOTES} ${LAP} 1 | mute: 1}
+{x_clip: midi-9 | pf | ${NOTES} ${LAP} 2 | mute: 1}
+{x_clip: midi-10 | pf | ${NOTES} ${LAP} 3}
+`,
+);
+const LOOP = { start: 2 * 3840, end: 6 * 3840 };
+
+/** D11: recording over the loop, in its third pass. */
+export const LoopRecording: Story = {
+  args: {
+    text: MIDI_SONG,
+    recording: true,
+    armed: ['dr'],
+    loop: LOOP,
+    loopPass: 3,
+    onOverdub: () => {},
+    tick: LOOP.start + 9600,
+    liveMidi: {
+      start: LOOP.start,
+      loop: { lap: 15360, overdub: false },
+      notes: new Map([
+        [
+          'dr',
+          Array.from(
+            { length: 20 },
+            (_, i): [number, number, number, number] => [
+              i * 480,
+              60,
+              [36, 46, 38, 46][i % 4],
+              90,
+            ],
+          ),
+        ],
+      ]),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(c.getByTestId('live-dr')).toHaveTextContent('ループ 3 周目');
+  },
+};
+
+/** D11: … and stopped: its passes, one of them heard. */
+export const LoopTakes: Story = {
+  args: {
+    text: LOOP_SONG,
+    loop: LOOP,
+    onOverdub: () => {},
+    taken: {
+      before: '',
+      after: LOOP_SONG,
+      tracks: ['ピアノ'],
+      muted: [],
+      added: [],
+      loop: { passes: 3, overdub: false },
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByTestId('takes-midi-10'));
+    await expect(c.getByRole('dialog')).toHaveTextContent(
+      '1 周目消音2 周目消音3 周目鳴っている',
+    );
+  },
+};
+
 /** D11: a MIDI clip in the inspector. */
 export const MidiClip: Story = {
   args: { text: MIDI_SONG },

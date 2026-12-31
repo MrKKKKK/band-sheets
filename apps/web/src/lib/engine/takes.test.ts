@@ -239,6 +239,28 @@ describe('addTakes', () => {
       expect(out).toContain(`${line}\n{x_clip: midi-1 |`);
     });
 
+    it('makes a clip of each pass of a loop, the last one heard', () => {
+      const line = `{x_clip: old | m1 | ${OLD} | bar: 1.1 | in: 0 | len: ${2 * BAR}}`;
+      const track = '{x_track: m1 | ドラム | midi | sound: drums}';
+      const text = `${BASE}${track}\n${line}\n`;
+      const passes = [
+        drums({ pass: 1, kit: 'ad5' }),
+        drums({ pass: 3, kit: 'ad5' }),
+      ];
+      const out = midi(text, passes);
+      const clips = parseSong(out).timeline!.clips;
+      expect(clips.map((c) => [c.id, c.mute, c.pass])).toEqual([
+        ['old', true, undefined],
+        ['midi-1', true, 1],
+        ['midi-2', false, 3],
+      ]);
+      expect(out).toContain('sound: drums | kit: ad5}');
+      // Its track is gone: made again once.
+      const again = parseSong(midi(BASE, passes)).timeline!;
+      expect(again.tracks).toHaveLength(1);
+      expect(again.clips.every((c) => c.track === 'm1')).toBe(true);
+    });
+
     describe('overdub', () => {
       const TRACK = '{x_track: m1 | ドラム | midi | sound: drums | kit: ad5}';
       const clip = (id: string, bar: string, more = '') =>

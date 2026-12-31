@@ -20,6 +20,7 @@ import {
   MIDI_KIND,
   RETURN_KIND,
   isClipTrack,
+  setClipField,
   setClipFields,
   type MidiSound,
   type TimelineTrack,
@@ -581,4 +582,80 @@ export function gainValue(db: number): string | undefined {
   if (!Number.isFinite(db)) return undefined;
   const v = Math.round(Math.min(24, Math.max(-60, db)) * 10) / 10;
   return v === 0 ? undefined : String(v);
+}
+
+/** Takes of one place on a MIDI track: one sounds, the others are muted. */
+export interface TakeGroup {
+  /** The one that sounds, on top; with all of them muted the last line's. */
+  top: ArrangeClip;
+  /** All of them, in the text's order. */
+  takes: ArrangeClip[];
+  /** They are the passes of one loop recording (each says which). */
+  passes: boolean;
+}
+
+/** They share more than a rounding's worth of time. */
+function overlap(a: ArrangeClip, b: ArrangeClip): boolean {
+  return (
+    Math.min(a.tick + a.ticks, b.tick + b.ticks) - Math.max(a.tick, b.tick) >= 1
+  );
+}
+
+/**
+ * The places of a track (its `clips`) that have more than one take (D11,
+ * docs/midi-design.md §4): a clip that sounds with the muted ones under it.
+ * Clips that sound at once are one place, once there is a muted one.
+ */
+export function takeGroups(clips: readonly ArrangeClip[]): TakeGroup[] {
+  const muted = clips.filter((c) => c.place.clip.mute);
+  const groups: TakeGroup[] = [];
+  // The muted clips no group has yet.
+  const left = new Set(muted);
+  const add = (top: ArrangeClip, takes: ArrangeClip[]) => {
+    takes.forEach((c) => left.delete(c));
+    if (takes.length < 2) return;
+    const numbers = takes.map((c) => c.place.clip.pass);
+    const passes =
+      !numbers.includes(undefined) && new Set(numbers).size === takes.length;
+    groups.push({ top, takes, passes });
+  };
+  // The later line is drawn on top.
+  let sounding = clips.filter((c) => !c.place.clip.mute);
+  while (sounding.length > 0) {
+    const top = sounding.at(-1)!;
+    const heard = sounding.filter((c) => c === top || overlap(c, top));
+    sounding = sounding.filter((c) => !heard.includes(c));
+    const under = muted.filter((c) => heard.some((h) => overlap(c, h)));
+    if (under.length > 0)
+      add(
+        top,
+        clips.filter((c) => heard.includes(c) || under.includes(c)),
+      );
+  }
+  for (const top of [...muted].reverse()) {
+    if (left.has(top))
+      add(
+        top,
+        muted.filter((c) => c === top || overlap(c, top)),
+      );
+  }
+  return groups;
+}
+
+/**
+ * The lines that change when `chosen` is the take to be heard: it sounds,
+ * and what it overlaps on its track (`clips`) does not.
+ */
+export function chooseTake(
+  clips: readonly ArrangeClip[],
+  chosen: ArrangeClip,
+): [line: string, next: string][] {
+  return clips.flatMap((c): [string, string][] => {
+    const { clip } = c.place;
+    const mute =
+      clip.id !== chosen.place.clip.id && (clip.mute || overlap(c, chosen));
+    return mute === clip.mute
+      ? []
+      : [[clip.line, setClipField(clip, 'mute', mute ? '1' : undefined)]];
+  });
 }

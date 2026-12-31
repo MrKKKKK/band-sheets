@@ -78,15 +78,21 @@ export type RecordedMidiTrack = { track: string } & (
       blob: string;
       /** For the track's line, which had none. */
       kit?: string;
+      /** Overdubbed over a loop: how many of its passes had notes. */
+      laid?: number;
     }
+  /** Over a loop: a file for each pass (from 1) in which a note was played. */
+  | { passes: { pass: number; blob: string }[]; kit?: string }
   /** No note was played. */
   | { empty: true }
   | { error: string }
 );
 
 export interface RecordedMidi {
-  /** How long the recording is, in the song's ticks. */
+  /** How long a clip is, in the song's ticks: over a loop, one pass. */
   len: number;
+  /** Over a loop: how many there were, the last maybe cut short. */
+  passes?: number;
   /** The setup's loopback offset placed what was played. */
   measured: boolean;
   tracks: RecordedMidiTrack[];
@@ -154,6 +160,8 @@ export interface PlacedMidi {
   kit?: string;
   /** Overdubbed: what takes the place of this clip's line, if it is there. */
   into?: MidiInto;
+  /** The pass of a loop it was played in; only the last given sounds. */
+  pass?: number;
 }
 
 /** `line`'s clip with what was played over it: all of `blob`, `len` ticks. */
@@ -224,6 +232,8 @@ export interface TakeWritten {
   muted: string[];
   /** Clips that got notes. */
   added: { clip: string; notes: number }[];
+  /** Over a loop: how many passes had notes, a clip each or all in one. */
+  loop?: { passes: number; overdub: boolean };
 }
 
 /** The clip `placed` takes the place of, as `song` has it now. */
@@ -269,7 +279,8 @@ function freeId(base: string, taken: ReadonlySet<string>): string {
  * those tracks they overlap muted, never each other's. The clips of `midi`
  * (`len` ticks) go on their MIDI tracks alike; one that is gone is made
  * again. With `overdub` they mute nothing, and take the place of the clip
- * they were played `into`. One edit; everything else as written.
+ * they were played `into`. Of the passes of a loop only a track's last
+ * sounds. One edit; everything else as written.
  */
 export function addTakes(
   text: string,
@@ -303,13 +314,17 @@ export function addTakes(
   // A song saved with CRLF keeps its line ends.
   const eol = text.includes('\r\n') ? '\r\n' : '\n';
   const lines = text.split(/\r?\n/);
+  const madeAgain = new Map<string, string>();
   const midiIds = midi.clips.map(({ track, name, sound, kit }) => {
     const has = tracks.find(
       (t) => !t.duplicate && t.kind === MIDI_KIND && t.id === track,
     );
     if (!has) {
+      const again = madeAgain.get(track);
+      if (again !== undefined) return again;
       const id = freeId(track, taken);
       taken.add(id);
+      madeAgain.set(track, id);
       newTracks.push(trackLine({ id, name, kind: MIDI_KIND, sound, kit }));
       return id;
     }
@@ -361,9 +376,15 @@ export function addTakes(
         );
         return [];
       }
+      const { pass } = placed;
+      const later = midi.clips
+        .slice(i + 1)
+        .some((c) => c.track === placed.track && c.pass !== undefined);
       return added('midi', blob, midiIds[i], [
         ['in', '0'],
         ['len', String(midi.len)],
+        ['pass', pass === undefined ? '' : String(pass)],
+        ['mute', pass !== undefined && later ? '1' : ''],
       ]);
     }),
   ];

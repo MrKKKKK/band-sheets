@@ -162,6 +162,15 @@
   cursor: pointer;
 }
 
+/* The loop: a band over the bar numbers. */
+.loopRange {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  height: 4px;
+  background: var(--arrange-solo-bg);
+}
+
 .barMark {
   position: absolute;
   top: 0;
@@ -394,6 +403,16 @@
 
 .clipMuted {
   opacity: 0.55;
+}
+
+/* The take that sounds is over the muted ones of its place; one reached by
+   the keyboard comes up. */
+.clip:not(.clipMuted) {
+  z-index: 1;
+}
+
+.clip.clipMuted:focus-visible {
+  z-index: 2;
 }
 
 .clipDragged {

@@ -6,6 +6,7 @@ import {
   audible,
   barsAndBeats,
   beatStart,
+  chooseTake,
   clipNotes,
   followScroll,
   framesToTicks,
@@ -15,6 +16,7 @@ import {
   shapeOf,
   snapTick,
   stepTick,
+  takeGroups,
   ticksToFrames,
   trimmedShape,
   noteMarks,
@@ -449,5 +451,76 @@ describe('editing clips (D6-3b)', () => {
     expect(gainValue(30)).toBe('24');
     expect(gainValue(0)).toBeUndefined();
     expect(gainValue(Number.NaN)).toBeUndefined();
+  });
+});
+
+describe('takes of a place (D11)', () => {
+  const MID = `${'cd'.repeat(32)}.mid`;
+  const clip = (id: string, bar: number, bars: number, more = '') =>
+    `{x_clip: ${id} | m1 | ${MID} | bar: ${bar}.1 | in: 0 | len: ${bars * BAR}${more}}`;
+  const MUTE = ' | mute: 1';
+  const clipsOf = (...lines: string[]) => {
+    const { parsed, engine } = song([
+      '{x_track: m1 | ピアノ | midi}',
+      ...lines,
+    ]);
+    return arrangeModel(parsed, engine, () => undefined).tracks[0].clips;
+  };
+  const shown = (...lines: string[]) =>
+    takeGroups(clipsOf(...lines)).map((g) => [
+      g.top.place.clip.id,
+      g.takes.map((c) => c.place.clip.id).join(' '),
+      g.passes,
+    ]);
+
+  it('puts the muted clips under the one that sounds', () => {
+    expect(
+      shown(
+        clip('a', 1, 2, MUTE),
+        clip('b', 1, 2, ' | pass: 1 | mute: 1'),
+        clip('c', 2, 2),
+        // Only next to it.
+        clip('d', 4, 1, MUTE),
+      ),
+    ).toEqual([['c', 'a b c', false]]);
+    expect(
+      shown(
+        clip('a', 1, 2, ' | pass: 1 | mute: 1'),
+        clip('b', 1, 2, ' | pass: 3'),
+      ),
+    ).toEqual([['b', 'a b', true]]);
+    // Two that sound at once are no takes of each other.
+    expect(shown(clip('a', 1, 2), clip('b', 1, 2))).toEqual([]);
+    // … but one place once a muted one is there.
+    expect(
+      shown(clip('a', 1, 2), clip('b', 1, 2), clip('c', 1, 1, MUTE)),
+    ).toEqual([['b', 'a b c', false]]);
+    // A long one is a take of both places it lies under.
+    expect(
+      shown(clip('a', 1, 4, MUTE), clip('b', 1, 2), clip('c', 3, 2, MUTE)),
+    ).toEqual([
+      ['b', 'a b', false],
+      ['c', 'a c', false],
+    ]);
+    // All of them muted: the last is on top.
+    expect(shown(clip('a', 1, 2, MUTE), clip('b', 1, 2, MUTE))).toEqual([
+      ['b', 'a b', false],
+    ]);
+  });
+
+  it('lets one be heard in place of all it overlaps', () => {
+    const lines = [
+      clip('a', 1, 3, MUTE),
+      clip('b', 1, 1),
+      clip('c', 2, 1),
+      clip('d', 4, 1),
+    ];
+    const clips = clipsOf(...lines);
+    expect(chooseTake(clips, clips[0])).toEqual([
+      [lines[0], clip('a', 1, 3)],
+      [lines[1], clip('b', 1, 1, MUTE)],
+      [lines[2], clip('c', 2, 1, MUTE)],
+    ]);
+    expect(chooseTake(clips, clips[1])).toEqual([]);
   });
 });
