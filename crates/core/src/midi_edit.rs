@@ -3,7 +3,7 @@
 //! Notes keep a number of their own while the clip is open, so that what is
 //! chosen stays chosen. Desktop only, like [`crate::midi_clip`].
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::mem;
 
 use serde::Deserialize;
@@ -21,6 +21,7 @@ struct Held {
     note: Note,
     /// The value of the kit's controller this hi-hat hit was played with: it
     /// goes where the hit goes (told only while it is on a hi-hat's key).
+    /// None = none was: closed.
     opening: Option<u8>,
 }
 
@@ -60,6 +61,17 @@ pub enum Edit {
     /// (id, 1–127) each.
     Velocity {
         values: Vec<(u32, u8)>,
+    },
+    /// Hits onto other pads: (id, its key) each, and all of them `ticks` on
+    /// like `Move`.
+    Keys {
+        values: Vec<(u32, u8)>,
+        ticks: i64,
+    },
+    /// How open the hi-hat is at a hit: (id, 0–1) each. Another pad's hit is
+    /// passed over.
+    Opening {
+        values: Vec<(u32, f32)>,
     },
     /// Copies, moved like `Move`.
     Duplicate {
@@ -149,6 +161,8 @@ pub struct Editing {
     notes: Vec<Held>,
     /// The other messages, as they were recorded: no edit changes them.
     events: Vec<Event>,
+    /// A drum track's.
+    kit: Option<Kit>,
     /// The controller that says how open the hi-hat is, and its value before
     /// it was told.
     opening: Option<(u8, u8)>,
@@ -166,33 +180,56 @@ impl Editing {
     /// `from` and `len` = the clip's part of the file, `kit` = a drum
     /// track's.
     pub fn new(clip: &MidiClip, from: u32, len: u32, kit: Option<&Kit>) -> Self {
-        let opening = kit.and_then(Kit::opening_controller);
-        let asks = |key: &u8| opening.is_some() && kit.is_some_and(|kit| kit.asks_opening(*key));
-        let hats: Vec<u8> = (0..0x80).filter(asks).collect();
-        let mut events = clip.events().iter().peekable();
-        let mut told = opening.map(|(_, before)| before);
-        let mut notes = Vec::with_capacity(clip.notes().len());
-        for (id, note) in (0..).zip(clip.notes()) {
-            while let Some(e) = events.next_if(|e| e.at <= note.at) {
-                told = opening_of(e, opening).or(told);
-            }
-            notes.push(Held {
-                id,
-                note: *note,
-                opening: told.filter(|_| hats.contains(&note.key)),
-            });
-        }
-        Self {
+        let notes = (0..).zip(clip.notes()).map(|(id, note)| Held {
+            id,
+            note: *note,
+            opening: None,
+        });
+        let notes: Vec<Held> = notes.collect();
+        let mut editing = Self {
             next: notes.len() as u32,
             notes,
             events: clip.events().to_vec(),
-            opening,
-            hats,
+            kit: None,
+            opening: None,
+            hats: Vec::new(),
             from,
             end: end(from, len),
             undo: Vec::new(),
             redo: Vec::new(),
+        };
+        editing.set_kit(kit);
+        editing
+    }
+
+    /// Another kit reads it from now on (a note was assigned to a pad). A hit
+    /// that is a hi-hat's now has the opening that was told before it.
+    pub fn set_kit(&mut self, kit: Option<&Kit>) {
+        if self.kit.as_ref() == kit {
+            return;
         }
+        let opening = kit.and_then(Kit::opening_controller);
+        let asks = |key: &u8| opening.is_some() && kit.is_some_and(|kit| kit.asks_opening(*key));
+        let hats: Vec<u8> = (0..0x80).filter(asks).collect();
+        let same = self.opening == opening;
+        for notes in [&mut self.notes]
+            .into_iter()
+            .chain(&mut self.undo)
+            .chain(&mut self.redo)
+        {
+            let mut events = self.events.iter().peekable();
+            let mut told = opening.map(|(_, before)| before);
+            for held in notes {
+                while let Some(e) = events.next_if(|e| e.at <= held.note.at) {
+                    told = opening_of(e, opening).or(told);
+                }
+                // What it was given here, or carried along, stays.
+                let kept = held.opening.filter(|_| same);
+                let was = same && self.hats.contains(&held.note.key);
+                held.opening = kept.or(told.filter(|_| !was && hats.contains(&held.note.key)));
+            }
+        }
+        (self.kit, self.opening, self.hats) = (kit.cloned(), opening, hats);
     }
 
     /// The clip was trimmed meanwhile.
@@ -217,6 +254,17 @@ impl Editing {
         self.notes.iter().map(|h| (h.id, &h.note))
     }
 
+    /// How open (0–1) the hi-hat is at each of its hits; (id, opening).
+    pub fn openings(&self) -> impl Iterator<Item = (u32, f32)> {
+        let read = |h: &Held| Some((h.id, self.open(h)?));
+        self.notes.iter().filter_map(read)
+    }
+
+    fn open(&self, held: &Held) -> Option<f32> {
+        let told = held.opening.or(self.opening.map(|(_, before)| before));
+        self.kit.as_ref()?.opening(held.note.key, told)
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -236,7 +284,8 @@ impl Editing {
                 told = opening_of(e, self.opening).or(told);
                 events.push(*e);
             }
-            if let (Some((number, _)), Some(value)) = (self.opening, held.opening)
+            if let Some((number, closed)) = self.opening
+                && let value = held.opening.unwrap_or(closed)
                 && told != Some(value)
                 && self.hats.contains(&held.note.key)
             {
@@ -310,6 +359,41 @@ impl Editing {
                 self.shift(&mut moved, *ticks, *keys);
                 ids
             }
+            Edit::Keys { values, ticks } => {
+                if values.iter().any(|(_, key)| *key >= 0x80) {
+                    return Err(BadEdit);
+                }
+                let values: HashMap<u32, u8> = values.iter().copied().collect();
+                let there = |h: &&mut Held| values.contains_key(&h.id);
+                let mut moved: Vec<_> = notes.iter_mut().filter(there).collect();
+                self.shift(&mut moved, *ticks, 0);
+                for h in moved {
+                    h.note.key = values[&h.id];
+                }
+                values.into_keys().collect()
+            }
+            Edit::Opening { values } => {
+                if values.iter().any(|(_, open)| !(0.0..=1.0).contains(open)) {
+                    return Err(BadEdit);
+                }
+                let values: HashMap<u32, f32> = values.iter().copied().collect();
+                for h in &mut notes {
+                    let (Some(open), Some(kit)) = (values.get(&h.id), &self.kit) else {
+                        continue;
+                    };
+                    let Some(now) = self.open(h) else { continue };
+                    // The controller has steps of its own.
+                    if (now - open).abs() < 0.005 {
+                        continue;
+                    }
+                    if let Some(key) = kit.opened(h.note.key, *open) {
+                        h.note.key = key;
+                    } else {
+                        h.opening = kit.opening_value(*open);
+                    }
+                }
+                values.into_keys().collect()
+            }
             Edit::Duplicate { ids, ticks, keys } => {
                 let ids = chosen(ids);
                 let mut copies: Vec<Held> = Vec::new();
@@ -344,7 +428,7 @@ impl Editing {
                 if values.iter().any(|(_, v)| !(1..0x80).contains(v)) {
                     return Err(BadEdit);
                 }
-                let values: std::collections::HashMap<u32, u8> = values.iter().copied().collect();
+                let values: HashMap<u32, u8> = values.iter().copied().collect();
                 for h in &mut notes {
                     if let Some(v) = values.get(&h.id) {
                         h.note.velocity = *v;
@@ -710,6 +794,88 @@ mod tests {
         assert_eq!(seen(&e)[1].1, 240);
         e.apply(&Edit::Quantize { ids: vec![], grid }).unwrap();
         assert_eq!(seen(&e)[0].1, 0);
+    }
+
+    #[test]
+    fn hits_go_to_other_pads_and_the_hi_hat_is_opened() {
+        let ad5 = Kit::ad5();
+        let told = |at, value| Event {
+            at,
+            channel: 2,
+            change: Change::Control { number: 1, value },
+        };
+        let hits = vec![
+            note(0, 10, 46, 90),
+            note(480, 10, 46, 90),
+            note(960, 10, 38, 90),
+            note(1440, 10, 31, 90),
+        ];
+        let clip = MidiClip::new(hits, vec![told(0, 127), told(1200, 32)]);
+        let mut e = Editing::new(&clip, 0, 3840, Some(&ad5));
+        let open = |e: &Editing| e.openings().collect::<Vec<_>>();
+        let sounds = |e: &Editing, kit: &Kit| {
+            let sound = crate::midi_clip::Sound::Drums(kit);
+            let hits = e.clip().sounding(&sound);
+            hits.iter().map(|h| (h.at, h.key)).collect::<Vec<_>>()
+        };
+        assert_eq!(open(&e), [(0, 0.0), (1, 0.0)]);
+        // The first one only: the second stays closed. No other pad's.
+        e.apply(&Edit::Opening {
+            values: vec![(0, 1.0), (2, 1.0)],
+        })
+        .unwrap();
+        assert_eq!(open(&e), [(0, 1.0), (1, 0.0)]);
+        assert_eq!(sounds(&e, &ad5), [(0, 46), (480, 42), (960, 38)]);
+        let again = Editing::new(&e.clip(), 0, 3840, Some(&ad5));
+        assert_eq!(open(&again), [(0, 1.0), (1, 0.0)]);
+        // The same once more is no step.
+        e.apply(&Edit::Opening {
+            values: vec![(0, 1.0)],
+        })
+        .unwrap();
+        e.apply(&Edit::Undo).unwrap();
+        assert_eq!(e.clip(), clip);
+        assert!(!e.can_undo());
+
+        // The snare onto the hi-hat (closed there), the first to the snare.
+        let onto = edit(serde_json::json!({ "op": "keys",
+            "values": [[2, 46], [0, 38]], "ticks": 480 }));
+        e.apply(&onto).unwrap();
+        assert_eq!(sounds(&e, &ad5), [(480, 38), (480, 42), (1440, 42)]);
+        e.apply(&Edit::Undo).unwrap();
+
+        // Put in behind an open one: closed.
+        e.apply(&edit(serde_json::json!({ "op": "add", "notes":
+            [{ "at": 1920, "len": 60, "key": 46, "velocity": 90 }] })))
+            .unwrap();
+        assert_eq!(open(&e).last(), Some(&(4, 0.0)));
+        assert_eq!(sounds(&e, &ad5).last(), Some(&(1920, 42)));
+
+        // Note 31 becomes the hi-hat's: as open as it was told.
+        let kit = Kit::from_text("ad5, 31=hiHat.edge");
+        e.set_kit(Some(&kit));
+        assert_eq!(open(&e), [(0, 0.0), (1, 0.0), (3, 1.0), (4, 0.0)]);
+        e.apply(&Edit::Undo).unwrap();
+        assert_eq!(open(&e), [(0, 0.0), (1, 0.0), (3, 1.0)]);
+        assert_eq!(e.clip(), clip);
+
+        // General MIDI has a note for each; its pedal has no opening.
+        let gm = Kit::gm();
+        let clip = MidiClip::new(vec![note(0, 10, 42, 90), note(480, 10, 44, 90)], vec![]);
+        let mut e = Editing::new(&clip, 0, 3840, Some(&gm));
+        assert_eq!(open(&e), [(0, 0.0)]);
+        e.apply(&Edit::Opening {
+            values: vec![(0, 0.5), (1, 1.0)],
+        })
+        .unwrap();
+        assert_eq!((seen(&e)[0].3, seen(&e)[1].3), (46, 44));
+        assert_eq!(open(&e), [(0, 1.0)]);
+        for bad in [
+            serde_json::json!({ "op": "opening", "values": [[0, 1.5]] }),
+            serde_json::json!({ "op": "keys", "values": [[0, 128]], "ticks": 0 }),
+        ] {
+            assert_eq!(e.apply(&edit(bad)), Err(BadEdit));
+        }
     }
 
     #[test]
