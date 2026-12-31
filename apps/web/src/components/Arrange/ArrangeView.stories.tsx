@@ -5,6 +5,7 @@ import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
+import { useMidiEditor } from '../../hooks/useMidiEditor';
 import { useAudioImport } from '../../hooks/useAudioImport';
 import {
   createFakeImports,
@@ -75,7 +76,11 @@ const nothing = async () => {};
 function Arrange({
   files = null,
   ...props
-}: Partial<ArrangeViewProps> & { text?: string; files?: FakeImports | null }) {
+}: Partial<ArrangeViewProps> & {
+  text?: string;
+  files?: FakeImports | null;
+  height?: number;
+}) {
   const [store] = useState(() => {
     const s = createSongTextStore();
     s.set(props.text ?? SONG);
@@ -108,12 +113,18 @@ function Arrange({
     prepare: nothing,
     unnamed: '音声',
   });
+  const { midiEditor } = useMidiEditor(engine.midiEdit, store, 'song-1');
   const [mutes, setMutes] = useState<PartMutes>({});
   const [trackMutes, setTrackMutes] = useState<PartMutes>({});
   const [solo, setSolo] = useState<readonly RowKey[]>([]);
   const [armed, setArmed] = useState<readonly string[]>([]);
   return (
-    <div style={{ height: 560, width: props.isSet ? 600 : undefined }}>
+    <div
+      style={{
+        height: props.height ?? 560,
+        width: props.isSet ? 600 : undefined,
+      }}
+    >
       <ArrangeView
         songText={store}
         engine={engine}
@@ -134,6 +145,7 @@ function Arrange({
         onSolo={setSolo}
         imports={imports}
         midi={MIDI}
+        midiEditor={midiEditor}
         {...props}
       />
     </div>
@@ -324,6 +336,64 @@ export const MidiClip: Story = {
     await c.findByTestId('notes-midi-3');
     await userEvent.click(c.getByTestId('clip-midi-3'));
     await expect(c.getByText('4 小節')).toBeInTheDocument();
+  },
+};
+
+/** D11: the clip in the piano roll, a chord of it chosen. */
+export const PianoRoll: Story = {
+  args: { text: MIDI_SONG, height: 760 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await c.findByTestId('notes-midi-3');
+    await userEvent.dblClick(c.getByTestId('clip-midi-3'));
+    await c.findByTestId('note-4');
+    await expect(c.getByTestId('piano-roll-notes')).toHaveFocus();
+    await userEvent.keyboard('{Tab}{Tab}{ArrowUp}{Shift>}{ArrowRight}{/Shift}');
+    await expect(c.getByTestId('arrange-live')).toHaveTextContent(
+      '音符 1 個の長さを変えました',
+    );
+    // Drawn by hand: a note on the grid, and the strengths under it.
+    await userEvent.click(c.getByRole('button', { name: '描く' }));
+    const put = (el: HTMLElement, ...at: [number, number][]) => {
+      const box = el.getBoundingClientRect();
+      // Only a real pointer can be captured.
+      el.setPointerCapture = () => {};
+      const fire = (type: string, [x, y]: [number, number]) =>
+        el.dispatchEvent(
+          new PointerEvent(type, {
+            bubbles: true,
+            button: 0,
+            clientX: box.left + x,
+            clientY: box.top + y,
+          }),
+        );
+      fire('pointerdown', at[0]);
+      for (const p of at) fire('pointermove', p);
+      fire('pointerup', at.at(-1)!);
+    };
+    const roll = c.getByTestId('piano-roll-notes');
+    // C5, a quarter of the way into the clip.
+    const w = roll.clientWidth;
+    put(roll, [w / 4 + 1, 55 * 13 + 4], [w / 4 + 60, 55 * 13 + 4]);
+    await c.findByTestId('note-64');
+    put(
+      c.getByTestId('piano-roll-strengths'),
+      [w / 4 + 2, 10],
+      [w / 4 + 2, 60],
+    );
+  },
+};
+
+/** The piano roll over the whole view. */
+export const PianoRollExpanded: Story = {
+  args: { text: MIDI_SONG, height: 760 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(await c.findByTestId('clip-midi-4'));
+    await userEvent.click(c.getByTestId('arrange-open-roll'));
+    await c.findByTestId('note-0');
+    await userEvent.click(c.getByRole('button', { name: '⤢ 広げる' }));
+    await expect(c.queryByTestId('arrange-ruler')).not.toBeVisible();
   },
 };
 

@@ -1,0 +1,297 @@
+/* The piano roll (D11; canvas 「ICE デスクトップUI案」 › MidiPianoRoll): the
+   lower half of the arrange view. The keys stay at the left, the bars at the
+   top and the strengths at the bottom while the notes scroll. */
+
+.roll {
+  position: relative;
+  flex: 0 0 55%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 2px solid var(--arrange-midi-edge);
+  background: var(--frame-bg);
+}
+
+.roll[data-expanded] {
+  flex: 1 1 auto;
+}
+
+.bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+}
+
+.name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.label {
+  color: var(--frame-text-muted);
+}
+
+.bar button,
+.bar select {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+}
+
+.bar button {
+  cursor: pointer;
+}
+
+.bar button:disabled {
+  color: var(--frame-text-muted);
+  cursor: default;
+}
+
+.bar button[aria-pressed='true'] {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+  color: var(--frame-accent);
+}
+
+.bar select:focus-visible,
+.surface:focus-visible {
+  outline: 2px solid var(--frame-focus);
+  outline-offset: -2px;
+}
+
+.space {
+  flex: 1;
+}
+
+.trouble {
+  color: var(--frame-error);
+}
+
+.news {
+  color: var(--frame-text-muted);
+}
+
+.scroller {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+}
+
+.canvas {
+  position: relative;
+}
+
+.ruler {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  height: 22px;
+  box-sizing: border-box;
+  border-bottom: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+}
+
+.corner {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: 0 0 56px;
+  background: var(--frame-surface);
+}
+
+.rulerLane {
+  position: relative;
+  flex: 1;
+}
+
+.rulerLane span {
+  position: absolute;
+  top: 4px;
+  padding-left: 3px;
+  color: var(--frame-text-muted);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.field {
+  display: flex;
+}
+
+.keys {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex: 0 0 56px;
+}
+
+.keys span {
+  position: absolute;
+  left: 0;
+  width: 56px;
+  box-sizing: border-box;
+  padding-left: 4px;
+  border-bottom: 1px solid var(--roll-key-line);
+  background: var(--roll-white);
+  color: var(--roll-key-text);
+  font-size: 9px;
+  line-height: 12px;
+}
+
+.keys .black {
+  background: var(--roll-black);
+}
+
+.surface {
+  position: relative;
+  flex: 0 0 auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.surface[data-tool='draw'] {
+  cursor: crosshair;
+}
+
+.surface[data-tool='erase'] {
+  cursor: cell;
+}
+
+.lines,
+.noteLayer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.noteLayer {
+  width: 100%;
+  height: 100%;
+}
+
+.lines rect {
+  fill: var(--roll-black-row);
+}
+
+.beat,
+.barLine {
+  fill: none;
+  stroke: var(--roll-beat);
+}
+
+.barLine {
+  stroke: var(--roll-bar);
+}
+
+.noteLayer rect {
+  fill: var(--arrange-chords-text);
+  stroke: var(--arrange-midi-edge);
+}
+
+.noteLayer .chosen {
+  fill: var(--roll-chosen);
+  stroke: var(--frame-focus);
+  stroke-width: 2;
+}
+
+.frame {
+  position: absolute;
+  box-sizing: border-box;
+  border: 1px solid var(--frame-focus);
+  background: rgb(from var(--frame-focus) r g b / 15%);
+  pointer-events: none;
+}
+
+.dragLabel {
+  position: absolute;
+  z-index: 1;
+  padding: 2px 6px;
+  border: 1px solid var(--frame-focus);
+  border-radius: 4px;
+  background: var(--frame-bg);
+  color: var(--frame-focus);
+  font-size: 11px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.strengths {
+  position: sticky;
+  bottom: 0;
+  z-index: 3;
+  display: flex;
+  height: 90px;
+  border-top: 1px solid var(--frame-border);
+  background: var(--roll-black-row);
+}
+
+.strengthName {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: 0 0 56px;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  background: var(--roll-black-row);
+  color: var(--frame-text-muted);
+  font-size: 11px;
+}
+
+.strengthLane {
+  position: relative;
+  flex: 0 0 auto;
+  cursor: ns-resize;
+  touch-action: none;
+}
+
+.strengthLane rect {
+  fill: var(--arrange-midi-edge);
+  stroke: none;
+}
+
+.strengthLane .chosen {
+  fill: var(--frame-focus);
+  stroke: none;
+}
+
+.playhead {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 2px;
+  background: var(--roll-playhead);
+  pointer-events: none;
+}
+
+.note {
+  position: absolute;
+  top: 40px;
+  left: 80px;
+  margin: 0;
+  color: var(--frame-text);
+}
+
+.help {
+  margin: 0;
+  padding: 4px 12px;
+  border-top: 1px solid var(--frame-border);
+  background: var(--frame-surface);
+  color: var(--frame-text-muted);
+  font-size: 11px;
+}

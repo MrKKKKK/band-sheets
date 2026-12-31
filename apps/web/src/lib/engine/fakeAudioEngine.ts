@@ -3,6 +3,7 @@
  * transport (#231): `fakeEngine.ts` plus saved settings, a moving transport
  * and a failing `setAudio`.
  */
+import { createFakeMidiEdit, type FakeMidiEdit } from './fakeMidiEdit';
 import {
   FAKE_HELLO,
   fakeBlobPeaks,
@@ -76,6 +77,7 @@ export const FAKE_DEVICES: EngineDevices = {
 };
 
 export interface FakeAudioEngine extends EngineCommands {
+  midiEdit: FakeMidiEdit;
   calls: { method: EngineMethod; params?: Record<string, unknown> }[];
   /** Every `setAudio`, in order. */
   saved: AudioSettings[];
@@ -332,6 +334,7 @@ export function createFakeAudioEngine(
       added: 38,
     }),
     midiNotes: async () => ({ notes: fakeNotes() }),
+    midiEdit: createFakeMidiEdit(async () => ({ notes: fakeNotes() })),
     sends,
     setSending: (over) => {
       sending = { ...sending, ...over };

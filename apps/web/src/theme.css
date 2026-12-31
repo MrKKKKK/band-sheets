@@ -125,6 +125,16 @@
   --arrange-live-bg: #3a2222; /* D11: a MIDI clip being recorded */
   --arrange-live-edge: #e5574a;
   --arrange-live-text: #ffb4ab;
+  /* The piano roll (D11; canvas MidiPianoRoll). */
+  --roll-white: #d9dde4;
+  --roll-black: #1a1d23;
+  --roll-key-text: #444444;
+  --roll-key-line: #0b0c10;
+  --roll-black-row: #181b21;
+  --roll-beat: #22262e;
+  --roll-bar: #3a4050;
+  --roll-chosen: #f0e3c0;
+  --roll-playhead: #7fd3a0;
   --arrange-lead-bg: #1d3a52;
   --arrange-lead-edge: #4aa3df;
   --arrange-lead-text: #c4e4fa;

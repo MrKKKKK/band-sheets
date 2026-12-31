@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createFakeEngine } from './fakeEngine';
-import { forgetMidi, loadMidi, type EngineMidiTrack } from './midiTracks';
+import {
+  forgetMidi,
+  loadMidi,
+  withPlayedEdit,
+  type EngineMidiTrack,
+} from './midiTracks';
 import { playAs } from './playAs';
 import { readEngineSong } from './readSong';
 
@@ -44,6 +49,14 @@ describe('the MIDI tracks the engine gets (D11)', () => {
     expect(song.mix?.channels).toMatchObject([
       { kind: 'track', id: 'm1', gain: -3 },
     ]);
+  });
+
+  it('plays the clip that is being edited as it is now', () => {
+    const { midi = [] } = read();
+    const played = withPlayedEdit(midi, { clip: 'k1', edit: 7, rev: 2 });
+    expect(played[0].clips[0]).toMatchObject({ blob: MID, edit: 7, rev: 2 });
+    expect(played[1]).toBe(midi[1]);
+    expect(withPlayedEdit(midi, null)).toBe(midi);
   });
 
   it('follows a setlist in key and tempo', () => {

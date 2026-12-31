@@ -4,6 +4,7 @@
  * separate `ice-engine` process. Only commands and meter values travel; the
  * sound stays in the engine.
  */
+import { desktopMidiEdit, type MidiEditCommands } from './midiEdit';
 import type { DesktopInvoke } from '../sync/desktopSync';
 import {
   isCancelled,
@@ -482,6 +483,8 @@ export interface EngineCommands {
    * running.
    */
   midiNotes(blob: string): Promise<BlobNotes>;
+  /** The MIDI clips open for editing (D11); works like `midiNotes`. */
+  midiEdit: MidiEditCommands;
   /** A new file: `over` with the clip `add` played over it from tick `at`. */
   mergeMidi(over: MidiRange, add: string, at: number): Promise<MergedMidi>;
   /**
@@ -573,6 +576,7 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_midi_merge', { over, add, at }) as Promise<MergedMidi>,
     midiNotes: (blob) =>
       invoke('engine_midi_notes', { blob }) as Promise<BlobNotes>,
+    midiEdit: desktopMidiEdit(invoke),
     insertState: (insert) =>
       invoke('engine_insert_state', { params: insert }) as Promise<{
         state: string;
