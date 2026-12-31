@@ -761,7 +761,7 @@ fn is_whole(bytes: &[u8]) -> bool {
 }
 
 /// The release velocity of a note whose end does not say one.
-const RELEASE: u8 = 64;
+pub(crate) const RELEASE: u8 = 64;
 
 fn note((channel, key): (u8, u8), (at, velocity): (u32, u8), end: u32, release: u8) -> Note {
     Note {

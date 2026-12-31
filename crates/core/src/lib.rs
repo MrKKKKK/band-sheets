@@ -31,6 +31,8 @@ pub mod midi;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod midi_clip;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod midi_edit;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod midi_file;
 mod order;
 pub mod play;

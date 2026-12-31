@@ -1165,7 +1165,7 @@ impl Engine {
         if !METHODS.contains(&method) {
             return Err(format!("not allowed: {method}"));
         }
-        let params = match params {
+        let mut params = match params {
             Value::Null => Map::new(),
             Value::Object(m) => m,
             _ => return Err("params must be an object".into()),
@@ -1285,6 +1285,8 @@ impl Engine {
                 }
             }
             ("midi.set" | "midi.remove", _) => {
+                // Only about what sounds now.
+                params.remove("keep");
                 let text = |key: &str| params.get(key).and_then(Value::as_str);
                 let key = (text("project"), text("track"));
                 if let (Some(project), Some(track)) = key {
@@ -2206,6 +2208,7 @@ pub fn engine_call(
     engine: State<'_, Engine>,
     sync: State<'_, crate::sync::Sync>,
     plugins: State<'_, Arc<crate::plugins::Plugins>>,
+    edits: State<'_, crate::midi_edit::Edits>,
     method: String,
     params: Option<Value>,
 ) -> Result<Value, String> {
@@ -2223,13 +2226,18 @@ pub fn engine_call(
         let Value::Object(params) = params else {
             return Err("params must be an object".into());
         };
-        let track = crate::midi_track::midi_track(&params, &|name| sync.blob_path(name))?;
+        let blob = |name: &str| sync.blob_path(name);
+        let track = crate::midi_track::midi_track(&params, &blob, &|id| edits.clip(id))?;
         // Asked again for a file that still has not come: sending the same
         // notes would cut the ones that sound.
         let answer = if engine.has_midi(&track.params) {
             json!({})
         } else {
-            engine.call(&method, Value::Object(track.params.clone()))?
+            let mut params = track.params.clone();
+            if track.edited {
+                params.insert("keep".into(), json!(true));
+            }
+            engine.call(&method, Value::Object(params))?
         };
         return Ok(track.answer(answer));
     }
