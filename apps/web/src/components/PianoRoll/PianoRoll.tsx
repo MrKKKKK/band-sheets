@@ -57,6 +57,7 @@ import {
   type Range,
 } from '../../lib/pianoRoll';
 import type { MessageKey } from '../../lib/i18n/i18n';
+import { Quantize } from './Quantize';
 import styles from './PianoRoll.module.css';
 
 /** The keys' column. */
@@ -123,7 +124,7 @@ export type PianoRollProps = {
 };
 
 export function PianoRoll({
-  open: { editor, state },
+  open: { editor, state, quantize, setQuantize },
   song,
   clip,
   tick,
@@ -143,6 +144,7 @@ export function PianoRoll({
   const [tool, setTool] = useState<Tool>('select');
   const [grid, setGrid] = useState(DEFAULT_GRID);
   const [selected, setSelected] = useState<ReadonlySet<number>>(new Set());
+  const [quantizing, setQuantizing] = useState(false);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const show = (next: Drag | null) => {
@@ -279,6 +281,8 @@ export function PianoRoll({
         return t('pianoRoll.said.strength', n);
       case 'duplicate':
         return t('pianoRoll.said.copied', n);
+      case 'quantize':
+        return t('pianoRoll.said.quantized', n);
       case 'undo':
         return t('pianoRoll.said.undone');
       case 'redo':
@@ -309,9 +313,11 @@ export function PianoRoll({
           ? what.notes.length
           : what.op === 'velocity'
             ? what.values.length
-            : 'ids' in what
-              ? what.ids.length
-              : 0;
+            : what.op === 'quantize' && what.ids.length === 0
+              ? notes.length
+              : 'ids' in what
+                ? what.ids.length
+                : 0;
       const one =
         what.op === 'move' && what.ids.length === 1
           ? next.notes.find(([id]) => id === what.ids[0])
@@ -354,6 +360,13 @@ export function PianoRoll({
     else if (y + KEY_H > el.scrollTop + high) el.scrollTop = y + KEY_H - high;
   };
 
+  // A take, or a file that has not come: the window does not open again by itself.
+  if (quantizing && (!ready || recording)) setQuantizing(false);
+  const backToNotes = () => {
+    setQuantizing(false);
+    surface.current?.focus({ preventScroll: true });
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.nativeEvent.isComposing) return;
     const onNotes = e.target === surface.current;
@@ -365,7 +378,14 @@ export function PianoRoll({
       e.preventDefault();
       e.stopPropagation();
       if (dragRef.current) onCancel();
+      else if (quantizing) backToNotes();
       else void close();
+      return;
+    }
+    const inWindow = (e.target as Element).closest('[role="dialog"]') !== null;
+    if (what.do === 'quantize' && ready && (onNotes || inWindow)) {
+      e.preventDefault();
+      if (!dragRef.current && !e.repeat) applyQuantize();
       return;
     }
     const history =
@@ -414,6 +434,17 @@ export function PianoRoll({
       ),
     [song, clip.tick, clip.len],
   );
+  /** The chosen notes, or all of the clip's. */
+  const applyQuantize = () => {
+    backToNotes();
+    if (notes.length === 0) return;
+    void change({
+      op: 'quantize',
+      ids,
+      ...quantize,
+      bars: bars.map((b) => b.tick - clipStart),
+    });
+  };
   /** The file's tick of the grid line at or before `x`. */
   const lineAt = (px: number) =>
     Math.max(
@@ -766,6 +797,16 @@ export function PianoRoll({
             </button>
           ))}
         </span>
+        <Quantize
+          open={quantizing}
+          onOpen={setQuantizing}
+          settings={quantize}
+          onSettings={setQuantize}
+          chosen={ids.length}
+          disabled={!ready || recording}
+          onApply={applyQuantize}
+          onCancel={backToNotes}
+        />
         <label className={styles.group}>
           <span className={styles.label}>{t('pianoRoll.grid')}</span>
           <select

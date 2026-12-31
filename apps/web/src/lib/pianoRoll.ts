@@ -30,6 +30,18 @@ export const GRIDS: readonly { ticks: number; label: MessageKey }[] = [
 ];
 export const DEFAULT_GRID = 240;
 
+/** What 「クオンタイズ」 does; kept while the song is open. */
+export interface QuantizeSettings {
+  grid: number;
+  strength: number;
+  swing: number;
+}
+export const DEFAULT_QUANTIZE: QuantizeSettings = {
+  grid: DEFAULT_GRID,
+  strength: 100,
+  swing: 50,
+};
+
 /** The part of the file the clip shows. */
 export interface Range {
   from: number;
@@ -237,7 +249,7 @@ export function drawnStrengths(
 /** What a key does in the roll, with the grid it goes by. */
 export type RollKey =
   | { do: 'edit'; edit: MidiEdit }
-  | { do: 'next' | 'previous' | 'all' | 'close' };
+  | { do: 'next' | 'previous' | 'all' | 'close' | 'quantize' };
 
 type Key = Pick<
   KeyboardEvent,
@@ -269,6 +281,7 @@ export function rollKey(
   }
   if (e.key === 'Tab') return { do: e.shiftKey ? 'previous' : 'next' };
   if (e.key === 'Escape') return { do: 'close' };
+  if (e.key.toLowerCase() === 'q' && !e.shiftKey) return { do: 'quantize' };
   if (!some) return null;
   const move = (ticks: number, keys: number): RollKey => ({
     do: 'edit',

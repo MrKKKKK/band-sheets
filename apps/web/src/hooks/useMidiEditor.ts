@@ -18,12 +18,15 @@ import {
 } from '../lib/engine/midiEditor';
 import type { PlayedEdit } from '../lib/engine/midiTracks';
 import type { SongTextSource } from '../lib/engine/songText';
+import { DEFAULT_QUANTIZE, type QuantizeSettings } from '../lib/pianoRoll';
 import { isSaveShortcut } from '../lib/saveShortcut';
 
 export interface OpenMidi {
   editor: MidiEditor;
   /** null = no clip is open. */
   state: MidiEditorState | null;
+  quantize: QuantizeSettings;
+  setQuantize(settings: QuantizeSettings): void;
 }
 
 const NOTHING = { subscribe: () => () => {}, get: () => null };
@@ -68,9 +71,10 @@ export function useMidiEditor(
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [editor]);
+  const [quantize, setQuantize] = useState(DEFAULT_QUANTIZE);
   const midiEditor = useMemo(
-    () => (editor ? { editor, state } : null),
-    [editor, state],
+    () => (editor ? { editor, state, quantize, setQuantize } : null),
+    [editor, state, quantize],
   );
   const clip = state?.clip;
   const { edit, rev, unsaved } = state?.view ?? {};

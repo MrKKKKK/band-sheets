@@ -157,6 +157,8 @@ describe('the piano roll (D11)', () => {
     expect(edit(key('a', ctrl))).toBe('all');
     expect(edit(key('Tab', { shiftKey: true }))).toBe('previous');
     expect(edit(key('Escape'))).toBe('close');
+    expect(edit(key('q'), [])).toBe('quantize');
+    expect(edit(key('q', ctrl))).toBeUndefined();
     // Ctrl+S and the like stay the app's; nothing chosen, nothing to move.
     expect(edit(key('s', ctrl))).toBeUndefined();
     expect(edit(key('ArrowUp'), [])).toBeUndefined();
