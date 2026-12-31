@@ -6,6 +6,7 @@ import {
   renderHook,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
@@ -1712,6 +1713,87 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         // Another song: nothing of this one sounds any more.
         view.rerender(frame('s2'));
         await waitFor(() => expect(midi.monitored.at(-1)).toEqual([]));
+      });
+
+      it('adds what is played to the clip there with 重ね録り, and undoes it', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const text = editable(MIDI);
+        render(arrange(engine, text));
+        const toggle = () => screen.getByTestId('arrange-overdub');
+        const stop = async () => {
+          fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+          await screen.findByRole('button', { name: '録音' });
+        };
+        arm('ピアノ');
+        // Nothing there yet: a new clip.
+        fireEvent.click(toggle());
+        expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+        await record(engine);
+        expect(toggle()).toBeDisabled();
+        expect(toggle()).toHaveAttribute('title', '録音中は直せません');
+        await stop();
+        expect(await screen.findByTestId('arrange-taken')).toHaveTextContent(
+          'ピアノ に録りました',
+        );
+        const first = text.get()!;
+        expect(first).toContain('midi-1 | m2 |');
+
+        const merge = vi.spyOn(engine, 'mergeMidi');
+        await engine.call('transport.seek', { seconds: 0 });
+        await record(engine);
+        await stop();
+        await waitFor(() =>
+          expect(screen.getByTestId('arrange-taken')).toHaveTextContent(
+            'midi-1 に 38 個の音符を足しました',
+          ),
+        );
+        expect(merge.mock.calls[0][2]).toBe(0);
+        expect(text.get()).toContain(`midi-1 | m2 | ${'e'.repeat(64)}.mid`);
+        expect(text.get()).not.toMatch(/midi-2|mute/);
+        fireEvent.click(
+          within(screen.getByTestId('arrange-taken')).getByRole('button', {
+            name: '元に戻す',
+          }),
+        );
+        expect(text.get()).toBe(first);
+        expect(screen.queryByTestId('arrange-taken')).toBeNull();
+
+        // A clip whose file is not here: what was played stands beside it.
+        merge.mockResolvedValueOnce({ waiting: true });
+        await engine.call('transport.seek', { seconds: 0 });
+        await record(engine);
+        await stop();
+        expect(
+          await screen.findByText(
+            /「ピアノ」に弾いたものは新しいクリップにしました（前のクリップのファイルがまだ届いていません）/,
+          ),
+        ).toBeInTheDocument();
+        expect(text.get()).toContain('midi-2 | m2 |');
+        expect(text.get()).not.toContain('mute');
+
+        // Changed by someone while it ran: not into what they made of it.
+        const merges = merge.mock.calls.length;
+        await engine.call('transport.seek', { seconds: 0 });
+        await record(engine);
+        act(() => {
+          text.edit((s) => s.replace(/(midi-2 \|.*)\}/, '$1 | gain: -3}'));
+        });
+        await stop();
+        await waitFor(() => expect(text.get()).toContain('midi-3 | m2 |'));
+        expect(merge).toHaveBeenCalledTimes(merges);
+        expect(text.get()).not.toContain('mute');
+
+        // Off: the new clip mutes the ones under it.
+        fireEvent.click(toggle());
+        await engine.call('transport.seek', { seconds: 0 });
+        await record(engine);
+        await stop();
+        await waitFor(() =>
+          expect(screen.getByTestId('arrange-taken')).toHaveTextContent(
+            'ピアノ に録りました · 前の midi-1 ほか 2 件 は消音にしました',
+          ),
+        );
       });
 
       it('records MIDI alone, and says which track heard nothing', async () => {

@@ -220,6 +220,32 @@ export const MidiRecording: Story = {
   },
 };
 
+/** D11: 重ね録り on, and what the last recording did. */
+export const Overdub: Story = {
+  args: {
+    text: MIDI_SONG,
+    overdub: true,
+    onOverdub: () => {},
+    taken: {
+      before: '',
+      after: MIDI_SONG,
+      tracks: [],
+      muted: [],
+      added: [{ clip: 'midi-3', notes: 38 }],
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(c.getByTestId('arrange-taken')).toHaveTextContent(
+      'midi-3 に 38 個の音符を足しました',
+    );
+    await expect(c.getByRole('button', { name: '重ね録り' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+  },
+};
+
 /** D11: a MIDI clip in the inspector. */
 export const MidiClip: Story = {
   args: { text: MIDI_SONG },

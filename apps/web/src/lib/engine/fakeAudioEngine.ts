@@ -318,6 +318,11 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       return fakeBlobPeaks(blob);
     },
+    mergeMidi: async (over, _add, at) => ({
+      blob: `${'e'.repeat(64)}.mid`,
+      len: Math.max(over.len, at + 960),
+      added: 38,
+    }),
     midiNotes: async () => ({ notes: fakeNotes() }),
     sends,
     setSending: (over) => {

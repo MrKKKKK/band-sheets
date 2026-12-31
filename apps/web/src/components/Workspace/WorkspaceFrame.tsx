@@ -1134,6 +1134,9 @@ export function WorkspaceFrame({
             recording={recording !== null}
             armed={audio.armed}
             onArm={audio.setArmed}
+            overdub={audio.overdub}
+            onOverdub={off ? undefined : audio.setOverdub}
+            taken={audio.taken}
             songId={songId}
             onSeek={(at) => {
               if (!off) audio.seek(secondsAt(at, audio.bpm));

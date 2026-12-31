@@ -48,6 +48,7 @@ import {
   type NotesEntry,
   type PeaksEntry,
 } from '../../hooks/useBlobPeaks';
+import { firstOf } from '../../hooks/useWorkspaceEngine';
 import { useTrackMidi, type TrackMidiPorts } from '../../hooks/useTrackMidi';
 import type { LiveMidi } from '../../hooks/useLiveMidi';
 import { portForNewTrack, soundOfPort } from '../../lib/midi/trackMidi';
@@ -87,6 +88,7 @@ import {
   type RowKey,
 } from '../../lib/arrange';
 import type { EngineCommands } from '../../lib/engine/engine';
+import type { TakeWritten } from '../../lib/engine/takes';
 import {
   useTrackInputs,
   type TrackInputDevice,
@@ -221,6 +223,12 @@ export type ArrangeViewProps = {
   /** The audio tracks ● records onto (R, #303); none = the 「録音」 track. */
   armed: readonly string[];
   onArm(ids: readonly string[]): void;
+  /** 重ね録り: MIDI tracks record into the clip that is there (D11). */
+  overdub?: boolean;
+  /** Without it the button is not shown. */
+  onOverdub?(on: boolean): void;
+  /** What the last recording wrote: said, and undone, while the text is it. */
+  taken?: TakeWritten | null;
   onSeek(tick: number): void;
   /** The parts' M (shared with the session mode). */
   mutes: PartMutes;
@@ -278,6 +286,22 @@ const PROBLEM_KEYS: Record<ClipProblem, MessageKey> = {
   noRange: 'arrange.problem.noRange',
   notAudio: 'arrange.problem.notAudio',
 };
+
+/** 「aD5 に録りました · 前の midi-1 は消音にしました」. */
+function takenWords(taken: TakeWritten, t: Translate): string {
+  const { tracks, muted, added } = taken;
+  const notes = added.map(({ clip, notes }) =>
+    t('arrange.taken.added', { clip, count: String(notes) }),
+  );
+  return [
+    ...notes,
+    tracks.length > 0 &&
+      t('arrange.taken.recorded', { tracks: firstOf(tracks, t) }),
+    muted.length > 0 && t('arrange.taken.muted', { clips: firstOf(muted, t) }),
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
 
 /** 「2 小節 1 拍」: `ticks` from `tick` in the song's bars. */
 function musicalLength(
@@ -356,6 +380,9 @@ function Arrange({
   recording,
   armed,
   onArm,
+  overdub = false,
+  onOverdub,
+  taken = null,
   songId = null,
   onSeek,
   mutes,
@@ -704,6 +731,17 @@ function Arrange({
         clip: undo.id || t('arrange.others.noId'),
       }),
     );
+  };
+  const undoTake = () => {
+    focusAfter.current = {
+      find: '[data-testid="arrange-overdub"]',
+      or: '[data-testid="arrange-add-track"]',
+    };
+    const done = edit((text) =>
+      taken && text === taken.after ? taken.before : null,
+    );
+    if (done === null) failed();
+    else say(t('arrange.taken.undone'));
   };
   const settle = (place: ClipPlace, how: 'follow' | 'keep') => {
     const line =
@@ -1289,6 +1327,14 @@ function Arrange({
     return () => clearInterval(timer);
   }, [importDone, importer]);
 
+  // What a recording did, until the text is another; said once.
+  const takenShown = !recording && taken?.after === read.text ? taken : null;
+  const [takenHeard, setTakenHeard] = useState(taken);
+  if (takenShown && takenHeard !== takenShown) {
+    setTakenHeard(takenShown);
+    say(takenWords(takenShown, t));
+  }
+
   const toImportButton = () => {
     focusAfter.current = {
       find: '[data-testid="arrange-import"]',
@@ -1785,6 +1831,22 @@ function Arrange({
             {t('arrange.import.pick')}
           </button>
         ) : null}
+        {onOverdub ? (
+          <button
+            type="button"
+            className={styles.toggle}
+            aria-pressed={overdub}
+            disabled={recording}
+            title={t(
+              recording ? 'arrange.edit.recording' : 'arrange.overdub.hint',
+            )}
+            onClick={() => onOverdub(!overdub)}
+            data-testid="arrange-overdub"
+          >
+            <span aria-hidden="true">{overdub ? '☑ ' : '☐ '}</span>
+            {t('arrange.overdub')}
+          </button>
+        ) : null}
         <button
           type="button"
           className={styles.toggle}
@@ -1836,6 +1898,14 @@ function Arrange({
               onClick={restore}
               disabled={recording}
             >
+              {t('arrange.undo')}
+            </button>
+          </div>
+        ) : null}
+        {takenShown ? (
+          <div className={styles.undoBand} data-testid="arrange-taken">
+            <span>{takenWords(takenShown, t)}</span>
+            <button type="button" className={styles.toggle} onClick={undoTake}>
               {t('arrange.undo')}
             </button>
           </div>

@@ -9,6 +9,8 @@ import {
   isCancelled,
   type RecordStarted,
   type RecordStopped,
+  type MergedMidi,
+  type MidiRange,
   type WantedMidi,
   type WantedTake,
 } from './takes';
@@ -474,6 +476,8 @@ export interface EngineCommands {
    * running.
    */
   midiNotes(blob: string): Promise<BlobNotes>;
+  /** A new file: `over` with the clip `add` played over it from tick `at`. */
+  mergeMidi(over: MidiRange, add: string, at: number): Promise<MergedMidi>;
   /**
    * A running insert's state (its plugin's own bytes) stored as a
    * `<sha256>.state` blob in the sync folder (D7-3b): the name its line
@@ -558,6 +562,8 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),
     peaks: (blob) => invoke('engine_peaks', { blob }) as Promise<BlobPeaks>,
+    mergeMidi: (over, add, at) =>
+      invoke('engine_midi_merge', { over, add, at }) as Promise<MergedMidi>,
     midiNotes: (blob) =>
       invoke('engine_midi_notes', { blob }) as Promise<BlobNotes>,
     insertState: (insert) =>
