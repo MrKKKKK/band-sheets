@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
+import type { VersionPlayer } from '../../lib/engine/audition';
 import type { BlobNote } from '../../lib/engine/engine';
 import { VersionPickerDialog } from './VersionPickerDialog';
 
@@ -125,11 +126,27 @@ export const LastPlace: Story = {
   },
 };
 
+/** The first version plays. */
+const PLAYING = {
+  ready: true,
+  playing: MIDI.candidates[0].trim(),
+  error: null,
+};
+const player: VersionPlayer = {
+  get: () => PLAYING,
+  subscribe: () => () => {},
+  play: fn(),
+  stop: fn(),
+  attach: () => {},
+  setReady: () => {},
+};
+
 /** D11: a MIDI clip, the notes side by side; both can be kept. */
 export const MidiClip: Story = {
   args: {
     conflicts: [MIDI, META],
     songText: MIDI_SONG,
+    player,
     engine: {
       midiNotes: async (blob) => ({
         notes: blob === MINE ? MINE_NOTES : THEIR_NOTES,

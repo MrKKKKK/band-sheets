@@ -7,6 +7,7 @@ import {
 } from '../../lib/sync/compareVersions';
 import type { ChooseResult } from '../../lib/sync/deviceSync';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
+import type { VersionPlayer } from '../../lib/engine/audition';
 import type { EngineCommands } from '../../lib/engine/engine';
 import {
   keptWith,
@@ -37,6 +38,8 @@ export type VersionPickerDialogProps = {
   songText?: string;
   /** Reads a MIDI clip's notes (the desktop app). */
   engine?: Pick<EngineCommands, 'midiNotes'> | null;
+  /** Plays a version of a MIDI clip (the desktop app). */
+  player?: VersionPlayer | null;
   /** 「あとで決める」 / Esc / 「閉じる」 (not while a choice is running). */
   onClose(): void;
 };
@@ -118,6 +121,7 @@ export function VersionPickerDialog({
   onClose,
   songText = '',
   engine = null,
+  player = null,
 }: VersionPickerDialogProps) {
   const t = useT();
   const [places] = useState(conflicts);
@@ -222,6 +226,8 @@ export function VersionPickerDialog({
           clips={midi}
           songText={songText}
           engine={engine}
+          player={player}
+          onSay={say}
           chosen={chosen[c.id] ?? null}
           kept={c.candidates.map((x) => both[c.id]?.includes(x) ?? false)}
           busy={busy}

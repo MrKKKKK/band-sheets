@@ -122,6 +122,7 @@ import {
 import type { DesktopSettingsPage } from './lib/desktopSettingsPages';
 import { AudioSettingsPage } from './components/AudioSettings/AudioSettingsPage';
 import { desktopEngine, type EngineCommands } from './lib/engine/engine';
+import { createVersionPlayer } from './lib/engine/audition';
 import { createSongTextStore } from './lib/engine/songText';
 import { desktopPopout, type PopoutCommands } from './lib/popout/popout';
 import {
@@ -489,6 +490,9 @@ export function Root({
   });
   // The desktop workspace (#216): the open song's view, what the frame
   // shows of it, and the song to offer at start.
+  const [versionPlayer] = useState(() =>
+    engine ? createVersionPlayer(engine) : null,
+  );
   // The open song's text for the engine (D5-2), outside React state.
   const [songText] = useState(createSongTextStore);
   // A setlist's song plays in the session mode (D8-5, #240).
@@ -1157,6 +1161,7 @@ export function Root({
                 engine && exports ? () => openExport.current?.() : undefined,
               onSongEditor: songText.setEditor,
               engine,
+              versionPlayer,
               onInboxCount: setInboxWaiting,
               newDraft:
                 ai?.state.phase === 'done' && ai.state.ask.song === songId
@@ -1566,6 +1571,7 @@ export function Root({
         exports={exports}
         songOf={songOf}
         openExportRef={openExport}
+        versionPlayer={versionPlayer}
         mineCount={mineCount}
         onOpenSettings={(page) =>
           setDesktopSettingsOpen({ register: null, page })
