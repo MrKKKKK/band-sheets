@@ -21,6 +21,23 @@ function Stacked({ onOuterClose }: { onOuterClose: () => void }) {
 }
 
 describe('Dialog', () => {
+  it('keeps Tab inside when it begins with radio buttons', async () => {
+    const user = userEvent.setup();
+    render(
+      <Dialog open onClose={vi.fn()} title="選ぶ">
+        <input type="radio" name="x" aria-label="A" />
+        <input type="radio" name="x" aria-label="B" defaultChecked />
+        <button type="button">閉じる</button>
+      </Dialog>,
+    );
+    const b = screen.getByRole('radio', { name: 'B' });
+    expect(b).toHaveFocus();
+    await user.tab({ shift: true });
+    expect(screen.getByRole('button', { name: '閉じる' })).toHaveFocus();
+    await user.tab();
+    expect(b).toHaveFocus();
+  });
+
   it('lets only the newest of stacked dialogs take Esc', async () => {
     const user = userEvent.setup();
     const onOuterClose = vi.fn();

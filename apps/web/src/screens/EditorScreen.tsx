@@ -57,6 +57,7 @@ import { StaleNotice } from './StaleNotice';
 import { ProposalsNotice } from './ProposalsNotice';
 import { SketchNotice } from './SketchNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
+import type { EngineCommands } from '../lib/engine/engine';
 import type { SongEditor } from '../lib/engine/songText';
 import type { ViewerSet } from '../lib/setPlay';
 
@@ -121,6 +122,8 @@ export type EditorScreenProps = {
    * recorded take's lines), applied as one edit; null when it closes.
    */
   onSongEditor?: (editor: SongEditor | null) => void;
+  /** Reads a MIDI clip's notes for 「見比べて選ぶ」 (D11). Stable. */
+  engine?: Pick<EngineCommands, 'midiNotes'> | null;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
   /** An AI's import that just brought this song a draft (D12). */
@@ -159,6 +162,7 @@ export function EditorScreen({
   onSongText,
   onExport,
   onSongEditor,
+  engine = null,
   onInboxCount,
   newDraft = null,
   onMineCount,
@@ -177,6 +181,8 @@ export function EditorScreen({
   });
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [picking, setPicking] = useState(false);
+  /** The song as it was when the picker opened. */
+  const [pickingText, setPickingText] = useState('');
   const [proposalsTab, setProposalsTab] = useState<ProposalsTab | null>(null);
   const [promoting, setPromoting] = useState(false);
   const [promotedHere, setPromotedHere] = useState(false);
@@ -500,7 +506,10 @@ export function EditorScreen({
         {sync.active && !viewing && (
           <SyncConflictNotice
             conflicts={sync.conflicts}
-            onPick={() => setPicking(true)}
+            onPick={() => {
+              setPickingText(latestText.current ?? '');
+              setPicking(true);
+            }}
           />
         )}
         {sync.active && !viewing && !isSet && sketchState !== null && (
@@ -576,6 +585,8 @@ export function EditorScreen({
         <VersionPickerDialog
           conflicts={sync.conflicts}
           onChoose={sync.choose}
+          songText={pickingText}
+          engine={engine}
           onClose={() => setPicking(false)}
         />
       )}

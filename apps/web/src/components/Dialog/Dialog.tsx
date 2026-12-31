@@ -17,6 +17,15 @@ const stack: object[] = [];
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+/** Tab stops once in a group of radio buttons: at the checked one. */
+function tabStop(el: HTMLElement, all: readonly HTMLElement[]): HTMLElement {
+  const isRadio = (x: HTMLElement): x is HTMLInputElement =>
+    x instanceof HTMLInputElement && x.type === 'radio' && x.name !== '';
+  if (!isRadio(el)) return el;
+  const group = all.filter(isRadio).filter((x) => x.name === el.name);
+  return group.find((x) => x.checked) ?? group[0];
+}
+
 export type DialogProps = {
   open: boolean;
   /** Esc. Backdrop clicks deliberately do NOT close (avoids lost choices). */
@@ -72,7 +81,9 @@ export function Dialog({
         ? document.activeElement
         : null;
     const focusables = () =>
-      Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE));
+      Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter(
+        (el, _, all) => el === tabStop(el, all),
+      );
     (initialFocusRef?.current ?? focusables()[0] ?? root).focus();
     const token = {};
     stack.push(token);

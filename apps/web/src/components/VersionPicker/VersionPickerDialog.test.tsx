@@ -40,6 +40,61 @@ function setup(
   return { onChoose, onClose, dialog: screen.getByRole('dialog') };
 }
 
+describe('a MIDI clip (D11)', () => {
+  const line = (file: string) =>
+    `{x_clip: midi-3 | m1 | ${file.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 960}\n`;
+  const conflict = (candidates: string[]): SyncConflict => ({
+    id: 'clip',
+    place: 'clip',
+    label: 'midi-3',
+    candidates,
+  });
+  const show = (candidates: string[], onChoose = vi.fn()) => {
+    onChoose.mockResolvedValue('chosen');
+    render(
+      <VersionPickerDialog
+        conflicts={[conflict(candidates), CONFLICTS[1]]}
+        onChoose={onChoose}
+        onClose={vi.fn()}
+      />,
+    );
+    return onChoose;
+  };
+
+  it('keeps the other version too, or only the chosen one', async () => {
+    const onChoose = show([line('a'), line('b')]);
+    // Without the desktop app there are no notes, but the choice is there.
+    expect(screen.getAllByText(/デスクトップ版で見られます/)).toHaveLength(2);
+    await userEvent.click(screen.getByRole('radio', { name: /案B/ }));
+    await userEvent.click(screen.getByRole('button', { name: '両方残す' }));
+    expect(onChoose).toHaveBeenCalledWith('clip', line('b'), [line('a')]);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'MIDI クリップ midi-3: 案B が鳴ります。もう一方は消音のクリップとして残しました。次は曲の情報です。',
+    );
+    await userEvent.click(screen.getByRole('button', { name: '‹ 前の箇所' }));
+    expect(screen.getByText('この案にしました')).toBeInTheDocument();
+    expect(
+      screen.queryByRole('button', { name: '両方残す' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('only the chosen one', async () => {
+    const onChoose = show([line('a'), line('b')]);
+    await userEvent.click(screen.getByRole('button', { name: '案A を残す' }));
+    expect(onChoose).toHaveBeenCalledWith('clip', line('a'));
+  });
+
+  it('is chosen as any line when only the place differs', () => {
+    show([line('a'), line('a').replace('1.1', '2.1')]);
+    expect(
+      screen.queryByRole('button', { name: '両方残す' }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: 'もう一方のバージョンにする' }),
+    ).toBeInTheDocument();
+  });
+});
+
 describe('VersionPickerDialog', () => {
   it('shows one place at a time, both versions side by side', () => {
     const { dialog } = setup();

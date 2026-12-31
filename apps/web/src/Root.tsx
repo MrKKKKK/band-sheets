@@ -1156,6 +1156,7 @@ export function Root({
               onExport:
                 engine && exports ? () => openExport.current?.() : undefined,
               onSongEditor: songText.setEditor,
+              engine,
               onInboxCount: setInboxWaiting,
               newDraft:
                 ai?.state.phase === 'done' && ai.state.ask.song === songId

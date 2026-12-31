@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { expect, fn, userEvent, within } from 'storybook/test';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
+import type { BlobNote } from '../../lib/engine/engine';
 import { VersionPickerDialog } from './VersionPickerDialog';
 
 const CHART: SyncConflict = {
@@ -29,6 +30,32 @@ const PART: SyncConflict = {
     '\\section "Aメロ"\n:4 C4 D4 E4 F4 |\nG4 A4 B4 r |\n',
   ],
 };
+
+const MINE = `${'a'.repeat(64)}.mid`;
+const THEIRS = `${'b'.repeat(64)}.mid`;
+const MIDI: SyncConflict = {
+  id: 'clip "midi-3"#1',
+  place: 'clip',
+  label: 'midi-3',
+  candidates: [MINE, THEIRS].map(
+    (blob) =>
+      `{x_clip: midi-3 | m1 | ${blob} | at: A#1 1.1 | bar: 33.1 | in: 0 | len: 30720}\n`,
+  ),
+};
+const MIDI_SONG = `{title: 曲}\n{time: 4/4}\n{x_track: m1 | ピアノ | midi | sound: chords}\n${MIDI.candidates[0]}`;
+const KEYS = [72, 48, 76, 48, 67, 50, 74, 52];
+const MINE_NOTES = Array.from({ length: 48 }, (_, i): BlobNote => [
+  i * 640,
+  520,
+  KEYS[(i * 5) % 8] + (i % 3),
+  90,
+]);
+const THEIR_NOTES = [
+  ...MINE_NOTES.map((n, i): BlobNote =>
+    i % 9 === 4 ? [n[0], n[1], n[2] + 2, n[3]] : n,
+  ),
+  [30000, 480, 79, 90] as const,
+];
 
 const meta = {
   title: 'Dialog/VersionPickerDialog',
@@ -95,5 +122,44 @@ export const LastPlace: Story = {
     expect(d.getByText('すべて選びました')).toBeVisible();
     await userEvent.click(d.getByRole('button', { name: '閉じる' }));
     expect(args.onClose).toHaveBeenCalled();
+  },
+};
+
+/** D11: a MIDI clip, the notes side by side; both can be kept. */
+export const MidiClip: Story = {
+  args: {
+    conflicts: [MIDI, META],
+    songText: MIDI_SONG,
+    engine: {
+      midiNotes: async (blob) => ({
+        notes: blob === MINE ? MINE_NOTES : THEIR_NOTES,
+      }),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    expect(
+      d.getByRole('heading', { level: 3, name: 'MIDI クリップ midi-3' }),
+    ).toBeVisible();
+    expect(
+      await d.findByText('音符 49 個 · 違うところ 6 個（黄色）'),
+    ).toBeVisible();
+    await userEvent.click(d.getByRole('radio', { name: /案B/ }));
+    expect(d.getByRole('button', { name: '案B を残す' })).toBeVisible();
+    expect(d.getByRole('button', { name: '両方残す' })).toBeVisible();
+  },
+};
+
+/** After 「両方残す」. */
+export const MidiKept: Story = {
+  args: { ...MidiClip.args, conflicts: [MIDI] },
+  play: async ({ canvasElement, args }) => {
+    const d = await open(canvasElement);
+    await userEvent.click(d.getByRole('button', { name: '両方残す' }));
+    expect(args.onChoose).toHaveBeenCalledWith(MIDI.id, MIDI.candidates[0], [
+      MIDI.candidates[1],
+    ]);
+    expect(d.getByText('消音のクリップとして残しました')).toBeVisible();
+    expect(d.getByText('すべて選びました')).toBeVisible();
   },
 };

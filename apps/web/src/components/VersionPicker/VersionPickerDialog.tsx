@@ -7,8 +7,16 @@ import {
 } from '../../lib/sync/compareVersions';
 import type { ChooseResult } from '../../lib/sync/deviceSync';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
+import type { EngineCommands } from '../../lib/engine/engine';
+import {
+  keptWith,
+  midiVersions,
+  versionLetter,
+} from '../../lib/sync/midiVersions';
+import { useT } from '../../hooks/useT';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
+import { MidiVersions } from './MidiVersions';
 import styles from './VersionPickerDialog.module.css';
 
 export type VersionPickerDialogProps = {
@@ -16,9 +24,19 @@ export type VersionPickerDialogProps = {
   conflicts: SyncConflict[];
   /**
    * Settles `id` to `text`; the editor shows the result. `stale`: the
-   * place had changed since the dialog opened, nothing was chosen.
+   * place had changed since the dialog opened, nothing was chosen. `keep`
+   * (「両方残す」, D11): other versions of a MIDI clip that stay as muted
+   * clips.
    */
-  onChoose(id: string, text: string): Promise<ChooseResult>;
+  onChoose(
+    id: string,
+    text: string,
+    keep?: readonly string[],
+  ): Promise<ChooseResult>;
+  /** The open song, for a MIDI clip's track and bars. */
+  songText?: string;
+  /** Reads a MIDI clip's notes (the desktop app). */
+  engine?: Pick<EngineCommands, 'midiNotes'> | null;
   /** 「あとで決める」 / Esc / 「閉じる」 (not while a choice is running). */
   onClose(): void;
 };
@@ -98,10 +116,15 @@ export function VersionPickerDialog({
   conflicts,
   onChoose,
   onClose,
+  songText = '',
+  engine = null,
 }: VersionPickerDialogProps) {
+  const t = useT();
   const [places] = useState(conflicts);
   const [at, setAt] = useState(0);
   const [chosen, setChosen] = useState<Record<string, number>>({});
+  /** The versions kept beside the chosen one, by place. */
+  const [both, setBoth] = useState<Record<string, readonly string[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [live, setLive] = useState('');
@@ -116,14 +139,26 @@ export function VersionPickerDialog({
   if (!c) return null;
   const left = places.filter((p) => chosen[p.id] === undefined).length;
   const place = conflictPlace(c);
+  const midi = midiVersions(c);
+  /** What a version of `p` is called. */
+  const nameOf = (p: SyncConflict, index: number) =>
+    midiVersions(p)
+      ? t('versions.midi.name', { letter: versionLetter(index) })
+      : cardTitle(index, p.candidates.length);
 
-  const choose = async (index: number) => {
-    if (busy) return;
+  const go = (to: number) => {
+    setError('');
+    setAt(to);
+  };
+  const choose = async (index: number, keep: readonly string[] = []) => {
+    if (busy || chosen[c.id] !== undefined) return;
     setBusy(true);
     setError('');
     let result: ChooseResult;
     try {
-      result = await onChoose(c.id, c.candidates[index]);
+      result = await (keep.length > 0
+        ? onChoose(c.id, c.candidates[index], keep)
+        : onChoose(c.id, c.candidates[index]));
     } catch {
       setBusy(false);
       setError(FAILED);
@@ -138,10 +173,14 @@ export function VersionPickerDialog({
       headRef.current?.focus();
       return;
     }
+    if (keep.length > 0) setBoth((was) => ({ ...was, [c.id]: keep }));
     const after = [...places.keys()]
       .map((k) => (at + 1 + k) % places.length)
       .find((k) => next[places[k].id] === undefined);
-    const done = `${place}: ${cardTitle(index, c.candidates.length)}にしました。`;
+    const done =
+      keep.length > 0
+        ? `${place}: ${t('versions.midi.keptLive', { name: nameOf(c, index) })}`
+        : `${place}: ${nameOf(c, index)}にしました。`;
     if (after === undefined) {
       say(`${done}すべての箇所を選びました。`);
     } else {
@@ -170,66 +209,85 @@ export function VersionPickerDialog({
         <span id={counterId} className={styles.muted}>
           {at + 1} / {places.length} か所
         </span>
-        <span className={styles.muted}>
-          違うところに<mark className={styles.legend}>色</mark>を付けています
-        </span>
+        {!midi && (
+          <span className={styles.muted}>
+            違うところに<mark className={styles.legend}>色</mark>を付けています
+          </span>
+        )}
       </div>
 
-      <div
-        className={styles.cards}
-        style={{
-          gridTemplateColumns: `repeat(${c.candidates.length}, minmax(0, 1fr))`,
-        }}
-      >
-        {c.candidates.map((_, i) => {
-          const title = cardTitle(i, c.candidates.length);
-          const isChosen = chosen[c.id] === i;
-          return (
-            <section
-              key={`${c.id}-${i}`}
-              className={`${styles.card} ${isChosen ? styles.chosenCard : ''}`}
-              aria-label={title}
-            >
-              <h4 className={styles.cardTitle}>{title}</h4>
-              <CompareBody view={compareView(c, i)} />
-              <div className={styles.grow} />
-              {isChosen ? (
-                <p className={styles.chosen}>
-                  <svg
-                    width="18"
-                    height="18"
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    aria-hidden="true"
-                  >
-                    <path d="M5 12l5 5 9-10" />
-                  </svg>
-                  このバージョンにしました
-                </p>
-              ) : (
-                <Button
-                  variant={i === 0 ? 'secondary' : 'primary'}
-                  // Not `disabled` while busy: focus stays to try again.
-                  aria-disabled={busy || undefined}
-                  disabled={chosen[c.id] !== undefined}
-                  aria-label={`${title}にする`}
-                  onClick={() => void choose(i)}
+      {midi ? (
+        <MidiVersions
+          key={c.id}
+          clips={midi}
+          songText={songText}
+          engine={engine}
+          chosen={chosen[c.id] ?? null}
+          kept={c.candidates.map((x) => both[c.id]?.includes(x) ?? false)}
+          busy={busy}
+          onChoose={(i, keepOthers) =>
+            void choose(i, keepOthers ? keptWith(c, i) : [])
+          }
+        />
+      ) : (
+        <>
+          <div
+            className={styles.cards}
+            style={{
+              gridTemplateColumns: `repeat(${c.candidates.length}, minmax(0, 1fr))`,
+            }}
+          >
+            {c.candidates.map((_, i) => {
+              const title = cardTitle(i, c.candidates.length);
+              const isChosen = chosen[c.id] === i;
+              return (
+                <section
+                  key={`${c.id}-${i}`}
+                  className={`${styles.card} ${isChosen ? styles.chosenCard : ''}`}
+                  aria-label={title}
                 >
-                  このバージョンにする
-                </Button>
-              )}
-            </section>
-          );
-        })}
-      </div>
+                  <h4 className={styles.cardTitle}>{title}</h4>
+                  <CompareBody view={compareView(c, i)} />
+                  <div className={styles.grow} />
+                  {isChosen ? (
+                    <p className={styles.chosen}>
+                      <svg
+                        width="18"
+                        height="18"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2.5"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        aria-hidden="true"
+                      >
+                        <path d="M5 12l5 5 9-10" />
+                      </svg>
+                      このバージョンにしました
+                    </p>
+                  ) : (
+                    <Button
+                      variant={i === 0 ? 'secondary' : 'primary'}
+                      // Not `disabled` while busy: focus stays to try again.
+                      aria-disabled={busy || undefined}
+                      disabled={chosen[c.id] !== undefined}
+                      aria-label={`${title}にする`}
+                      onClick={() => void choose(i)}
+                    >
+                      このバージョンにする
+                    </Button>
+                  )}
+                </section>
+              );
+            })}
+          </div>
 
-      <p className={styles.note}>
-        選ばなかったバージョンは消えます。両方を合わせたいときは、片方を選んでからエディタで直してください。
-      </p>
+          <p className={styles.note}>
+            選ばなかったバージョンは消えます。両方を合わせたいときは、片方を選んでからエディタで直してください。
+          </p>
+        </>
+      )}
       {chosen[c.id] === STALE && <p className={styles.error}>{STALE_TEXT}</p>}
       {error && <p className={styles.error}>{error}</p>}
 
@@ -243,9 +301,7 @@ export function VersionPickerDialog({
         >
           {c.candidates.map((text, i) => (
             <div key={i}>
-              <p className={styles.rawLabel}>
-                {cardTitle(i, c.candidates.length)}
-              </p>
+              <p className={styles.rawLabel}>{nameOf(c, i)}</p>
               <pre className={styles.rawText}>{text}</pre>
             </div>
           ))}
@@ -253,12 +309,12 @@ export function VersionPickerDialog({
       </details>
 
       <div className={styles.footer}>
-        <Button disabled={busy || at === 0} onClick={() => setAt(at - 1)}>
+        <Button disabled={busy || at === 0} onClick={() => go(at - 1)}>
           ‹ 前の箇所
         </Button>
         <Button
           disabled={busy || at === places.length - 1}
-          onClick={() => setAt(at + 1)}
+          onClick={() => go(at + 1)}
         >
           次の箇所 ›
         </Button>

@@ -1,4 +1,5 @@
 import { channelTarget } from '../timeline';
+import { isMidiClip } from './midiVersions';
 import type { SyncConflict } from './syncTypes';
 
 /** A mix line's channel (`label`) in the user's words. */
@@ -52,7 +53,7 @@ export function conflictPlace(c: SyncConflict): string {
     case 'track':
       return `トラック ${c.label ?? ''}`;
     case 'clip':
-      return `音声クリップ ${c.label ?? ''}`;
+      return `${isMidiClip(c) ? 'MIDI クリップ' : '音声クリップ'} ${c.label ?? ''}`;
     case 'mix':
       return `MIX（${mixChannel(c.label ?? '')}）`;
     case 'insert':
