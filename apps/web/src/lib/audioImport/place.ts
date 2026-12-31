@@ -329,9 +329,10 @@ export function replaceMidi(
   place: BarBeat,
 ): { text: string; clips: PlacedClip[] } | null {
   const song = parseSong(text);
+  const engine = songToEngine(song);
   const end = Math.max(...files.map((f) => f.end));
-  const len = wholeBars(songToEngine(song), place, end);
   const changes: [string, string][] = [];
+  const next: PlacedClip[] = [];
   for (const [i, was] of clips.entries()) {
     const clip = song.timeline?.clips.find(
       (c) => c.id === was.id && !c.duplicate,
@@ -339,14 +340,12 @@ export function replaceMidi(
     if (clip?.blob !== was.blob || clip.in !== 0 || clip.len !== was.len)
       return null;
     const { blob } = files[i];
+    // It may have been moved.
+    const len = wholeBars(engine, clip.bar ?? place, end);
     const line = setClipFields({ ...clip, blob }, { len: String(len) });
     changes.push([clip.line, line]);
+    next.push({ ...was, blob, len });
   }
   const out = replaceLines(text, changes);
-  return out === null
-    ? null
-    : {
-        text: out,
-        clips: clips.map((c, i) => ({ ...c, blob: files[i].blob, len })),
-      };
+  return out === null ? null : { text: out, clips: next };
 }

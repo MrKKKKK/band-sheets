@@ -515,6 +515,7 @@ export function createImporter(deps: ImporterDeps) {
       const info = row?.info?.midi;
       const text = songText.get();
       if (!row || !midi || !info || midi.busy || text === null) return false;
+      if (gone || deps.recording()) return false;
       if (midi.as === as) return true;
       setRow(key, { midi: { ...midi, busy: true } });
       let done: PlacedClip[] | null = null;
@@ -525,8 +526,9 @@ export function createImporter(deps: ImporterDeps) {
           as === 'beats'
             ? beats.map((blob) => ({ blob, end: info.end }))
             : await commands.midiSeconds(beats, info.tempos, tempo);
-        if (gone) return false;
-        const last = undo;
+        // Dismissed, or undone, meanwhile.
+        if (gone || !state.rows.some((r) => r.key === key)) return false;
+        const last = undo?.keys.includes(key) ? undo : null;
         const after = last?.after;
         let taken = false;
         if (!deps.recording())

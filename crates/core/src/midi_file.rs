@@ -2,7 +2,7 @@
 //! §4): which tracks it makes in a song, each with its clip, and the tempo
 //! it was written at. Desktop only, like [`crate::midi_clip`].
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use midly::{Format, MetaMessage, Smf, TrackEvent, TrackEventKind};
 
@@ -33,29 +33,33 @@ pub struct MidiFile {
 }
 
 impl MidiFile {
-    /// A file of one track holds every channel in it: a track for each. In
-    /// one of several tracks, only the drums' channel is taken apart.
+    /// Where only one track has notes, it holds every channel: a track for
+    /// each. In a file of several, only the drums' channel is taken apart.
     pub fn read(bytes: &[u8]) -> Result<Self, NotMidi> {
         let (smf, per_quarter) = open(bytes)?;
         // Its tracks are songs one after the other.
         if smf.header.format == Format::Sequential {
             return Err(NotMidi("its tracks are pieces of their own".into()));
         }
-        let single = smf.tracks.len() == 1;
+        let read = smf.tracks.iter().map(|t| (t, read_track(t, per_quarter)));
+        let read: Vec<_> = read.filter(|(_, (notes, _))| !notes.is_empty()).collect();
+        let single = read.len() == 1;
         let mut tracks = Vec::new();
-        for track in &smf.tracks {
-            let (notes, events) = read_track(track, per_quarter);
+        for (track, (notes, events)) in read {
             let part = |channel: u8| match single {
                 true => channel,
                 false => u8::from(channel == DRUMS),
             };
             let mut parts: BTreeMap<u8, (Vec<_>, Vec<_>)> = BTreeMap::new();
+            let channels: BTreeSet<u8> = notes.iter().map(|n| n.channel).collect();
             for n in notes {
                 parts.entry(part(n.channel)).or_default().0.push(n);
             }
             for e in events {
                 // Of a channel without notes: nothing to hear.
-                if let Some((_, events)) = parts.get_mut(&part(e.channel)) {
+                if let Some((_, events)) = parts.get_mut(&part(e.channel))
+                    && channels.contains(&e.channel)
+                {
                     events.push(e);
                 }
             }
@@ -117,12 +121,10 @@ fn name(track: &[TrackEvent]) -> String {
 }
 
 fn tempos(smf: &Smf, per_quarter: u64) -> Vec<(u32, u32)> {
-    let mut said: Vec<(u32, u32)> = (smf.tracks.iter())
+    let mut said: Vec<(u64, u32)> = (smf.tracks.iter())
         .flat_map(|track| metas(track))
         .filter_map(|(ticks, meta)| match meta {
-            MetaMessage::Tempo(us) if us.as_int() > 0 => {
-                Some((file_tick(ticks, per_quarter), us.as_int()))
-            }
+            MetaMessage::Tempo(us) if us.as_int() > 0 => Some((ticks, us.as_int())),
             _ => None,
         })
         .collect();
@@ -131,7 +133,8 @@ fn tempos(smf: &Smf, per_quarter: u64) -> Vec<(u32, u32)> {
         said.insert(0, (0, FIRST_TEMPO));
     }
     let mut out: Vec<(u32, u32)> = Vec::new();
-    for (at, us) in said {
+    for (ticks, us) in said {
+        let at = file_tick(ticks, per_quarter);
         // The last one said at a place holds.
         if out.last().is_some_and(|(last, _)| *last == at) {
             out.pop();
@@ -221,6 +224,8 @@ mod tests {
                 &[
                     (0, b"\xFF\x03\x04\x91\xBE\x8C\xDB"),
                     (0, b"\x99\x24\x64"),
+                    // Of a channel without notes.
+                    (0, b"\xC5\x07"),
                     (0, b"\x91\x3C\x50"),
                     (60, b"\x89\x24\x40"),
                     (0, b"\x81\x3C\x40"),
@@ -270,6 +275,21 @@ mod tests {
             .collect();
         assert_eq!(seen, [("", false, 0), ("", true, 0)]);
         assert_eq!(file.tempos, []);
+
+        // Its tempo in a track of its own changes nothing.
+        let conducted = MidiFile::read(&self::file(
+            1,
+            &[
+                &[(0, b"\xFF\x51\x03\x09\x89\x68")],
+                &[
+                    (0, b"\x90\x3C\x64"),
+                    (0, b"\x91\x24\x64"),
+                    (60, b"\x80\x3C\x40"),
+                    (0, b"\x81\x24\x40"),
+                ],
+            ],
+        ));
+        assert_eq!(conducted.unwrap().tracks.len(), 2);
 
         // One channel: the name is its.
         let one: &[(u8, &[u8])] = &[

@@ -577,7 +577,7 @@ export const ImportPartial: Story = {
       '2:13 の所が抜けています',
     );
     await expect(c.getByTestId('import-band')).toHaveTextContent(
-      '2 つ読み込みました · 返事待ち 1 · 置けなかった 1',
+      '2 つ読み込みました · 知らせが 1 つ · 返事待ち 1 · 置けなかった 1',
     );
   },
 };

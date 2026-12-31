@@ -567,7 +567,10 @@ impl Imports {
             if failed.is_some() || gone() {
                 break;
             }
-            let blobs = file.tracks.iter().map(|t| put_midi(&t.clip.to_smf()));
+            let blobs = file.tracks.iter().map(|t| match gone() {
+                true => Err("no such batch".into()),
+                false => put_midi(&t.clip.to_smf()),
+            });
             match blobs.collect() {
                 Ok(blobs) => {
                     clips.insert(*id, blobs);
@@ -653,6 +656,7 @@ fn give_up(item: &mut Item) -> Option<(Option<Child>, Option<PathBuf>)> {
     match item.step {
         Step::Waiting | Step::Reading { .. } | Step::Read { .. } => {
             item.step = Step::Cancelled;
+            item.midi = None;
             Some((item.child.take(), item.work.take()))
         }
         _ => None,
@@ -767,6 +771,9 @@ pub fn import_midi_seconds(
 ) -> Result<Vec<Value>, String> {
     if !(1.0..=1000.0).contains(&bpm) {
         return Err(format!("no tempo: {bpm}"));
+    }
+    if !tempos.is_sorted_by(|a, b| a.0 < b.0) || tempos.iter().any(|(_, us)| *us == 0) {
+        return Err("the tempos are out of order".into());
     }
     let clip = |name: &String| {
         let read = crate::midi_track::read(name, &|name| sync.blob_path(name))?;
