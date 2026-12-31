@@ -56,7 +56,7 @@ struct Shared {
     /// What the visualizer hears (#315).
     play: Play,
     /// What is recorded and what sounds while played (D11).
-    takes: Takes,
+    takes: Arc<Takes>,
 }
 
 impl Shared {
@@ -166,7 +166,7 @@ impl Midi {
                 learns: AtomicU64::new(0),
                 actions: Mutex::new(tx),
                 play: Play::new(),
-                takes: Takes::new(),
+                takes: Arc::new(Takes::new()),
             }),
             inputs: Mutex::new(None),
             queue: Mutex::new(rx),
@@ -175,7 +175,7 @@ impl Midi {
         }
     }
 
-    pub fn takes(&self) -> &Takes {
+    pub fn takes(&self) -> &Arc<Takes> {
         &self.shared.takes
     }
 

@@ -12,12 +12,12 @@
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use band_sheets_core::midi_clip::{MidiClip, Recorded};
+use band_sheets_core::midi_clip::{MidiClip, Recorded, Sound};
 use band_sheets_core::play::{Kit, Kits, Played, PlayedAs, Reader};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +70,13 @@ impl MidiTrackWant {
     }
 }
 
+/// Recorded over the loop: a pass is a take, or with `overdub` they become
+/// one clip and each sounds from the next one on.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MidiLoop {
+    pub overdub: bool,
+}
+
 /// A key pressed or (`velocity` 0) let go of now.
 #[derive(Clone, Debug)]
 pub struct LiveNote {
@@ -80,6 +87,7 @@ pub struct LiveNote {
     at: Instant,
 }
 
+#[derive(Clone, Copy)]
 struct Message {
     us: u64,
     /// Which of the recording's devices.
@@ -144,7 +152,124 @@ struct Running {
     clock: i64,
     /// The loopback's offset for the setup it is recorded with.
     loopback: Option<f64>,
+    looped: Option<MidiLoop>,
+    /// Gives the engine what the passes before had.
+    layers: Option<Layers>,
     log: Log,
+}
+
+/// How often an overdub's notes go to the engine.
+const LAYERS_EVERY: Duration = Duration::from_millis(150);
+
+/// While a loop is overdubbed: what was played goes into the track's notes
+/// once its place has passed, so it sounds from the next pass on, also where
+/// playing does not sound in ICE (it is what was recorded).
+struct Layers {
+    /// Dropped = stop.
+    stop: Sender<()>,
+    thread: JoinHandle<()>,
+}
+
+/// What [`Layers`] needs to know of the recording.
+struct LayerJob {
+    /// The tracks with their kits (keys have none).
+    tracks: Vec<(MidiTrackWant, Option<Kit>)>,
+    devices: Vec<String>,
+    clock: i64,
+    loopback: Option<f64>,
+    /// Where the recording began, in the song.
+    tick: u64,
+}
+
+impl Layers {
+    fn new(hub: Arc<Takes>, engine: Engine, job: LayerJob) -> Self {
+        let (stop, stopped) = mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            let mut heard: Vec<(usize, Recorded)> = Vec::new();
+            let mut sent: Vec<Option<Vec<Value>>> = vec![None; job.tracks.len()];
+            while stopped.recv_timeout(LAYERS_EVERY) == Err(RecvTimeoutError::Timeout) {
+                let Some(new) = hub.after(heard.len()) else {
+                    break;
+                };
+                let times: Vec<u64> = (new.iter())
+                    .map(|m| heard_ns(m.us, job.clock, late_ms(job.loopback)))
+                    .collect();
+                // Counting in, or an engine that does not answer: next time.
+                let Ok(told) = engine.record_ticks(&times) else {
+                    continue;
+                };
+                let ticks = told["ticks"].as_array().into_iter().flatten();
+                let ticks: Vec<i64> = ticks.filter_map(Value::as_i64).collect();
+                let (Some(len), Some(lap)) = (told["len"].as_u64(), told["lap"].as_u64()) else {
+                    continue;
+                };
+                if ticks.len() != new.len() {
+                    continue;
+                }
+                heard.extend(new.iter().zip(ticks).map(|(m, tick)| {
+                    let Message { us, device, bytes } = *m;
+                    (device, Recorded { us, tick, bytes })
+                }));
+                for ((want, kit), sent) in job.tracks.iter().zip(&mut sent) {
+                    let device = job.devices.iter().position(|d| *d == want.device);
+                    let messages: Vec<Recorded> = (heard.iter())
+                        .filter(|(d, _)| Some(*d) == device)
+                        .map(|(_, m)| *m)
+                        .collect();
+                    let notes = layer(&messages, len, lap, kit.as_ref(), job.tick);
+                    if notes.is_empty() {
+                        continue;
+                    }
+                    let Some(mut params) = engine.midi_params(&want.project, &want.track) else {
+                        continue;
+                    };
+                    let own = params["notes"].as_array().into_iter().flatten();
+                    let all: Vec<Value> = own.cloned().chain(notes).collect();
+                    if sent.as_ref() == Some(&all) {
+                        continue;
+                    }
+                    params.insert("notes".into(), json!(all));
+                    match engine.midi_over(params) {
+                        Ok(_) => *sent = Some(all),
+                        Err(e) => log::warn!("an overdub's pass: {e}"),
+                    }
+                }
+            }
+            // The page's own again: it knows nothing of these.
+            for ((want, _), sent) in job.tracks.iter().zip(sent) {
+                let own = engine.midi_params(&want.project, &want.track);
+                if let (Some(_), Some(own)) = (sent, own) {
+                    let _ = engine.midi_over(own);
+                }
+            }
+        });
+        Self { stop, thread }
+    }
+
+    fn end(self) {
+        drop(self.stop);
+        let _ = self.thread.join();
+    }
+}
+
+/// The notes of an overdubbed loop for the engine: those whose place `len`
+/// has passed, together in one pass that begins at the song's `tick`.
+fn layer(messages: &[Recorded], len: u64, lap: u64, kit: Option<&Kit>, tick: u64) -> Vec<Value> {
+    let (Ok(len), Ok(lap)) = (u32::try_from(len), u32::try_from(lap)) else {
+        return Vec::new();
+    };
+    let mut all = MidiClip::default();
+    for (pass, clip) in MidiClip::passes(messages, len, lap, kit, true) {
+        let now = len.saturating_sub(pass * lap);
+        let over = clip.notes().iter().filter(|n| n.at < now);
+        let over = MidiClip::new(over.copied().collect(), clip.events().to_vec());
+        all = all.with(&over, 0);
+    }
+    let sound = kit.map_or(Sound::Keys(0), Sound::Drums);
+    let notes = all.sounding(&sound).into_iter();
+    notes
+        .map(|n| json!([tick + u64::from(n.at), n.len, n.key, n.velocity]))
+        .collect()
 }
 
 /// A track that sounds while played.
@@ -327,6 +452,13 @@ impl Takes {
         });
     }
 
+    /// The recording's messages from the `n`th on; None when none runs.
+    fn after(&self, n: usize) -> Option<Vec<Message>> {
+        let running = self.running.lock().unwrap();
+        let run = running.as_ref()?;
+        Some(run.messages.get(n..).unwrap_or_default().to_vec())
+    }
+
     /// What the page draws of the recording that runs: `{now, next, tracks:
     /// [{track, device}], notes: [[device, µs, key, velocity], …]}`, the
     /// notes from the `after`th message on (`next` is asked for then), a
@@ -354,32 +486,34 @@ impl Takes {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn begin(
-        &self,
+        self: &Arc<Self>,
         tracks: Vec<MidiTrackWant>,
+        devices: Vec<String>,
         clock: i64,
         loopback: Option<f64>,
+        looped: Option<MidiLoop>,
         tick: &Value,
+        layers: Option<(Engine, LayerJob)>,
         log: Log,
     ) {
-        let mut devices: Vec<String> = Vec::new();
-        for want in &tracks {
-            if !devices.contains(&want.device) {
-                devices.push(want.device.clone());
-            }
-        }
         let head = json!({
             "tracks": tracks, "devices": devices, "tick": tick, "clockNs": clock,
-            "lateMs": late_ms(loopback),
+            "lateMs": late_ms(loopback), "loop": looped,
         });
         let _ = log.lines.send(head.to_string());
         self.forget();
-        *self.running.lock().unwrap() = Some(Running {
+        // Its thread waits for this lock before it looks for the recording.
+        let mut running = self.running.lock().unwrap();
+        *running = Some(Running {
             tracks,
             devices,
             messages: Vec::new(),
             clock,
             loopback,
+            looped,
+            layers: layers.map(|(engine, job)| Layers::new(self.clone(), engine, job)),
             log,
         });
     }
@@ -395,7 +529,10 @@ impl Takes {
 
     /// Closes the file of a recording that gives no clips; none when nothing
     /// was played.
-    fn drop_empty(&self, run: Running) -> Option<PathBuf> {
+    fn drop_empty(&self, mut run: Running) -> Option<PathBuf> {
+        if let Some(layers) = run.layers.take() {
+            layers.end();
+        }
         let empty = run.messages.is_empty();
         let path = run.log.close();
         if empty {
@@ -408,15 +545,17 @@ impl Takes {
 }
 
 /// Starts recording `takes` and, with `tracks`, what is played on their
-/// ports. The engine's answer.
+/// ports; with `looped` (no `takes`) over the loop, from its first beat.
+/// The engine's answer.
 pub fn record_start(
     engine: &Engine,
     midi: &Midi,
     takes: &[WantedTake],
     tracks: Vec<MidiTrackWant>,
+    looped: Option<MidiLoop>,
 ) -> Result<Value, String> {
     if tracks.is_empty() {
-        let answer = engine.record_start(takes, false)?;
+        let answer = engine.record_start(takes, false, false)?;
         midi.takes().forget();
         return Ok(answer);
     }
@@ -429,10 +568,34 @@ pub fn record_start(
     let loopback = engine.audio_settings().latency_offset();
     let started = engine
         .clock_offset(|| hub.now_us() * 1_000)
-        .and_then(|clock| Ok((clock, engine.record_start(takes, true)?)));
+        .and_then(|clock| Ok((clock, engine.record_start(takes, true, looped.is_some())?)));
     match started {
         Ok((clock, answer)) => {
-            hub.begin(tracks, clock, loopback, &answer["tick"], log);
+            let mut devices: Vec<String> = Vec::new();
+            for want in &tracks {
+                if !devices.contains(&want.device) {
+                    devices.push(want.device.clone());
+                }
+            }
+            let job = looped.is_some_and(|l| l.overdub).then(|| LayerJob {
+                tracks: (tracks.iter())
+                    .map(|want| (want.clone(), kit_of(want, midi).0))
+                    .collect(),
+                devices: devices.clone(),
+                clock,
+                loopback,
+                tick: answer["tick"].as_u64().unwrap_or(0),
+            });
+            hub.begin(
+                tracks,
+                devices,
+                clock,
+                loopback,
+                looped,
+                &answer["tick"],
+                job.map(|job| (engine.clone(), job)),
+                log,
+            );
             Ok(answer)
         }
         Err(e) => {
@@ -448,6 +611,10 @@ pub fn record_start(
 /// path?}` (`len` in ticks; `kit` = the text for the track's line when it had
 /// none; `measured` = whether a loopback's offset said how late the messages
 /// are; `path` = where what was played stays when a clip was not stored).
+/// Over a loop `midi` has `passes` = how many there were (the last may be cut
+/// short), `len` is one pass's, and a track has `passes: [{pass, blob}]` (from
+/// 1, those in which something was played) in place of `blob`, unless they
+/// were overdubbed into one.
 pub fn record_stop(
     engine: &Engine,
     midi: &Midi,
@@ -455,7 +622,13 @@ pub fn record_stop(
     mut put_midi: impl FnMut(&[u8]) -> Result<String, String>,
 ) -> Result<Value, String> {
     let hub = midi.takes();
-    let Some(run) = hub.running.lock().unwrap().take() else {
+    // First, as what is played goes on being kept meanwhile.
+    let layers = (hub.running.lock().unwrap().as_mut()).and_then(|run| run.layers.take());
+    if let Some(layers) = layers {
+        layers.end();
+    }
+    let taken = hub.running.lock().unwrap().take();
+    let Some(run) = taken else {
         return engine.record_stop(&[], put);
     };
     let times: Vec<u64> = (run.messages.iter())
@@ -474,31 +647,40 @@ pub fn record_stop(
         let _ = std::fs::remove_file(run.log.close());
         return Ok(answer);
     }
-    let len = answer["midi"]["len"].as_u64().unwrap_or(0);
+    let told = answer["midi"]["len"].as_u64();
+    let len = told.unwrap_or(0);
+    let lap = answer["midi"]["lap"].as_u64().filter(|lap| *lap > 0);
     let ticks: Option<Vec<i64>> = answer["midi"]["ticks"]
         .as_array()
         .map(|t| t.iter().filter_map(Value::as_i64).collect())
-        .filter(|t: &Vec<i64>| t.len() == run.messages.len());
+        .filter(|t: &Vec<i64>| told.is_some() && t.len() == run.messages.len());
     let mut kept = false;
     let tracks: Vec<Value> = (run.tracks.iter())
         .map(|want| {
             let mut told = json!({ "project": want.project, "track": want.track });
             let made = match &ticks {
-                Some(ticks) => clip(&run, want, ticks, len, midi),
+                Some(ticks) => clips(&run, want, ticks, len, lap, midi),
                 None => Err("the engine gave no places".into()),
             };
-            let stored = made.and_then(|(bytes, kit)| match bytes {
-                Some(bytes) => Ok((Some(put_midi(&bytes)?), kit)),
-                None => Ok((None, kit)),
+            let one = lap.is_none() || run.looped.is_some_and(|l| l.overdub);
+            let stored = made.and_then(|(clips, kit)| {
+                let blobs = (clips.iter())
+                    .map(|(pass, bytes)| Ok(json!({ "pass": pass + 1, "blob": put_midi(bytes)? })))
+                    .collect::<Result<Vec<Value>, String>>()?;
+                Ok((blobs, kit))
             });
             match stored {
-                Ok((Some(blob), kit)) => {
-                    told["blob"] = json!(blob);
+                Ok((blobs, _)) if blobs.is_empty() => told["empty"] = json!(true),
+                Ok((blobs, kit)) => {
+                    if one {
+                        told["blob"] = blobs[0]["blob"].clone();
+                    } else {
+                        told["passes"] = json!(blobs);
+                    }
                     if let Some(kit) = kit {
                         told["kit"] = json!(kit);
                     }
                 }
-                Ok((None, _)) => told["empty"] = json!(true),
                 Err(e) => {
                     kept = true;
                     told["error"] = json!(e);
@@ -509,8 +691,13 @@ pub fn record_stop(
         .collect();
     let path = run.log.close();
     answer["midi"] = json!({
-        "len": len, "measured": run.loopback.is_some(), "tracks": tracks,
+        "len": lap.map_or(len, |lap| len.min(lap)),
+        "measured": run.loopback.is_some(),
+        "tracks": tracks,
     });
+    if let Some(lap) = lap {
+        answer["midi"]["passes"] = json!(len.div_ceil(lap));
+    }
     if kept {
         answer["midi"]["path"] = json!(path.to_string_lossy());
     } else {
@@ -519,19 +706,33 @@ pub fn record_stop(
     Ok(answer)
 }
 
-/// A clip's file and, for drums whose track names no kit, the kit it was
-/// played with.
-type Clip = (Option<Vec<u8>>, Option<String>);
+/// The kit a drum track is read with, and its text where it is the port's
+/// own (the track names none).
+fn kit_of(want: &MidiTrackWant, midi: &Midi) -> (Option<Kit>, Option<String>) {
+    let own = (want.is_drums() && want.kit.is_none()).then(|| midi.kit_text(&want.device));
+    let kit = want.is_drums().then(|| {
+        let text = want.kit.as_ref().or(own.as_ref());
+        Kit::from_text(text.map_or("gm", String::as_str))
+    });
+    (kit, own)
+}
 
-/// The clip of a track; no bytes when no note was played.
-fn clip(
+/// A track's clips' files with their passes (from 0), and, for drums whose
+/// track names no kit, the kit they were played with.
+type Clips = (Vec<(u32, Vec<u8>)>, Option<String>);
+
+/// The clips of a track, those without notes left out: one, or over a loop
+/// (`lap`) one for each pass that is no overdub.
+fn clips(
     run: &Running,
     want: &MidiTrackWant,
     ticks: &[i64],
     len: u64,
+    lap: Option<u64>,
     midi: &Midi,
-) -> Result<Clip, String> {
-    let len = u32::try_from(len).map_err(|_| "too long".to_string())?;
+) -> Result<Clips, String> {
+    let ticks_of = |v: u64| u32::try_from(v).map_err(|_| "too long".to_string());
+    let len = ticks_of(len)?;
     let device = run.devices.iter().position(|d| *d == want.device);
     let messages: Vec<Recorded> = (run.messages.iter().zip(ticks))
         .filter(|(m, _)| Some(m.device) == device)
@@ -541,14 +742,28 @@ fn clip(
             bytes: m.bytes,
         })
         .collect();
-    let own = (want.is_drums() && want.kit.is_none()).then(|| midi.kit_text(&want.device));
-    let kit = want.is_drums().then(|| {
-        let text = want.kit.as_ref().or(own.as_ref());
-        Kit::from_text(text.map_or("gm", String::as_str))
-    });
-    let clip = MidiClip::from_take(&messages, len, kit.as_ref());
-    let bytes = (!clip.notes().is_empty()).then(|| clip.to_smf());
-    Ok((bytes, own))
+    let (kit, own) = kit_of(want, midi);
+    let made = match lap {
+        None => vec![(0, MidiClip::from_take(&messages, len, kit.as_ref()))],
+        Some(lap) => {
+            let over = run.looped.is_some_and(|l| l.overdub);
+            let passes = MidiClip::passes(&messages, len, ticks_of(lap)?, kit.as_ref(), over);
+            if over {
+                let all = passes.iter();
+                let all = all.fold(MidiClip::default(), |all, (_, clip)| all.with(clip, 0));
+                vec![(0, all)]
+            } else {
+                passes
+            }
+        }
+    };
+    let made = made
+        .into_iter()
+        .filter(|(_, clip)| !clip.notes().is_empty());
+    Ok((
+        made.map(|(pass, clip)| (pass, clip.to_smf())).collect(),
+        own,
+    ))
 }
 
 #[cfg(test)]
@@ -642,7 +857,7 @@ mod tests {
         engine.start().unwrap();
         let tempo = json!({ "bpm": 240, "beatsPerBar": 4 });
         engine.call("transport.tempo", tempo).unwrap();
-        let start = |tracks: Vec<MidiTrackWant>| record_start(&engine, &midi, &[], tracks);
+        let start = |tracks: Vec<MidiTrackWant>| record_start(&engine, &midi, &[], tracks, None);
         let logs = || {
             let run = midi.takes().running.lock().unwrap();
             run.as_ref().map(|r| r.log.path.clone())
@@ -747,6 +962,106 @@ mod tests {
         engine.shutdown();
     }
 
+    #[test]
+    fn a_loops_passes_are_takes_or_one_overdubbed_clip() {
+        use crate::engine::tests::{counted_in, engine};
+        let engine = engine();
+        let midi = Midi::new(std::env::temp_dir().join("band-sheets-no-such/midi.json"));
+        engine.start().unwrap();
+        let call = |method: &str, p: Value| engine.call(method, p).unwrap();
+        call("master.gain", json!({ "gain": 0 }));
+        call("project.set", json!({ "id": "song" }));
+        let empty = json!({ "project": "song", "track": "m1", "instrument": "lead", "notes": [] });
+        call("midi.set", empty.clone());
+        // A pass is a second.
+        call("transport.tempo", json!({ "bpm": 240, "beatsPerBar": 4 }));
+        let bars = json!({ "on": true, "startBar": 1, "endBar": 2 });
+        call("transport.loop", bars);
+        let pass = || engine.status().meters.unwrap()["recording"]["pass"].as_u64();
+        let until = |done: &dyn Fn() -> bool| {
+            let end = Instant::now() + Duration::from_secs(5);
+            while !done() {
+                assert!(Instant::now() < end, "it never came");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let hit = |key: u8| {
+            midi.feed("D1", &[0x90, key, 100]);
+            std::thread::sleep(Duration::from_millis(100));
+            midi.feed("D1", &[0x80, key, 0]);
+        };
+        // A key in the first pass and one in the third, stopped in the fourth.
+        let record = |overdub: bool, heard: &dyn Fn()| {
+            let tracks = vec![want("m1", "D1", "lead"), want("m2", "aD5", "drums")];
+            let looped = Some(MidiLoop { overdub });
+            // The audio thread stops a moment after a stop was answered.
+            until(&|| {
+                engine
+                    .status()
+                    .meters
+                    .is_some_and(|m| m["playing"] == false)
+            });
+            record_start(&engine, &midi, &[], tracks, looped).unwrap();
+            counted_in(&engine);
+            std::thread::sleep(Duration::from_millis(200));
+            hit(60);
+            until(&|| pass() == Some(2));
+            heard();
+            until(&|| pass() == Some(3));
+            std::thread::sleep(Duration::from_millis(200));
+            hit(64);
+            until(&|| pass() == Some(4));
+            let mut clips = Vec::new();
+            let audio = |_: &Path| -> Result<String, String> { panic!("no takes") };
+            let done = record_stop(&engine, &midi, audio, |bytes| {
+                clips.push(MidiClip::from_smf(bytes).unwrap());
+                Ok(format!("{}.mid", clips.len()))
+            });
+            (done.unwrap()["midi"].clone(), clips)
+        };
+        let peak = || {
+            let meters = engine.status().meters.unwrap();
+            let peak = &meters["channels"]["song"]["track"]["m1"][0];
+            peak.as_f64().unwrap_or(0.0)
+        };
+        let keys = |clip: &MidiClip| -> Vec<u8> { clip.notes().iter().map(|n| n.key).collect() };
+
+        let silent = || {
+            let end = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < end {
+                assert!(peak() < 1e-3, "a take does not sound in the next");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        };
+        let (told, clips) = record(false, &silent);
+        assert_eq!((&told["len"], &told["passes"]), (&json!(3_840), &json!(4)));
+        assert_eq!(
+            told["tracks"],
+            json!([
+                { "project": "song", "track": "m1", "passes": [
+                    { "pass": 1, "blob": "1.mid" }, { "pass": 3, "blob": "2.mid" }] },
+                { "project": "song", "track": "m2", "empty": true },
+            ])
+        );
+        assert_eq!(clips.iter().map(keys).collect::<Vec<_>>(), [[60], [64]]);
+        assert!(clips.iter().all(|c| c.notes()[0].at < 1_920));
+
+        let (told, clips) = record(true, &|| until(&|| peak() > 0.02));
+        assert_eq!(told["tracks"][0]["blob"], "1.mid");
+        assert_eq!(told["passes"], 4);
+        let mut both = keys(&clips[0]);
+        both.sort_unstable();
+        assert_eq!((clips.len(), both), (1, vec![60, 64]));
+        // The page's notes are the track's again.
+        assert_eq!(
+            Value::Object(engine.midi_params("song", "m1").unwrap()),
+            empty
+        );
+        call("transport.play", json!({}));
+        silent();
+        engine.shutdown();
+    }
+
     /// The first moment (ms from the window's start) a hit is heard: over a
     /// tenth of the window's peak, and well over what was there before.
     fn onset(samples: &[f32], rate: f64) -> Option<f64> {
@@ -801,7 +1116,7 @@ mod tests {
                 .map(|c| WantedTake { channels: vec![c] })
                 .collect();
             let tracks = vec![want("m1", &device, "drums")];
-            let started = record_start(&engine, &midi, &takes, tracks).unwrap();
+            let started = record_start(&engine, &midi, &takes, tracks, None).unwrap();
             println!("{started}");
             counted_in(&engine);
             println!("PLAY");
