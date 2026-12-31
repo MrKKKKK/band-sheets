@@ -7,6 +7,7 @@ mod flac;
 mod import;
 mod mcp;
 mod midi;
+mod midi_edit;
 mod midi_take;
 mod midi_track;
 mod panel;
@@ -56,6 +57,7 @@ pub fn run() {
                 app.path().app_config_dir().ok(),
                 app.path().app_local_data_dir().ok(),
             )));
+            app.manage(midi_edit::state(app.path().app_local_data_dir().ok()));
             app.manage(drops::Drops::default());
             app.manage(panel::state(app.path().app_config_dir().ok()));
             Ok(())
@@ -147,6 +149,11 @@ pub fn run() {
             engine::engine_midi_notes,
             engine::engine_recorded_midi,
             engine::engine_midi_merge,
+            midi_edit::midi_edit_open,
+            midi_edit::midi_edit_change,
+            midi_edit::midi_edit_save,
+            midi_edit::midi_edit_saved,
+            midi_edit::midi_edit_close,
             drops::import_drops,
             import::import_pick,
             import::import_start,

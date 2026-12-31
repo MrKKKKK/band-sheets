@@ -437,7 +437,7 @@ pub fn song_calls(calls: Vec<PageCall>, skip: &[Value], names: &Names) -> Result
                 }
             }
             "midi.set" => {
-                let track = midi_track(&params, names.blob)?;
+                let track = midi_track(&params, names.blob, &|_| None)?;
                 let waiting = track.waiting.iter();
                 let waiting = waiting.map(|id| json!({ "id": id, "state": "waiting" }));
                 song.notes.clips.extend(waiting);

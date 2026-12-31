@@ -19,6 +19,8 @@ pub struct MidiTrack {
     pub waiting: Vec<String>,
     /// Clips that cannot be read, and why.
     pub failed: Vec<(String, String)>,
+    /// A clip of it is being edited: what sounds is not cut.
+    pub edited: bool,
 }
 
 impl MidiTrack {
@@ -38,10 +40,14 @@ impl MidiTrack {
 /// [{id, blob, tick, in, len}], mute?}` (`sound` = the instrument, `kit` as
 /// in the track's line, `transpose` in semitones, never for drums; `in` and
 /// `len` in ticks of the file), or `{project, track, mute}` alone. `blob`
-/// finds a file by its name (none = it has not come).
+/// finds a file by its name (none = it has not come). A clip with `edit` =
+/// the number of one that is open for editing plays what `edited` gives for
+/// it, before it is a file ([`crate::midi_edit`]); one that is closed, its
+/// blob.
 pub fn midi_track(
     params: &Map<String, Value>,
     blob: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
+    edited: &dyn Fn(u32) -> Option<MidiClip>,
 ) -> Result<MidiTrack, String> {
     let mut track = MidiTrack::default();
     for key in ["project", "track", "mute"] {
@@ -100,7 +106,10 @@ pub fn midi_track(
         let tick = ticks("tick")?;
         let within = |key: &str| ticks(key).map(|t| u32::try_from(t).unwrap_or(u32::MAX));
         let (start, len) = (within("in")?, within("len")?);
-        match read(name, blob) {
+        let open = clip.get("edit").and_then(Value::as_u64);
+        let open = open.and_then(|id| edited(u32::try_from(id).ok()?));
+        track.edited |= open.is_some();
+        match open.map_or_else(|| read(name, blob), |clip| Ok(Some(clip))) {
             Ok(Some(all)) => {
                 for n in all.cut(start, len).sounding(&sounds) {
                     let at = tick.saturating_add(u64::from(n.at));
@@ -237,6 +246,7 @@ pub mod tests {
                 ],
             })),
             &blob,
+            &|_| None,
         )
         .unwrap();
         // The first begins before `in`, the last of the cut ends with it.
@@ -254,6 +264,34 @@ pub mod tests {
         assert_eq!(answer["failed"][1]["error"], "not a blob");
         std::fs::remove_file(&path).unwrap();
         std::fs::remove_file(&broken).unwrap();
+    }
+
+    #[test]
+    fn an_open_clip_plays_before_it_is_a_file() {
+        let path = file("open", &[(0, 480, 60)]);
+        let edited = |id: u32| {
+            let blob = |_: &str| Ok(Some(path.clone()));
+            let clip = read("a.mid", &blob).unwrap().unwrap();
+            let mut editing = band_sheets_core::midi_edit::Editing::new(&clip, 0, 3840, None);
+            let up = json!({ "op": "move", "ids": [0], "ticks": 240, "keys": 1 });
+            editing.apply(&serde_json::from_value(up).unwrap()).unwrap();
+            (id == 7).then(|| editing.clip())
+        };
+        let set = |edit: u32| {
+            let clips = json!([{ "id": "c", "blob": "a.mid", "edit": edit, "tick": 960,
+                "in": 0, "len": 3840 }]);
+            let params = params(json!({ "project": "p", "track": "k", "sound": "chords",
+                "clips": clips }));
+            midi_track(&params, &|_| Ok(Some(path.clone())), &edited).unwrap()
+        };
+        let open = set(7);
+        assert_eq!(open.params["notes"], json!([[1200, 480, 61, 100]]));
+        assert!(open.edited);
+        // Closed: its file again.
+        let closed = set(8);
+        assert_eq!(closed.params["notes"], json!([[960, 480, 60, 100]]));
+        assert!(!closed.edited);
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
@@ -281,6 +319,7 @@ pub mod tests {
                     "transpose": 3, "kit": kit,
                     "clips": [{ "id": "c", "blob": "a.mid", "tick": 0, "in": 0, "len": 3840 }] })),
                 &|_| Ok(Some(path.clone())),
+                &|_| None,
             )
             .unwrap();
             let notes = track.params["notes"].as_array().unwrap();
@@ -294,7 +333,7 @@ pub mod tests {
     #[test]
     fn a_mute_goes_alone_and_nonsense_is_refused() {
         let none = |_: &str| -> Result<Option<PathBuf>, String> { Ok(None) };
-        let ask = |v: Value| midi_track(&params(v), &none);
+        let ask = |v: Value| midi_track(&params(v), &none, &|_| None);
         let mute = json!({ "project": "p", "track": "m1", "mute": true });
         assert_eq!(Value::Object(ask(mute.clone()).unwrap().params), mute);
         let clip = json!({ "id": "c", "blob": "a.mid", "tick": 0, "in": 0, "len": 9 });
