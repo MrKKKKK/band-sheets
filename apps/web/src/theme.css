@@ -122,6 +122,9 @@
   --arrange-audio-wave: #a9c3fa;
   --arrange-midi-bg: #232a36; /* D11: a MIDI clip */
   --arrange-midi-edge: #2fb5a0;
+  --arrange-live-bg: #3a2222; /* D11: a MIDI clip being recorded */
+  --arrange-live-edge: #e5574a;
+  --arrange-live-text: #ffb4ab;
   --arrange-lead-bg: #1d3a52;
   --arrange-lead-edge: #4aa3df;
   --arrange-lead-text: #c4e4fa;

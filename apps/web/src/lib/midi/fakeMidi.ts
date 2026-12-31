@@ -3,6 +3,7 @@
  * a control as the Rust side would see it (a waiting learn takes it, else
  * its mapped action goes to `nextAction`).
  */
+import type { WantedMidi } from '../engine/takes';
 import { TALK_ACTION } from './midi';
 import type {
   MidiAction,
@@ -20,6 +21,8 @@ export interface FakeMidi extends MidiCommands {
   press(trigger: MidiTrigger, device: string): void;
   /** … and let go of. */
   release(trigger: MidiTrigger, device: string): void;
+  /** The tracks of each `monitor` call. */
+  monitored: (readonly WantedMidi[])[];
   /** Whether a learn is waiting. */
   learning(): boolean;
   /** Ports found by the next `devices()` / `inputs()` call. */
@@ -62,7 +65,12 @@ export function createFakeMidi(
     } else queue.push(press);
   };
 
+  const monitored: FakeMidi['monitored'] = [];
   return {
+    monitored,
+    monitor: async (tracks) => {
+      monitored.push(tracks);
+    },
     devices: async () => ({ ...devices, inputs: [...devices.inputs] }),
     inputs: async () => ({ ...devices, inputs: [...devices.inputs] }),
     mappings: async () => copy(),

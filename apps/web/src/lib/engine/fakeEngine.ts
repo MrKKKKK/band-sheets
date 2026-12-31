@@ -126,13 +126,19 @@ export function withTrackMidi(
   song: string,
   track: string,
   device: string | null,
+  live = (settings.trackMidi ?? []).some(
+    (x) => x.song === song && x.track === track && x.live,
+  ),
 ): AudioSettings {
   const kept = (settings.trackMidi ?? []).filter(
     (x) => x.song !== song || x.track !== track,
   );
   return {
     ...settings,
-    trackMidi: device === null ? kept : [...kept, { song, track, device }],
+    trackMidi:
+      device === null
+        ? kept
+        : [...kept, { song, track, device, ...(live ? { live } : {}) }],
   };
 }
 
@@ -329,8 +335,9 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       };
       return audio;
     },
-    setTrackMidi: async (song, track, device) => {
-      audio = withTrackMidi(audio, song, track, device);
+    recordedMidi: async () => null,
+    setTrackMidi: async (song, track, device, live) => {
+      audio = withTrackMidi(audio, song, track, device, live);
       return audio;
     },
     setSend: async (send) => {

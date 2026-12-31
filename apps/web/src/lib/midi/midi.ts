@@ -4,6 +4,7 @@
  * shows. The JSON mirrors `band_sheets_core::midi`.
  */
 import type { MessageKey } from '../i18n/i18n';
+import type { WantedMidi } from '../engine/takes';
 import type { DesktopInvoke } from '../sync/desktopSync';
 
 export type TriggerKind = 'note' | 'cc' | 'program';
@@ -169,6 +170,11 @@ export interface MidiCommands {
   clear(action: MidiAction): Promise<MidiMappings>;
   /** The next mapped press (or release), or null after ≤ 20 s without one. */
   nextAction(): Promise<MidiPress | null>;
+  /**
+   * The MIDI tracks that sound in ICE while played, all of them each time
+   * (D11); the engine has their `midi.set`.
+   */
+  monitor(tracks: readonly WantedMidi[]): Promise<void>;
 }
 
 export function desktopMidi(invoke: DesktopInvoke): MidiCommands {
@@ -182,6 +188,7 @@ export function desktopMidi(invoke: DesktopInvoke): MidiCommands {
     cancelLearn: () => call('learn_cancel'),
     clear: (action) => call('clear', { action }),
     nextAction: () => call('next_action'),
+    monitor: (tracks) => call('monitor', { tracks }),
   };
 }
 

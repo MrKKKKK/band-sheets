@@ -71,3 +71,76 @@
   color: var(--frame-text-muted);
   font-size: 11px;
 }
+
+.live {
+  position: absolute;
+  z-index: 1;
+  top: 4px;
+  bottom: 4px;
+  box-sizing: border-box;
+  overflow: hidden;
+  border: 1.5px solid var(--arrange-live-edge);
+  border-radius: 4px;
+  background: var(--arrange-live-bg);
+  color: var(--arrange-live-text);
+  pointer-events: none;
+}
+
+.live > span {
+  display: block;
+  padding: 2px 6px;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.liveField {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 10px 0;
+}
+
+.liveField > span:first-child,
+.liveField p {
+  margin: 0;
+  color: var(--frame-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.switchRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.switch.switch {
+  display: inline-flex;
+  box-sizing: border-box;
+  width: 36px;
+  min-width: 36px;
+  height: 20px;
+  min-height: 20px;
+  padding: 1px;
+  border: 1px solid var(--frame-text-muted);
+  border-radius: 999px;
+  background: var(--frame-border);
+  cursor: pointer;
+}
+
+.switch > span {
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  background: var(--frame-text);
+}
+
+.switch[aria-checked='true'] {
+  justify-content: flex-end;
+  background: var(--arrange-midi-edge);
+}
+
+.switch:disabled {
+  cursor: default;
+  opacity: 0.5;
+}

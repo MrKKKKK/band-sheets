@@ -12,14 +12,13 @@ export function controlPorts({ mappings }: MidiMappings): string[] {
   return [...new Set(mappings.flatMap((m) => m.device ?? []))];
 }
 
-/** The port `song`'s `track` listens to; null = none. */
+/** What `song`'s `track` listens to; null = nothing. */
 export function trackMidiFor(
   kept: readonly TrackMidi[] | undefined,
   song: string | null,
   track: string,
-): string | null {
-  const mine = kept?.find((x) => x.song === song && x.track === track);
-  return mine?.device ?? null;
+): TrackMidi | null {
+  return kept?.find((x) => x.song === song && x.track === track) ?? null;
 }
 
 /**

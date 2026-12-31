@@ -49,8 +49,16 @@ import {
   type PeaksEntry,
 } from '../../hooks/useBlobPeaks';
 import { useTrackMidi, type TrackMidiPorts } from '../../hooks/useTrackMidi';
+import type { LiveMidi } from '../../hooks/useLiveMidi';
 import { portForNewTrack, soundOfPort } from '../../lib/midi/trackMidi';
-import { AddTrack, ClipNotes, MidiInputField, TrackIcon } from './MidiParts';
+import {
+  AddTrack,
+  ClipNotes,
+  LiveClip,
+  LiveSwitch,
+  MidiInputField,
+  TrackIcon,
+} from './MidiParts';
 import {
   DEFAULT_ARRANGE_ZOOM,
   arrangeModel,
@@ -192,6 +200,10 @@ export type ArrangeViewProps = {
   > | null;
   /** The MIDI ports, for the MIDI tracks' instruments; null = none here. */
   midi?: TrackMidiPorts | null;
+  /** What is played on the MIDI tracks being recorded; null = nothing. */
+  liveMidi?: LiveMidi | null;
+  /** A MIDI track's instrument, or its switch, was changed and kept. */
+  onInstrument?(): void;
   /** The open song's id (the tracks' input channels are kept per song). */
   songId?: string | null;
   /** The engine runs (peaks are only asked then). */
@@ -339,6 +351,8 @@ function Arrange({
   tick,
   playing,
   locked,
+  liveMidi = null,
+  onInstrument,
   recording,
   armed,
   onArm,
@@ -538,16 +552,30 @@ function Arrange({
         say(t('arrange.inspector.inputFailed', { error: String(e) })),
     );
   };
+  const setLive = (id: string, on: boolean) => {
+    if (recording) return;
+    const track = trackName(id);
+    instruments.set(id, instruments.deviceOf(id), on).then(
+      () => {
+        say(t(on ? 'arrange.edit.liveOn' : 'arrange.edit.liveOff', { track }));
+        onInstrument?.();
+      },
+      (e: unknown) =>
+        say(t('arrange.inspector.inputFailed', { error: String(e) })),
+    );
+  };
   const setInstrument = (id: string, device: string | null) => {
     if (recording) return;
     const track = trackName(id);
     instruments.set(id, device).then(
-      () =>
+      () => {
+        onInstrument?.();
         say(
           device === null
             ? t('arrange.edit.midiInputNone', { track })
             : t('arrange.edit.midiInput', { track, device }),
-        ),
+        );
+      },
       (e: unknown) =>
         say(t('arrange.inspector.inputFailed', { error: String(e) })),
     );
@@ -1680,6 +1708,13 @@ function Arrange({
           onChange={(device) => setInstrument(id, device)}
         />
       )}
+      liveField={(id) => (
+        <LiveSwitch
+          on={instruments.liveOf(id)}
+          disabled={instruments.deviceOf(id) === null}
+          onChange={(on) => setLive(id, on)}
+        />
+      )}
       read={read}
       recording={recording}
       onOpenMix={onOpenMix}
@@ -1974,6 +2009,16 @@ function Arrange({
                     data-track-id={track.id}
                   >
                     {track.clips.map((c) => clipButton(c, track.sound))}
+                    {liveMidi?.notes.has(track.id) ? (
+                      <LiveClip
+                        notes={liveMidi.notes.get(track.id)!}
+                        start={liveMidi.start}
+                        end={tick}
+                        zoom={zoom}
+                        dots={track.sound === 'drums'}
+                        testId={`live-${track.id}`}
+                      />
+                    ) : null}
                     {ghosts.filter((g) => g.track === track.id).map(ghostClip)}
                     {hoverAt?.track === track.id ? (
                       <DropMark
@@ -2161,11 +2206,13 @@ function Inspector({
   input,
   notes,
   instrumentField,
+  liveField,
   onOpenMix,
 }: {
   notes: ReadonlyMap<string, NotesEntry>;
   /** A MIDI track's 「入力の機器」. */
   instrumentField(track: string): ReactNode;
+  liveField(track: string): ReactNode;
   onOpenMix?(key: RowKey): void;
   model: ArrangeModel;
   selected: Selection;
@@ -2302,6 +2349,7 @@ function Inspector({
                 sound={track.sound}
                 onChange={(sound) => actions.setTrackSound(track.id, sound)}
               />
+              {liveField(track.id)}
             </>
           )}
           {insertsRow(trackKey(track.id))}

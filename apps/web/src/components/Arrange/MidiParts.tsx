@@ -70,6 +70,85 @@ export const ClipNotes = memo(function ClipNotes({
   );
 });
 
+/** What is being recorded on a MIDI track: up to the playhead. */
+export function LiveClip({
+  notes,
+  start,
+  end,
+  zoom,
+  dots,
+  testId,
+}: {
+  notes: readonly BlobNote[];
+  start: number;
+  end: number;
+  zoom: number;
+  dots: boolean;
+  testId: string;
+}) {
+  const t = useT();
+  const len = Math.max(1, end - start);
+  return (
+    <div
+      className={styles.live}
+      style={{
+        left: xOfTick(start, zoom),
+        width: Math.max(6, xOfTick(len, zoom)),
+      }}
+      data-testid={testId}
+    >
+      <span>{t('arrange.clip.liveMidi')}</span>
+      <ClipNotes
+        notes={notes}
+        from={0}
+        len={len}
+        zoom={zoom}
+        dots={dots}
+        testId={`${testId}-notes`}
+      />
+    </div>
+  );
+}
+
+/** 「弾いた音を ICE で鳴らす」: off at first, drums and pianos sound themselves. */
+export function LiveSwitch({
+  on,
+  disabled,
+  onChange,
+}: {
+  on: boolean;
+  /** No instrument is chosen. */
+  disabled: boolean;
+  onChange(on: boolean): void;
+}) {
+  const t = useT();
+  const id = useId();
+  return (
+    <div className={styles.liveField}>
+      <span id={`${id}-label`}>{t('arrange.inspector.live')}</span>
+      <span className={styles.switchRow}>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={on}
+          aria-labelledby={`${id}-label`}
+          aria-describedby={`${id}-note`}
+          disabled={disabled}
+          className={styles.switch}
+          onClick={() => onChange(!on)}
+          data-testid="arrange-track-live"
+        >
+          <span />
+        </button>
+        <span aria-hidden="true">
+          {t(on ? 'arrange.inspector.liveOn' : 'arrange.inspector.liveOff')}
+        </span>
+      </span>
+      <p id={`${id}-note`}>{t('arrange.inspector.liveNote')}</p>
+    </div>
+  );
+}
+
 /** 「＋ トラック ▾」: an audio track or a MIDI one. */
 export function AddTrack({
   open,

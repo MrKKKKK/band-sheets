@@ -82,6 +82,8 @@ import {
   togglePart,
 } from '../../lib/engine/session';
 import { useMidi, useMidiActions } from '../../hooks/useMidiActions';
+import { useLiveMidi } from '../../hooks/useLiveMidi';
+import { useMidiMonitor } from '../../hooks/useMidiMonitor';
 import { useMidiMappings } from '../../hooks/useMidiMappings';
 import {
   MIDI_ACTIONS,
@@ -670,6 +672,25 @@ export function WorkspaceFrame({
   };
   const running = audio.status?.state === 'running';
   const midi = useMidi();
+  const heard = useMidiMonitor({
+    engine,
+    midi,
+    songId,
+    project: audio.project,
+    tracks: audio.song?.midi,
+    armed: audio.armed,
+    running,
+    prepare: audio.prepare,
+  });
+  const take = meters?.recording;
+  const liveMidi = useLiveMidi(
+    engine,
+    take?.started && audio.song?.midi?.some((m) => audio.armed.includes(m.id))
+      ? take.tick
+      : null,
+    tick,
+    audio.bpm,
+  );
   const hello = audio.status?.hello ?? null;
   const recording = audio.recording;
   const elapsed = Math.floor(audio.recordedSeconds);
@@ -1126,6 +1147,8 @@ export function WorkspaceFrame({
             isSet={songId !== null && isSetId(songId)}
             imports={imports}
             midi={midi}
+            liveMidi={liveMidi}
+            onInstrument={() => void heard.read()}
             onOpenMix={(key) => {
               setMixStrip(key);
               onView('mix');

@@ -56,6 +56,7 @@ const PANEL_MIDI: MidiCommands = {
   cancelLearn: noMidi,
   clear: noMidi,
   nextAction: noMidi,
+  monitor: noMidi,
 };
 
 export function PopoutScreen({

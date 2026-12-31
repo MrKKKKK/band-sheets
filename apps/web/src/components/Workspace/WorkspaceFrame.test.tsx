@@ -1655,6 +1655,49 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         expect(edit).toHaveBeenCalledTimes(1);
       });
 
+      it('sounds and draws what is played on armed tracks', async () => {
+        const engine = four();
+        const midi = createFakeMidi({ inputs: ['aD5', 'D1'] });
+        await engine.setTrackMidi('s1', 'm1', 'aD5');
+        await engine.setTrackMidi('s1', 'm2', 'D1', true);
+        const frame = (songId: string) => (
+          <MidiProvider commands={midi}>
+            {arrange(engine, editable(MIDI), songId)}
+          </MidiProvider>
+        );
+        const text = editable(MIDI);
+        const view = render(
+          <MidiProvider commands={midi}>{arrange(engine, text)}</MidiProvider>,
+        );
+        arm('ドラム', 'ピアノ');
+        // Only the one switched on; the engine starts for it.
+        await waitFor(() => expect(midi.monitored).toHaveLength(1));
+        expect(midi.monitored[0]).toEqual([
+          expect.objectContaining({ track: 'm2', device: 'D1' }),
+        ]);
+        await waitFor(async () =>
+          expect((await engine.status()).state).toBe('running'),
+        );
+        await record(engine);
+        engine.playNote('D1', 60, 90);
+        engine.advance(0.5);
+        await waitFor(() =>
+          expect(
+            screen
+              .getByTestId('live-m2-notes')
+              .querySelector('path')
+              ?.getAttribute('d'),
+          ).toMatch(/^M/),
+        );
+        expect(screen.getByTestId('live-m1')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await waitFor(() => expect(text.get()).toContain('midi-2 | m2 |'));
+        await waitFor(() => expect(screen.queryByTestId('live-m2')).toBeNull());
+        // Another song: nothing of this one sounds any more.
+        view.rerender(frame('s2'));
+        await waitFor(() => expect(midi.monitored.at(-1)).toEqual([]));
+      });
+
       it('records MIDI alone, and says which track heard nothing', async () => {
         const engine = four();
         await engine.setTrackMidi('s1', 'm1', 'aD5');
