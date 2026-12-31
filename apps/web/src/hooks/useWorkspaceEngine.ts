@@ -1627,7 +1627,10 @@ export function useWorkspaceEngine(
         wantedMidi.length > 0 && wanted.length === 0 && now?.loop
           ? loopTicks(now.loop, beats)
           : null;
-      if ((await editingRef.current?.settle()) === false) {
+      if (songGone()) return;
+      const settled = await editingRef.current?.settle();
+      if (songGone()) return;
+      if (settled === false) {
         // What is played over it would go onto the clip as it was.
         setMessage(t('workspace.record.clipNotSaved'));
         return;

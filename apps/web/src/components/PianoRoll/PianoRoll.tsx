@@ -183,10 +183,12 @@ export function PianoRoll({
   const width = Math.max(1, Math.ceil(clip.len * scale));
   // Ctrl + wheel zooms where the pointer is.
   const scaleRef = useRef(scale);
+  const drawnScale = useRef(scale);
   const keepAt = useRef<{ tick: number; x: number } | null>(null);
   const ours = useRef<number | null>(null);
   useLayoutEffect(() => {
     scaleRef.current = scale;
+    drawnScale.current = scale;
     const el = scroller.current;
     if (el && keepAt.current) {
       el.scrollLeft = keepAt.current.tick * scale - keepAt.current.x;
@@ -209,6 +211,8 @@ export function PianoRoll({
       // Several turns may come before one is drawn.
       keepAt.current ??= { tick: (el.scrollLeft + x) / now, x };
       scaleRef.current = next;
+      // Back where it was: nothing will be drawn.
+      if (next === drawnScale.current) keepAt.current = null;
       setZoom(next);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
@@ -471,6 +475,8 @@ export function PianoRoll({
     if (tool === 'draw') {
       if (p.x >= width) return;
       const at = lineAt(p.x);
+      // The picture is a part of a pixel wider than the clip.
+      if (at >= end) return;
       const len = Math.min(end, at + grid) - at;
       show({ ...start, kind: 'draw', at, len, key: keyOfY(p.y) });
       return;
@@ -600,6 +606,8 @@ export function PianoRoll({
         return;
       }
       e.currentTarget.setPointerCapture?.(e.pointerId);
+      // For Esc.
+      surface.current?.focus({ preventScroll: true });
       strengthNotes.current = drawable(p.x);
     }
     const d = dragRef.current;
