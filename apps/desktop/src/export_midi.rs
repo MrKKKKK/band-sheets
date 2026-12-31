@@ -3,6 +3,7 @@
 //! the page waits; where it goes is chosen in Rust's dialog, like an audio
 //! file ([`crate::export`]), whose folder per song it shares.
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -87,8 +88,14 @@ fn put(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut part = path.as_os_str().to_owned();
     part.push(format!(".{}.part", std::process::id()));
     let part = PathBuf::from(part);
-    let done = std::fs::write(&part, bytes).and_then(|()| std::fs::rename(&part, path));
-    done.map_err(|e| {
+    let write = || {
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, path)
+    };
+    write().map_err(|e| {
         let _ = std::fs::remove_file(&part);
         format!("{}: {e}", path.display())
     })

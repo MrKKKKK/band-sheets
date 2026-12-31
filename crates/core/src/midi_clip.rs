@@ -518,8 +518,7 @@ impl MidiClip {
 
     /// Its first `len` ticks for another program's file, on `channel`: drums
     /// as the General MIDI keys they sound as, and without the kit's own
-    /// controllers; keys as they are. What a controller still holds at the
-    /// end is let go of there: a pedal must not reach into the next clip.
+    /// controllers; keys as they are.
     pub(crate) fn for_others(&self, len: u32, channel: u8, kit: Option<&Kit>) -> Self {
         let clip = self.cut(0, len);
         if let Some(kit) = kit {
@@ -535,27 +534,36 @@ impl MidiClip {
             return Self::new(notes.collect(), Vec::new());
         }
         let notes = clip.notes.iter().map(|n| Note { channel, ..*n });
-        let mut events: Vec<Event> = (clip.events.iter())
-            .map(|e| Event { channel, ..*e })
-            .collect();
+        let events = clip.events.iter().map(|e| Event { channel, ..*e });
+        Self::new(notes.collect(), events.collect())
+    }
+
+    /// What a controller of its one channel still holds is let go of at
+    /// `at`: a pedal must not reach into what comes later.
+    pub(crate) fn let_go(mut self, at: u32) -> Self {
         let mut held = Held::default();
-        events.iter().for_each(|e| held.put(*e));
-        let rest = held.0.iter().filter_map(|e| match e.change {
-            // The modulation wheel and the pedals.
-            Change::Control {
-                number: number @ (1 | 64..=67),
-                value: 1..,
-            } => Some(Change::Control { number, value: 0 }),
-            Change::Bend { value } if value != NO_BEND => Some(Change::Bend { value: NO_BEND }),
-            Change::ChannelPressure { value: 1.. } => Some(Change::ChannelPressure { value: 0 }),
-            _ => None,
+        self.events.iter().for_each(|e| held.put(*e));
+        let rest = held.0.iter().filter_map(|e| {
+            let change = match e.change {
+                // The modulation wheel and the pedals.
+                Change::Control {
+                    number: number @ (1 | 64..=69),
+                    value: 1..,
+                } => Some(Change::Control { number, value: 0 }),
+                Change::Bend { value } if value != NO_BEND => Some(Change::Bend { value: NO_BEND }),
+                Change::ChannelPressure { value: 1.. } => {
+                    Some(Change::ChannelPressure { value: 0 })
+                }
+                _ => None,
+            };
+            change.map(|change| Event {
+                at,
+                channel: e.channel,
+                change,
+            })
         });
-        events.extend(rest.map(|change| Event {
-            at: len,
-            channel,
-            change,
-        }));
-        Self::new(notes.collect(), events)
+        self.events.extend(rest);
+        Self::new(self.notes, self.events)
     }
 
     /// The Standard MIDI File (format 0).

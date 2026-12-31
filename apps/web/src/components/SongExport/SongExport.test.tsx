@@ -597,6 +597,7 @@ describe('writing the MIDI tracks to a .mid (#340)', () => {
       null,
       { refused: 'syncFolder' },
       { refused: 'empty', waiting: ['midi-1'], failed: [] },
+      { refused: 'empty', waiting: [], failed: [] },
     ];
     render(<Frame exports={exports} song={MIDI_SONG} />);
     await open();
@@ -607,7 +608,15 @@ describe('writing the MIDI tracks to a .mid (#340)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('同期フォルダ');
     await press('書き出す…');
     await waitFor(() =>
-      expect(screen.getByRole('alert')).toHaveTextContent('音符がありません'),
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '読めないクリップ：ピアノ の midi-1（1 小節目）',
+      ),
+    );
+    await press('書き出す…');
+    await waitFor(() =>
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '音符がありませんでした。',
+      ),
     );
   });
 

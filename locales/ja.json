@@ -1090,6 +1090,7 @@
   "export.midi.noClips": "鳴るクリップがないので、書き出すものがありません。",
   "export.midi.kept": "ドラムは General MIDI の番号に直して、チャンネル 10 に入れます。M / S で消しているトラックも入ります。保存先のフォルダーは、曲ごとに次も同じです。",
   "export.midi.empty": "書き出せる音符がありませんでした。ファイルは作っていません。",
+  "export.midi.emptyLeft": "書き出せる音符がありませんでした。まだ届いていないか、読めないクリップ：{clips}。ファイルは作っていません。",
   "export.midi.done": "✓ 書き出しました",
   "export.midi.content": "{tracks} トラック · 音符 {notes} 個",
   "export.midi.left": "{count} つのクリップが入っていません",

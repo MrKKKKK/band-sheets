@@ -133,7 +133,9 @@ pub fn write(title: &str, bpm: f64, bars: &[(u32, u32)], tracks: &[SongTrack]) -
             conductor.push(meta(std::mem::take(&mut waited), signature));
         }
         let ticks = f64::from(num) * f64::from(TICKS_PER_QUARTER) * 4.0 / f64::from(den.max(1));
-        waited = (waited + ticks.round() as u32).min(u28::max_value().as_int());
+        waited = waited
+            .saturating_add(ticks.round() as u32)
+            .min(u28::max_value().as_int());
     }
     conductor.push(end_of_track());
     let mut written = vec![conductor];
@@ -145,13 +147,19 @@ pub fn write(title: &str, bpm: f64, bars: &[(u32, u32)], tracks: &[SongTrack]) -
             None => channels.next().unwrap_or(0),
         };
         let mut clips: Vec<_> = track.clips.iter().collect();
-        // What one lets go of at its end comes before what the next holds.
         clips.sort_by_key(|(at, ..)| *at);
-        let whole = clips
-            .into_iter()
-            .fold(MidiClip::default(), |whole, (at, clip, len)| {
-                whole.with(&clip.for_others(*len, channel, track.kit.as_ref()), *at)
-            });
+        let mut whole = MidiClip::default();
+        // Where the clips so far end: what they still hold is let go of
+        // there, unless the next one begins before (they lie over each other).
+        let mut end = 0;
+        for (at, clip, len) in clips {
+            if *at >= end {
+                whole = whole.let_go(end);
+            }
+            whole = whole.with(&clip.for_others(*len, channel, track.kit.as_ref()), *at);
+            end = end.max(at.saturating_add(*len));
+        }
+        whole = whole.let_go(end);
         count += whole.notes().len();
         let mut events = vec![meta(0, MetaMessage::TrackName(track.name.as_bytes()))];
         events.extend(whole.track_events());
@@ -499,6 +507,25 @@ mod tests {
             })
             .collect();
         assert_eq!(pedals, [(0, 127), (1920, 0), (3840, 127), (4800, 0)]);
+
+        // Two that lie over each other: the pedal stays down in the later.
+        let held = |at| {
+            (
+                at,
+                MidiClip::new(vec![note(0, 9, 60)], vec![pedal(0, 127)]),
+                960,
+            )
+        };
+        let over = SongTrack {
+            name: "",
+            kit: None,
+            clips: vec![held(0), held(480)],
+        };
+        let (over, _) = write("", 120.0, &[], &[over]);
+        let over = MidiFile::read(&over).unwrap();
+        let events = over.tracks[0].clip.events();
+        let places: Vec<_> = events.iter().map(|e| e.at).collect();
+        assert_eq!(places, [0, 480, 1440]);
         let hits = &file.tracks[1].clip;
         assert_eq!((hits.notes().len(), hits.events().len()), (1, 0));
         assert_eq!((hits.notes()[0].at, hits.notes()[0].channel), (3840, DRUMS));

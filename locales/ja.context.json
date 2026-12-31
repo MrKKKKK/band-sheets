@@ -1090,6 +1090,7 @@
   "export.midi.noClips": "Export dialog, MIDI: the chosen tracks have no clip that sounds.",
   "export.midi.kept": "Export dialog, MIDI: small note. M / S = the mute and solo buttons.",
   "export.midi.empty": "Export dialog, MIDI: error: no note could be read from the clips.",
+  "export.midi.emptyLeft": "Export dialog, MIDI: error: the clips named have not been synced yet or cannot be read, so there is no note to write.",
   "export.midi.done": "Export dialog, MIDI: the file was written.",
   "export.midi.content": "Export dialog, MIDI: what is in the file written.",
   "export.midi.left": "Export dialog, MIDI: clips whose files are missing or cannot be read; their places are listed under it.",

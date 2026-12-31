@@ -132,7 +132,8 @@ export function ExportDialog(props: ExportDialogProps) {
   const [target, setTarget] = useState<ExportTarget | null>(null);
   /** The place was picked here: no need to ask again. */
   const [picked, setPicked] = useState(false);
-  const { busy, problem, setProblem, act, refused } = useAct();
+  const acting = useAct();
+  const { busy, problem, setProblem, act, refused } = acting;
   const [chosenKind, setKind] = useState<Kind>(
     view && view.stems > 0 ? 'stems' : 'mix',
   );
@@ -382,6 +383,7 @@ export function ExportDialog(props: ExportDialogProps) {
   const canBegin =
     source !== null &&
     from !== null &&
+    kind !== 'midi' &&
     (kind === 'mix' ? target : stems) !== null;
   const beginOff =
     !canBegin ||
@@ -732,6 +734,7 @@ export function ExportDialog(props: ExportDialogProps) {
                 type="button"
                 disabled={
                   !k.kind ||
+                  (k.kind === 'midi' && !(source && from)) ||
                   ((busy || stage === 'preparing') && k.kind !== kind)
                 }
                 aria-current={k.kind === kind ? 'true' : undefined}
@@ -772,6 +775,7 @@ export function ExportDialog(props: ExportDialogProps) {
             waitingClips={ofMidi.source.waitingClips}
             failedClips={ofMidi.source.failedClips}
             recording={recording}
+            acting={acting}
             heading={heading}
             onClose={close}
           >

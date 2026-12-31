@@ -17,7 +17,7 @@ import { clipNames } from '../../lib/songExport/exportWords';
 import type { ExportCommands } from '../../lib/songExport/songExport';
 import { FootButton, Notice } from './ExportParts';
 import { radios } from './radios';
-import { useAct, useStageFocus } from './useAct';
+import { useStageFocus, type useAct } from './useAct';
 import styles from './SongExport.module.css';
 
 export interface MidiExportProps {
@@ -32,11 +32,18 @@ export interface MidiExportProps {
   waitingClips: readonly string[];
   failedClips: readonly string[];
   recording: boolean;
+  /** The dialog's: nothing else of it is pressed meanwhile. */
+  acting: ReturnType<typeof useAct>;
   heading: RefObject<HTMLElement | null>;
   onClose(): void;
   /** The song's rows. */
   children: ReactNode;
 }
+
+const leftClips = (
+  from: ExportSong,
+  { waiting, failed }: Pick<MidiWritten, 'waiting' | 'failed'>,
+) => namedClips(from, NO_MIX, [...waiting, ...failed.map((f) => f.id)]);
 
 export function MidiExport({
   commands,
@@ -48,12 +55,13 @@ export function MidiExport({
   waitingClips,
   failedClips,
   recording,
+  acting,
   heading,
   onClose,
   children,
 }: MidiExportProps) {
   const t = useT();
-  const { busy, problem, setProblem, act, refused } = useAct();
+  const { busy, problem, setProblem, act, refused } = acting;
   const { radio, group } = radios('midi-', busy);
   const [alone, setAlone] = useState(false);
   const [written, setWritten] = useState<{
@@ -71,6 +79,10 @@ export function MidiExport({
   const one = alone && chosen ? chosen : null;
   const going = one ? (one.clips.length > 0 ? [one] : []) : able;
 
+  const choose = (one: boolean) => {
+    setProblem('');
+    setAlone(one);
+  };
   const go = () =>
     act(async () => {
       const now = readNow();
@@ -79,15 +91,21 @@ export function MidiExport({
       const answer = await commands.midi(request);
       if (!answer) return;
       if (!('refused' in answer)) setWritten({ file: answer, from: now });
-      else if (answer.refused === 'empty') setProblem(t('export.midi.empty'));
-      else refused(answer.refused);
+      else if (answer.refused === 'empty') {
+        const clips = clipNames(leftClips(now, answer), t);
+        setProblem(
+          clips
+            ? t('export.midi.emptyLeft', { clips })
+            : t('export.midi.empty'),
+        );
+      } else refused(answer.refused);
     });
 
+  const left = written ? leftClips(written.from, written.file) : [];
   let content: ReactNode;
   let footer: ReactNode;
   if (written) {
     const { file } = written;
-    const left = [...file.waiting, ...file.failed.map((f) => f.id)];
     content = (
       <>
         <div className={`${styles.box} ${styles.good}`}>
@@ -116,7 +134,7 @@ export function MidiExport({
               <Notice
                 mark="…"
                 what={t('export.midi.left', { count: String(left.length) })}
-                note={clipNames(namedClips(written.from, NO_MIX, left), t)}
+                note={clipNames(left, t)}
               />
             </ul>
           </section>
@@ -195,14 +213,14 @@ export function MidiExport({
                       'tracks',
                       t('export.midi.selected', { track: chosen.name }),
                       alone,
-                      () => setAlone(true),
+                      () => choose(true),
                     )
                   : null}
                 {radio(
                   'tracks',
                   t('export.midi.all', { count: String(able.length) }),
                   one === null,
-                  () => setAlone(false),
+                  () => choose(false),
                 )}
               </>,
             )}
@@ -236,6 +254,9 @@ export function MidiExport({
     <>
       <p role="status" className={styles.srOnly} data-testid="export-live">
         {written ? t('export.said.done') : ''}
+        {left.length > 0
+          ? ` ${t('export.midi.left', { count: String(left.length) })}`
+          : ''}
       </p>
       {content}
       {problem ? (
