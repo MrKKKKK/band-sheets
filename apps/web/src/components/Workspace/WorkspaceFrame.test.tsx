@@ -11,6 +11,7 @@ import {
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import { WorkspaceFrame, type WorkspaceMode } from './WorkspaceFrame';
+import { parseSong } from '../../lib/parseSong';
 import { createMemoryStorage, saveSessionPart } from '../../lib/storage';
 import {
   createFakeAudioEngine,
@@ -1794,6 +1795,83 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
             'ピアノ に録りました · 前の midi-1 ほか 2 件 は消音にしました',
           ),
         );
+      });
+
+      it('records over the loop, and changes which pass is heard', async () => {
+        const engine = four();
+        await engine.setTrackMidi('s1', 'm2', 'D1');
+        const text = editable(MIDI);
+        render(arrange(engine, text));
+        arm('ピアノ');
+        fireEvent.click(screen.getByTestId('transport-loop'));
+        await screen.findByTestId('arrange-loop');
+        // The playhead is elsewhere: it begins with the loop.
+        await engine.call('transport.seek', { seconds: 3 });
+        await record(engine);
+        expect(engine.recordLoops).toEqual([{ overdub: false }]);
+        const { startBar, endBar } = (await engine.status()).meters!.loop!;
+        const lap = ((endBar - startBar) * 4 * 60) / 120;
+        const pass = async (n: number) => {
+          await waitFor(() =>
+            expect(screen.getByTestId('arrange-loop-take')).toHaveTextContent(
+              `ループ録音 · ${n} 周目`,
+            ),
+          );
+        };
+        await pass(1);
+        for (let i = 0; i < 40; i++) {
+          const m = (await engine.status()).meters!;
+          if (m.recording!.pass === 3) break;
+          engine.advance(lap / 4);
+        }
+        await pass(3);
+        expect(screen.getByTestId('live-m2')).toHaveTextContent(
+          '● 録音中 · ループ 3 周目',
+        );
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        expect(await screen.findByTestId('arrange-taken')).toHaveTextContent(
+          'ループ録音：3 周を録りました · 最後の周が鳴っています',
+        );
+        const muted = () =>
+          parseSong(text.get()!).timeline!.clips.map((c) => c.mute);
+        expect(muted()).toEqual([true, true, false]);
+
+        const recorded = text.get();
+        fireEvent.click(screen.getByTestId('takes-midi-3'));
+        fireEvent.click(screen.getByRole('button', { name: /^2 周目/ }));
+        expect(muted()).toEqual([true, false, true]);
+        expect(screen.getByTestId('arrange-live')).toHaveTextContent(
+          '2 周目 を鳴らします',
+        );
+        await waitFor(() =>
+          expect(screen.getByTestId('clip-midi-2')).toHaveFocus(),
+        );
+        // Back to the last: the text is the recorded one again.
+        fireEvent.click(screen.getByTestId('takes-midi-2'));
+        fireEvent.click(screen.getByRole('button', { name: /^3 周目/ }));
+        expect(text.get()).toBe(recorded);
+
+        // Laid over each other: one new clip where none sounds.
+        act(() => {
+          text.edit(() => MIDI);
+        });
+        fireEvent.click(screen.getByTestId('arrange-overdub'));
+        await record(engine);
+        engine.advance(lap * 1.5);
+        await pass(2);
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await waitFor(() =>
+          expect(screen.getByTestId('arrange-taken')).toHaveTextContent(
+            'ループ録音：2 周を 1 つのクリップに重ねました',
+          ),
+        );
+        expect(engine.recordLoops.at(-1)).toEqual({ overdub: true });
+        expect(muted()).toEqual([false]);
+
+        // With an audio track the loop is not used.
+        arm('ギター');
+        await record(engine);
+        expect(engine.recordLoops.at(-1)).toBeNull();
       });
 
       it('records MIDI alone, and says which track heard nothing', async () => {

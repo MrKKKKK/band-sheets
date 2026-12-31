@@ -144,3 +144,103 @@
   cursor: default;
   opacity: 0.5;
 }
+
+/* 「ループ録音 · 3 周目」 with a dot per pass. */
+.loopMark {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--arrange-live-edge);
+  border-radius: 999px;
+  background: var(--arrange-live-bg);
+  color: var(--arrange-live-text);
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.loopMark > span {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.loopMark i {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--arrange-live-edge);
+}
+
+.loopMark i:last-child {
+  background: var(--arrange-live-text);
+}
+
+/* The takes of a place: over its clip, only the button takes the pointer. */
+.takes {
+  position: absolute;
+  z-index: 2;
+  top: 6px;
+  display: flex;
+  box-sizing: border-box;
+  height: 18px;
+  padding-left: 1px;
+  pointer-events: none;
+}
+
+/* Its menu over the rows below and the playhead. */
+.takesOpen {
+  z-index: 4;
+}
+
+/* As long as the clip's name (`clipName`). */
+.takesLabel {
+  flex: none;
+  padding: 0 6px;
+  font-size: 10px;
+  white-space: nowrap;
+  visibility: hidden;
+}
+
+.takes > button {
+  flex: none;
+  height: 18px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 4px;
+  background: var(--frame-raised);
+  color: var(--frame-text);
+  font: inherit;
+  font-size: 10px;
+  line-height: 18px;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.takes > button:focus-visible {
+  outline: 2px solid var(--frame-focus);
+}
+
+.takes > button:disabled {
+  cursor: default;
+  opacity: 0.6;
+}
+
+.takesMenu.takesMenu {
+  min-width: 200px;
+  max-height: 260px;
+  overflow: auto;
+  font-size: 12px;
+  pointer-events: auto;
+}
+
+.takesMenu.takesMenu button {
+  flex: none;
+}
+
+.takesMenu.takesMenu button[aria-pressed='true'] {
+  background: var(--frame-active-bg);
+  color: var(--arrange-audio-wave);
+}

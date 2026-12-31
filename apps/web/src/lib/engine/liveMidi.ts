@@ -12,8 +12,25 @@ export interface LiveTake {
   notes(tick: number): Map<string, BlobNote[]>;
 }
 
-/** A recording from `start` (the song's ticks) at `bpm`. */
-export function createLiveTake(start: number, bpm: number): LiveTake {
+/** Recorded over the loop: the ticks of a pass, and whether all are kept. */
+export interface LiveLoop {
+  lap: number;
+  overdub: boolean;
+}
+
+/** As the core's: a note this early is the next pass's first. */
+const EARLY_PASS = TICKS_PER_QUARTER / 16;
+
+/**
+ * A recording from `start` (the song's ticks) at `bpm`. Over a `loop` the
+ * ticks given count on from pass to pass; the notes are the present pass's,
+ * with `overdub` every pass's laid over each other.
+ */
+export function createLiveTake(
+  start: number,
+  bpm: number,
+  loop: LiveLoop | null = null,
+): LiveTake {
   const perUs = ((bpm / 60) * TICKS_PER_QUARTER) / 1e6;
   let tracks: RecordedNow['tracks'] = [];
   const heard: RecordedNow['notes'] = [];
@@ -24,27 +41,41 @@ export function createLiveTake(start: number, bpm: number): LiveTake {
     hear(answer, tick) {
       tracks = answer.tracks;
       heard.push(...answer.notes);
-      zero = Math.max(zero, tick - answer.now * perUs);
+      const next = tick - answer.now * perUs;
+      // The pass was counted a moment before the playhead went back.
+      if (loop && zero > -Infinity && next - zero > loop.lap / 2) return;
+      zero = Math.max(zero, next);
     },
     notes(tick) {
       const byDevice = new Map<number, BlobNote[]>();
+      const { lap, overdub } = loop ?? { lap: Infinity, overdub: true };
+      const now = loop ? Math.floor((tick - start) / lap) : 0;
       // `[at, ticks, key, velocity]`, its length set once it is let go of.
-      const held = new Map<string, [number, number, number, number]>();
+      const held = new Map<
+        string,
+        { note: [number, number, number, number]; from: number }
+      >();
       for (const [device, us, key, velocity] of heard) {
         const at = zero + us * perUs - start;
         const id = `${device}/${key}`;
         const down = held.get(id);
-        if (down) down[1] = Math.max(1, at - down[0]);
+        if (down) {
+          const { note, from } = down;
+          note[1] = Math.min(Math.max(1, at - from), lap - note[0]);
+        }
         held.delete(id);
         // The count-in is not recorded.
         if (velocity === 0 || at < 0) continue;
+        const pass = loop ? Math.floor((at + EARLY_PASS) / lap) : 0;
+        if (!overdub && pass !== now) continue;
+        const place = loop ? Math.max(0, at - pass * lap) : at;
         const note: [number, number, number, number] = [
-          at,
-          Math.max(1, tick - start - at),
+          place,
+          Math.min(Math.max(1, tick - start - at), lap - place),
           key,
           velocity,
         ];
-        held.set(id, note);
+        held.set(id, { note, from: at });
         const list = byDevice.get(device);
         if (list) list.push(note);
         else byDevice.set(device, [note]);

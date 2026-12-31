@@ -56,6 +56,8 @@ import {
   AddTrack,
   ClipNotes,
   LiveClip,
+  LoopMark,
+  TakePicker,
   LiveSwitch,
   MidiInputField,
   TrackIcon,
@@ -63,6 +65,7 @@ import {
 import {
   DEFAULT_ARRANGE_ZOOM,
   arrangeModel,
+  chooseTake,
   barsAndBeats,
   beatStart,
   clipNotes,
@@ -76,6 +79,7 @@ import {
   shapeOf,
   snapTick,
   stepTick,
+  takeGroups,
   tickOfX,
   trimmedShape,
   trackKey,
@@ -86,6 +90,7 @@ import {
   type ArrangeModel,
   type ClipShape,
   type RowKey,
+  type TakeGroup,
 } from '../../lib/arrange';
 import type { EngineCommands } from '../../lib/engine/engine';
 import type { TakeWritten } from '../../lib/engine/takes';
@@ -204,6 +209,10 @@ export type ArrangeViewProps = {
   midi?: TrackMidiPorts | null;
   /** What is played on the MIDI tracks being recorded; null = nothing. */
   liveMidi?: LiveMidi | null;
+  /** The loop's ticks; null while it is off. */
+  loop?: { start: number; end: number } | null;
+  /** Recording over the loop: the pass that is on, from 1. */
+  loopPass?: number | null;
   /** A MIDI track's instrument, or its switch, was changed and kept. */
   onInstrument?(): void;
   /** The open song's id (the tracks' input channels are kept per song). */
@@ -287,16 +296,22 @@ const PROBLEM_KEYS: Record<ClipProblem, MessageKey> = {
   notAudio: 'arrange.problem.notAudio',
 };
 
+const NO_CLIPS: readonly ArrangeClip[] = [];
+
 /** 「aD5 に録りました · 前の midi-1 は消音にしました」. */
 function takenWords(taken: TakeWritten, t: Translate): string {
-  const { tracks, muted, added } = taken;
+  const { tracks, muted, added, loop } = taken;
   const notes = added.map(({ clip, notes }) =>
     t('arrange.taken.added', { clip, count: String(notes) }),
   );
   return [
     ...notes,
     tracks.length > 0 &&
-      t('arrange.taken.recorded', { tracks: firstOf(tracks, t) }),
+      (loop
+        ? t(loop.overdub ? 'arrange.taken.laid' : 'arrange.taken.passes', {
+            count: String(loop.passes),
+          })
+        : t('arrange.taken.recorded', { tracks: firstOf(tracks, t) })),
     muted.length > 0 && t('arrange.taken.muted', { clips: firstOf(muted, t) }),
   ]
     .filter(Boolean)
@@ -376,6 +391,8 @@ function Arrange({
   playing,
   locked,
   liveMidi = null,
+  loop = null,
+  loopPass = null,
   onInstrument,
   recording,
   armed,
@@ -679,6 +696,23 @@ function Arrange({
         clip: clip.id,
       }),
     );
+  /** Another take of a place is the one to be heard, in one edit. */
+  const pickTake = (take: ArrangeClip, name: string) => {
+    const { clip } = take.place;
+    const clips =
+      model.tracks.find((x) => x.id === clip.track)?.clips ?? NO_CLIPS;
+    const changes = chooseTake(clips, take);
+    focusAfter.current = { clip: clip.id };
+    setSelected({ kind: 'clip', id: clip.id });
+    // The one that sounds already.
+    if (changes.length === 0) return;
+    if (edit((text) => replaceLines(text, changes)) === null) {
+      failed();
+      return;
+    }
+    setUndo(null);
+    say(t('arrange.takes.chosen', { take: name }));
+  };
   const setGain = (clip: TimelineClip, db: number) => {
     const value = gainValue(db);
     if (value === (clip.gain === undefined ? undefined : gainValue(clip.gain)))
@@ -1596,6 +1630,36 @@ function Arrange({
           ? t('arrange.clip.waiting')
           : t('arrange.clip.reading');
 
+  /** 「midi-9 · 3 周目 · 消音」, with what is wrong with it. */
+  const clipTitle = ({ midi, place: { clip, check } }: ArrangeClip) => {
+    const written = midi ? notes.get(clip.blob) : undefined;
+    const words = [
+      clip.id,
+      clip.pass !== undefined &&
+        t('arrange.takes.pass', { pass: String(clip.pass) }),
+      clip.mute && t('arrange.clip.muted'),
+      midi && notesNote(written),
+    ];
+    const mark = check ? '⚠ ' : '';
+    const failed = written?.state === 'failed' ? '! ' : '';
+    return `${mark}${failed}${words.filter(Boolean).join(' · ')}`;
+  };
+  const takePicker = (group: TakeGroup) => {
+    const { top } = group;
+    const { clip } = top.place;
+    if (drag?.id === clip.id && drag.moved) return null;
+    return (
+      <TakePicker
+        key={`takes-${clip.id}`}
+        group={group}
+        label={clipTitle(top)}
+        left={xOfTick(top.tick, zoom)}
+        width={Math.max(6, xOfTick(top.ticks, zoom))}
+        disabled={recording}
+        onChoose={pickTake}
+      />
+    );
+  };
   const clipButton = (c: ArrangeClip, sound?: MidiSound) => {
     const { clip } = c.place;
     const written = c.midi ? notes.get(clip.blob) : undefined;
@@ -1652,6 +1716,9 @@ function Arrange({
                 seconds: ((clip.len ?? 0) / c.rate).toFixed(1),
               }),
           c.place.check ? t('arrange.clip.check') : '',
+          clip.pass === undefined
+            ? ''
+            : t('arrange.takes.pass', { pass: String(clip.pass) }),
           clip.mute ? t('arrange.clip.muted') : '',
           midiState,
         ]
@@ -1661,13 +1728,7 @@ function Arrange({
         onClick={() => setSelected({ kind: 'clip', id: clip.id })}
         data-testid={`clip-${clip.id}`}
       >
-        <span className={styles.clipName}>
-          {c.place.check ? '⚠ ' : ''}
-          {written?.state === 'failed' ? '! ' : ''}
-          {clip.id}
-          {clip.mute ? ` · ${t('arrange.clip.muted')}` : ''}
-          {midiState ? ` · ${midiState}` : ''}
-        </span>
+        <span className={styles.clipName}>{clipTitle(c)}</span>
         {c.midi ? (
           written?.state === 'ready' ? (
             <ClipNotes
@@ -1902,6 +1963,7 @@ function Arrange({
             </button>
           </div>
         ) : null}
+        {recording && loopPass !== null ? <LoopMark pass={loopPass} /> : null}
         {takenShown ? (
           <div className={styles.undoBand} data-testid="arrange-taken">
             <span>{takenWords(takenShown, t)}</span>
@@ -1973,6 +2035,16 @@ function Arrange({
                   }}
                   data-testid="arrange-ruler"
                 >
+                  {loop ? (
+                    <span
+                      className={styles.loopRange}
+                      style={{
+                        left: xOfTick(loop.start, zoom),
+                        width: xOfTick(loop.end - loop.start, zoom),
+                      }}
+                      data-testid="arrange-loop"
+                    />
+                  ) : null}
                   {model.bars.map((b) => (
                     <span
                       key={b.bar}
@@ -2079,11 +2151,21 @@ function Arrange({
                     data-track-id={track.id}
                   >
                     {track.clips.map((c) => clipButton(c, track.sound))}
+                    {track.sound !== undefined
+                      ? takeGroups(track.clips).map(takePicker)
+                      : null}
                     {liveMidi?.notes.has(track.id) ? (
                       <LiveClip
                         notes={liveMidi.notes.get(track.id)!}
                         start={liveMidi.start}
-                        end={tick}
+                        // Laid over each other, the notes of the passes
+                        // before are ahead of the playhead too.
+                        end={
+                          liveMidi.loop?.overdub && (loopPass ?? 1) > 1
+                            ? liveMidi.start + liveMidi.loop.lap
+                            : tick
+                        }
+                        pass={loopPass}
                         zoom={zoom}
                         dots={track.sound === 'drums'}
                         testId={`live-${track.id}`}

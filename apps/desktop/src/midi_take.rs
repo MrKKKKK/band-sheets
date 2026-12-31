@@ -614,7 +614,7 @@ pub fn record_start(
 /// Over a loop `midi` has `passes` = how many there were (the last may be cut
 /// short), `len` is one pass's, and a track has `passes: [{pass, blob}]` (from
 /// 1, those in which something was played) in place of `blob`, unless they
-/// were overdubbed into one.
+/// were overdubbed into one (then `laid` = how many had notes).
 pub fn record_stop(
     engine: &Engine,
     midi: &Midi,
@@ -663,17 +663,20 @@ pub fn record_stop(
                 None => Err("the engine gave no places".into()),
             };
             let one = lap.is_none() || run.looped.is_some_and(|l| l.overdub);
-            let stored = made.and_then(|(clips, kit)| {
+            let stored = made.and_then(|(clips, kit, laid)| {
                 let blobs = (clips.iter())
                     .map(|(pass, bytes)| Ok(json!({ "pass": pass + 1, "blob": put_midi(bytes)? })))
                     .collect::<Result<Vec<Value>, String>>()?;
-                Ok((blobs, kit))
+                Ok((blobs, kit, laid))
             });
             match stored {
-                Ok((blobs, _)) if blobs.is_empty() => told["empty"] = json!(true),
-                Ok((blobs, kit)) => {
+                Ok((blobs, ..)) if blobs.is_empty() => told["empty"] = json!(true),
+                Ok((blobs, kit, laid)) => {
                     if one {
                         told["blob"] = blobs[0]["blob"].clone();
+                        if lap.is_some() {
+                            told["laid"] = json!(laid);
+                        }
                     } else {
                         told["passes"] = json!(blobs);
                     }
@@ -718,8 +721,9 @@ fn kit_of(want: &MidiTrackWant, midi: &Midi) -> (Option<Kit>, Option<String>) {
 }
 
 /// A track's clips' files with their passes (from 0), and, for drums whose
-/// track names no kit, the kit they were played with.
-type Clips = (Vec<(u32, Vec<u8>)>, Option<String>);
+/// track names no kit, the kit they were played with; the passes that had
+/// notes.
+type Clips = (Vec<(u32, Vec<u8>)>, Option<String>, usize);
 
 /// The clips of a track, those without notes left out: one, or over a loop
 /// (`lap`) one for each pass that is no overdub.
@@ -743,11 +747,13 @@ fn clips(
         })
         .collect();
     let (kit, own) = kit_of(want, midi);
+    let mut laid = 1;
     let made = match lap {
         None => vec![(0, MidiClip::from_take(&messages, len, kit.as_ref()))],
         Some(lap) => {
             let over = run.looped.is_some_and(|l| l.overdub);
             let passes = MidiClip::passes(&messages, len, ticks_of(lap)?, kit.as_ref(), over);
+            laid = passes.len();
             if over {
                 let all = passes.iter();
                 let all = all.fold(MidiClip::default(), |all, (_, clip)| all.with(clip, 0));
@@ -763,6 +769,7 @@ fn clips(
     Ok((
         made.map(|(pass, clip)| (pass, clip.to_smf())).collect(),
         own,
+        laid,
     ))
 }
 
@@ -1048,6 +1055,7 @@ mod tests {
 
         let (told, clips) = record(true, &|| until(&|| peak() > 0.02));
         assert_eq!(told["tracks"][0]["blob"], "1.mid");
+        assert_eq!(told["tracks"][0]["laid"], 2);
         assert_eq!(told["passes"], 4);
         let mut both = keys(&clips[0]);
         both.sort_unstable();

@@ -118,6 +118,8 @@ export interface TimelineClip {
   /** dB. */
   gain?: number;
   mute: boolean;
+  /** Recorded over a loop: which pass it was, from 1 (D11). */
+  pass?: number;
   /** `[key, value]` after the third field, as written (keys lowercased). */
   fields: [string, string][];
   line: string;
@@ -374,6 +376,8 @@ export function readClip(
       clip.rate = Number(v);
     else if (key === 'gain' && DECIBELS.test(v)) clip.gain = Number(v);
     else if (key === 'mute') clip.mute = v === '1';
+    else if (key === 'pass' && INTEGER.test(v) && Number(v) > 0)
+      clip.pass = Number(v);
   }
   return clip;
 }

@@ -4,7 +4,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { BlobNote, EngineCommands } from '../lib/engine/engine';
-import { createLiveTake } from '../lib/engine/liveMidi';
+import { createLiveTake, type LiveLoop } from '../lib/engine/liveMidi';
 
 export const LIVE_MIDI_EVERY_MS = 100;
 
@@ -13,6 +13,8 @@ export interface LiveMidi {
   start: number;
   /** By track, from `start`; every recorded MIDI track has an entry. */
   notes: ReadonlyMap<string, readonly BlobNote[]>;
+  /** Over the loop. */
+  loop?: LiveLoop;
 }
 
 export function useLiveMidi(
@@ -25,15 +27,20 @@ export function useLiveMidi(
   /** The playhead. */
   tick: number,
   bpm: number,
+  /** Recorded over the loop, and the pass that is on (from 1). */
+  loop: (LiveLoop & { pass: number }) | null = null,
 ): LiveMidi | null {
+  const lap = loop?.lap ?? 0;
+  const overdub = loop?.overdub ?? false;
   const [live, setLive] = useState<LiveMidi | null>(null);
   const at = useRef(tick);
   useEffect(() => {
-    at.current = tick;
+    at.current = tick + ((loop?.pass ?? 1) - 1) * lap;
   });
   useEffect(() => {
     if (!engine || start === null) return;
-    const take = createLiveTake(start, bpm);
+    const over = lap > 0 ? { lap, overdub } : null;
+    const take = createLiveTake(start, bpm, over);
     let next = 0;
     let gone = false;
     let timer: number | undefined;
@@ -44,7 +51,8 @@ export function useLiveMidi(
       if (answer) {
         next = answer.next;
         take.hear(answer, at.current);
-        setLive({ start, notes: take.notes(at.current) });
+        const notes = take.notes(at.current);
+        setLive({ start, notes, ...(over ? { loop: over } : {}) });
       }
       timer = window.setTimeout(() => void ask(), LIVE_MIDI_EVERY_MS);
     };
@@ -54,6 +62,6 @@ export function useLiveMidi(
       window.clearTimeout(timer);
       setLive(null);
     };
-  }, [engine, start, bpm]);
+  }, [engine, start, bpm, lap, overdub]);
   return live;
 }

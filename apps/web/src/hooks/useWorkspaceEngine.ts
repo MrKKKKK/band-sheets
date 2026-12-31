@@ -133,6 +133,7 @@ import {
   type EngineSong,
   type EnginePart,
   type SentParts,
+  TICKS_PER_QUARTER,
 } from '../lib/engine/songParts';
 import { playsAltered, type PlayAs } from '../lib/engine/playAs';
 import type { SongTextSource } from '../lib/engine/songText';
@@ -259,6 +260,10 @@ export type WorkspaceEngine = {
   setSpeed(pct: number): void;
   /** A take is being recorded (counting in or running), or starting / stopping. */
   recording: 'countingIn' | 'running' | 'busy' | null;
+  /** The loop's ticks in the song; null while it is off. */
+  loop: { start: number; end: number } | null;
+  /** Recording over the loop (D11): the pass that is on, from 1. */
+  recordingPass: number | null;
   /** Seconds recorded since the count-in ended. */
   recordedSeconds: number;
   /** ● starts a take, or stops the one being recorded. */
@@ -328,6 +333,15 @@ function editorKey(who: InsertEditor): string {
 
 const NO_IDS: readonly string[] = [];
 const NO_STATES: Readonly<Record<string, readonly InsertState[]>> = {};
+
+/** The engine's loop bars in the song's ticks. */
+function loopTicks(
+  { startBar, endBar }: { startBar: number; endBar: number },
+  beats: number,
+): { start: number; end: number } {
+  const bar = beats * TICKS_PER_QUARTER;
+  return { start: (startBar - 1) * bar, end: (endBar - 1) * bar };
+}
 
 export function useWorkspaceEngine(
   engine: EngineCommands | null,
@@ -1316,18 +1330,24 @@ export function useWorkspaceEngine(
       }));
       const nameOf = ({ made, want }: (typeof midi)[number]) =>
         trackNames([want?.name ?? made.track], t);
-      const midiClips = midi.flatMap(({ made, want }): PlacedMidi[] =>
-        'blob' in made
-          ? [
-              {
-                blob: made.blob,
-                track: made.track,
-                name: want?.name ?? made.track,
-                sound: want?.sound ?? 'chords',
-                kit: made.kit ?? want?.kit,
-              },
-            ]
-          : [],
+      const midiClips = midi.flatMap(({ made, want }): PlacedMidi[] => {
+        if (!('blob' in made || 'passes' in made)) return [];
+        const files: { blob: string; pass?: number }[] =
+          'passes' in made ? made.passes : [{ blob: made.blob }];
+        return files.map((file) => ({
+          ...file,
+          track: made.track,
+          name: want?.name ?? made.track,
+          sound: want?.sound ?? 'chords',
+          kit: made.kit ?? want?.kit,
+        }));
+      });
+      const laid = midi.map(({ made }) =>
+        'passes' in made
+          ? made.passes.length
+          : 'blob' in made
+            ? (made.laid ?? 1)
+            : 0,
       );
       const silent = midi.filter(({ made }) => 'empty' in made);
       const midiLost = midi.filter(({ made }) => 'error' in made);
@@ -1418,10 +1438,14 @@ export function useWorkspaceEngine(
                   song.timeline?.tracks.find((x) => x.id === track)?.name ||
                   t('workspace.record.trackName'),
               ),
-              ...midiClips.filter((c) => !isIn(c)).map((c) => c.name),
+              ...new Set(midiClips.filter((c) => !isIn(c)).map((c) => c.name)),
             ],
             muted: mutedBetween(song, parseSong(after)),
             added: midiClips.flatMap((c) => (isIn(c) && added.get(c)) || []),
+            // One pass is a take like any.
+            ...(Math.max(0, ...laid) > 1 && {
+              loop: { passes: Math.max(...laid), overdub: over !== null },
+            }),
           };
           return after;
         });
@@ -1557,8 +1581,16 @@ export function useWorkspaceEngine(
         return;
       }
       // A clip line keeps only a beat's start: the take starts on one.
-      const seconds = (await engine.status()).meters?.seconds ?? 0;
-      const place = placeOfTick(song, tickAt(seconds, bpm));
+      const now = (await engine.status()).meters;
+      // Over the loop only MIDI alone: from its first beat.
+      const loop =
+        wantedMidi.length > 0 && wanted.length === 0 && now?.loop
+          ? loopTicks(now.loop, beats)
+          : null;
+      const place = placeOfTick(
+        song,
+        loop ? loop.start : tickAt(now?.seconds ?? 0, bpm),
+      );
       if (songGone()) return;
       await engine.call('transport.seek', {
         seconds: secondsAt(tickOf(song, place), bpm),
@@ -1567,12 +1599,12 @@ export function useWorkspaceEngine(
       const inSong = songKeyRef.current;
       let over: Map<string, OverdubTarget> | null = null;
       if (overdubRef.current) {
-        const now = parseSong(songText?.get() ?? '');
+        const written = parseSong(songText?.get() ?? '');
         const targets = wantedMidi.map(
           ({ track }) =>
             [
               track,
-              overdubTarget(now, songToEngine(now), track, place),
+              overdubTarget(written, songToEngine(written), track, place),
             ] as const,
         );
         over = new Map(targets.flatMap(([id, x]) => (x ? [[id, x]] : [])));
@@ -1586,6 +1618,7 @@ export function useWorkspaceEngine(
           sound,
           kit,
         })),
+        loop && { overdub: overdubRef.current },
       );
       recordingRef.current = true;
       takeLife.current = { seen: false, asked: false };
@@ -1639,7 +1672,7 @@ export function useWorkspaceEngine(
     }
     // The song was left before the take ran: nobody else stops it.
     if (recordingRef.current && songGone()) await stopTake();
-  }, [engine, prepare, bpm, t, stopTake, songText, showStatus]);
+  }, [engine, prepare, bpm, beats, t, stopTake, songText, showStatus]);
 
   // A take that stopped by itself (its 60 minutes, a file that cannot be
   // written on) is stored like any.
@@ -1700,11 +1733,24 @@ export function useWorkspaceEngine(
         ? 'running'
         : 'countingIn'
       : null;
+  const loopNow = status?.meters?.loop;
+  const loopStart = loopNow ? loopTicks(loopNow, beats).start : 0;
+  const loopEnd = loopNow ? loopTicks(loopNow, beats).end : 0;
+  const loop = useMemo(
+    () => (loopEnd > 0 ? { start: loopStart, end: loopEnd } : null),
+    [loopStart, loopEnd],
+  );
+  const recordingPass = recordingMeters?.pass ?? null;
   const recordedSeconds =
     recordingMeters?.started && status?.meters
       ? Math.max(
           0,
-          status.meters.seconds - secondsAt(recordingMeters.tick, bpm),
+          status.meters.seconds -
+            secondsAt(
+              recordingMeters.tick -
+                ((recordingPass ?? 1) - 1) * (loopEnd - loopStart),
+              bpm,
+            ),
         )
       : 0;
 
@@ -1951,6 +1997,8 @@ export function useWorkspaceEngine(
     },
     recording,
     recordedSeconds,
+    loop,
+    recordingPass,
     record: () => {
       if (recordBusy || leaving.current) return;
       if (recordingMeters) void stopTake();
