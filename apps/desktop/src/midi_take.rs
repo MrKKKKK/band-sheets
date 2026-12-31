@@ -327,6 +327,33 @@ impl Takes {
         });
     }
 
+    /// What the page draws of the recording that runs: `{now, next, tracks:
+    /// [{track, device}], notes: [[device, µs, key, velocity], …]}`, the
+    /// notes from the `after`th message on (`next` is asked for then), a
+    /// velocity of 0 lets the key go; `now` on the same clock.
+    pub fn recorded(&self, after: usize) -> Value {
+        let running = self.running.lock().unwrap();
+        let Some(run) = running.as_ref() else {
+            return Value::Null;
+        };
+        let tracks: Vec<Value> = (run.tracks.iter())
+            .map(|want| {
+                let device = run.devices.iter().position(|d| *d == want.device);
+                json!({ "track": want.track, "device": device })
+            })
+            .collect();
+        let notes: Vec<Value> = (run.messages.iter().skip(after))
+            .filter_map(|m| match (m.bytes[0] & 0xF0, m.bytes[2]) {
+                (0x90, velocity) => Some(json!([m.device, m.us, m.bytes[1], velocity])),
+                (0x80, _) => Some(json!([m.device, m.us, m.bytes[1], 0])),
+                _ => None,
+            })
+            .collect();
+        json!({
+            "now": self.now_us(), "next": run.messages.len(), "tracks": tracks, "notes": notes,
+        })
+    }
+
     fn begin(
         &self,
         tracks: Vec<MidiTrackWant>,
@@ -627,10 +654,23 @@ mod tests {
         ];
 
         // Stopped in the count-in: nothing is kept.
+        assert_eq!(midi.takes().recorded(0), Value::Null);
         let started = start(tracks.clone()).unwrap();
         assert_eq!(started, json!({ "tick": 0, "takes": [] }));
         let log = logs().unwrap();
         midi.feed("D1", &[0x90, 60, 80]);
+        midi.feed("D1", &[0xB0, 64, 127]);
+        midi.feed("aD5", &[0x89, 38, 64]);
+        let drawn = midi.takes().recorded(0);
+        assert_eq!(drawn["next"], 3);
+        assert_eq!(drawn["tracks"][1], json!({ "track": "m2", "device": 1 }));
+        let us = |i: usize| drawn["notes"][i][1].as_u64().unwrap();
+        assert_eq!(
+            drawn["notes"],
+            json!([[0, us(0), 60, 80], [1, us(1), 38, 0]])
+        );
+        assert!(us(1) <= drawn["now"].as_u64().unwrap());
+        assert_eq!(midi.takes().recorded(3)["notes"], json!([]));
         let audio = |_: &Path| -> Result<String, String> { panic!("no takes") };
         let stopped = record_stop(&engine, &midi, audio, |_| panic!("no clips")).unwrap();
         assert_eq!(stopped, json!({ "cancelled": true }));

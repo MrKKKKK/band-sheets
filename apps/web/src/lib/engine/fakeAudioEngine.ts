@@ -96,6 +96,8 @@ export interface FakeAudioEngine extends EngineCommands {
   recordChannels: number[][][];
   /** The MIDI tracks each `recordStart` asked for (D11). */
   recordMidi: WantedMidi[][];
+  /** A key pressed (velocity 0: let go) on `device` at the playhead. */
+  playNote(device: string, key: number, velocity: number): void;
   /** Ports `recordStart` does not find. */
   awayPorts: Set<string>;
   /** What the next `recordStop` answers (else a take of the time played). */
@@ -206,6 +208,7 @@ export function createFakeAudioEngine(
   const recordChannels: FakeAudioEngine['recordChannels'] = [];
   const recordMidi: FakeAudioEngine['recordMidi'] = [];
   const awayPorts = new Set<string>();
+  let played: [string, number, number, number][] = [];
   let bpm = 120;
   let recordedTakes: WantedTake[] = [];
   let stopAnswer: RecordStopped | Error | null = null;
@@ -253,6 +256,9 @@ export function createFakeAudioEngine(
     recordChannels,
     recordMidi,
     awayPorts,
+    playNote: (device, key, velocity) => {
+      played.push([device, meters().seconds * 1e6, key, velocity]);
+    },
     nextStop: (answer) => {
       stopAnswer = answer;
     },
@@ -382,6 +388,7 @@ export function createFakeAudioEngine(
       records.push('start');
       recordChannels.push(takes.map((t) => t.channels));
       recordMidi.push(midi);
+      played = [];
       const m = meters();
       if (state.state !== 'running')
         throw new Error('the engine is not running');
@@ -435,8 +442,25 @@ export function createFakeAudioEngine(
       };
       return settings;
     },
-    setTrackMidi: async (song, track, device) => {
-      settings = withTrackMidi(settings, song, track, device);
+    recordedMidi: async (after) => {
+      const midi = recordMidi.at(-1) ?? [];
+      const m = meters();
+      if (!m.recording || midi.length === 0) return null;
+      const devices = [...new Set(midi.map((x) => x.device))];
+      return {
+        now: m.seconds * 1e6,
+        next: played.length,
+        tracks: midi.map(({ track, device }) => ({
+          track,
+          device: devices.indexOf(device),
+        })),
+        notes: played
+          .slice(after)
+          .map(([device, ...note]) => [devices.indexOf(device), ...note]),
+      };
+    },
+    setTrackMidi: async (song, track, device, live) => {
+      settings = withTrackMidi(settings, song, track, device, live);
       return settings;
     },
     recordStop: async () => {
@@ -451,7 +475,7 @@ export function createFakeAudioEngine(
       if (!m.recording.started) return { cancelled: true };
       const seconds = Math.max(0.5, m.seconds - takeFrom);
       const audio = recordedTakes.length > 0;
-      const played = recordMidi.at(-1) ?? [];
+      const midi = recordMidi.at(-1) ?? [];
       return {
         rate: audio ? 48000 : 0,
         in: audio ? 96000 : 0,
@@ -464,11 +488,11 @@ export function createFakeAudioEngine(
           blob: `${(0xef - i).toString(16).repeat(32)}.wav`,
           channels,
         })),
-        ...(played.length > 0 && {
+        ...(midi.length > 0 && {
           midi: {
             len: Math.round(seconds * (bpm / 60) * 960),
             measured: latencyOffsetFor(settings) !== null,
-            tracks: played.map(({ track, sound, kit }, i) => ({
+            tracks: midi.map(({ track, sound, kit }, i) => ({
               track,
               blob: `${(0xd1 + i).toString(16).repeat(32)}.mid`,
               ...(sound === 'drums' && !kit ? { kit: 'ad5' } : {}),

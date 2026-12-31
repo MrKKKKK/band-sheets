@@ -995,6 +995,43 @@ describe('ArrangeView: MIDI tracks (D11)', () => {
     expect(live()).toHaveTextContent('MIDI 1 を足しました');
   });
 
+  it('switches whether what is played sounds, and draws it while recorded', async () => {
+    const onInstrument = vi.fn();
+    const text =
+      '{title: t}\n{tempo: 120}\n[C]a\n' +
+      '{x_track: m1 | ドラム | midi | sound: drums}\n{x_track: m2 | ピアノ | midi}\n';
+    const { user, view, props, engine } = editable(text, { onInstrument });
+    await user.click(screen.getByRole('button', { name: /^ドラム\s*MIDI/ }));
+    const live = () =>
+      screen.getByRole('switch', { name: '弾いた音を ICE で鳴らす' });
+    // Without an instrument there is nothing to hear.
+    expect(live()).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByLabelText('入力の機器')).toBeEnabled(),
+    );
+    await user.selectOptions(screen.getByLabelText('入力の機器'), 'aD5');
+    await waitFor(() => expect(live()).toBeEnabled());
+    expect(live()).toHaveAttribute('aria-checked', 'false');
+    await user.click(live());
+    await waitFor(() => expect(live()).toHaveAttribute('aria-checked', 'true'));
+    expect((await engine!.audioSettings()).trackMidi).toEqual([
+      { song: props.songId, track: 'm1', device: 'aD5', live: true },
+    ]);
+    await waitFor(() => expect(onInstrument).toHaveBeenCalledTimes(2));
+
+    view.rerender(
+      <ArrangeView
+        {...props}
+        recording
+        tick={960}
+        liveMidi={{ start: 0, notes: new Map([['m1', [[480, 100, 38, 90]]]]) }}
+      />,
+    );
+    expect(screen.getByTestId('live-m1')).toHaveTextContent('● 録音中');
+    expect(screen.queryByTestId('live-m2')).toBeNull();
+    expect(live()).toBeDisabled();
+  });
+
   it('adds a MIDI track to no other song', async () => {
     const { user, store, view, props, midi } = editable(TEXT);
     let answer: () => void = () => {};

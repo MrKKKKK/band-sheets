@@ -189,6 +189,37 @@ export const MidiTracks: Story = {
   },
 };
 
+/** D11: recording on the drums, whose playing sounds in ICE too. */
+export const MidiRecording: Story = {
+  args: {
+    text: MIDI_SONG,
+    recording: true,
+    locked: true,
+    armed: ['dr'],
+    tick: 24 * 960,
+    liveMidi: {
+      start: 16 * 960,
+      notes: new Map([
+        [
+          'dr',
+          Array.from(
+            { length: 24 },
+            (_, i) => [i * 320, 60, [36, 42, 38, 42][i % 4], 90] as const,
+          ),
+        ],
+      ]),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await expect(c.getByTestId('live-dr')).toHaveTextContent('● 録音中');
+    await userEvent.click(c.getByRole('button', { name: /^aD5\s*MIDI/ }));
+    await expect(
+      c.getByRole('switch', { name: '弾いた音を ICE で鳴らす' }),
+    ).toBeDisabled();
+  },
+};
+
 /** D11: a MIDI clip in the inspector. */
 export const MidiClip: Story = {
   args: { text: MIDI_SONG },

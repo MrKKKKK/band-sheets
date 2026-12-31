@@ -1415,7 +1415,9 @@ export function useWorkspaceEngine(
         const heard = midi.map(({ id, sound, kit }) => ({
           project: projectRef.current,
           track: id,
-          device: trackMidiFor(settings.trackMidi, songKeyRef.current, id),
+          device:
+            trackMidiFor(settings.trackMidi, songKeyRef.current, id)?.device ??
+            null,
           sound,
           ...(kit ? { kit } : {}),
           name: nameOf(id),

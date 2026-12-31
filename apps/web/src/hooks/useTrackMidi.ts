@@ -32,8 +32,13 @@ export interface TrackMidis {
   now: MidiPorts | null;
   /** The port `track` listens to; null = none. */
   deviceOf(track: string): string | null;
-  /** Keeps `device` (null = none) for `track`; throws when it cannot. */
-  set(track: string, device: string | null): Promise<void>;
+  /** `track` sounds in ICE while played (its R on). */
+  liveOf(track: string): boolean;
+  /**
+   * Keeps `device` (null = none), and whether it sounds while played (left
+   * out = as it was), for `track`; throws when it cannot.
+   */
+  set(track: string, device: string | null, live?: boolean): Promise<void>;
   /** Reads all of it again; null when it cannot be read. */
   read(): Promise<MidiPorts | null>;
 }
@@ -92,7 +97,7 @@ export function useTrackMidi(
     };
   }, [active, read]);
   const set = useCallback(
-    async (track: string, device: string | null) => {
+    async (track: string, device: string | null, live?: boolean) => {
       if (!engine || songId === null) throw new Error('no engine');
       const save = ++saves.current;
       try {
@@ -100,6 +105,7 @@ export function useTrackMidi(
           songId,
           track,
           device,
+          live,
         );
         if (saves.current !== save) return;
         // Also over a read that began while it was being saved.
@@ -115,7 +121,9 @@ export function useTrackMidi(
   return useMemo(
     () => ({
       now,
-      deviceOf: (track) => trackMidiFor(now?.kept, songId, track),
+      deviceOf: (track) =>
+        trackMidiFor(now?.kept, songId, track)?.device ?? null,
+      liveOf: (track) => trackMidiFor(now?.kept, songId, track)?.live ?? false,
       set,
       read,
     }),

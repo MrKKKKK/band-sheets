@@ -1655,6 +1655,65 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         expect(edit).toHaveBeenCalledTimes(1);
       });
 
+      it('sounds and draws what is played on armed tracks', async () => {
+        const engine = four();
+        const midi = createFakeMidi({ inputs: ['aD5', 'D1'] });
+        await engine.setTrackMidi('s1', 'm1', 'aD5');
+        await engine.setTrackMidi('s1', 'm2', 'D1', true);
+        const frame = (songId: string) => (
+          <MidiProvider commands={midi}>
+            {arrange(engine, editable(MIDI), songId)}
+          </MidiProvider>
+        );
+        const text = editable(MIDI);
+        const view = render(
+          <MidiProvider commands={midi}>{arrange(engine, text)}</MidiProvider>,
+        );
+        // The first call takes long; R goes off meanwhile.
+        const { monitor } = midi;
+        let release: (() => void) | null = null;
+        midi.monitor = async (tracks) => {
+          midi.monitor = monitor;
+          await new Promise<void>((done) => {
+            release = done;
+          });
+          return monitor(tracks);
+        };
+        arm('ドラム', 'ピアノ');
+        await waitFor(() => expect(release).not.toBeNull());
+        arm('ピアノ');
+        await act(async () => release!());
+        // Only the one switched on, and nothing after it.
+        await waitFor(() => expect(midi.monitored).toHaveLength(2));
+        expect(midi.monitored[1]).toEqual([]);
+        arm('ピアノ');
+        await waitFor(() => expect(midi.monitored).toHaveLength(3));
+        expect(midi.monitored[0]).toEqual([
+          expect.objectContaining({ track: 'm2', device: 'D1' }),
+        ]);
+        await waitFor(async () =>
+          expect((await engine.status()).state).toBe('running'),
+        );
+        await record(engine);
+        engine.playNote('D1', 60, 90);
+        engine.advance(0.5);
+        await waitFor(() =>
+          expect(
+            screen
+              .getByTestId('live-m2-notes')
+              .querySelector('path')
+              ?.getAttribute('d'),
+          ).toMatch(/^M/),
+        );
+        expect(screen.getByTestId('live-m1')).toBeInTheDocument();
+        fireEvent.click(screen.getByRole('button', { name: '録音を止める' }));
+        await waitFor(() => expect(text.get()).toContain('midi-2 | m2 |'));
+        await waitFor(() => expect(screen.queryByTestId('live-m2')).toBeNull());
+        // Another song: nothing of this one sounds any more.
+        view.rerender(frame('s2'));
+        await waitFor(() => expect(midi.monitored.at(-1)).toEqual([]));
+      });
+
       it('records MIDI alone, and says which track heard nothing', async () => {
         const engine = four();
         await engine.setTrackMidi('s1', 'm1', 'aD5');

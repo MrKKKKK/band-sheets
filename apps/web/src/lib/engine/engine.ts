@@ -152,6 +152,20 @@ export interface TrackMidi {
   song: string;
   track: string;
   device: string;
+  /** It sounds in ICE while played (its R on); absent = no. */
+  live?: boolean;
+}
+
+/** What is played while a recording runs (`engine_recorded_midi`). */
+export interface RecordedNow {
+  /** µs, on the notes' clock. */
+  now: number;
+  /** What to ask from the next time. */
+  next: number;
+  /** `device` = the notes' first value. */
+  tracks: { track: string; device: number }[];
+  /** `[device, µs, key, velocity]`; velocity 0 lets the key go. */
+  notes: [number, number, number, number][];
 }
 
 /** How much later a sound comes in than the engine's clocks say (ms). */
@@ -413,14 +427,21 @@ export interface EngineCommands {
     stereo?: boolean,
   ): Promise<AudioSettings>;
   /**
-   * Keeps the MIDI port `song`'s MIDI `track` listens to (null = none), like
+   * Keeps the MIDI port `song`'s MIDI `track` listens to (null = none), and
+   * whether it sounds while played (left out = as it was), like
    * `setTrackInput`.
    */
   setTrackMidi(
     song: string,
     track: string,
     device: string | null,
+    live?: boolean,
   ): Promise<AudioSettings>;
+  /**
+   * What is played on the recorded MIDI tracks, from the `after`th message
+   * on; null when no recording with MIDI runs.
+   */
+  recordedMidi(after: number): Promise<RecordedNow | null>;
   /**
    * Keeps what this PC sends to SYNCROOM, and turns it on or off (`on` left
    * out = as it is). Works while the engine is not running.
@@ -511,12 +532,15 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
         channel,
         stereo,
       }) as Promise<AudioSettings>,
-    setTrackMidi: (song, track, device) =>
+    setTrackMidi: (song, track, device, live) =>
       invoke('engine_set_track_midi', {
         song,
         track,
         device,
+        live: live ?? null,
       }) as Promise<AudioSettings>,
+    recordedMidi: (after) =>
+      invoke('engine_recorded_midi', { after }) as Promise<RecordedNow | null>,
     setSend: (settings, on) =>
       invoke('engine_set_send', { settings, on: on ?? null }),
     sendBridge: () =>

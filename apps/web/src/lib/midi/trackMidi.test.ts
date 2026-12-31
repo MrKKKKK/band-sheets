@@ -14,7 +14,7 @@ const kept = [
 
 describe('the MIDI port of a track (D11)', () => {
   it('is the one kept for the song and track', () => {
-    expect(trackMidiFor(kept, 's2', 'm1')).toBe('UM-ONE');
+    expect(trackMidiFor(kept, 's2', 'm1')?.device).toBe('UM-ONE');
     expect(trackMidiFor(kept, 's1', 'm2')).toBeNull();
     expect(trackMidiFor(undefined, 's1', 'm1')).toBeNull();
   });

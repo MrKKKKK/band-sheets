@@ -208,6 +208,9 @@ pub struct TrackMidi {
     pub track: String,
     /// The port's name: it may not be there now.
     pub device: String,
+    /// It sounds in ICE while played (「弾いた音を ICE で鳴らす」).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live: bool,
 }
 
 /// One take of `engine_record_start` (#303): the input's channels it gets
@@ -296,7 +299,15 @@ impl AudioSettings {
 
     /// Keeps `device` for `song`'s `track` (`None` = no input), as the one
     /// chosen last.
-    fn keep_track_midi(&mut self, song: &str, track: &str, device: Option<String>) {
+    fn keep_track_midi(
+        &mut self,
+        song: &str,
+        track: &str,
+        device: Option<String>,
+        live: Option<bool>,
+    ) {
+        let was = (self.track_midi.iter()).find(|t| t.song == song && t.track == track);
+        let live = live.unwrap_or(was.is_some_and(|t| t.live));
         self.track_midi
             .retain(|t| !(t.song == song && t.track == track));
         if let Some(device) = device {
@@ -304,6 +315,7 @@ impl AudioSettings {
                 song: song.to_string(),
                 track: track.to_string(),
                 device,
+                live,
             });
         }
     }
@@ -1480,15 +1492,17 @@ impl Engine {
         self.change_settings(|s| s.keep_track_input(song, track, channel, stereo))
     }
 
-    /// Keeps the MIDI port `song`'s `track` listens to (`None` = none) in
-    /// `audio.json`; the settings as saved.
+    /// Keeps the MIDI port `song`'s `track` listens to (`None` = none), and
+    /// whether it sounds while played (`None` = as it was), in `audio.json`;
+    /// the settings as saved.
     pub fn set_track_midi(
         &self,
         song: &str,
         track: &str,
         device: Option<String>,
+        live: Option<bool>,
     ) -> Result<AudioSettings, String> {
-        self.change_settings(|s| s.keep_track_midi(song, track, device))
+        self.change_settings(|s| s.keep_track_midi(song, track, device, live))
     }
 
     /// Starts recording `takes` (#303: each one or two of the input's
@@ -1954,16 +1968,17 @@ pub fn engine_set_track_input(
     engine.set_track_input(&song, &track, channel, stereo.unwrap_or(false))
 }
 
-/// The MIDI port a song's MIDI track listens to (D11; `None` = none): kept
-/// in `audio.json`.
+/// The MIDI port a song's MIDI track listens to (D11; `None` = none), and
+/// whether it sounds while played (`None` = as it was): kept in `audio.json`.
 #[tauri::command(async)]
 pub fn engine_set_track_midi(
     engine: State<'_, Engine>,
     song: String,
     track: String,
     device: Option<String>,
+    live: Option<bool>,
 ) -> Result<AudioSettings, String> {
-    engine.set_track_midi(&song, &track, device)
+    engine.set_track_midi(&song, &track, device, live)
 }
 
 #[tauri::command(async)]
@@ -2003,6 +2018,13 @@ pub fn engine_peaks(
         Some(path) => engine.peaks(&path),
         None => Ok(json!({ "waiting": true })),
     }
+}
+
+/// The notes of the recording that runs, from the `after`th message on (D11);
+/// null when none runs.
+#[tauri::command(async)]
+pub fn engine_recorded_midi(midi: State<'_, crate::midi::Midi>, after: usize) -> Value {
+    midi.takes().recorded(after)
 }
 
 /// The notes of a MIDI clip's file (D11) for the arrange view: `{notes: [[at,
@@ -3201,12 +3223,13 @@ pub mod tests {
         engine.set_track_input("song-1", "a1", None, false).unwrap();
         assert!(engine.audio_settings().track_inputs.is_empty());
         // The MIDI instruments likewise, the one chosen last at the end.
-        let choose = |song: &str, track: &str, device: Option<&str>| {
+        let keep = |song: &str, track: &str, device: Option<&str>, live: Option<bool>| {
             engine
-                .set_track_midi(song, track, device.map(String::from))
+                .set_track_midi(song, track, device.map(String::from), live)
                 .unwrap();
         };
-        choose("song-1", "m1", Some("aD5"));
+        let choose = |song: &str, track: &str, device| keep(song, track, device, None);
+        keep("song-1", "m1", Some("aD5"), Some(true));
         choose("song-2", "m1", Some("UM-ONE"));
         choose("song-1", "m1", Some("TD-17"));
         engine.set_audio(AudioSettings::default()).unwrap();
@@ -3215,9 +3238,11 @@ pub mod tests {
             serde_json::to_value(&saved.track_midi).unwrap(),
             json!([
                 { "song": "song-2", "track": "m1", "device": "UM-ONE" },
-                { "song": "song-1", "track": "m1", "device": "TD-17" },
+                { "song": "song-1", "track": "m1", "device": "TD-17", "live": true },
             ])
         );
+        keep("song-1", "m1", Some("TD-17"), Some(false));
+        assert!(!engine.audio_settings().track_midi[1].live);
         choose("song-2", "m1", None);
         assert_eq!(engine.audio_settings().track_midi.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
