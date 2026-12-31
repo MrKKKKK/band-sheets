@@ -27,6 +27,8 @@ export interface OpenMidi {
   state: MidiEditorState | null;
   quantize: QuantizeSettings;
   setQuantize(settings: QuantizeSettings): void;
+  /** What a drum track's notes are. */
+  trackKit: MidiEditCommands['kit'];
 }
 
 const NOTHING = { subscribe: () => () => {}, get: () => null };
@@ -73,8 +75,11 @@ export function useMidiEditor(
   }, [editor]);
   const [quantize, setQuantize] = useState(DEFAULT_QUANTIZE);
   const midiEditor = useMemo(
-    () => (editor ? { editor, state, quantize, setQuantize } : null),
-    [editor, state, quantize],
+    () =>
+      editor && commands
+        ? { editor, state, quantize, setQuantize, trackKit: commands.kit }
+        : null,
+    [editor, commands, state, quantize],
   );
   const clip = state?.clip;
   const { edit, rev, unsaved } = state?.view ?? {};

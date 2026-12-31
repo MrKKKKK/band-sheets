@@ -7,10 +7,89 @@ import type {
   MidiEditClip,
   MidiEditCommands,
   MidiEditView,
+  TrackKit,
 } from './midiEdit';
+import { ZONES } from '../visualizer/kit';
+import type { KitChange, Pad, Zone } from '../visualizer/visualizer';
+
+const GM: KitChange[] = [
+  { note: 36, pad: 'kick' },
+  { note: 37, pad: 'snare', zone: 'sideStick' },
+  { note: 38, pad: 'snare' },
+  { note: 40, pad: 'snare', zone: 'rim' },
+  { note: 41, pad: 'tom3' },
+  { note: 42, pad: 'hiHat' },
+  { note: 44, pad: 'hiHat', zone: 'foot' },
+  { note: 45, pad: 'tom2' },
+  { note: 46, pad: 'hiHat' },
+  { note: 49, pad: 'crash1' },
+  { note: 50, pad: 'tom1' },
+  { note: 51, pad: 'ride' },
+  { note: 52, pad: 'china' },
+  { note: 53, pad: 'ride', zone: 'cup' },
+  { note: 55, pad: 'splash' },
+  { note: 57, pad: 'crash2' },
+];
+/** The aD5's: one hi-hat note, however open. */
+const AD5: KitChange[] = [
+  { note: 36, pad: 'kick' },
+  { note: 38, pad: 'snare' },
+  { note: 40, pad: 'snare', zone: 'rim' },
+  { note: 41, pad: 'splash' },
+  { note: 43, pad: 'tom3' },
+  { note: 44, pad: 'hiHat', zone: 'foot' },
+  { note: 45, pad: 'tom2' },
+  { note: 46, pad: 'hiHat' },
+  { note: 48, pad: 'tom1' },
+  { note: 49, pad: 'crash1' },
+  { note: 51, pad: 'ride' },
+  { note: 53, pad: 'ride', zone: 'cup' },
+  { note: 57, pad: 'crash2' },
+];
+
+/** Roughly what the core's `TrackKit` reads. */
+export function fakeTrackKit(
+  text: string,
+  given?: readonly KitChange[],
+): TrackKit {
+  const [name, ...fields] = text.split(',').map((f) => f.trim());
+  const ad5 = name === 'ad5';
+  const written = fields.map((field): KitChange => {
+    const [note, to] = field.split('=');
+    if (to === '-') return { note: Number(note) };
+    const [pad, zone] = to.split('.') as [Pad, Zone?];
+    return { note: Number(note), pad, zone };
+  });
+  const zoned = (n: KitChange): KitChange =>
+    n.pad ? { ...n, zone: n.zone ?? ZONES[n.pad][0] } : { note: n.note };
+  const changes = (given ?? written).map(zoned);
+  const same = (ad5 ? AD5 : GM).filter(
+    (n) => !changes.some((c) => c.note === n.note),
+  );
+  const notes = [...same.map(zoned), ...changes];
+  const hats = notes.filter((n) => n.pad === 'hiHat').map((n) => n.note);
+  const words = changes.map(
+    (c) => `, ${c.note}=${c.pad ? `${c.pad}.${c.zone}` : '-'}`,
+  );
+  return {
+    text: (ad5 ? 'ad5' : 'gm') + words.join(''),
+    notes: notes.sort((a, b) => a.note - b.note),
+    changes,
+    openings: ad5
+      ? []
+      : (
+          [
+            [42, 0],
+            [46, 1],
+          ] as const
+        ).filter(([n]) => hats.includes(n)),
+  };
+}
 
 type Open = MidiEditClip & {
   notes: EditedNote[];
+  /** What the hi-hat's hits were given, by id; not undone. */
+  given: Map<number, number>;
   next: number;
   rev: number;
   saved: number;
@@ -41,12 +120,25 @@ export function createFakeMidiEdit(
     if (!o) throw new Error('the clip is not open');
     return o;
   };
+  /** How open the hi-hat is at a hit; undefined = not the hi-hat's. */
+  const openingOf = (o: Open, [id, , , key]: EditedNote) => {
+    if (o.kit === undefined) return undefined;
+    const kit = fakeTrackKit(o.kit);
+    const pad = kit.notes.find((n) => n.note === key);
+    if (pad?.pad !== 'hiHat' || pad.zone === 'foot') return undefined;
+    const own = kit.openings.find(([note]) => note === key);
+    return own ? own[1] : (o.given.get(id) ?? 0);
+  };
   const view = (edit: number, made: number[] = []): MidiEditView => {
     const o = of(edit);
     return {
       edit,
       rev: o.rev,
       notes: o.notes,
+      open: o.notes.flatMap((n) => {
+        const open = openingOf(o, n);
+        return open === undefined ? [] : [[n[0], open] as const];
+      }),
       made,
       undo: o.undo.length > 0,
       redo: o.redo.length > 0,
@@ -55,6 +147,7 @@ export function createFakeMidiEdit(
     };
   };
   return {
+    kit: async (text, given) => fakeTrackKit(text, given),
     changes,
     opened,
     closed,
@@ -66,7 +159,7 @@ export function createFakeMidiEdit(
       for (const [id, o] of open) {
         if (o.clip !== clip.clip || o.song !== clip.song) continue;
         if (o.blob === clip.blob) {
-          Object.assign(o, { in: clip.in, len: clip.len });
+          Object.assign(o, { in: clip.in, len: clip.len, kit: clip.kit });
           return view(id);
         }
         open.delete(id);
@@ -77,6 +170,7 @@ export function createFakeMidiEdit(
       open.set(last, {
         ...clip,
         notes: answer.notes.map((n, i) => [i, ...n] as const),
+        given: new Map(),
         next: answer.notes.length,
         rev: 0,
         saved: 0,
@@ -105,6 +199,7 @@ export function createFakeMidiEdit(
         'ids' in change && change.ids.includes(n[0]);
       const range = { from: o.in, end: o.in + o.len };
       let next = before;
+      let turned = false;
       if (change.op === 'add') {
         next = [
           ...before,
@@ -124,6 +219,26 @@ export function createFakeMidiEdit(
           key,
           values.get(id) ?? v,
         ]);
+      } else if (change.op === 'keys') {
+        const keys = new Map(change.values);
+        const those = before.filter(([id]) => keys.has(id));
+        const { ticks } = shiftOf(those, change.ticks, 0, range);
+        next = before.map((n) => {
+          const key = keys.get(n[0]);
+          return key === undefined ? n : [n[0], n[1] + ticks, n[2], key, n[4]];
+        });
+      } else if (change.op === 'opening') {
+        const values = new Map(change.values);
+        next = before.map((n) => {
+          const open = values.get(n[0]);
+          const now = openingOf(o, n);
+          if (open === undefined || now === undefined || now === open) return n;
+          if (fakeTrackKit(o.kit!).openings.length > 0)
+            return [n[0], n[1], n[2], open < 0.5 ? 42 : 46, n[4]];
+          o.given.set(n[0], open);
+          turned = true;
+          return n;
+        });
       } else if (change.op === 'quantize') {
         const { ids, grid, strength, swing, bars } = change;
         next = before.map((n) => {
@@ -168,7 +283,7 @@ export function createFakeMidiEdit(
             }),
           ];
       }
-      if (JSON.stringify(next) !== JSON.stringify(before)) {
+      if (turned || JSON.stringify(next) !== JSON.stringify(before)) {
         o.undo.push(before);
         o.redo = [];
         o.notes = [...next].sort((a, b) => a[1] - b[1] || a[3] - b[3]);

@@ -1,9 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, userEvent, within } from 'storybook/test';
+import { expect, userEvent, waitFor, within } from 'storybook/test';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
+import { createFakeMidiEdit } from '../../lib/engine/fakeMidiEdit';
 import { createFakeMidi } from '../../lib/midi/fakeMidi';
 import { useMidiEditor } from '../../hooks/useMidiEditor';
 import { useAudioImport } from '../../hooks/useAudioImport';
@@ -47,6 +48,33 @@ const SONG = `{title: スラーの確認}
 
 const NOTES = `${'12'.repeat(32)}.mid`;
 const LATE_MIDI = `${'34'.repeat(32)}.mid`;
+const DRUMS = `${'78'.repeat(32)}.mid`;
+/** Four bars of the aD5: [16ths from the start, note, strength]. */
+const HITS = (
+  [
+    ...Array.from({ length: 32 }, (_, i): [number, number, number] => [
+      i * 2,
+      i === 11 ? 26 : 46,
+      i % 2 === 0 ? 100 : 60,
+    ]),
+    ...[0, 6, 10, 16, 26, 32, 42, 48, 58].map(
+      (at): [number, number, number] => [at, 36, 110],
+    ),
+    ...[4, 12, 20, 36, 44, 52].map((at): [number, number, number] => [
+      at,
+      38,
+      at === 20 ? 40 : 115,
+    ]),
+    [28, 40, 100],
+    [60, 48, 90],
+    [61, 45, 100],
+    [62, 43, 120],
+    [0, 49, 120],
+    [14, 53, 80],
+    [30, 51, 100],
+    [38, 47, 90],
+  ] as [number, number, number][]
+).sort(([a, x], [b, y]) => a - b || x - y);
 const BAD_MIDI = `${'56'.repeat(32)}.mid`;
 const MIDI = createFakeMidi({
   inputs: ['aD5', 'nanoKONTROL2'],
@@ -98,8 +126,13 @@ function Arrange({
     void e.setTrackMidi('song-1', 'dr', 'aD5');
     void e.setTrackMidi('song-1', 'ld', '電子ピアノ（USB MIDI）');
     const notes = e.midiNotes;
+    e.midiEdit = createFakeMidiEdit((blob) => e.midiNotes(blob));
     e.midiNotes = async (blob) => {
       if (blob === BAD_MIDI) throw new Error('not MIDI');
+      if (blob === DRUMS)
+        return {
+          notes: HITS.map(([at, key, v]) => [at * 240, 100, key, v] as const),
+        };
       return notes(blob);
     };
     return e;
@@ -409,6 +442,57 @@ export const PianoRollExpanded: Story = {
     await c.findByTestId('note-0');
     await userEvent.click(c.getByRole('button', { name: '⤢ 広げる' }));
     await expect(c.queryByTestId('arrange-ruler')).not.toBeVisible();
+  },
+};
+
+const DRUM_SONG = MIDI_SONG.replace(
+  `midi-1 | dr | ${NOTES}`,
+  `midi-1 | dr | ${DRUMS}`,
+);
+
+/** D11: a drum track's clip in the drum grid, one hi-hat half open. */
+export const DrumGrid: Story = {
+  args: { text: DRUM_SONG, height: 960 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.dblClick(await c.findByTestId('clip-midi-1'));
+    await c.findByTestId('hit-0');
+    const grid = c.getByTestId('piano-roll-notes');
+    await expect(grid).toHaveFocus();
+    const live = c.getByTestId('arrange-live');
+    // A new kick on the second 16th, soft.
+    await userEvent.keyboard('{ArrowRight}2{Enter}');
+    await waitFor(() =>
+      expect(live).toHaveTextContent('キック、1 小節 1.25 拍目、強さ 64'),
+    );
+    // Up to the hi-hat's row: past the snare's and the toms'.
+    await userEvent.keyboard('{ArrowUp>6/}{ArrowRight}');
+    await expect(live).toHaveTextContent(
+      'ハイハット、1 小節 1.5 拍目、強さ 60、閉',
+    );
+    await userEvent.keyboard('{Alt>}{ArrowUp}{/Alt}');
+    await waitFor(() => expect(live).toHaveTextContent('、半開き'));
+  },
+};
+
+/** D11: … and the window that says which pad a note is. */
+export const DrumGridAssign: Story = {
+  args: { text: DRUM_SONG, height: 960 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.dblClick(await c.findByTestId('clip-midi-1'));
+    await userEvent.click(
+      await c.findByRole('button', { name: 'ノート 47 を割り当てる…' }),
+    );
+    const panel = within(await c.findByTestId('kit-panel'));
+    await userEvent.click(panel.getByRole('button', { name: 'チャイナ' }));
+    await waitFor(() =>
+      expect(c.queryByTestId('drum-row-note47')).not.toBeInTheDocument(),
+    );
+    await expect(c.getByTestId('drum-row-china.bow')).toBeVisible();
+    await expect(
+      panel.getByRole('button', { name: 'チャイナ' }),
+    ).toHaveAttribute('aria-pressed', 'true');
   },
 };
 

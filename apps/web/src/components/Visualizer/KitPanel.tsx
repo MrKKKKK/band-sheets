@@ -22,8 +22,10 @@ import styles from './KitPanel.module.css';
 export type KitPanelProps = {
   commands: Pick<VisualizerCommands, 'kit' | 'setKit'>;
   device: string;
-  /** The last hit; a new object for each one. */
-  hit: { note: number; velocity: number } | null;
+  /** The last hit, or the note asked about; a new object for each one. */
+  hit: { note: number; velocity?: number } | null;
+  /** The title's level. */
+  heading?: 'h1' | 'h2';
   /** A button is pressed down: no hit may change the note under it. */
   onHold(held: boolean): void;
   /** A note was made something else. */
@@ -35,6 +37,7 @@ export function KitPanel({
   commands,
   device,
   hit,
+  heading: Heading = 'h1',
   onHold,
   onChange,
   onClose,
@@ -120,7 +123,7 @@ export function KitPanel({
       data-testid="kit-panel"
     >
       <header className={styles.head}>
-        <h1 id="kit-panel-title">{t('visualizer.assign.title')}</h1>
+        <Heading id="kit-panel-title">{t('visualizer.assign.title')}</Heading>
         <button type="button" onClick={onClose}>
           {t('visualizer.assign.close')}
         </button>
@@ -133,7 +136,7 @@ export function KitPanel({
             <strong className={now ? '' : styles.unknown}>
               {t('visualizer.assign.note', { note })}
             </strong>{' '}
-            {byHand === null && hit
+            {byHand === null && hit?.velocity !== undefined
               ? t('visualizer.assign.velocity', { velocity: hit.velocity })
               : null}
           </p>
@@ -190,7 +193,9 @@ export function KitPanel({
               ))}
             </div>
           ) : null}
-          <p className={styles.again}>{t('visualizer.assign.again')}</p>
+          {hit === null || hit.velocity !== undefined ? (
+            <p className={styles.again}>{t('visualizer.assign.again')}</p>
+          ) : null}
         </>
       )}
       {ignored.length > 0 ? (

@@ -138,6 +138,7 @@ import {
   renameTrackLine,
   replaceLines,
   setClipField,
+  setTrackKitLine,
   setTrackRoleLine,
   setTrackSoundLine,
   trackLine,
@@ -1855,7 +1856,11 @@ function Arrange({
     if (!track || !c) return null;
     const { id, in: start = 0, len = 0 } = c.place.clip;
     const name = track.name || track.id;
-    return { id, track: name, tick: c.tick, in: start, len };
+    const line = read.song.timeline?.tracks.find(
+      (x) => x.id === track.id && !x.duplicate,
+    );
+    const drums = line?.sound === 'drums' ? (line.kit ?? '') : null;
+    return { id, track: name, tick: c.tick, in: start, len, line, drums };
   })();
 
   const songWidth = xOfTick(read.engine.endTick, zoom);
@@ -2400,6 +2405,19 @@ function Arrange({
           open={midiEditor}
           song={read.engine}
           clip={rolled}
+          drums={rolled.drums}
+          onKit={(kit) => {
+            const { line } = rolled;
+            const next = line && setTrackKitLine(line, kit);
+            if (!next) return false;
+            if (next === line.line) return true;
+            if (
+              edit((text) => replaceLines(text, [[line.line, next]])) === null
+            )
+              return false;
+            setUndo(null);
+            return true;
+          }}
           tick={tick}
           playing={playing}
           follow={follow}

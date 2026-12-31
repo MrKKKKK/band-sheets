@@ -135,6 +135,10 @@
   --roll-bar: #3a4050;
   --roll-chosen: #f0e3c0;
   --roll-playhead: #7fd3a0;
+  --drum-hit: #e2d4fa; /* the drum grid (D11) */
+  --drum-opening: #c3a6ff;
+  --drum-unknown: #f0b450;
+  --drum-unknown-bg: #3a3220;
   --arrange-lead-bg: #1d3a52;
   --arrange-lead-edge: #4aa3df;
   --arrange-lead-text: #c4e4fa;
