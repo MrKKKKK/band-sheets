@@ -175,6 +175,8 @@ export function TakePicker({
 }) {
   const t = useT();
   const [open, setOpen] = useState(false);
+  // It does not come back by itself after a recording.
+  if (disabled && open) setOpen(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const { top, takes, passes } = group;
   const { id } = top.place.clip;

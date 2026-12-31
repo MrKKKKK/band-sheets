@@ -491,6 +491,17 @@ describe('takes of a place (D11)', () => {
     ).toEqual([['b', 'a b', true]]);
     // Two that sound at once are no takes of each other.
     expect(shown(clip('a', 1, 2), clip('b', 1, 2))).toEqual([]);
+    // … but one place once a muted one is there.
+    expect(
+      shown(clip('a', 1, 2), clip('b', 1, 2), clip('c', 1, 1, MUTE)),
+    ).toEqual([['b', 'a b c', false]]);
+    // A long one is a take of both places it lies under.
+    expect(
+      shown(clip('a', 1, 4, MUTE), clip('b', 1, 2), clip('c', 3, 2, MUTE)),
+    ).toEqual([
+      ['b', 'a b', false],
+      ['c', 'a c', false],
+    ]);
     // All of them muted: the last is on top.
     expect(shown(clip('a', 1, 2, MUTE), clip('b', 1, 2, MUTE))).toEqual([
       ['b', 'a b', false],

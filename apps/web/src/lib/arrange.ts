@@ -604,29 +604,40 @@ function overlap(a: ArrangeClip, b: ArrangeClip): boolean {
 /**
  * The places of a track (its `clips`) that have more than one take (D11,
  * docs/midi-design.md §4): a clip that sounds with the muted ones under it.
+ * Clips that sound at once are one place, once there is a muted one.
  */
 export function takeGroups(clips: readonly ArrangeClip[]): TakeGroup[] {
+  const muted = clips.filter((c) => c.place.clip.mute);
   const groups: TakeGroup[] = [];
-  const left = new Set(clips.filter((c) => c.place.clip.mute));
-  const add = (top: ArrangeClip, under: ArrangeClip[]) => {
-    if (under.length === 0) return;
-    const takes = clips.filter((c) => c === top || under.includes(c));
+  // The muted clips no group has yet.
+  const left = new Set(muted);
+  const add = (top: ArrangeClip, takes: ArrangeClip[]) => {
+    takes.forEach((c) => left.delete(c));
+    if (takes.length < 2) return;
     const numbers = takes.map((c) => c.place.clip.pass);
     const passes =
       !numbers.includes(undefined) && new Set(numbers).size === takes.length;
     groups.push({ top, takes, passes });
   };
-  for (const top of clips) {
-    if (top.place.clip.mute) continue;
-    const under = clips.filter((c) => c.place.clip.mute && overlap(c, top));
-    under.forEach((c) => left.delete(c));
-    add(top, under);
+  // The later line is drawn on top.
+  let sounding = clips.filter((c) => !c.place.clip.mute);
+  while (sounding.length > 0) {
+    const top = sounding.at(-1)!;
+    const heard = sounding.filter((c) => c === top || overlap(c, top));
+    sounding = sounding.filter((c) => !heard.includes(c));
+    const under = muted.filter((c) => heard.some((h) => overlap(c, h)));
+    if (under.length > 0)
+      add(
+        top,
+        clips.filter((c) => heard.includes(c) || under.includes(c)),
+      );
   }
-  for (const top of [...clips].reverse()) {
-    if (!left.delete(top)) continue;
-    const under = [...left].filter((c) => overlap(c, top));
-    under.forEach((c) => left.delete(c));
-    add(top, under);
+  for (const top of [...muted].reverse()) {
+    if (left.has(top))
+      add(
+        top,
+        muted.filter((c) => c === top || overlap(c, top)),
+      );
   }
   return groups;
 }
@@ -641,7 +652,8 @@ export function chooseTake(
 ): [line: string, next: string][] {
   return clips.flatMap((c): [string, string][] => {
     const { clip } = c.place;
-    const mute = c !== chosen && (clip.mute || overlap(c, chosen));
+    const mute =
+      clip.id !== chosen.place.clip.id && (clip.mute || overlap(c, chosen));
     return mute === clip.mute
       ? []
       : [[clip.line, setClipField(clip, 'mute', mute ? '1' : undefined)]];

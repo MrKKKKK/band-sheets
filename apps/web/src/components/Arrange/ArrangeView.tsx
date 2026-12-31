@@ -702,14 +702,17 @@ function Arrange({
     const clips =
       model.tracks.find((x) => x.id === clip.track)?.clips ?? NO_CLIPS;
     const changes = chooseTake(clips, take);
-    focusAfter.current = { clip: clip.id };
-    setSelected({ kind: 'clip', id: clip.id });
-    // The one that sounds already.
-    if (changes.length === 0) return;
-    if (edit((text) => replaceLines(text, changes)) === null) {
+    // None: it is the one that sounds already.
+    if (
+      changes.length > 0 &&
+      edit((text) => replaceLines(text, changes)) === null
+    ) {
       failed();
       return;
     }
+    focusAfter.current = { clip: clip.id };
+    setSelected({ kind: 'clip', id: clip.id });
+    if (changes.length === 0) return;
     setUndo(null);
     say(t('arrange.takes.chosen', { take: name }));
   };

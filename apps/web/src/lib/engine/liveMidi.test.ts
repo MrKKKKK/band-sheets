@@ -39,7 +39,7 @@ describe('createLiveTake (D11)', () => {
       },
       3840 + 3840,
     );
-    const notes = take.notes(3840 + 3840);
+    const notes = take.notes();
     expect(notes.get('m1')).toEqual([
       [960, 960, 60, 90],
       [2880, 960, 64, 80],
@@ -68,7 +68,7 @@ describe('createLiveTake (D11)', () => {
     };
     expect(
       hear(false)
-        .notes(3840 + 6720)
+        .notes()
         .get('m1')
         ?.map((n) => n.map(Math.round)),
     ).toEqual([
@@ -77,7 +77,7 @@ describe('createLiveTake (D11)', () => {
     ]);
     expect(
       hear(true)
-        .notes(3840 + 6720)
+        .notes()
         .get('m1')
         ?.map((n) => [n[0], n[2]]),
     ).toEqual([
@@ -85,11 +85,18 @@ describe('createLiveTake (D11)', () => {
       [0, 62],
       [1920, 64],
     ]);
-    // Held over the end of the pass: cut there.
-    expect(
-      hear(false)
-        .notes(3840 + 7679)
-        .get('m1')?.[1],
-    ).toEqual([1920, 1919, 64, 90]);
+    // Held over the end of the pass: cut there, and gone in the next. At
+    // its edge the playhead went back before the pass was counted.
+    const take = hear(true);
+    take.hear({ now: 4_500_000, next: 5, tracks, notes: [] }, 3840 + 960);
+    const at = (t: typeof take) =>
+      t
+        .notes()
+        .get('m1')
+        ?.map((n) => n.map(Math.round));
+    expect(at(take)?.at(-1)).toEqual([1920, 1920, 64, 90]);
+    const alone = hear(false);
+    alone.hear({ now: 4_500_000, next: 5, tracks, notes: [] }, 3840 + 960);
+    expect(at(alone)).toEqual([]);
   });
 });

@@ -8,8 +8,11 @@ import { TICKS_PER_QUARTER } from './songParts';
 export interface LiveTake {
   /** Takes an answer in; `tick` = the playhead as last read. */
   hear(answer: RecordedNow, tick: number): void;
-  /** The notes of every recorded MIDI track, from the recording's start. */
-  notes(tick: number): Map<string, BlobNote[]>;
+  /**
+   * The notes of every recorded MIDI track, from the recording's start, up
+   * to the last answer: its clock never goes back, as the playhead does.
+   */
+  notes(): Map<string, BlobNote[]>;
 }
 
 /** Recorded over the loop: the ticks of a pass, and whether all are kept. */
@@ -37,19 +40,22 @@ export function createLiveTake(
   // The song's tick at the notes' clock's 0. The playhead read is always
   // somewhat old, so the latest it gives is the nearest.
   let zero = -Infinity;
+  let last = 0;
   return {
     hear(answer, tick) {
       tracks = answer.tracks;
+      last = answer.now;
       heard.push(...answer.notes);
       const next = tick - answer.now * perUs;
       // The pass was counted a moment before the playhead went back.
       if (loop && zero > -Infinity && next - zero > loop.lap / 2) return;
       zero = Math.max(zero, next);
     },
-    notes(tick) {
+    notes() {
+      const played = zero + last * perUs - start;
       const byDevice = new Map<number, BlobNote[]>();
       const { lap, overdub } = loop ?? { lap: Infinity, overdub: true };
-      const now = loop ? Math.floor((tick - start) / lap) : 0;
+      const now = loop ? Math.max(0, Math.floor(played / lap)) : 0;
       // `[at, ticks, key, velocity]`, its length set once it is let go of.
       const held = new Map<
         string,
@@ -71,7 +77,7 @@ export function createLiveTake(
         const place = loop ? Math.max(0, at - pass * lap) : at;
         const note: [number, number, number, number] = [
           place,
-          Math.min(Math.max(1, tick - start - at), lap - place),
+          Math.min(Math.max(1, played - at), lap - place),
           key,
           velocity,
         ];

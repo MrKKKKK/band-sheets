@@ -51,7 +51,7 @@ export function useLiveMidi(
       if (answer) {
         next = answer.next;
         take.hear(answer, at.current);
-        const notes = take.notes(at.current);
+        const notes = take.notes();
         setLive({ start, notes, ...(over ? { loop: over } : {}) });
       }
       timer = window.setTimeout(() => void ask(), LIVE_MIDI_EVERY_MS);
