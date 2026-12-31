@@ -902,6 +902,8 @@ export function PianoRoll({
             <div
               className={styles.strengthLane}
               style={{ width }}
+              // The focus stays on the notes, where the press puts it.
+              onMouseDown={(e) => e.preventDefault()}
               onPointerDown={(e) => onStrength(e, true)}
               onPointerMove={(e) => onStrength(e, false)}
               onPointerUp={onUp}
