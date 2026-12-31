@@ -259,7 +259,7 @@ fn layer(messages: &[Recorded], len: u64, lap: u64, kit: Option<&Kit>, tick: u64
         return Vec::new();
     };
     let mut all = MidiClip::default();
-    for (pass, clip) in MidiClip::passes(messages, len, lap, kit) {
+    for (pass, clip) in MidiClip::passes(messages, len, lap, kit, true) {
         let now = len.saturating_sub(pass * lap);
         let over = clip.notes().iter().filter(|n| n.at < now);
         let over = MidiClip::new(over.copied().collect(), clip.events().to_vec());
@@ -488,13 +488,14 @@ impl Takes {
 
     #[allow(clippy::too_many_arguments)]
     fn begin(
-        &self,
+        self: &Arc<Self>,
         tracks: Vec<MidiTrackWant>,
         devices: Vec<String>,
         clock: i64,
         loopback: Option<f64>,
         looped: Option<MidiLoop>,
         tick: &Value,
+        layers: Option<(Engine, LayerJob)>,
         log: Log,
     ) {
         let head = json!({
@@ -503,14 +504,16 @@ impl Takes {
         });
         let _ = log.lines.send(head.to_string());
         self.forget();
-        *self.running.lock().unwrap() = Some(Running {
+        // Its thread waits for this lock before it looks for the recording.
+        let mut running = self.running.lock().unwrap();
+        *running = Some(Running {
             tracks,
             devices,
             messages: Vec::new(),
             clock,
             loopback,
             looped,
-            layers: None,
+            layers: layers.map(|(engine, job)| Layers::new(self.clone(), engine, job)),
             log,
         });
     }
@@ -590,14 +593,9 @@ pub fn record_start(
                 loopback,
                 looped,
                 &answer["tick"],
+                job.map(|job| (engine.clone(), job)),
                 log,
             );
-            if let Some(job) = job {
-                let layers = Layers::new(hub.clone(), engine.clone(), job);
-                if let Some(run) = hub.running.lock().unwrap().as_mut() {
-                    run.layers = Some(layers);
-                }
-            }
             Ok(answer)
         }
         Err(e) => {
@@ -624,13 +622,15 @@ pub fn record_stop(
     mut put_midi: impl FnMut(&[u8]) -> Result<String, String>,
 ) -> Result<Value, String> {
     let hub = midi.takes();
-    let taken = hub.running.lock().unwrap().take();
-    let Some(mut run) = taken else {
-        return engine.record_stop(&[], put);
-    };
-    if let Some(layers) = run.layers.take() {
+    // First, as what is played goes on being kept meanwhile.
+    let layers = (hub.running.lock().unwrap().as_mut()).and_then(|run| run.layers.take());
+    if let Some(layers) = layers {
         layers.end();
     }
+    let taken = hub.running.lock().unwrap().take();
+    let Some(run) = taken else {
+        return engine.record_stop(&[], put);
+    };
     let times: Vec<u64> = (run.messages.iter())
         .map(|m| heard_ns(m.us, run.clock, late_ms(run.loopback)))
         .collect();
@@ -647,12 +647,13 @@ pub fn record_stop(
         let _ = std::fs::remove_file(run.log.close());
         return Ok(answer);
     }
-    let len = answer["midi"]["len"].as_u64().unwrap_or(0);
+    let told = answer["midi"]["len"].as_u64();
+    let len = told.unwrap_or(0);
     let lap = answer["midi"]["lap"].as_u64().filter(|lap| *lap > 0);
     let ticks: Option<Vec<i64>> = answer["midi"]["ticks"]
         .as_array()
         .map(|t| t.iter().filter_map(Value::as_i64).collect())
-        .filter(|t: &Vec<i64>| t.len() == run.messages.len());
+        .filter(|t: &Vec<i64>| told.is_some() && t.len() == run.messages.len());
     let mut kept = false;
     let tracks: Vec<Value> = (run.tracks.iter())
         .map(|want| {
@@ -745,8 +746,9 @@ fn clips(
     let made = match lap {
         None => vec![(0, MidiClip::from_take(&messages, len, kit.as_ref()))],
         Some(lap) => {
-            let passes = MidiClip::passes(&messages, len, ticks_of(lap)?, kit.as_ref());
-            if run.looped.is_some_and(|l| l.overdub) {
+            let over = run.looped.is_some_and(|l| l.overdub);
+            let passes = MidiClip::passes(&messages, len, ticks_of(lap)?, kit.as_ref(), over);
+            if over {
                 let all = passes.iter();
                 let all = all.fold(MidiClip::default(), |all, (_, clip)| all.with(clip, 0));
                 vec![(0, all)]

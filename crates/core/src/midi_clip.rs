@@ -122,6 +122,25 @@ pub struct Recorded {
     pub bytes: [u8; 3],
 }
 
+/// Which messages are hits that only the pedal's shock made.
+fn shock_flags(messages: &[Recorded], kit: Option<&Kit>) -> Vec<bool> {
+    let mut shock = vec![false; messages.len()];
+    let Some(kit) = kit else {
+        return shock;
+    };
+    let is_on = |b: &[u8; 3]| b[0] & 0xF0 == 0x90 && b[1] < 0x80 && (1..0x80).contains(&b[2]);
+    let hits: Vec<usize> = (0..messages.len())
+        .filter(|&i| is_on(&messages[i].bytes))
+        .collect();
+    let played: Vec<_> = (hits.iter())
+        .map(|&i| (messages[i].us, messages[i].bytes[1]))
+        .collect();
+    for n in shocks(kit, &played) {
+        shock[hits[n]] = true;
+    }
+    shock
+}
+
 /// What a track's notes sound as.
 #[derive(Clone, Debug)]
 pub enum Sound<'a> {
@@ -243,20 +262,7 @@ impl MidiClip {
             return Self::default();
         }
         let end = i64::from(len);
-        let is_on = |b: &[u8; 3]| b[0] & 0xF0 == 0x90 && b[1] < 0x80 && (1..0x80).contains(&b[2]);
-        let mut shock = vec![false; messages.len()];
-        if let Some(kit) = kit {
-            let hits: Vec<usize> = (0..messages.len())
-                .filter(|&i| is_on(&messages[i].bytes))
-                .collect();
-            let played: Vec<_> = hits
-                .iter()
-                .map(|&i| (messages[i].us, messages[i].bytes[1]))
-                .collect();
-            for n in shocks(kit, &played) {
-                shock[hits[n]] = true;
-            }
-        }
+        let shock = shock_flags(messages, kit);
         let mut notes: Vec<Note> = Vec::new();
         let mut held = Held::default();
         let mut events = Vec::new();
@@ -328,15 +334,21 @@ impl MidiClip {
 
     /// A take of `len` ticks played over a loop of `lap`: the clip of each
     /// pass in which a note was played, with its number from 0. A note goes
-    /// to the pass it began in and ends with it.
+    /// to the pass it began in and ends with it. Each pass begins with the
+    /// controllers as they were, unless they are laid over each other
+    /// (`over`): one pass's would change what the others' notes sound as.
     pub fn passes(
         messages: &[Recorded],
         len: u32,
         lap: u32,
         kit: Option<&Kit>,
+        over: bool,
     ) -> Vec<(u32, Self)> {
-        let (whole, lap) = (i64::from(len), i64::from(lap.max(1)));
-        let last = (whole - 1).max(0) / lap;
+        if len == 0 || lap == 0 {
+            return Vec::new();
+        }
+        let (whole, lap) = (i64::from(len), i64::from(lap));
+        let last = (whole - 1) / lap;
         let pass_of = |tick: i64| tick.div_euclid(lap).clamp(0, last);
         let mut passes: Vec<Vec<Recorded>> = vec![Vec::new(); last as usize + 1];
         let mut played = vec![false; passes.len()];
@@ -344,29 +356,37 @@ impl MidiClip {
         let mut down: HashMap<(u8, u8), i64> = HashMap::new();
         // What the controllers say, the latest of each last.
         let mut held: Vec<[u8; 3]> = Vec::new();
-        let mut now = 0;
-        for m in messages {
+        // The pass that is on, and the one a note played now goes to: before
+        // a pass begins its first notes come, so it gets the controllers then.
+        let (mut now, mut next) = (0, 0);
+        // The shock is told by the pedal before it, maybe in another pass.
+        let shock = shock_flags(messages, kit);
+        for (m, _) in messages.iter().zip(shock).filter(|(_, shock)| !shock) {
             let [status, a, b] = m.bytes;
             let key = (status & 0xF, a);
             let kind = status & 0xF0;
-            // Each pass begins with the controllers as they are.
-            while now < pass_of(m.tick) {
-                now += 1;
-                let base = now * lap;
-                passes[now as usize].extend(held.iter().map(|&bytes| Recorded {
-                    us: m.us,
-                    tick: base,
-                    bytes,
-                }));
-            }
-            let pass = match kind {
-                0x90 if b > 0 => {
-                    let pass = pass_of(m.tick + EARLY_PASS);
-                    played[pass as usize] = true;
-                    down.insert(key, pass);
-                    pass
+            now = pass_of(m.tick).max(now);
+            while next < pass_of(m.tick + EARLY_PASS) {
+                next += 1;
+                if !over {
+                    let base = next * lap;
+                    passes[next as usize].extend(held.iter().map(|&bytes| Recorded {
+                        us: m.us,
+                        tick: base,
+                        bytes,
+                    }));
                 }
-                0x80 | 0x90 => down.remove(&key).unwrap_or(now),
+            }
+            match kind {
+                0x90 if b > 0 => {
+                    played[next as usize] = true;
+                    down.insert(key, next);
+                    passes[next as usize].push(*m);
+                }
+                0x80 | 0x90 => {
+                    let pass = down.remove(&key).unwrap_or(now);
+                    passes[pass as usize].push(*m);
+                }
                 _ => {
                     let slot = |x: &[u8; 3]| {
                         let by_key = matches!(kind, 0xA0 | 0xB0);
@@ -374,10 +394,16 @@ impl MidiClip {
                     };
                     held.retain(|x| !slot(x));
                     held.push(m.bytes);
-                    now
+                    // After a note that was early, and is moved to the start,
+                    // it must not change that note.
+                    let start = next * lap + i64::from(played[next as usize]);
+                    if next > now {
+                        passes[now as usize].push(*m);
+                    }
+                    let tick = m.tick.max(start);
+                    passes[next as usize].push(Recorded { tick, ..*m });
                 }
-            };
-            passes[pass as usize].push(*m);
+            }
         }
         let taken = passes.into_iter().zip(played).enumerate();
         taken
@@ -386,7 +412,7 @@ impl MidiClip {
                 let base = n as i64 * lap;
                 messages.iter_mut().for_each(|m| m.tick -= base);
                 let len = (whole - base).min(lap) as u32;
-                (n as u32, Self::from_take(&messages, len, kit))
+                (n as u32, Self::from_take(&messages, len, None))
             })
             .filter(|(_, clip)| !clip.notes.is_empty())
             .collect()
@@ -765,7 +791,7 @@ mod tests {
             (5_800, [0x90, 65, 90]),
             (5_990, [0x90, 66, 90]),
         ]);
-        let passes = MidiClip::passes(&take, 6_000, 1_920, None);
+        let passes = MidiClip::passes(&take, 6_000, 1_920, None, false);
         let notes = |i: usize| -> Vec<(u32, u32, u8)> {
             let notes = passes[i].1.notes().iter();
             notes.map(|n| (n.at, n.len, n.key)).collect()
@@ -780,10 +806,55 @@ mod tests {
         assert_eq!(passes[2].1.events(), [cc(0, 64, 0)]);
 
         // Shorter than a pass, and stopped before the next beat 1.
-        let one = MidiClip::passes(&take, 1_890, 1_920, None);
+        let one = MidiClip::passes(&take, 1_890, 1_920, None, false);
         assert_eq!(one.len(), 1);
         assert_eq!(one[0].1.notes().last().unwrap().key, 62);
-        assert!(MidiClip::passes(&[], 6_000, 1_920, None).is_empty());
+        assert!(MidiClip::passes(&[], 6_000, 1_920, None, false).is_empty());
+    }
+
+    #[test]
+    fn a_pass_begins_with_the_controllers_of_its_early_note() {
+        // An aD5 at the edge of a pass: the pedal shut, a hit just before
+        // beat 1, open again before it.
+        let take = played(&[
+            (0, [0x90, 46, 80]),
+            (900, [0xB0, 1, 127]),
+            (1_890, [0xB0, 1, 120]),
+            (1_890, [0x90, 46, 90]),
+            (1_900, [0xB0, 1, 30]),
+            (1_920, [0xB0, 1, 20]),
+            (2_400, [0x90, 46, 91]),
+        ]);
+        let two = |over| {
+            let passes = MidiClip::passes(&take, 3_840, 1_920, None, over);
+            assert_eq!(passes.len(), 2);
+            passes[1].1.clone()
+        };
+        assert_eq!(two(false).notes().len(), 2);
+        let sounding = two(false).sounding(&Sound::Drums(&Kit::from_text("ad5")));
+        let keys: Vec<_> = sounding.iter().map(|s| (s.at, s.key)).collect();
+        assert_eq!(keys, [(0, 42), (480, 46)]);
+
+        // A pass with only an early note has them too.
+        let one = MidiClip::passes(&take, 1_925, 1_920, None, false);
+        assert!(one[1].1.events().contains(&cc(0, 1, 120)));
+
+        // Laid over each other, what was held from the pass before stays out.
+        let take = played(&[
+            (0, [0x90, 46, 80]),
+            (900, [0xB0, 1, 0]),
+            (2_400, [0x90, 36, 91]),
+        ]);
+        let events = |over| {
+            MidiClip::passes(&take, 3_840, 1_920, None, over)[1]
+                .1
+                .events()
+                .to_vec()
+        };
+        assert_eq!(events(false), [cc(0, 1, 0)]);
+        assert_eq!(events(true), []);
+        assert!(MidiClip::passes(&take, 3_840, 0, None, true).is_empty());
+        assert!(MidiClip::passes(&take, 0, 1_920, None, true).is_empty());
     }
 
     #[test]

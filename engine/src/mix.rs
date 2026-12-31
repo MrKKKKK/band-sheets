@@ -1712,6 +1712,7 @@ impl Renderer {
                 self.fade = None;
                 self.next = None;
                 self.end_ring();
+                self.shared.record_laps.store(0, Ordering::Relaxed);
                 self.arm = Some(Arm {
                     beats: count_in_beats.max(1),
                     counted: None,

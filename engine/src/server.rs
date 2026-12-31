@@ -2813,7 +2813,7 @@ impl Server {
         let limited = self.recording_ended.take() == Some(Ended::Limit);
         // A cut stays on for the take's last frames.
         (self.recorded, self.cut) = (Vec::new(), None);
-        self.clock = None;
+        (self.clock, self.lap) = (None, None);
         let offset_ms = self.recording_offset.take();
         self.recording.take().map(|tick| Stopped {
             tick,
