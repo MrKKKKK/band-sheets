@@ -15,6 +15,7 @@ import {
   formatBarBeat,
   MIDI_KIND,
   setClipField,
+  setClipFields,
   setTrackKitLine,
   trackLine,
   type BarBeat,
@@ -150,6 +151,77 @@ export interface PlacedMidi {
   sound: MidiSound;
   /** The kit it was played with: written when the track's line has none. */
   kit?: string;
+  /** Overdubbed: what takes the place of this clip's line, if it is there. */
+  into?: MidiInto;
+}
+
+/** `line`'s clip with what was played over it: all of `blob`, `len` ticks. */
+export interface MidiInto {
+  line: string;
+  blob: string;
+  len: number;
+}
+
+/** The part of a MIDI clip's file that sounds, in ticks. */
+export interface MidiRange {
+  blob: string;
+  in: number;
+  len: number;
+}
+
+/**
+ * `engine_midi_merge`'s answer: a file with both clips' notes, how long the
+ * clip is now and how many notes came in; or a file that has not come.
+ */
+export type MergedMidi =
+  { blob: string; len: number; added: number } | { waiting: true };
+
+/**
+ * The clip an overdub at `place` goes into (docs/midi-design.md §4): the one
+ * of `track` that sounds there, of several the last in the text; `at` = how
+ * far into it the recording starts. Null = none.
+ */
+export function overdubTarget(
+  song: Song,
+  engine: EngineSong,
+  track: string,
+  place: BarBeat,
+): { id: string; line: string; range: MidiRange; at: number } | null {
+  const start = tickOf(engine, place);
+  let found: ReturnType<typeof overdubTarget> = null;
+  for (const { clip: c, midi, tick, problem } of resolveClips(song, engine)) {
+    if (!midi || problem || tick === undefined || c.track !== track) continue;
+    if (c.mute || c.in === undefined || c.len === undefined) continue;
+    if (start < tick || start >= tick + c.len) continue;
+    found = {
+      id: c.id,
+      line: c.line,
+      range: { blob: c.blob, in: c.in, len: c.len },
+      at: start - tick,
+    };
+  }
+  return found;
+}
+
+/** What a recording did to the song, as the arrange view's band says it. */
+export interface TakeWritten {
+  /** The text before and after it. */
+  before: string;
+  after: string;
+  /** The tracks that got a new clip, by name. */
+  tracks: string[];
+  /** Earlier clips that were muted under it. */
+  muted: string[];
+  /** Clips that got notes. */
+  added: { clip: string; notes: number }[];
+}
+
+/** The ids of the clips that sound in `before` and are muted in `after`. */
+export function mutedBetween(before: Song, after: Song): string[] {
+  const muted = (after.timeline?.clips ?? []).filter((c) => c.mute);
+  return (before.timeline?.clips ?? [])
+    .filter((c) => !c.mute && !c.duplicate && muted.some((m) => m.id === c.id))
+    .map((c) => c.id);
 }
 
 /** Ticks a clip of `frames` at `rate` Hz lasts at the song's tempo. */
@@ -169,7 +241,8 @@ function freeId(base: string, taken: ReadonlySet<string>): string {
  * `trackName` (added as `rec` when the song has none); the earlier clips of
  * those tracks they overlap muted, never each other's. The clips of `midi`
  * (`len` ticks) go on their MIDI tracks alike; one that is gone is made
- * again. One edit; everything else as written.
+ * again. With `overdub` they mute nothing, and take the place of the clip
+ * they were played `into`. One edit; everything else as written.
  */
 export function addTakes(
   text: string,
@@ -179,7 +252,11 @@ export function addTakes(
   takes: readonly PlacedTake[],
   place: BarBeat,
   trackName: string,
-  midi: { len: number; clips: readonly PlacedMidi[] } = { len: 0, clips: [] },
+  midi: {
+    len: number;
+    clips: readonly PlacedMidi[];
+    overdub?: boolean;
+  } = { len: 0, clips: [] },
 ): string {
   if (takes.length === 0 && midi.clips.length === 0) return text;
   const tracks = song.timeline?.tracks ?? [];
@@ -246,12 +323,21 @@ export function addTakes(
         ['rate', String(times.rate)],
       ]),
     ),
-    ...midi.clips.map(({ blob }, i) =>
-      added('midi', blob, midiIds[i], [
+    ...midi.clips.flatMap(({ blob, into }, i) => {
+      const clip = into && clips.find((c) => c.line === into.line);
+      const at = into ? lines.indexOf(into.line) : -1;
+      if (into && clip && at >= 0) {
+        lines[at] = setClipFields(
+          { ...clip, blob: into.blob },
+          { in: '0', len: String(into.len) },
+        );
+        return [];
+      }
+      return added('midi', blob, midiIds[i], [
         ['in', '0'],
         ['len', String(midi.len)],
-      ]),
-    ),
+      ]);
+    }),
   ];
 
   // Where the clips are: `times.tick` went through seconds, and may be a
@@ -261,7 +347,7 @@ export function addTakes(
   for (const p of resolveClips(song, engine)) {
     const c = p.clip;
     if (c.duplicate || c.mute || p.tick === undefined) continue;
-    if (c.len === undefined) continue;
+    if (c.len === undefined || (p.midi && midi.overdub)) continue;
     const ids = p.midi ? midiIds : trackIds;
     if (!ids.includes(c.track)) continue;
     const from = p.tick;

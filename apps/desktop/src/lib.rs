@@ -145,6 +145,7 @@ pub fn run() {
             engine::engine_peaks,
             engine::engine_midi_notes,
             engine::engine_recorded_midi,
+            engine::engine_midi_merge,
             drops::import_drops,
             import::import_pick,
             import::import_start,

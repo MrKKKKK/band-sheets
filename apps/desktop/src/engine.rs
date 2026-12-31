@@ -2020,6 +2020,19 @@ pub fn engine_peaks(
     }
 }
 
+/// What was played over a MIDI clip added to it (overdub, D11):
+/// [`crate::midi_track::merge`]. Needs no engine.
+#[tauri::command(async)]
+pub fn engine_midi_merge(
+    sync: State<'_, crate::sync::Sync>,
+    over: crate::midi_track::Over,
+    add: String,
+    at: u32,
+) -> Result<Value, String> {
+    let blob = |name: &str| sync.blob_path(name);
+    crate::midi_track::merge(&over, &add, at, &blob, |clip| sync.put_midi(clip))
+}
+
 /// The notes of the recording that runs, from the `after`th message on (D11);
 /// null when none runs.
 #[tauri::command(async)]

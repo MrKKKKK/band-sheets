@@ -3,6 +3,8 @@ import { parseSong } from '../parseSong';
 import { songToEngine } from './songParts';
 import {
   addTakes,
+  mutedBetween,
+  overdubTarget,
   isCancelled,
   type PlacedMidi,
   type TakeTimes,
@@ -235,6 +237,71 @@ describe('addTakes', () => {
         { len: BAR, clips: [drums()] },
       );
       expect(out).toContain(`${line}\n{x_clip: midi-1 |`);
+    });
+
+    describe('overdub', () => {
+      const TRACK = '{x_track: m1 | ドラム | midi | sound: drums | kit: ad5}';
+      const clip = (id: string, bar: string, more = '') =>
+        `{x_clip: ${id} | m1 | ${OLD} | bar: ${bar} | in: 480 | len: ${2 * BAR}${more}}`;
+      const target = (text: string, tick: number) => {
+        const song = parseSong(text);
+        const engine = songToEngine(song);
+        return overdubTarget(song, engine, 'm1', placeOfTick(engine, tick));
+      };
+      const BOTH = `${'56'.repeat(32)}.mid`;
+
+      it('goes into the clip that sounds where it starts', () => {
+        const [a, b] = [clip('a', '1.1'), clip('b', '2.1')];
+        const text = `${BASE}${TRACK}\n${a}\n${b}\n${clip('c', '1.1', ' | mute: 1')}\n`;
+        expect(target(text, BAR / 2)).toEqual({
+          id: 'a',
+          line: a,
+          range: { blob: OLD, in: 480, len: 2 * BAR },
+          at: BAR / 2,
+        });
+        // Of two, the later line.
+        expect(target(text, BAR)).toMatchObject({ id: 'b', at: 0 });
+        expect(target(text, 3 * BAR)).toBeNull();
+        expect(
+          target(text.replace('m1 | ドラム | midi', 'm1 | 声 | audio'), 0),
+        ).toBeNull();
+      });
+
+      it('takes the place of that clip and mutes nothing', () => {
+        const [a, b] = [clip('a', '1.1', ' | x: 1'), clip('b', '2.1')];
+        const text = `${BASE}${TRACK}\n${a}\n${b}\n`;
+        const song = parseSong(text);
+        const engine = songToEngine(song);
+        const over = (line: string) =>
+          addTakes(
+            text,
+            song,
+            engine,
+            { rate: 0, in: 0, len: 0, tick: BAR },
+            [],
+            { bar: 2, beat: 1 },
+            '録音',
+            {
+              len: BAR,
+              overdub: true,
+              clips: [drums({ into: { line, blob: BOTH, len: 3 * BAR } })],
+            },
+          );
+        const out = over(a);
+        expect(out).toBe(
+          `${BASE}${TRACK}\n{x_clip: a | m1 | ${BOTH} | bar: 1.1 | in: 0 | len: ${3 * BAR} | x: 1}\n${b}\n`,
+        );
+        // Changed meanwhile: what was played is a clip of its own.
+        const alone = over(clip('a', '1.2'));
+        expect(alone).toContain(`${a}\n${b}\n{x_clip: midi-1 | m1 | ${MID} |`);
+        expect(mutedBetween(song, parseSong(alone))).toEqual([]);
+        expect(
+          mutedBetween(
+            song,
+            parseSong(text.replace(b, clip('b', '2.1', ' | mute: 1'))),
+          ),
+        ).toEqual(['b']);
+      });
     });
 
     it('makes a track that is gone again', () => {

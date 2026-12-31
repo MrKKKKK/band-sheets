@@ -151,6 +151,36 @@ pub fn notes(
     Ok(json!({ "notes": notes }))
 }
 
+/// The part of a clip's file that sounds, in its ticks.
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Over {
+    pub blob: String,
+    #[serde(rename = "in")]
+    pub start: u32,
+    pub len: u32,
+}
+
+/// `over` with the clip `add` played over it, `at` ticks from its start
+/// (overdub, docs/midi-design.md §4): `{blob, len, added}` = the new file,
+/// all of which is the clip (`len`: longer than `over`'s where the last note
+/// needs it), and how many notes came in; `{waiting: true}` while a file has
+/// not come. What `over` had cut off does not come back.
+pub fn merge(
+    over: &Over,
+    add: &str,
+    at: u32,
+    blob: &dyn Fn(&str) -> Result<Option<PathBuf>, String>,
+    put: impl FnOnce(&[u8]) -> Result<String, String>,
+) -> Result<Value, String> {
+    let (Some(old), Some(new)) = (read(&over.blob, blob)?, read(add, blob)?) else {
+        return Ok(json!({ "waiting": true }));
+    };
+    let both = old.cut(over.start, over.len).with(&new, at);
+    let len = over.len.max(at.saturating_add(new.end()));
+    let stored = put(&both.to_smf())?;
+    Ok(json!({ "blob": stored, "len": len, "added": new.notes().len() }))
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -281,5 +311,52 @@ pub mod tests {
         let waits = ask(json!({ "sound": "bass", "clips": [clip] })).unwrap();
         assert_eq!(waits.params["notes"], json!([]));
         assert_eq!(waits.waiting, ["c"]);
+    }
+
+    #[test]
+    fn notes_played_over_a_clip_are_added_to_it() {
+        let old = file("over", &[(0, 960, 60), (960, 960, 62), (4_800, 960, 64)]);
+        let new = file("add", &[(0, 480, 72), (1_920, 480, 74)]);
+        let blob = |name: &str| {
+            Ok(match name {
+                "old.mid" => Some(old.clone()),
+                "new.mid" => Some(new.clone()),
+                _ => None,
+            })
+        };
+        let over = |start, len| Over {
+            blob: "old.mid".into(),
+            start,
+            len,
+        };
+        let merged = |over: Over, at| {
+            let mut clip = None;
+            let told = merge(&over, "new.mid", at, &blob, |bytes| {
+                clip = Some(MidiClip::from_smf(bytes).unwrap());
+                Ok("both.mid".into())
+            });
+            let keys: Vec<(u32, u8)> = (clip.unwrap().notes().iter())
+                .map(|n| (n.at, n.key))
+                .collect();
+            (told.unwrap(), keys)
+        };
+        // Room for it: as long as it was.
+        let (told, keys) = merged(over(960, 3_840), 960);
+        assert_eq!(
+            told,
+            json!({ "blob": "both.mid", "len": 3_840, "added": 2 })
+        );
+        assert_eq!(keys, [(0, 62), (960, 72), (2_880, 74)]);
+        // Longer where the last note needs it, without what was cut off.
+        let (told, keys) = merged(over(0, 1_920), 960);
+        assert_eq!(told["len"], 3_360);
+        assert_eq!(keys, [(0, 60), (960, 62), (960, 72), (2_880, 74)]);
+
+        let none = |_: &[u8]| -> Result<String, String> { panic!("nothing to store") };
+        let waiting = merge(&over(0, 960), "gone.mid", 0, &blob, none).unwrap();
+        assert_eq!(waiting, json!({ "waiting": true }));
+        for path in [old, new] {
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

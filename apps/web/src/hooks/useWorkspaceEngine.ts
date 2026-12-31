@@ -110,6 +110,10 @@ import {
   addTakes,
   isCancelled,
   isStored,
+  mutedBetween,
+  overdubTarget,
+  type PlacedMidi,
+  type TakeWritten,
   type WantedMidi,
 } from '../lib/engine/takes';
 import { awayInstrument, trackMidiFor } from '../lib/midi/trackMidi';
@@ -187,7 +191,7 @@ function trackNames(names: readonly string[], t: Translate): string {
  * file is named by a 64-digit hash, and up to 14 come at once (#303). What
  * is left out is in `messageDetail`: it is needed to find the files.
  */
-function firstOf(names: readonly string[], t: Translate): string {
+export function firstOf(names: readonly string[], t: Translate): string {
   const [first = '', ...more] = names;
   return more.length === 0
     ? first
@@ -271,6 +275,12 @@ export type WorkspaceEngine = {
   armed: readonly string[];
   /** Arms these tracks (not while a take is being recorded). */
   setArmed(ids: readonly string[]): void;
+  /** What is played on a MIDI track is added to the clip there (重ね録り). */
+  overdub: boolean;
+  /** Turns it on or off (not while a take is being recorded). */
+  setOverdub(on: boolean): void;
+  /** What the last recording wrote into this song. */
+  taken: TakeWritten | null;
   /** The returns' M by return id (the MIX view). */
   returnMutes: PartMutes;
   setReturnMutes(next: PartMutes): void;
@@ -549,6 +559,8 @@ export function useWorkspaceEngine(
   const soloRef = useRef<readonly RowKey[]>([]);
   const [armed, setArmedState] = useState<readonly string[]>([]);
   const armedRef = useRef<readonly string[]>([]);
+  const [overdub, setOverdubState] = useState(false);
+  const [taken, setTaken] = useState<TakeWritten | null>(null);
   const [returnMutes, setReturnMutesState] = useState<PartMutes>({});
   const returnMutesRef = useRef<PartMutes>({});
   const [masterMute, setMasterMuteState] = useState(false);
@@ -560,6 +572,8 @@ export function useWorkspaceEngine(
     setTrackMutesState({});
     setSoloState([]);
     setArmedState([]);
+    setOverdubState(false);
+    setTaken(null);
     setReturnMutesState({});
     setMasterMuteState(false);
   }
@@ -978,6 +992,11 @@ export function useWorkspaceEngine(
   const takeTracks = useRef<{ id: string | null; name: string }[]>([]);
   // … and the MIDI tracks recorded with them (D11).
   const takeMidi = useRef<(WantedMidi & { name: string })[]>([]);
+  // … which go into the clips they are played over.
+  const overdubRef = useRef(false);
+  useEffect(() => {
+    overdubRef.current = overdub;
+  }, [overdub]);
   // The take in the meters: seen there, and asked to stop (once is enough
   // when the engine died).
   const takeLife = useRef({ seen: false, asked: false });
@@ -1227,6 +1246,7 @@ export function useWorkspaceEngine(
       const inSong = takeSong.current;
       const tracks = takeTracks.current;
       const played = takeMidi.current;
+      const over = overdubRef.current;
       takePlace.current = null;
       takeSong.current = null;
       takeTracks.current = [];
@@ -1292,7 +1312,7 @@ export function useWorkspaceEngine(
       }));
       const nameOf = ({ made, want }: (typeof midi)[number]) =>
         trackNames([want?.name ?? made.track], t);
-      const midiClips = midi.flatMap(({ made, want }) =>
+      const midiClips = midi.flatMap(({ made, want }): PlacedMidi[] =>
         'blob' in made
           ? [
               {
@@ -1333,14 +1353,48 @@ export function useWorkspaceEngine(
         say(notStored(firstOf), notStored(allOf));
         return;
       }
+      const placeIn = (engineSong: EngineSong) =>
+        at ?? placeOfTick(engineSong, done.tick);
+      // Overdubbed: each into the clip it was played over. One that cannot be
+      // merged stays a clip of its own, and nothing played is lost.
+      const added = new Map<PlacedMidi, TakeWritten['added'][number]>();
+      const alone: { name: string; why: string }[] = [];
+      const now = songText?.get();
+      if (over && now && inSong === songKeyRef.current) {
+        const song = parseSong(now);
+        const engineSong = songToEngine(song);
+        await Promise.all(
+          midiClips.map(async (clip) => {
+            const place = placeIn(engineSong);
+            const target = overdubTarget(song, engineSong, clip.track, place);
+            if (!target) return;
+            try {
+              const { range, line, id } = target;
+              const both = await engine.mergeMidi(range, clip.blob, target.at);
+              if ('waiting' in both)
+                throw new Error(t('workspace.record.notHere'));
+              clip.into = { line, blob: both.blob, len: both.len };
+              added.set(clip, { clip: id, notes: both.added });
+            } catch (e) {
+              const why = e instanceof Error ? e.message : String(e);
+              alone.push({ name: clip.name, why });
+            }
+          }),
+        );
+      }
       const sameSong = inSong === songKeyRef.current;
+      const wrote: { take?: TakeWritten } = {};
       const written =
         sameSong &&
         songText?.edit((text) => {
           const song = parseSong(text);
           const engineSong = songToEngine(song);
-          const place = at ?? placeOfTick(engineSong, done.tick);
-          return addTakes(
+          const place = placeIn(engineSong);
+          // A clip changed while it was merged: what was played is a new one.
+          const lines = new Set(text.split(/\r?\n/));
+          const isIn = (c: PlacedMidi) =>
+            c.into !== undefined && lines.has(c.into.line);
+          const after = addTakes(
             text,
             song,
             engineSong,
@@ -1348,9 +1402,25 @@ export function useWorkspaceEngine(
             placed,
             place,
             t('workspace.record.trackName'),
-            { len: done.midi?.len ?? 0, clips: midiClips },
+            { len: done.midi?.len ?? 0, clips: midiClips, overdub: over },
           );
+          wrote.take = {
+            before: text,
+            after,
+            tracks: [
+              ...placed.map(
+                ({ track }) =>
+                  song.timeline?.tracks.find((x) => x.id === track)?.name ||
+                  t('workspace.record.trackName'),
+              ),
+              ...midiClips.filter((c) => !isIn(c)).map((c) => c.name),
+            ],
+            muted: mutedBetween(song, parseSong(after)),
+            added: midiClips.flatMap((c) => (isIn(c) && added.get(c)) || []),
+          };
+          return after;
         });
+      if (written && wrote.take) setTaken(wrote.take);
       const outcome = (list: typeof firstOf) =>
         !written
           ? t('workspace.record.notWritten', {
@@ -1365,8 +1435,18 @@ export function useWorkspaceEngine(
                 (midiClips.length > 0 && done.midi?.measured === false)
               ? t('workspace.record.notMeasured')
               : '';
+      const notMerged =
+        written && alone.length > 0
+          ? t('workspace.record.notMerged', {
+              tracks: trackNames(
+                alone.map((x) => x.name),
+                t,
+              ),
+              error: [...new Set(alone.map((x) => x.why))].join(', '),
+            })
+          : '';
       const both = (list: typeof firstOf) =>
-        [notStored(list), outcome(list)].filter(Boolean).join(' ');
+        [notStored(list), notMerged, outcome(list)].filter(Boolean).join(' ');
       say(both(firstOf), both(allOf));
     } catch (e) {
       // Where the takes go is kept: if it still records, ■ can try again.
@@ -1777,6 +1857,9 @@ export function useWorkspaceEngine(
     armedRef.current = ids;
     setArmedState(ids);
   }, []);
+  const setOverdub = useCallback((on: boolean) => {
+    if (!takingRef.current) setOverdubState(on);
+  }, []);
   const setSolo = useCallback(
     (next: readonly RowKey[]) => {
       if (next.length === 0 && soloRef.current.length === 0) return;
@@ -1885,6 +1968,9 @@ export function useWorkspaceEngine(
     },
     armed,
     setArmed,
+    overdub,
+    setOverdub,
+    taken,
     returnMutes,
     setReturnMutes,
     masterMute,

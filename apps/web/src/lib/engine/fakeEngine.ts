@@ -358,6 +358,11 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       if (missingBlobs.has(blob)) return { waiting: true };
       return fakeBlobPeaks(blob);
     },
+    mergeMidi: async (over, _add, at) => ({
+      blob: `${'e'.repeat(64)}.mid`,
+      len: Math.max(over.len, at + 960),
+      added: 38,
+    }),
     midiNotes: async (blob) =>
       missingBlobs.has(blob) ? { waiting: true } : { notes: fakeNotes() },
     insertState: async (who) => {
