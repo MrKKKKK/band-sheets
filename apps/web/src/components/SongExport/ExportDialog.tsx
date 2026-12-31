@@ -63,19 +63,31 @@ import {
 import { Dialog } from '../Dialog/Dialog';
 import { Choices, Place } from './Choices';
 import { FootButton, LeftOut, Notice } from './ExportParts';
+import { MidiExport } from './Midi';
 import { StemChoices, StemResult } from './Stems';
 import { useAct, useStageFocus } from './useAct';
 import styles from './SongExport.module.css';
 
 /** What can be exported (the canvas' left side); the others come later. */
-type Kind = 'stems' | 'mix';
+type Kind = 'stems' | 'mix' | 'midi';
 const KINDS: readonly { label: MessageKey; kind?: Kind }[] = [
   { label: 'export.kind.web' },
   { label: 'export.kind.stems', kind: 'stems' },
   { label: 'export.kind.mix', kind: 'mix' },
-  { label: 'export.kind.midi' },
+  { label: 'export.kind.midi', kind: 'midi' },
   { label: 'export.kind.bandsheet' },
 ];
+
+const HEADINGS: Record<Kind, MessageKey> = {
+  mix: 'export.heading',
+  stems: 'export.stems.heading',
+  midi: 'export.midi.heading',
+};
+const LEADS: Record<Kind, MessageKey> = {
+  mix: 'export.lead',
+  stems: 'export.stems.lead',
+  midi: 'export.midi.lead',
+};
 
 /** The open song, as the frame's engine has it. */
 export interface ExportSource {
@@ -95,6 +107,8 @@ export interface ExportSource {
   checking: boolean;
   /** My changes not in the mainline; null = the song has no history here. */
   mine: number | null;
+  /** Tracks chosen in the views, the likeliest first (「MIDI」). */
+  selectedTracks: readonly string[];
 }
 
 export type ExportDialogProps = {
@@ -699,12 +713,14 @@ export function ExportDialog(props: ExportDialogProps) {
     );
   }
 
+  const ofMidi = !view && kind === 'midi' && source && from && { source, from };
+
   return (
     <Dialog
       open
       frame
       onClose={close}
-      title={t(kind === 'stems' ? 'export.stems.heading' : 'export.title')}
+      title={t(kind === 'mix' ? 'export.title' : HEADINGS[kind])}
       initialFocusRef={heading}
     >
       <nav className={styles.nav} aria-label={t('export.kinds')}>
@@ -734,24 +750,44 @@ export function ExportDialog(props: ExportDialogProps) {
         </ul>
       </nav>
       <div className={styles.main} data-testid="export" data-stage={stage}>
-        <p role="status" className={styles.srOnly} data-testid="export-live">
-          {said ? t(said) : ''}
-        </p>
+        {ofMidi ? null : (
+          <p role="status" className={styles.srOnly} data-testid="export-live">
+            {said ? t(said) : ''}
+          </p>
+        )}
         <div className={styles.head}>
           <h2 ref={heading} tabIndex={-1}>
-            {t(kind === 'stems' ? 'export.stems.heading' : 'export.heading')}
+            {t(HEADINGS[kind])}
           </h2>
-          <p className={styles.muted}>
-            {t(kind === 'stems' ? 'export.stems.lead' : 'export.lead')}
-          </p>
+          <p className={styles.muted}>{t(LEADS[kind])}</p>
         </div>
-        {content}
-        {problem ? (
-          <p role="alert" className={styles.problem}>
-            {problem}
-          </p>
-        ) : null}
-        <div className={styles.foot}>{footer}</div>
+        {ofMidi ? (
+          <MidiExport
+            commands={commands}
+            songId={ofMidi.source.songId}
+            title={ofMidi.source.title}
+            from={ofMidi.from}
+            readNow={readNow}
+            selected={ofMidi.source.selectedTracks}
+            waitingClips={ofMidi.source.waitingClips}
+            failedClips={ofMidi.source.failedClips}
+            recording={recording}
+            heading={heading}
+            onClose={close}
+          >
+            <SongRows {...ofMidi} title={ofMidi.source.title} length={false} />
+          </MidiExport>
+        ) : (
+          <>
+            {content}
+            {problem ? (
+              <p role="alert" className={styles.problem}>
+                {problem}
+              </p>
+            ) : null}
+            <div className={styles.foot}>{footer}</div>
+          </>
+        )}
       </div>
     </Dialog>
   );
@@ -772,10 +808,12 @@ function SongRows({
   source,
   from,
   title,
+  length = true,
 }: {
   source: ExportSource;
   from: ExportSong;
   title: string;
+  length?: boolean;
 }) {
   const t = useT();
   const { seconds, until } = exportLength(from, source.mix);
@@ -784,11 +822,14 @@ function SongRows({
       <dt>{t('export.row.song')}</dt>
       <dd>
         {title}
-        <span className={`${styles.muted} ${styles.length}`}>
-          {t(until === 'clip' ? 'export.length.clip' : 'export.length.chart', {
-            time: formatClock(seconds),
-          })}
-        </span>
+        {length ? (
+          <span className={`${styles.muted} ${styles.length}`}>
+            {t(
+              until === 'clip' ? 'export.length.clip' : 'export.length.chart',
+              { time: formatClock(seconds) },
+            )}
+          </span>
+        ) : null}
       </dd>
       <dt>{t('export.row.version')}</dt>
       <dd>

@@ -924,6 +924,8 @@ struct Inner {
     chosen: Option<Chosen>,
     /// Where the stems' folder goes: the song and the folder around it.
     around: Option<(String, PathBuf)>,
+    /// The last `.mid` ([`crate::export_midi`]).
+    midi: Option<PathBuf>,
 }
 
 /// What stems were written as last.
@@ -1008,7 +1010,7 @@ fn file_name(title: &str, kind: Kind) -> String {
 }
 
 /// As a folder's, or a file's before its extension.
-fn clean_name(title: &str) -> String {
+pub(crate) fn clean_name(title: &str) -> String {
     let clean: String = title
         .chars()
         .map(|c| {
@@ -1089,7 +1091,7 @@ impl Exports {
     }
 
     /// The song's last folder, at first the person's music.
-    fn folder(&self, song: &str) -> PathBuf {
+    pub(crate) fn folder(&self, song: &str) -> PathBuf {
         let kept = self.settings().folders.remove(song).filter(|d| d.is_dir());
         kept.or_else(dirs::audio_dir)
             .or_else(dirs::home_dir)
@@ -1115,15 +1117,28 @@ impl Exports {
     }
 
     fn choose(&self, song: &str, path: PathBuf) {
+        self.keep_folder(song, &path);
+        let song = song.into();
+        let mut inner = self.lock();
+        inner.chosen = Some(Chosen { song, path });
+        inner.around = None;
+    }
+
+    /// A song's last folder, for the files to come.
+    pub(crate) fn keep_folder(&self, song: &str, path: &Path) {
         if let Some(folder) = path.parent() {
             self.change_settings(|s| {
                 s.folders.insert(song.into(), folder.into());
             });
         }
-        let song = song.into();
-        let mut inner = self.lock();
-        inner.chosen = Some(Chosen { song, path });
-        inner.around = None;
+    }
+
+    pub(crate) fn wrote_midi(&self, path: PathBuf) {
+        self.lock().midi = Some(path);
+    }
+
+    pub(crate) fn last_midi(&self) -> Option<PathBuf> {
+        self.lock().midi.clone()
     }
 
     pub fn status(&self) -> Option<View> {
@@ -1581,7 +1596,7 @@ fn is_a(path: &Path, kind: Kind) -> bool {
 }
 
 /// `path` lies in `root`.
-fn within(path: &Path, root: &Path) -> bool {
+pub(crate) fn within(path: &Path, root: &Path) -> bool {
     let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
     path.parent()
         .is_some_and(|dir| real(dir).starts_with(real(root)))
@@ -1966,7 +1981,11 @@ pub fn export_reveal(exports: Managed<'_, Arc<Exports>>) -> Result<(), String> {
     let view = exports.status().filter(|v| v.phase == Phase::Done);
     let view = view.ok_or("nothing was written")?;
     let folder = view.stems > 0 || !view.songs.is_empty();
-    let path = view.path;
+    show(&view.path, folder)
+}
+
+/// Explorer in the folder `path`, or with the file `path` chosen.
+pub(crate) fn show(path: &str, folder: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

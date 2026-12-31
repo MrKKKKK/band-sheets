@@ -252,6 +252,8 @@ export type ArrangeViewProps = {
   isSet?: boolean;
   /** Opens the MIX view on a row's channel (D7-1: the inspector's 「MIX で開く」). */
   onOpenMix?(key: RowKey): void;
+  /** The track chosen, or the chosen clip's; null = neither. Stable. */
+  onSelectTrack?(id: string | null): void;
   /** Importing audio files (D12, the desktop app); null = not here. */
   imports?: AudioImports | null;
 };
@@ -410,6 +412,7 @@ function Arrange({
   solo,
   onSolo,
   onOpenMix,
+  onSelectTrack,
   imports = null,
   midi = null,
 }: ArrangeViewProps & {
@@ -418,6 +421,17 @@ function Arrange({
   const t = useT();
   const [zoom, setZoom] = useState(DEFAULT_ARRANGE_ZOOM);
   const [selected, setSelected] = useState<Selection>(null);
+  const selectedTrack =
+    selected?.kind === 'track'
+      ? selected.id
+      : selected?.kind === 'clip'
+        ? (read.song.timeline?.clips.find(
+            (c) => c.id === selected.id && !c.duplicate,
+          )?.track ?? null)
+        : null;
+  useEffect(() => {
+    onSelectTrack?.(selectedTrack);
+  }, [onSelectTrack, selectedTrack]);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   // The view's one live region (edits said in words).
   const [said, setSaid] = useState('');

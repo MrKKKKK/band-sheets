@@ -5,6 +5,7 @@
  * stems (§9): a file per channel in a folder of their own; or a setlist's
  * songs (§10): a file each in one folder, one after the other.
  */
+import type { MidiExported, MidiExportRequest } from './exportMidi';
 import type { EngineMethod, InsertEditor } from '../engine/engine';
 import type { DesktopInvoke } from '../sync/desktopSync';
 
@@ -299,6 +300,10 @@ export interface ExportCommands {
   dismiss(): Promise<void>;
   /** 「フォルダーを開く」. */
   reveal(): Promise<void>;
+  /** Asks for the place and writes a `.mid`; null when that was closed. */
+  midi(request: MidiExportRequest): Promise<MidiExported | null>;
+  /** 「フォルダーを開く」 of the last `.mid`. */
+  revealMidi(): Promise<void>;
 }
 
 export function desktopExports(invoke: DesktopInvoke): ExportCommands {
@@ -333,6 +338,9 @@ export function desktopExports(invoke: DesktopInvoke): ExportCommands {
       invoke('export_cancel', { remove }) as Promise<void>,
     dismiss: () => invoke('export_dismiss', {}) as Promise<void>,
     reveal: () => invoke('export_reveal', {}) as Promise<void>,
+    midi: (request) =>
+      invoke('export_midi', { request }) as Promise<MidiExported | null>,
+    revealMidi: () => invoke('export_midi_reveal', {}) as Promise<void>,
   };
 }
 

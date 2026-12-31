@@ -2,6 +2,7 @@ mod ai_import;
 mod drops;
 mod engine;
 mod export;
+mod export_midi;
 mod flac;
 mod import;
 mod mcp;
@@ -167,6 +168,8 @@ pub fn run() {
             export::export_cancel,
             export::export_dismiss,
             export::export_reveal,
+            export_midi::export_midi,
+            export_midi::export_midi_reveal,
             plugins::plugins_status,
             plugins::plugins_scan,
             plugins::plugins_retry,

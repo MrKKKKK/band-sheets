@@ -1,4 +1,5 @@
 /** The desktop's `export_*` commands in memory, for tests and stories. */
+import type { MidiExported, MidiExportRequest } from './exportMidi';
 import {
   EXPORT_FORMATS,
   isOver,
@@ -49,6 +50,9 @@ export interface FakeExports extends ExportCommands {
   readonly picked: number;
   readonly requests: ExportRequest[];
   readonly revealed: number;
+  readonly midiRequests: MidiExportRequest[];
+  /** The next answers of `midi`; then written, 100 notes a track. */
+  midiAnswers: (MidiExported | null)[];
   /** What this PC lacks of what `lacks` is asked. */
   lacking: ExportLacks;
   readonly setRequests: ExportSetRequest[];
@@ -78,6 +82,7 @@ export function createFakeExports(): FakeExports {
   let revealed = 0;
   const requests: ExportRequest[] = [];
   const setRequests: ExportSetRequest[] = [];
+  const midiRequests: MidiExportRequest[] = [];
   /** Where the setlists' folders are made. */
   let setPlace: string | null = null;
   const setPath = (name: string) => setPlace ?? `C:\\Users\\me\\Music\\${name}`;
@@ -101,6 +106,8 @@ export function createFakeExports(): FakeExports {
       last: null,
     },
     stemPicks: [],
+    midiRequests,
+    midiAnswers: [],
     requests,
     setRequests,
     lacking: { plugins: [], blobs: [] },
@@ -309,6 +316,21 @@ export function createFakeExports(): FakeExports {
       if (fake.view && isOver(fake.view.phase)) fake.view = null;
     },
     reveal: async () => {
+      revealed += 1;
+    },
+    midi: async (request) => {
+      midiRequests.push(request);
+      const next = fake.midiAnswers.shift();
+      if (next !== undefined) return next;
+      return {
+        path: `C:\\Users\\me\\Music\\${request.name}.mid`,
+        tracks: request.tracks.length,
+        notes: request.tracks.length * 100,
+        waiting: [],
+        failed: [],
+      };
+    },
+    revealMidi: async () => {
       revealed += 1;
     },
     set: (change) => {
