@@ -564,7 +564,7 @@
   "versions.midi.waiting": "音符のファイルがまだ届いていません",
   "versions.midi.failed": "音符を読めませんでした",
   "versions.midi.desktopOnly": "音符の並びは、デスクトップ版で見られます",
-  "versions.midi.legend": "黄色の枠は、もう一方と違う音符。小節の番号は、どちらの絵でもそろえてあります。",
+  "versions.midi.legend": "枠の付いた黄色の音符は、もう一方にないもの（位置・長さ・高さ・強さのどれかが違う）。小節の番号は、どちらの絵でもそろえてあります。",
   "versions.midi.keepOne": "{name} を残す",
   "versions.midi.keepBoth": "両方残す",
   "versions.midi.keepBothNote": "「両方残す」：選んだ方（{name}）が鳴り、選ばなかった方は同じ場所に消音のクリップとして置きます。「{name} を残す」では、選ばなかった方は消えます。",

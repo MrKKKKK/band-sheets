@@ -337,17 +337,24 @@ export abstract class EditorSync {
     if (keep.length === 0) return;
     const project = this.need();
     const before = await project.viewText();
-    const { text, ids } = withKept(before, keep);
+    const { text, ids } = withKept(before, keep, await project.mainlineText());
     await project.importEdit(before, text);
     await this.adoptIfMainline();
     const { device, isMainline } = await project.status();
     if (!isMainline) return;
     const mine = (await project.myProposals())
-      .filter((p) => p.place === 'clip' && ids.includes(p.label ?? ''))
+      .filter(
+        (p) =>
+          p.kind === 'added' &&
+          p.place === 'clip' &&
+          ids.includes(p.label ?? ''),
+      )
       .map((p) => p.id);
     if (mine.length === 0) return;
     await project.sendBlocks(mine, at);
     await project.decide(device, mine, true, '', at);
+    // It was no proposal: no result to tell.
+    await project.unsendBlocks(mine);
   }
 
   /** The inbox, my proposals and the verdicts on them. */

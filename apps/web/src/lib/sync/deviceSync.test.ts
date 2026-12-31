@@ -335,12 +335,17 @@ describe('DeviceSync', () => {
     });
   });
 
-  it.each([true, false])(
-    'keeps both versions of a MIDI clip (D11), auto-adopt %s',
-    async (auto) => {
+  it.each([
+    [true, '\n'],
+    [false, '\n'],
+    // The clip is the song's last line, without a line break.
+    [true, ''],
+  ])(
+    'keeps both versions of a MIDI clip (D11), auto-adopt %s, end %j',
+    async (auto, end) => {
       const clip = (file: string) =>
         `{x_clip: midi-1 | m1 | ${file.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 960}`;
-      const song = `${SONG}{x_track: m1 | ピアノ | midi | sound: chords}\n${clip('0')}\n`;
+      const song = `${SONG}{x_track: m1 | ピアノ | midi | sound: chords}\n${clip('0')}${end}`;
       const { drive, folderId } = await setup();
       const a = sync(drive, folderId, 'wa');
       await a.start(copy(song));
@@ -368,7 +373,12 @@ describe('DeviceSync', () => {
       ]);
       expect(result).toBe('chosen');
       const kept = `${clip('a').replace('midi-1', 'midi-2').slice(0, -1)} | mute: 1}`;
-      expect(view).toBe(`${text('b')}${kept}\n`);
+      expect(view).toBe(
+        end
+          ? `${text('b')}${kept}\n`
+          : text('b').replace(clip('b'), `${kept}\n${clip('b')}`),
+      );
+      expect((await a.proposals()).results).toEqual([]);
       expect(await a.conflicts()).toEqual([]);
       // In the mainline with the choice, whatever the switch.
       expect(await a.mainlineText()).toBe(view);

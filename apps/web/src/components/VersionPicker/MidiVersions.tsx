@@ -29,12 +29,10 @@ function Picture({
   picture,
   pictures,
   drums,
-  label,
 }: {
   picture: VersionPicture;
   pictures: VersionPictures;
   drums: boolean;
-  label: string;
 }) {
   const x = (tick: number) => `${((tick / pictures.ticks) * 100).toFixed(3)}%`;
   return (
@@ -42,8 +40,7 @@ function Picture({
       className={styles.picture}
       width="100%"
       height={HEIGHT}
-      role="img"
-      aria-label={label}
+      aria-hidden="true"
     >
       {pictures.bars.map(({ bar, tick }) => (
         <g key={bar}>
@@ -89,8 +86,8 @@ export function MidiVersions({
   engine: Pick<EngineCommands, 'midiNotes'> | null;
   /** The version chosen (−1 = the place had changed); null = none yet. */
   chosen: number | null;
-  /** The others were kept too. */
-  kept: boolean;
+  /** Which of them were kept beside it. */
+  kept: readonly boolean[];
   busy: boolean;
   onChoose(index: number, keepOthers: boolean): void;
 }) {
@@ -162,11 +159,13 @@ export function MidiVersions({
                 )}
               </span>
               <span className={styles.muted}>
-                {t('versions.midi.place', {
-                  track: track?.name ?? clip.track,
-                  bar: String(clip.bar?.bar ?? 1),
-                  beat: String(clip.bar?.beat ?? 1),
-                })}
+                {clip.bar
+                  ? t('versions.midi.place', {
+                      track: track?.name ?? clip.track,
+                      bar: String(clip.bar.bar),
+                      beat: String(clip.bar.beat),
+                    })
+                  : (track?.name ?? clip.track)}
                 {clip.mute ? ` · ${t('versions.midi.muted')}` : ''}
               </span>
               {count ? (
@@ -175,11 +174,8 @@ export function MidiVersions({
                     picture={picture}
                     pictures={pictures}
                     drums={track?.sound === 'drums'}
-                    label={count}
                   />
-                  <span className={styles.muted} aria-hidden="true">
-                    {count}
-                  </span>
+                  <span className={styles.muted}>{count}</span>
                 </>
               ) : (
                 <span className={styles.empty}>
@@ -192,7 +188,7 @@ export function MidiVersions({
                         : t('versions.midi.reading')}
                 </span>
               )}
-              {done && chosen >= 0 && (on || kept) && (
+              {done && chosen >= 0 && (on || kept[i]) && (
                 <span className={on ? styles.chosen : styles.muted}>
                   {on ? t('versions.midi.chosen') : t('versions.midi.kept')}
                 </span>

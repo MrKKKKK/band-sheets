@@ -58,13 +58,22 @@ export function keptWith(c: SyncConflict, index: number): string[] {
 
 /**
  * `text` with each version of `kept` as a muted clip with an id of its own,
- * right after the clip they are versions of; `ids` are the new ones.
+ * right after the clip they are versions of; `ids` are the new ones, none of
+ * them used in `text` or `other` (the mainline: a clip I took out may still
+ * be there). The clip's own line stays exactly as it was, or its versions
+ * would no longer be told apart: a last line without a line break gets the
+ * new ones before it.
  */
 export function withKept(
   text: string,
   kept: readonly string[],
+  other = '',
 ): { text: string; ids: string[] } {
-  const taken = new Set(parseSong(text).timeline?.clips.map((c) => c.id));
+  const taken = new Set(
+    [text, other].flatMap(
+      (x) => parseSong(x).timeline?.clips.map((c) => c.id) ?? [],
+    ),
+  );
   const ids: string[] = [];
   let out = text;
   let after: string | null = null;
@@ -81,8 +90,9 @@ export function withKept(
     const before =
       after ?? clips.find((c) => c.id === clip.id)?.line ?? clips.at(-1)?.line;
     const lines = out.split(/\r?\n/);
-    const at = before === undefined ? -1 : lines.indexOf(before);
-    out = insertLine(out, at < 0 ? lines.length : at + 1, line);
+    const at = before === undefined ? -1 : lines.lastIndexOf(before);
+    const next = at === lines.length - 1 ? at : at + 1;
+    out = insertLine(out, at < 0 ? lines.length : next, line);
     after = line;
   }
   return { text: out, ids };
@@ -181,13 +191,18 @@ export function versionPictures(
       changed: other ? drawn.filter((n) => n.changed).length : null,
     };
   });
+  // A number at the very right would be cut off.
+  const shown = right - (right - left) * 0.03;
   const first = Math.ceil(left / bar);
-  const count = Math.max(0, Math.ceil(right / bar) - first);
+  const count = Math.max(0, Math.ceil(shown / bar) - first);
   const every = Math.max(1, Math.ceil(count / MAX_BARS));
   const bars = Array.from({ length: Math.ceil(count / every) }, (_, i) => {
     const n = first + i * every;
     return { bar: n + 1, tick: n * bar - left };
   });
+  // Within one bar: its number at the left.
+  if (bars.length === 0)
+    bars.push({ bar: Math.floor(left / bar) + 1, tick: 0 });
   return { ticks: right - left, bars, versions };
 }
 

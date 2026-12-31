@@ -123,8 +123,8 @@ export function VersionPickerDialog({
   const [places] = useState(conflicts);
   const [at, setAt] = useState(0);
   const [chosen, setChosen] = useState<Record<string, number>>({});
-  /** Places whose other version was kept as well. */
-  const [both, setBoth] = useState<ReadonlySet<string>>(new Set());
+  /** The versions kept beside the chosen one, by place. */
+  const [both, setBoth] = useState<Record<string, readonly string[]>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [live, setLive] = useState('');
@@ -146,6 +146,10 @@ export function VersionPickerDialog({
       ? t('versions.midi.name', { letter: versionLetter(index) })
       : cardTitle(index, p.candidates.length);
 
+  const go = (to: number) => {
+    setError('');
+    setAt(to);
+  };
   const choose = async (index: number, keep: readonly string[] = []) => {
     if (busy || chosen[c.id] !== undefined) return;
     setBusy(true);
@@ -169,7 +173,7 @@ export function VersionPickerDialog({
       headRef.current?.focus();
       return;
     }
-    if (keep.length > 0) setBoth((was) => new Set(was).add(c.id));
+    if (keep.length > 0) setBoth((was) => ({ ...was, [c.id]: keep }));
     const after = [...places.keys()]
       .map((k) => (at + 1 + k) % places.length)
       .find((k) => next[places[k].id] === undefined);
@@ -205,9 +209,11 @@ export function VersionPickerDialog({
         <span id={counterId} className={styles.muted}>
           {at + 1} / {places.length} か所
         </span>
-        <span className={styles.muted}>
-          違うところに<mark className={styles.legend}>色</mark>を付けています
-        </span>
+        {!midi && (
+          <span className={styles.muted}>
+            違うところに<mark className={styles.legend}>色</mark>を付けています
+          </span>
+        )}
       </div>
 
       {midi ? (
@@ -217,7 +223,7 @@ export function VersionPickerDialog({
           songText={songText}
           engine={engine}
           chosen={chosen[c.id] ?? null}
-          kept={both.has(c.id)}
+          kept={c.candidates.map((x) => both[c.id]?.includes(x) ?? false)}
           busy={busy}
           onChoose={(i, keepOthers) =>
             void choose(i, keepOthers ? keptWith(c, i) : [])
@@ -303,12 +309,12 @@ export function VersionPickerDialog({
       </details>
 
       <div className={styles.footer}>
-        <Button disabled={busy || at === 0} onClick={() => setAt(at - 1)}>
+        <Button disabled={busy || at === 0} onClick={() => go(at - 1)}>
           ‹ 前の箇所
         </Button>
         <Button
           disabled={busy || at === places.length - 1}
-          onClick={() => setAt(at + 1)}
+          onClick={() => go(at + 1)}
         >
           次の箇所 ›
         </Button>

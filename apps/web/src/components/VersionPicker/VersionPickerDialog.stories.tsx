@@ -142,9 +142,7 @@ export const MidiClip: Story = {
       d.getByRole('heading', { level: 3, name: 'MIDI クリップ midi-3' }),
     ).toBeVisible();
     expect(
-      await d.findByRole('img', {
-        name: '音符 49 個 · 違うところ 6 個（黄色）',
-      }),
+      await d.findByText('音符 49 個 · 違うところ 6 個（黄色）'),
     ).toBeVisible();
     await userEvent.click(d.getByRole('radio', { name: /案B/ }));
     expect(d.getByRole('button', { name: '案B を残す' })).toBeVisible();

@@ -64,6 +64,26 @@ describe('withKept', () => {
   });
 });
 
+describe('withKept at the edges', () => {
+  it('leaves a last line without a line break as it is', () => {
+    const { text } = withKept(`{title: S}\n${line('a')}`, [line('b')]);
+    expect(text.split('\n')).toEqual([
+      '{title: S}',
+      expect.stringContaining('midi-2'),
+      line('a'),
+    ]);
+  });
+
+  it('takes no id the mainline still has', () => {
+    const { ids } = withKept(
+      line('a'),
+      [line('b')],
+      line('e').replace('midi-1', 'midi-2'),
+    );
+    expect(ids).toEqual(['midi-3']);
+  });
+});
+
 describe('versionPictures', () => {
   const clips = midiVersions(
     conflict(
@@ -104,6 +124,14 @@ describe('versionPictures', () => {
       [0, true],
       [1, false],
     ]);
+  });
+
+  it('numbers the bar of a clip within one', () => {
+    const [clip] = midiVersions(
+      conflict(line('a', 'bar: 5.2 | len: 960'), line('b')),
+    )!;
+    const p = versionPictures([clip], read, '4/4');
+    expect(p.bars).toEqual([{ bar: 5, tick: 0 }]);
   });
 
   it('says nothing of differences until both are read', () => {
