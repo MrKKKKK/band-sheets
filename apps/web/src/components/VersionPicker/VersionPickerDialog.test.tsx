@@ -96,7 +96,7 @@ describe('a MIDI clip (D11)', () => {
       play: vi.fn(),
       stop: vi.fn(),
       attach: vi.fn(),
-      update: vi.fn(),
+      setReady: vi.fn(),
     };
     render(
       <VersionPickerDialog

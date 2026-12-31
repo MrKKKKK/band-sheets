@@ -959,6 +959,8 @@ export function useWorkspaceEngine(
           .call('project.remove', { id: projectRef.current })
           .catch(() => {});
       }
+      // Nothing of it is sent any more (`silence` may still be called).
+      loaded.current = { song: null, fresh: true };
     },
     [engine],
   );

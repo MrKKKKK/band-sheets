@@ -366,6 +366,7 @@ export function WorkspaceFrame({
       }),
     };
   });
+  const auditionReady = !session && audio.recording === null;
   useEffect(() => {
     if (!versionPlayer) return;
     const now = () => auditionHost.current!;
@@ -375,13 +376,12 @@ export function WorkspaceFrame({
       refresh: () => now().refresh(),
       song: () => now().song(),
     });
+    // Another song stops the version that plays.
     return () => versionPlayer.attach(null);
-  }, [versionPlayer]);
-  const auditionReady = !session && audio.recording === null;
-  const engineRuns = audio.status?.state === 'running';
+  }, [versionPlayer, songId]);
   useEffect(() => {
-    versionPlayer?.update({ ready: auditionReady, running: engineRuns });
-  }, [versionPlayer, auditionReady, engineRuns]);
+    versionPlayer?.setReady(auditionReady);
+  }, [versionPlayer, songId, auditionReady]);
   // Goes on while another view shows (D12); another song gives it up.
   const imports = useAudioImport({
     commands: engine && !(songId && isSetId(songId)) ? importCommands : null,

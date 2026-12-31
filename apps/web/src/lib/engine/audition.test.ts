@@ -57,7 +57,7 @@ describe('auditionOf', () => {
 describe('createVersionPlayer', () => {
   beforeEach(() => void vi.useFakeTimers());
   afterEach(() => void vi.useRealTimers());
-  const pass = () => vi.advanceTimersByTimeAsync(200);
+  const pass = (ms = 400) => vi.advanceTimersByTimeAsync(ms);
 
   async function setup() {
     const engine = createFakeAudioEngine();
@@ -74,7 +74,7 @@ describe('createVersionPlayer', () => {
     };
     const player = createVersionPlayer(engine);
     player.attach(host);
-    player.update({ ready: true, running: true });
+    player.setReady(true);
     engine.calls.length = 0;
     const methods = () => engine.calls.map((c) => c.method);
     const meters = async () => (await engine.status()).meters!;
@@ -88,6 +88,7 @@ describe('createVersionPlayer', () => {
     expect(player.get().playing).toBe(line('b'));
     expect(silence).toHaveBeenLastCalledWith(true);
     expect(methods()).toEqual([
+      'transport.stop',
       'project.set',
       'channel.set',
       'midi.set',
@@ -95,7 +96,7 @@ describe('createVersionPlayer', () => {
       'transport.seek',
       'transport.play',
     ]);
-    expect(engine.calls[1].params).toMatchObject({
+    expect(engine.calls[2].params).toMatchObject({
       project: AUDITION_PROJECT,
       id: 'm1',
       gain: -6,
@@ -179,25 +180,60 @@ describe('createVersionPlayer', () => {
     };
     await pass();
     expect(player.get().playing).toBeNull();
-    player.update({ ready: true, running: false });
     Object.assign(engine, { call, status });
     engine.calls.length = 0;
-    player.update({ ready: true, running: true });
-    await pass();
+    await pass(1100);
     expect(engine.calls).toEqual([
       { method: 'project.remove', params: { id: AUDITION_PROJECT } },
     ]);
   });
 
-  it('leaves the song alone once its frame has gone', async () => {
-    const { player, silence, methods } = await setup();
+  it.each(['another song', 'a take'])('stops for %s', async (why) => {
+    const { player, silence, meters } = await setup();
     player.play(line('b'));
     await pass();
-    silence.mockClear();
-    player.attach(null);
+    if (why === 'a take') player.setReady(false);
+    else {
+      player.attach(null);
+      player.attach({
+        prepare: async () => {},
+        silence: async () => expect.unreachable(),
+        refresh: async () => {},
+        song: () => ({ text: null, song: null, bpm: 120 }),
+      });
+    }
     await pass();
     expect(player.get()).toMatchObject({ ready: false, playing: null });
-    expect(methods().at(-1)).toBe('project.remove');
-    expect(silence).not.toHaveBeenCalled();
+    // The song that was made silent sounds again.
+    expect(silence).toHaveBeenLastCalledWith(false);
+    expect(await meters()).toMatchObject({
+      playing: false,
+      seconds: 1.5,
+      loop: { startBar: 1, endBar: 3 },
+    });
+  });
+
+  it('stops a play the meters do not show yet', async () => {
+    const { engine, player, methods } = await setup();
+    const { status } = engine;
+    // Meters that never say it plays.
+    engine.status = async () => {
+      const s = await status();
+      return { ...s, meters: { ...s.meters!, playing: false } };
+    };
+    player.play(line('b'));
+    await pass();
+    expect(methods().at(-1)).toBe('transport.play');
+    player.stop();
+    await pass();
+    expect(methods().slice(methods().lastIndexOf('transport.play'))).toContain(
+      'transport.stop',
+    );
+    // And one that is never heard of is given up.
+    player.play(line('b'));
+    await pass();
+    expect(player.get().playing).not.toBeNull();
+    await pass(3500);
+    expect(player.get().playing).toBeNull();
   });
 });

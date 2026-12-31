@@ -138,7 +138,7 @@ const player: VersionPlayer = {
   play: fn(),
   stop: fn(),
   attach: () => {},
-  update: () => {},
+  setReady: () => {},
 };
 
 /** D11: a MIDI clip, the notes side by side; both can be kept. */

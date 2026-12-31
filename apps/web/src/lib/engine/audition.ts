@@ -21,6 +21,13 @@ const EVERY_MS = 50;
 const TAIL_S = 0.5;
 /** How long a stop may take to show in the meters. */
 const HALT_MS = 1000;
+/** Meters may be this old (they come 30 times a second). */
+const SETTLE_MS = 100;
+/** A version not heard of for this long is given up. */
+const LOST_MS = 3000;
+/** How often, and how many times, a dead engine is asked again. */
+const CLEAN_EVERY_MS = 1000;
+const CLEAN_TIMES = 30;
 
 /** What of the open song a version needs. */
 export interface AuditionHost {
@@ -50,10 +57,10 @@ export interface VersionPlayer {
   play(line: string): void;
   /** Stops it and puts the song back. */
   stop(): void;
-  /** The frame: the open song (null = it goes). */
+  /** The frame: the open song (null = it goes, and what plays stops). */
   attach(host: AuditionHost | null): void;
-  /** The frame: whether something can be played, whether the engine runs. */
-  update(now: { ready: boolean; running: boolean }): void;
+  /** The frame: whether something can be played; if not, what plays stops. */
+  setReady(ready: boolean): void;
 }
 
 /** The version `line` of a clip as the only clip of its track; null = it has no place in the song. */
@@ -87,15 +94,15 @@ export function createVersionPlayer(
     for (const l of [...listeners]) l();
   };
   let host: AuditionHost | null = null;
-  let running = false;
   // The latest play or stop: what an older one still does ends.
   let turn = 0;
   let queue: Promise<void> = Promise.resolve();
   const enqueue = (job: () => Promise<void>) => {
     queue = queue.then(job).catch(() => {});
   };
-  /** Where the transport was before the first version played. */
+  /** The song made silent, and where its transport was. */
   let before: {
+    host: AuditionHost;
     seconds: number;
     loop: { startBar: number; endBar: number } | null;
   } | null = null;
@@ -103,64 +110,72 @@ export function createVersionPlayer(
   let made = false;
   const pause = () => new Promise((r) => setTimeout(r, EVERY_MS));
 
-  /** Stops the transport; later meters are of what plays next. */
+  /**
+   * Stops the transport, also one whose play the meters do not show yet, and
+   * waits until they are of after the stop.
+   */
   const halt = async (): Promise<EngineStatus> => {
     let now = await engine.status();
     if (now.state !== 'running') return now;
-    if (now.meters?.playing || now.meters?.countIn)
-      await engine.call('transport.stop');
-    for (let i = 0; i < HALT_MS / EVERY_MS; i++) {
-      now = await engine.status();
-      if (!now.meters?.playing) break;
+    await engine.call('transport.stop');
+    for (let ms = 0; ms < HALT_MS; ms += EVERY_MS) {
       await pause();
+      now = await engine.status();
+      const busy = now.meters?.playing || now.meters?.countIn;
+      if (!busy && ms + EVERY_MS >= SETTLE_MS) break;
     }
     return now;
   };
   const removeProject = async () => {
+    if (!made) return;
     await engine.call('project.remove', { id: AUDITION_PROJECT });
     made = false;
   };
+  /** An engine that died gets the project back when it starts again. */
+  const cleanLater = (times: number) => {
+    if (times === 0) return;
+    setTimeout(
+      () =>
+        enqueue(async () => {
+          if (state.playing !== null) return;
+          await removeProject().catch(() => cleanLater(times - 1));
+        }),
+      CLEAN_EVERY_MS,
+    );
+  };
   const putBack = async () => {
-    if (!before && !made) return;
     const was = before;
     before = null;
     // Each step whatever became of the others: the song must sound again.
-    const steps: (() => Promise<unknown>)[] = [halt, removeProject];
-    if (host) {
-      const h = host;
-      steps.push(() => h.silence(false));
-      if (was?.loop)
-        steps.push(() =>
-          engine.call('transport.loop', {
-            on: true,
-            startBar: was.loop!.startBar,
-            endBar: was.loop!.endBar,
-          }),
-        );
-      if (was)
-        steps.push(() =>
-          engine.call('transport.seek', { seconds: was.seconds }),
-        );
-      steps.push(() => h.refresh());
-    }
-    for (const step of steps) await step().catch(() => {});
+    const attempt = (step: () => Promise<unknown>) => step().catch(() => {});
+    if (was) await attempt(halt);
+    await removeProject().catch(() => cleanLater(CLEAN_TIMES));
+    if (!was) return;
+    await attempt(() => was.host.silence(false));
+    const { loop, seconds } = was;
+    if (loop)
+      await attempt(() => engine.call('transport.loop', { on: true, ...loop }));
+    await attempt(() => engine.call('transport.seek', { seconds }));
+    await attempt(() => was.host.refresh());
   };
 
   /** Waits until the version has played (or was stopped otherwise). */
   const watch = async (mine: () => boolean, end: number) => {
     let seen = false;
-    while (mine()) {
+    let lost = 0;
+    while (mine() && lost < LOST_MS) {
       await pause();
       if (!mine()) return;
       const now = await engine.status().catch(() => null);
-      if (!now) continue;
-      const m = now.meters;
-      if (m?.playing) seen = true;
-      if (
-        now.state !== 'running' ||
-        (seen && (!m?.playing || m.seconds >= end))
-      )
-        break;
+      if (now && now.state !== 'running') break;
+      const m = now?.meters;
+      const over = !m?.playing || m.seconds >= end;
+      // Until it shows, the meters may be of before the seek.
+      if (now && seen && over) break;
+      if (now && !over) {
+        seen = true;
+        lost = 0;
+      } else lost += EVERY_MS;
     }
     if (mine()) stop();
   };
@@ -179,11 +194,15 @@ export function createVersionPlayer(
     }
     const now = await halt();
     if (!mine()) return;
+    const loop = now.meters?.loop;
     before ??= {
+      host: h,
       seconds: now.meters?.seconds ?? 0,
-      loop: now.meters?.loop ?? null,
+      loop: loop ? { startBar: loop.startBar, endBar: loop.endBar } : null,
     };
     await h.silence(true);
+    // The last version may be on another track.
+    await removeProject();
     made = true;
     await engine.call('project.set', {
       id: AUDITION_PROJECT,
@@ -206,7 +225,7 @@ export function createVersionPlayer(
     })) as { waiting?: string[]; failed?: { error: string }[] } | null;
     if (answer?.waiting?.length) throw new Error('the file has not come yet');
     if (answer?.failed?.length) throw new Error(answer.failed[0].error);
-    if (now.meters?.loop) await engine.call('transport.loop', { on: false });
+    if (loop) await engine.call('transport.loop', { on: false });
     await engine.call('transport.seek', {
       seconds: secondsAt(found.start, bpm),
     });
@@ -239,6 +258,12 @@ export function createVersionPlayer(
     enqueue(putBack);
   };
 
+  const setReady = (ready: boolean) => {
+    if (ready === state.ready) return;
+    set({ ready });
+    if (!ready) stop();
+  };
+
   return {
     get: () => state,
     subscribe: (listener) => {
@@ -249,19 +274,8 @@ export function createVersionPlayer(
     stop,
     attach: (next) => {
       host = next;
-      if (!next) {
-        set({ ready: false });
-        stop();
-      }
+      if (!next) setReady(false);
     },
-    update: (now) => {
-      // One that died with the project gets it back when it starts again.
-      if (now.running && !running && made && state.playing === null)
-        enqueue(async () => {
-          if (made && state.playing === null) await removeProject();
-        });
-      running = now.running;
-      if (now.ready !== state.ready) set({ ready: now.ready });
-    },
+    setReady,
   };
 }
