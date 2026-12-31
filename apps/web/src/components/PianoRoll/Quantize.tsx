@@ -18,6 +18,7 @@ export function Quantize({
   chosen,
   disabled,
   onApply,
+  onCancel,
 }: {
   open: boolean;
   onOpen(open: boolean): void;
@@ -27,6 +28,7 @@ export function Quantize({
   chosen: number;
   disabled: boolean;
   onApply(): void;
+  onCancel(): void;
 }) {
   const t = useT();
   const title = useId();
@@ -67,7 +69,7 @@ export function Quantize({
         {t('pianoRoll.quantize.open')}
       </button>
       <Popover
-        open={open && !disabled}
+        open={open}
         onClose={() => onOpen(false)}
         anchorRef={anchor}
         aria-labelledby={title}
@@ -102,7 +104,7 @@ export function Quantize({
         {slider('strength', 'pianoRoll.quantize.strength', [0, 100])}
         {slider('swing', 'pianoRoll.quantize.swing', [50, 75])}
         <div className={styles.quantizeFoot}>
-          <button type="button" onClick={() => onOpen(false)}>
+          <button type="button" onClick={onCancel}>
             {t('pianoRoll.quantize.cancel')}
           </button>
           <button

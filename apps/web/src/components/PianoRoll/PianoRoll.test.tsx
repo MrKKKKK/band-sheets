@@ -270,6 +270,7 @@ describe('PianoRoll', () => {
 
   it('changes nothing while a take is recorded', async () => {
     const { roll, commands, store, view } = await setup();
+    fireEvent.click(screen.getByRole('button', { name: 'クオンタイズ ▾' }));
     view.rerender(<View commands={commands} store={store} recording />);
     await drag(roll, at(240, 60), at(1200, 60));
     fireEvent.keyDown(roll, { key: 'Tab' });
@@ -277,6 +278,9 @@ describe('PianoRoll', () => {
     await act(async () => {});
     expect(commands.changes).toEqual([]);
     expect(live()).toBe('録音中は直せません');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    view.rerender(<View commands={commands} store={store} />);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('seeks by its ruler, and fills the view', async () => {

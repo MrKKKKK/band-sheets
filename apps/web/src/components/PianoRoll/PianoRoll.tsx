@@ -360,6 +360,13 @@ export function PianoRoll({
     else if (y + KEY_H > el.scrollTop + high) el.scrollTop = y + KEY_H - high;
   };
 
+  // A take, or a file that has not come: the window does not open again by itself.
+  if (quantizing && (!ready || recording)) setQuantizing(false);
+  const backToNotes = () => {
+    setQuantizing(false);
+    surface.current?.focus({ preventScroll: true });
+  };
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
     if (e.nativeEvent.isComposing) return;
     const onNotes = e.target === surface.current;
@@ -371,10 +378,8 @@ export function PianoRoll({
       e.preventDefault();
       e.stopPropagation();
       if (dragRef.current) onCancel();
-      else if (quantizing && !recording) {
-        setQuantizing(false);
-        surface.current?.focus({ preventScroll: true });
-      } else void close();
+      else if (quantizing) backToNotes();
+      else void close();
       return;
     }
     const inWindow = (e.target as Element).closest('[role="dialog"]') !== null;
@@ -431,8 +436,7 @@ export function PianoRoll({
   );
   /** The chosen notes, or all of the clip's. */
   const applyQuantize = () => {
-    setQuantizing(false);
-    surface.current?.focus({ preventScroll: true });
+    backToNotes();
     if (notes.length === 0) return;
     void change({
       op: 'quantize',
@@ -801,6 +805,7 @@ export function PianoRoll({
           chosen={ids.length}
           disabled={!ready || recording}
           onApply={applyQuantize}
+          onCancel={backToNotes}
         />
         <label className={styles.group}>
           <span className={styles.label}>{t('pianoRoll.grid')}</span>
