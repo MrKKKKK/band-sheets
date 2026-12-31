@@ -994,6 +994,13 @@ mod tests {
         let record = |overdub: bool, heard: &dyn Fn()| {
             let tracks = vec![want("m1", "D1", "lead"), want("m2", "aD5", "drums")];
             let looped = Some(MidiLoop { overdub });
+            // The audio thread stops a moment after a stop was answered.
+            until(&|| {
+                engine
+                    .status()
+                    .meters
+                    .is_some_and(|m| m["playing"] == false)
+            });
             record_start(&engine, &midi, &[], tracks, looped).unwrap();
             counted_in(&engine);
             std::thread::sleep(Duration::from_millis(200));
