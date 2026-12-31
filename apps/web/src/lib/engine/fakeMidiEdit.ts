@@ -124,6 +124,24 @@ export function createFakeMidiEdit(
           key,
           values.get(id) ?? v,
         ]);
+      } else if (change.op === 'quantize') {
+        const { ids, grid, strength, swing, bars } = change;
+        next = before.map((n) => {
+          const [id, at, ...rest] = n;
+          if (at < range.from || at >= range.end) return n;
+          if (ids.length > 0 && !ids.includes(id)) return n;
+          const bar = bars.findLast((b) => b <= at) ?? 0;
+          const pair = grid * 2;
+          const base = bar + Math.floor((at - bar) / pair) * pair;
+          const line = [base, base + (pair * swing) / 100, base + pair]
+            .filter((x) => x >= range.from && x < range.end)
+            .reduce(
+              (a, b) => (Math.abs(b - at) < Math.abs(a - at) ? b : a),
+              Infinity,
+            );
+          if (line === Infinity) return n;
+          return [id, at + Math.round(((line - at) * strength) / 100), ...rest];
+        });
       } else if (change.op === 'stretch')
         next = before.map((n) =>
           chosen(n) ? stretchOf(n, change.start, change.end, range) : n,

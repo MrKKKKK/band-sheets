@@ -4,6 +4,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import { useMidiEditor } from '../../hooks/useMidiEditor';
@@ -166,6 +167,41 @@ describe('PianoRoll', () => {
     fireEvent.click(screen.getByRole('button', { name: '消す' }));
     await drag(roll, at(1800, 72), at(2900, 72));
     expect(last()).toEqual({ op: 'remove', ids: [2] });
+  });
+
+  it('quantizes the chosen notes, or all, from its window and by Q', async () => {
+    const { roll, commands } = await setup();
+    const last = () => commands.changes.at(-1);
+    fireEvent.click(screen.getByRole('button', { name: 'クオンタイズ ▾' }));
+    const all = screen.getByRole('dialog', {
+      name: 'クオンタイズ（クリップ全部）',
+    });
+    fireEvent.click(within(all).getByRole('button', { name: '8 分' }));
+    fireEvent.change(screen.getByTestId('quantize-strength'), {
+      target: { value: '80' },
+    });
+    fireEvent.change(screen.getByTestId('quantize-swing'), {
+      target: { value: '54' },
+    });
+    // Esc closes the window only.
+    fireEvent.keyDown(all, { key: 'Escape' });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(roll).toHaveFocus();
+    expect(commands.changes).toEqual([]);
+
+    // The notes are on their lines already.
+    const wanted = { op: 'quantize', grid: 480, strength: 80, swing: 54 };
+    fireEvent.keyDown(roll, { key: 'q' });
+    await waitFor(() => expect(live()).toBe('何も変わりませんでした'));
+    expect(last()).toEqual({ ...wanted, ids: [], bars: [0] });
+    // One moved off them, and chosen.
+    await drag(roll, at(1200, 64), at(1300, 64), { altKey: true });
+    fireEvent.click(screen.getByRole('button', { name: 'クオンタイズ ▾' }));
+    screen.getByRole('dialog', { name: 'クオンタイズ（選んだ 1 個）' });
+    fireEvent.click(screen.getByRole('button', { name: 'かける（Q）' }));
+    await waitFor(() => expect(live()).toBe('音符 1 個をクオンタイズしました'));
+    expect(last()).toMatchObject({ ...wanted, ids: [1] });
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 
   it('draws the strengths', async () => {

@@ -43,6 +43,19 @@ export type MidiEdit =
   | { op: 'move' | 'duplicate'; ids: number[]; ticks: number; keys: number }
   | { op: 'stretch'; ids: number[]; start: number; end: number }
   | { op: 'velocity'; values: [id: number, velocity: number][] }
+  | {
+      op: 'quantize';
+      /** Empty = every note of the clip. */
+      ids: number[];
+      /** Ticks from line to line. */
+      grid: number;
+      /** How far towards its line a note goes (%). */
+      strength: number;
+      /** Where the second line of a pair is (50–75 % of it). */
+      swing: number;
+      /** Where the song's bars begin, in the file's ticks. */
+      bars: number[];
+    }
   | { op: 'undo' | 'redo' };
 
 export interface MidiEditCommands {

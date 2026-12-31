@@ -384,6 +384,21 @@ export const PianoRoll: Story = {
   },
 };
 
+/** D11: 「クオンタイズ」, for the notes that are chosen. */
+export const PianoRollQuantize: Story = {
+  args: { text: MIDI_SONG, height: 760 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.dblClick(await c.findByTestId('clip-midi-3'));
+    await c.findByTestId('note-0');
+    await userEvent.keyboard('{Tab}');
+    await userEvent.click(c.getByRole('button', { name: 'クオンタイズ ▾' }));
+    await expect(
+      c.getByRole('dialog', { name: 'クオンタイズ（選んだ 1 個）' }),
+    ).toBeVisible();
+  },
+};
+
 /** The piano roll over the whole view. */
 export const PianoRollExpanded: Story = {
   args: { text: MIDI_SONG, height: 760 },
