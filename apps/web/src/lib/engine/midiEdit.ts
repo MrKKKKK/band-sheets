@@ -4,6 +4,7 @@
  * comes back.
  */
 import type { DesktopInvoke } from '../sync/desktopSync';
+import type { KitChange, KitView } from '../visualizer/visualizer';
 
 /** `[id, at, len, key, velocity]`: ticks of the file; the id lasts while the clip is open. */
 export type EditedNote = readonly [number, number, number, number, number];
@@ -13,6 +14,8 @@ export interface MidiEditView {
   /** Counts every change. */
   rev: number;
   notes: readonly EditedNote[];
+  /** How open (0–1) the hi-hat is at each of its hits: `[id, opening]`. */
+  open: readonly (readonly [number, number])[];
   /** The ids of the notes the last change made. */
   made: readonly number[];
   undo: boolean;
@@ -42,6 +45,10 @@ export type MidiEdit =
   | { op: 'remove'; ids: number[] }
   | { op: 'move' | 'duplicate'; ids: number[]; ticks: number; keys: number }
   | { op: 'stretch'; ids: number[]; start: number; end: number }
+  /** Hits onto other pads' keys, all of them `ticks` on. */
+  | { op: 'keys'; values: [id: number, key: number][]; ticks: number }
+  /** How open the hi-hat is, 0–1. */
+  | { op: 'opening'; values: [id: number, open: number][] }
   | { op: 'velocity'; values: [id: number, velocity: number][] }
   | {
       op: 'quantize';
@@ -58,7 +65,17 @@ export type MidiEdit =
     }
   | { op: 'undo' | 'redo' };
 
+/** What a drum track's notes are. */
+export interface TrackKit extends KitView {
+  /** For the track's line (`kit:`). */
+  text: string;
+  /** The notes that say themselves how open the hi-hat is: `[note, 0–1]`. */
+  openings: readonly (readonly [number, number])[];
+}
+
 export interface MidiEditCommands {
+  /** Reads a track's `kit:`; `changes`, when given, are all of its from now on. */
+  kit(text: string, changes?: readonly KitChange[]): Promise<TrackKit>;
   /** The same clip with the same file is the one already open. */
   open(clip: MidiEditClip): Promise<MidiEditView | { waiting: true }>;
   change(edit: number, change: MidiEdit): Promise<MidiEditView>;
@@ -71,6 +88,8 @@ export interface MidiEditCommands {
 
 export function desktopMidiEdit(invoke: DesktopInvoke): MidiEditCommands {
   return {
+    kit: (text, changes) =>
+      invoke('midi_track_kit', { text, changes }) as Promise<TrackKit>,
     open: (clip) =>
       invoke('midi_edit_open', { clip }) as ReturnType<
         MidiEditCommands['open']

@@ -60,6 +60,32 @@ export const yOfKey = (key: number) => (KEYS - 1 - key) * KEY_H;
 export const keyOfY = (y: number) =>
   Math.max(0, Math.min(KEYS - 1, KEYS - 1 - Math.floor(y / KEY_H)));
 
+/** Rows of notes: the keyboard's, or the drum grid's pads (`drumGrid.ts`). */
+export interface RollRows {
+  /** A row's height. */
+  h: number;
+  height: number;
+  /** The column at the left. */
+  side: number;
+  /** The top of a key's row. */
+  y(key: number): number;
+  /** The key a row stands for. */
+  keyAt(y: number): number;
+  /** How wide a note is drawn, `length` its length in px. */
+  width(length: number): number;
+  /** Its ends can be taken hold of. */
+  ends: boolean;
+  /** How far `notes` can go together. */
+  shift(
+    notes: readonly EditedNote[],
+    ticks: number,
+    keys: number,
+    range: Range,
+  ): { ticks: number; keys: number };
+  /** The key `keys` rows up. */
+  moved(key: number, keys: number): number;
+}
+
 /** The notes that begin in the clip. */
 export function shownNotes(
   notes: readonly EditedNote[],
@@ -142,6 +168,18 @@ export const NOTE_MIN_PX = 4;
 /** How near an edge (px) stretches the note in place of moving it. */
 const EDGE_PX = 5;
 
+export const PIANO: RollRows = {
+  h: KEY_H,
+  height: ROLL_H,
+  side: 56,
+  y: yOfKey,
+  keyAt: keyOfY,
+  width: (length) => Math.max(NOTE_MIN_PX, length),
+  ends: true,
+  shift: shiftOf,
+  moved: (key, keys) => key + keys,
+};
+
 /** The note under a point (the topmost: the last), and which part of it. */
 export function noteAt(
   notes: readonly EditedNote[],
@@ -149,17 +187,22 @@ export function noteAt(
   y: number,
   scale: number,
   from: number,
+  rows: RollRows = PIANO,
 ): { note: EditedNote; part: 'start' | 'body' | 'end' } | null {
-  const key = keyOfY(y);
-  const hit = notes.findLast(([, at, len, k]) => {
+  const hit = notes.findLast(([, at, len, key]) => {
     const left = (at - from) * scale;
+    const top = rows.y(key);
     return (
-      k === key && x >= left && x <= left + Math.max(NOTE_MIN_PX, len * scale)
+      y >= top &&
+      y < top + rows.h &&
+      x >= left &&
+      x <= left + rows.width(len * scale)
     );
   });
   if (!hit) return null;
+  if (!rows.ends) return { note: hit, part: 'body' };
   const left = (hit[1] - from) * scale;
-  const width = Math.max(NOTE_MIN_PX, hit[2] * scale);
+  const width = rows.width(hit[2] * scale);
   // A short note keeps a middle to be moved by.
   const edge = Math.min(EDGE_PX, width / 4);
   return {
@@ -181,18 +224,19 @@ export function notesInBox(
   box: Box,
   scale: number,
   from: number,
+  rows: RollRows = PIANO,
 ): number[] {
   const [left, right] = [Math.min(box.x0, box.x1), Math.max(box.x0, box.x1)];
   const [top, bottom] = [Math.min(box.y0, box.y1), Math.max(box.y0, box.y1)];
   return notes
     .filter(([, at, len, key]) => {
       const x = (at - from) * scale;
-      const y = yOfKey(key);
+      const y = rows.y(key);
       return (
         x <= right &&
-        x + Math.max(NOTE_MIN_PX, len * scale) >= left &&
+        x + rows.width(len * scale) >= left &&
         y <= bottom &&
-        y + KEY_H >= top
+        y + rows.h >= top
       );
     })
     .map(([id]) => id);
