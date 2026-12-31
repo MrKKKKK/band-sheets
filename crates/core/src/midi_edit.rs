@@ -290,9 +290,14 @@ impl Editing {
                 && self.hats.contains(&held.note.key)
             {
                 told = Some(value);
+                // In place of what was told right there.
+                let there = events.iter().rposition(|e: &Event| {
+                    e.at == held.note.at && opening_of(e, self.opening).is_some()
+                });
+                let channel = there.map_or(held.note.channel, |i| events.remove(i).channel);
                 events.push(Event {
                     at: held.note.at,
-                    channel: held.note.channel,
+                    channel,
                     change: Change::Control { number, value },
                 });
             }
@@ -452,6 +457,14 @@ impl Editing {
                 moved
             }
         };
+        // One that got to the hi-hat here is closed, whatever becomes of the
+        // kit later.
+        if let Some((_, closed)) = self.opening {
+            let hats = |h: &&mut Held| touched.contains(&h.id) && self.hats.contains(&h.note.key);
+            for h in notes.iter_mut().filter(hats) {
+                h.opening.get_or_insert(closed);
+            }
+        }
         self.become_(apart(notes, &touched));
         // One that begins where another made one does is gone already.
         made.retain(|id| self.notes.iter().any(|h| h.id == *id));
@@ -850,6 +863,27 @@ mod tests {
             .unwrap();
         assert_eq!(open(&e).last(), Some(&(4, 0.0)));
         assert_eq!(sounds(&e, &ad5).last(), Some(&(1920, 42)));
+
+        // Half open sounds open; told once, in place of the old value.
+        e.apply(&Edit::Opening {
+            values: vec![(0, 0.5)],
+        })
+        .unwrap();
+        assert_eq!(sounds(&e, &ad5)[0], (0, 46));
+        assert_eq!(e.clip().events().iter().filter(|e| e.at == 0).count(), 1);
+        e.apply(&Edit::Undo).unwrap();
+        // The pedal says nothing of the opening.
+        let events = e.clip().events().len();
+        e.apply(&edit(serde_json::json!({ "op": "add", "notes":
+            [{ "at": 1300, "len": 60, "key": 44, "velocity": 90 }] })))
+            .unwrap();
+        assert_eq!(e.clip().events().len(), events);
+        e.apply(&Edit::Undo).unwrap();
+        // Another pad's for a while: closed all the same.
+        e.set_kit(Some(&Kit::from_text("ad5, 46=tom1")));
+        assert_eq!(open(&e), []);
+        e.set_kit(Some(&ad5));
+        assert_eq!(open(&e).last(), Some(&(4, 0.0)));
 
         // Note 31 becomes the hi-hat's: as open as it was told.
         let kit = Kit::from_text("ad5, 31=hiHat.edge");

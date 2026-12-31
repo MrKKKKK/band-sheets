@@ -394,7 +394,13 @@ impl Kit {
     pub(crate) fn opening_value(&self, open: f32) -> Option<u8> {
         let o = self.hit_opening?;
         let (at_open, closed) = (f32::from(o.open_at), f32::from(o.closed_at));
-        Some((closed + (at_open - closed) * open.clamp(0.0, 1.0)).round() as u8)
+        let value = closed + (at_open - closed) * open.clamp(0.0, 1.0);
+        // To the open side: half open sounds open.
+        Some(if at_open < closed {
+            value.floor()
+        } else {
+            value.ceil()
+        } as u8)
     }
 
     /// The note this one becomes when it is hit as open as that, in a kit
@@ -413,9 +419,12 @@ impl Kit {
         .map(|n| n.note)
     }
 
-    /// A hi-hat's note that does not say itself how open it is.
+    /// A hi-hat's note that does not say itself how open it is (its pedal's
+    /// has no opening).
     pub(crate) fn asks_opening(&self, note: u8) -> bool {
-        let hat = |n: &KitNote| n.note == note && n.pad == Pad::HiHat && n.open.is_none();
+        let hat = |n: &KitNote| {
+            n.note == note && n.pad == Pad::HiHat && n.zone != Zone::Foot && n.open.is_none()
+        };
         self.notes.iter().any(hat)
     }
 }

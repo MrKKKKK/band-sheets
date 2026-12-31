@@ -80,6 +80,21 @@ impl Open {
         draft(dir, &self.song, &self.clip, &self.blob)
     }
 
+    /// One more change, unless it is as it `was`; into the draft.
+    fn changed(&mut self, was: &MidiClip, dir: Option<&Path>) {
+        let now = self.editing.clip();
+        if now == *was {
+            return;
+        }
+        self.rev += 1;
+        // The edit is done all the same; it is only not safe yet.
+        if let Some(dir) = dir
+            && let Err(e) = put(&self.draft(dir), &now.to_smf())
+        {
+            log::warn!("midi edit: no draft: {e}");
+        }
+    }
+
     fn view(&self, id: u32, made: &[u32], recovered: bool) -> Value {
         let notes = self.editing.notes();
         let notes: Vec<Value> = notes
@@ -153,7 +168,10 @@ impl Edits {
             })?;
             open.editing.set_range(wanted.start, wanted.len);
             let kit = wanted.kit.as_deref().map(Kit::from_text);
+            // Read by another kit it may have more to tell of the hi-hat.
+            let was = open.editing.clip();
             open.editing.set_kit(kit.as_ref());
+            open.changed(&was, self.dir.as_deref());
             Some(open.view(*id, &[], false))
         };
         if let Some(view) = again(&mut self.lock()) {
@@ -202,16 +220,7 @@ impl Edits {
         let open = inner.open.get_mut(&id).ok_or("the clip is not open")?;
         let was = open.editing.clip();
         let made = open.editing.apply(edit).map_err(|e| e.to_string())?;
-        let now = open.editing.clip();
-        if now != was {
-            open.rev += 1;
-            // The edit is done all the same; it is only not safe yet.
-            if let Some(dir) = &self.dir
-                && let Err(e) = put(&open.draft(dir), &now.to_smf())
-            {
-                log::warn!("midi edit: no draft: {e}");
-            }
-        }
+        open.changed(&was, self.dir.as_deref());
         Ok(open.view(id, &made, false))
     }
 
