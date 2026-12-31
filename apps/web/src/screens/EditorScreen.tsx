@@ -57,6 +57,7 @@ import { StaleNotice } from './StaleNotice';
 import { ProposalsNotice } from './ProposalsNotice';
 import { SketchNotice } from './SketchNotice';
 import { SyncConflictNotice } from './SyncConflictNotice';
+import type { VersionPlayer } from '../lib/engine/audition';
 import type { EngineCommands } from '../lib/engine/engine';
 import type { SongEditor } from '../lib/engine/songText';
 import type { ViewerSet } from '../lib/setPlay';
@@ -124,6 +125,8 @@ export type EditorScreenProps = {
   onSongEditor?: (editor: SongEditor | null) => void;
   /** Reads a MIDI clip's notes for 「見比べて選ぶ」 (D11). Stable. */
   engine?: Pick<EngineCommands, 'midiNotes'> | null;
+  /** Plays a version of a MIDI clip there. Stable. */
+  versionPlayer?: VersionPlayer | null;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
   onInboxCount?: (count: number) => void;
   /** An AI's import that just brought this song a draft (D12). */
@@ -163,6 +166,7 @@ export function EditorScreen({
   onExport,
   onSongEditor,
   engine = null,
+  versionPlayer = null,
   onInboxCount,
   newDraft = null,
   onMineCount,
@@ -587,6 +591,7 @@ export function EditorScreen({
           onChoose={sync.choose}
           songText={pickingText}
           engine={engine}
+          player={versionPlayer}
           onClose={() => setPicking(false)}
         />
       )}

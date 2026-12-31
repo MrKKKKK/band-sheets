@@ -1,6 +1,7 @@
-import { act, render, screen, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
+import type { AuditionState, VersionPlayer } from '../../lib/engine/audition';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
 import {
   VersionPickerDialog,
@@ -75,6 +76,56 @@ describe('a MIDI clip (D11)', () => {
     expect(screen.getByText('この案にしました')).toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: '両方残す' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('plays one version alone; a choice stops it', async () => {
+    let state: AuditionState = { ready: true, playing: null, error: null };
+    let changed = () => {};
+    const set = (over: Partial<AuditionState>) =>
+      act(() => {
+        state = { ...state, ...over };
+        changed();
+      });
+    const player: VersionPlayer = {
+      get: () => state,
+      subscribe: (l) => {
+        changed = l;
+        return () => {};
+      },
+      play: vi.fn(),
+      stop: vi.fn(),
+      attach: vi.fn(),
+      update: vi.fn(),
+    };
+    render(
+      <VersionPickerDialog
+        conflicts={[conflict([line('a'), line('b')])]}
+        onChoose={vi.fn(() => Promise.resolve('chosen' as const))}
+        onClose={vi.fn()}
+        engine={{ midiNotes: async () => ({ notes: [[0, 480, 60, 90]] }) }}
+        player={player}
+      />,
+    );
+    const button = await screen.findByRole('button', {
+      name: '案B: ▶ これを聞く',
+    });
+    await waitFor(() => expect(button).toBeEnabled());
+    await userEvent.click(button);
+    expect(player.play).toHaveBeenCalledWith(line('b').trim());
+    set({ playing: line('b').trim() });
+    await userEvent.click(
+      screen.getByRole('button', { name: '案B: ■ 止める' }),
+    );
+    expect(player.stop).toHaveBeenCalledTimes(1);
+    set({ playing: null, error: 'cannot' });
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'この案は鳴らせません',
+    );
+    await userEvent.click(screen.getByRole('button', { name: '両方残す' }));
+    expect(player.stop).toHaveBeenCalledTimes(2);
+    expect(
+      screen.queryByRole('button', { name: /これを聞く/ }),
     ).not.toBeInTheDocument();
   });
 

@@ -18,7 +18,8 @@ import {
 } from '../timeline';
 import type { SyncConflict } from './syncTypes';
 
-function midiClip(text: string): TimelineClip | null {
+/** The MIDI clip a line (or a conflict's version) is; null for anything else. */
+export function midiClip(text: string): TimelineClip | null {
   const line = text.trim();
   const d = parseDirective(line);
   const clip =

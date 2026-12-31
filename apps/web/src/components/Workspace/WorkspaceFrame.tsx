@@ -117,6 +117,7 @@ import type { ExportCommands } from '../../lib/songExport/songExport';
 import { ExportChip } from '../SongExport/ExportChip';
 import { ExportDialog } from '../SongExport/ExportDialog';
 import { SetExportDialog, type SongOf } from '../SongExport/SetExportDialog';
+import type { AuditionHost, VersionPlayer } from '../../lib/engine/audition';
 import type { ImportCommands } from '../../lib/audioImport/audioImport';
 import type { PluginCommands } from '../../lib/plugins/plugins';
 import styles from './WorkspaceFrame.module.css';
@@ -141,6 +142,8 @@ export type WorkspaceFrameProps = {
   songOf?: SongOf | null;
   /** Filled by the frame: opens the export's dialog (Ctrl+E). */
   openExportRef?: RefObject<(() => void) | null>;
+  /** Plays a version of a MIDI clip for the picker (D11); stable. */
+  versionPlayer?: VersionPlayer | null;
   /** My changes not in the mainline; null = the song is not synced. */
   mineCount?: number | null;
   /** The project list as a side view. */
@@ -236,6 +239,7 @@ export function WorkspaceFrame({
   exports: exportCommands = null,
   songOf = null,
   openExportRef,
+  versionPlayer = null,
   mineCount = null,
   side,
   onOpenSettings,
@@ -348,6 +352,36 @@ export function WorkspaceFrame({
     if (audio.playing || audio.counting !== null) audio.stop();
     void syncroom.stop();
   };
+  // 「▶ これを聞く」 of the version picker (D11).
+  const auditionHost = useRef<AuditionHost | null>(null);
+  useLayoutEffect(() => {
+    auditionHost.current = {
+      prepare: audio.prepare,
+      silence: audio.silence,
+      refresh: audio.refresh,
+      song: () => ({
+        text: songText?.get() ?? null,
+        song: audio.song,
+        bpm: audio.bpm,
+      }),
+    };
+  });
+  useEffect(() => {
+    if (!versionPlayer) return;
+    const now = () => auditionHost.current!;
+    versionPlayer.attach({
+      prepare: () => now().prepare(),
+      silence: (on) => now().silence(on),
+      refresh: () => now().refresh(),
+      song: () => now().song(),
+    });
+    return () => versionPlayer.attach(null);
+  }, [versionPlayer]);
+  const auditionReady = !session && audio.recording === null;
+  const engineRuns = audio.status?.state === 'running';
+  useEffect(() => {
+    versionPlayer?.update({ ready: auditionReady, running: engineRuns });
+  }, [versionPlayer, auditionReady, engineRuns]);
   // Goes on while another view shows (D12); another song gives it up.
   const imports = useAudioImport({
     commands: engine && !(songId && isSetId(songId)) ? importCommands : null,

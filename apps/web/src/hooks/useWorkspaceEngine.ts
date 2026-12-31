@@ -295,6 +295,11 @@ export type WorkspaceEngine = {
   masterMute: boolean;
   setMasterMute(on: boolean): void;
   /**
+   * Mutes the whole song without changing its M (a version of a clip plays
+   * alone, `lib/engine/audition.ts`); done once the engine has it.
+   */
+  silence(on: boolean): Promise<void>;
+  /**
    * Sends a channel's (or the master's) values while they are being moved;
    * only the latest of each goes when the engine is busy. Nothing while it
    * does not run.
@@ -581,6 +586,7 @@ export function useWorkspaceEngine(
   const returnMutesRef = useRef<PartMutes>({});
   const [masterMute, setMasterMuteState] = useState(false);
   const masterMuteRef = useRef(false);
+  const silencedRef = useRef(false);
   const [mutesFor, setMutesFor] = useState(songKey);
   if (mutesFor !== songKey) {
     setMutesFor(songKey);
@@ -794,7 +800,7 @@ export function useWorkspaceEngine(
         await engine.call('project.set', {
           id: projectRef.current,
           gain: masterGain(next.mix?.masterDb ?? 0),
-          mute: masterMuteRef.current,
+          mute: masterMuteRef.current || silencedRef.current,
         });
         if (gone()) return;
         // `loadSong` sends the song's tempo: at the practice speed.
@@ -1858,10 +1864,29 @@ export function useWorkspaceEngine(
         // The next song went on meanwhile (#240): `at` is no longer the open
         // song's, and `project.set` would make it again once it is removed.
         if (projectRef.current !== at) return;
-        await engine?.call('project.set', { id: at, mute: on });
+        await engine?.call('project.set', {
+          id: at,
+          mute: on || silencedRef.current,
+        });
       });
     },
     [enqueue, engine],
+  );
+  const silence = useCallback(
+    (on: boolean) => {
+      silencedRef.current = on;
+      const run = queue.current.then(async () => {
+        // A load gives it with the song.
+        if (!engine || !loaded.current.song) return;
+        await engine.call('project.set', {
+          id: projectRef.current,
+          mute: masterMuteRef.current || silencedRef.current,
+        });
+      });
+      queue.current = run.catch(() => {});
+      return run;
+    },
+    [engine],
   );
   // What `preview` still has to send (the latest of each), and whether a
   // job sending it is in the queue.
@@ -2043,6 +2068,7 @@ export function useWorkspaceEngine(
     setReturnMutes,
     masterMute,
     setMasterMute,
+    silence,
     preview,
     // A stopped engine runs no insert (a restarted one answers again).
     insertStates: running ? shownStates : NO_STATES,

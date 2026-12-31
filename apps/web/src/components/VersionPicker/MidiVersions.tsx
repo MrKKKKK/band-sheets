@@ -4,9 +4,17 @@
  * notes side by side over the same bars, what the other version lacks framed
  * in yellow; one of them is kept, or both.
  */
-import { useId, useMemo, useState } from 'react';
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
 import { useBlobNotes } from '../../hooks/useBlobPeaks';
 import { useT } from '../../hooks/useT';
+import type { AuditionState, VersionPlayer } from '../../lib/engine/audition';
 import type { EngineCommands } from '../../lib/engine/engine';
 import { parseSong } from '../../lib/parseSong';
 import {
@@ -71,10 +79,15 @@ function Picture({
   );
 }
 
+const SILENT: AuditionState = { ready: false, playing: null, error: null };
+const NOBODY = () => () => {};
+
 export function MidiVersions({
   clips,
   songText,
   engine,
+  player,
+  onSay,
   chosen,
   kept,
   busy,
@@ -84,6 +97,10 @@ export function MidiVersions({
   clips: readonly TimelineClip[];
   songText: string;
   engine: Pick<EngineCommands, 'midiNotes'> | null;
+  /** Plays one alone; null = no 「▶ これを聞く」. */
+  player: VersionPlayer | null;
+  /** Says a text in the dialog's live region. */
+  onSay(text: string): void;
   /** The version chosen (−1 = the place had changed); null = none yet. */
   chosen: number | null;
   /** Which of them were kept beside it. */
@@ -113,6 +130,29 @@ export function MidiVersions({
   const name = (i: number) =>
     t('versions.midi.name', { letter: versionLetter(i) });
   const done = chosen !== null;
+  const heard = useSyncExternalStore(
+    player?.subscribe ?? NOBODY,
+    player?.get ?? (() => SILENT),
+  );
+  // Another place, a choice made, the dialog closed: the song is put back.
+  useEffect(() => {
+    if (!player || done) return;
+    return () => player.stop();
+  }, [player, done]);
+  const { error } = heard;
+  const trouble =
+    error === null
+      ? ''
+      : error === 'cannot'
+        ? t('versions.midi.listenCannot')
+        : t('versions.midi.listenFailed', { error: error.message });
+  const sayRef = useRef(onSay);
+  useEffect(() => {
+    sayRef.current = onSay;
+  });
+  useEffect(() => {
+    if (trouble) sayRef.current(trouble);
+  }, [trouble]);
   return (
     <>
       <div
@@ -136,67 +176,85 @@ export function MidiVersions({
                     }),
                   ]),
             ].join(' · ');
+          const plays = heard.playing === clip.line;
           const on = done ? chosen === i : picked === i;
           return (
-            <label
+            <div
               key={i}
               className={`${styles.card} ${on ? styles.on : ''}`}
               data-testid={`midi-version-${i}`}
             >
-              <span className={styles.head}>
-                <input
-                  type="radio"
-                  name={group}
-                  checked={on}
-                  disabled={done || busy}
-                  onChange={() => setPicked(i)}
-                />
-                <strong>{name(i)}</strong>
-                {i === 0 && !done && (
-                  <span className={styles.muted}>
-                    {t('versions.midi.shown')}
+              <label className={styles.pick}>
+                <span className={styles.head}>
+                  <input
+                    type="radio"
+                    name={group}
+                    checked={on}
+                    disabled={done || busy}
+                    onChange={() => setPicked(i)}
+                  />
+                  <strong>{name(i)}</strong>
+                  {i === 0 && !done && (
+                    <span className={styles.muted}>
+                      {t('versions.midi.shown')}
+                    </span>
+                  )}
+                </span>
+                <span className={styles.muted}>
+                  {clip.bar
+                    ? t('versions.midi.place', {
+                        track: track?.name ?? clip.track,
+                        bar: String(clip.bar.bar),
+                        beat: String(clip.bar.beat),
+                      })
+                    : (track?.name ?? clip.track)}
+                  {clip.mute ? ` · ${t('versions.midi.muted')}` : ''}
+                </span>
+                {count ? (
+                  <>
+                    <Picture
+                      picture={picture}
+                      pictures={pictures}
+                      drums={track?.sound === 'drums'}
+                    />
+                    <span className={styles.muted}>{count}</span>
+                  </>
+                ) : (
+                  <span className={styles.empty}>
+                    {!engine
+                      ? t('versions.midi.desktopOnly')
+                      : state === 'waiting'
+                        ? t('versions.midi.waiting')
+                        : state === 'failed'
+                          ? t('versions.midi.failed')
+                          : t('versions.midi.reading')}
                   </span>
                 )}
-              </span>
-              <span className={styles.muted}>
-                {clip.bar
-                  ? t('versions.midi.place', {
-                      track: track?.name ?? clip.track,
-                      bar: String(clip.bar.bar),
-                      beat: String(clip.bar.beat),
-                    })
-                  : (track?.name ?? clip.track)}
-                {clip.mute ? ` · ${t('versions.midi.muted')}` : ''}
-              </span>
-              {count ? (
-                <>
-                  <Picture
-                    picture={picture}
-                    pictures={pictures}
-                    drums={track?.sound === 'drums'}
-                  />
-                  <span className={styles.muted}>{count}</span>
-                </>
-              ) : (
-                <span className={styles.empty}>
-                  {!engine
-                    ? t('versions.midi.desktopOnly')
-                    : state === 'waiting'
-                      ? t('versions.midi.waiting')
-                      : state === 'failed'
-                        ? t('versions.midi.failed')
-                        : t('versions.midi.reading')}
-                </span>
+                {done && chosen >= 0 && (on || kept[i]) && (
+                  <span className={on ? styles.chosen : styles.muted}>
+                    {on ? t('versions.midi.chosen') : t('versions.midi.kept')}
+                  </span>
+                )}
+              </label>
+              {player && !done && (
+                <Button
+                  className={styles.listen}
+                  disabled={!heard.ready || state !== 'ready'}
+                  aria-label={`${name(i)}: ${t(plays ? 'versions.midi.listenStop' : 'versions.midi.listen')}`}
+                  onClick={() =>
+                    plays ? player.stop() : player.play(clip.line)
+                  }
+                >
+                  {t(
+                    plays ? 'versions.midi.listenStop' : 'versions.midi.listen',
+                  )}
+                </Button>
               )}
-              {done && chosen >= 0 && (on || kept[i]) && (
-                <span className={on ? styles.chosen : styles.muted}>
-                  {on ? t('versions.midi.chosen') : t('versions.midi.kept')}
-                </span>
-              )}
-            </label>
+            </div>
           );
         })}
       </div>
+      {trouble && <p className={styles.error}>{trouble}</p>}
       {engine && <p className={styles.note}>{t('versions.midi.legend')}</p>}
       {!done && (
         <>

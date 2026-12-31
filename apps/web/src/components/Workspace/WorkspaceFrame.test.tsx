@@ -17,6 +17,10 @@ import {
   createFakeAudioEngine,
   FAKE_DEVICES,
 } from '../../lib/engine/fakeAudioEngine';
+import {
+  AUDITION_PROJECT,
+  createVersionPlayer,
+} from '../../lib/engine/audition';
 import type { EngineCommands, InsertEditor } from '../../lib/engine/engine';
 import { fakeStateName } from '../../lib/engine/fakeEngine';
 import {
@@ -1042,6 +1046,58 @@ describe('WorkspaceFrame and MIDI tracks (#340 D11)', () => {
 });
 
 const NO_SONG = {};
+
+describe('WorkspaceFrame and a version of a MIDI clip (#340 D11)', () => {
+  it('plays it alone: the song is silent until it stops, whatever is loaded', async () => {
+    const engine = createFakeAudioEngine();
+    const player = createVersionPlayer(engine);
+    const clip = (file: string) =>
+      `{x_clip: k1 | m1 | ${file.repeat(64)}.mid | bar: 2.1 | in: 0 | len: 960}`;
+    const text = createSongTextStore();
+    const song = `{title: 帰り道}\n{x_track: m1 | ピアノ | midi}\n${clip('5')}\n`;
+    text.set(song);
+    const mutes = () =>
+      engine.calls
+        .filter(
+          (c) =>
+            c.method === 'project.set' &&
+            (c.params as { id: string }).id === SONG_PROJECT,
+        )
+        .map((c) => (c.params as { mute: boolean }).mute);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      const pass = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      const view = render(
+        cloneElement(frame(engine, text), { versionPlayer: player }),
+      );
+      await pass(50);
+      act(() => player.play(clip('6')));
+      await pass(300);
+      expect(player.get()).toMatchObject({ error: null, playing: clip('6') });
+      expect(mutes().at(-1)).toBe(true);
+      expect(engine.calls).toContainEqual({
+        method: 'midi.set',
+        params: expect.objectContaining({ project: AUDITION_PROJECT }),
+      });
+      // A load meanwhile leaves it silent.
+      act(() =>
+        text.set(song.replace('帰り道', '別の題').replace('2.1', '3.1')),
+      );
+      await pass(LOAD_AFTER_MS + 300);
+      expect(mutes().at(-1)).toBe(true);
+      act(() => player.stop());
+      await pass(300);
+      expect(mutes().at(-1)).toBe(false);
+      view.unmount();
+      expect(player.get().ready).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
 
 describe('WorkspaceFrame and a MIDI clip that could not be read (#340 D11)', () => {
   it('forgets the failure once the track was sent again', async () => {
