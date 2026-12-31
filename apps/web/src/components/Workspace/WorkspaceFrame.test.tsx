@@ -1772,6 +1772,18 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         expect(text.get()).toContain('midi-2 | m2 |');
         expect(text.get()).not.toContain('mute');
 
+        // Changed by someone while it ran: not into what they made of it.
+        const merges = merge.mock.calls.length;
+        await engine.call('transport.seek', { seconds: 0 });
+        await record(engine);
+        act(() => {
+          text.edit((s) => s.replace(/(midi-2 \|.*)\}/, '$1 | gain: -3}'));
+        });
+        await stop();
+        await waitFor(() => expect(text.get()).toContain('midi-3 | m2 |'));
+        expect(merge).toHaveBeenCalledTimes(merges);
+        expect(text.get()).not.toContain('mute');
+
         // Off: the new clip mutes the ones under it.
         fireEvent.click(toggle());
         await engine.call('transport.seek', { seconds: 0 });
@@ -1779,7 +1791,7 @@ describe('WorkspaceFrame records takes (#242 D6-2)', () => {
         await stop();
         await waitFor(() =>
           expect(screen.getByTestId('arrange-taken')).toHaveTextContent(
-            'ピアノ に録りました · 前の midi-1 ほか 1 件 は消音にしました',
+            'ピアノ に録りました · 前の midi-1 ほか 2 件 は消音にしました',
           ),
         );
       });

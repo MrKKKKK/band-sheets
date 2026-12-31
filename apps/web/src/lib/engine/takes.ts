@@ -20,6 +20,7 @@ import {
   trackLine,
   type BarBeat,
   type MidiSound,
+  type TimelineClip,
 } from '../timeline';
 import { TICKS_PER_QUARTER, type EngineSong } from './songParts';
 import { atOfPlace, resolveClips, tickOf } from './timeline';
@@ -176,19 +177,28 @@ export interface MidiRange {
 export type MergedMidi =
   { blob: string; len: number; added: number } | { waiting: true };
 
+/** The clip an overdub goes into, as it was when the recording began. */
+export interface OverdubTarget {
+  id: string;
+  line: string;
+  range: MidiRange;
+  /** How far into it the recording starts, in ticks. */
+  at: number;
+}
+
 /**
  * The clip an overdub at `place` goes into (docs/midi-design.md §4): the one
- * of `track` that sounds there, of several the last in the text; `at` = how
- * far into it the recording starts. Null = none.
+ * of `track` that sounds there, of several the last in the text.
+ * Null = none.
  */
 export function overdubTarget(
   song: Song,
   engine: EngineSong,
   track: string,
   place: BarBeat,
-): { id: string; line: string; range: MidiRange; at: number } | null {
+): OverdubTarget | null {
   const start = tickOf(engine, place);
-  let found: ReturnType<typeof overdubTarget> = null;
+  let found: OverdubTarget | null = null;
   for (const { clip: c, midi, tick, problem } of resolveClips(song, engine)) {
     if (!midi || problem || tick === undefined || c.track !== track) continue;
     if (c.mute || c.in === undefined || c.len === undefined) continue;
@@ -216,9 +226,26 @@ export interface TakeWritten {
   added: { clip: string; notes: number }[];
 }
 
+/** The clip `placed` takes the place of, as `song` has it now. */
+export function intoClip(
+  song: Song,
+  placed: PlacedMidi,
+): TimelineClip | undefined {
+  const { tracks = [], clips = [] } = song.timeline ?? {};
+  const { into, track } = placed;
+  const isMidi = (t: (typeof tracks)[number]) =>
+    !t.duplicate && t.kind === MIDI_KIND && t.id === track;
+  if (!into || !tracks.some(isMidi)) return undefined;
+  return clips.find(
+    (c) => c.line === into.line && !c.duplicate && c.track === track,
+  );
+}
+
 /** The ids of the clips that sound in `before` and are muted in `after`. */
 export function mutedBetween(before: Song, after: Song): string[] {
-  const muted = (after.timeline?.clips ?? []).filter((c) => c.mute);
+  const muted = (after.timeline?.clips ?? []).filter(
+    (c) => c.mute && !c.duplicate,
+  );
   return (before.timeline?.clips ?? [])
     .filter((c) => !c.mute && !c.duplicate && muted.some((m) => m.id === c.id))
     .map((c) => c.id);
@@ -323,8 +350,9 @@ export function addTakes(
         ['rate', String(times.rate)],
       ]),
     ),
-    ...midi.clips.flatMap(({ blob, into }, i) => {
-      const clip = into && clips.find((c) => c.line === into.line);
+    ...midi.clips.flatMap((placed, i) => {
+      const { blob, into } = placed;
+      const clip = intoClip(song, placed);
       const at = into ? lines.indexOf(into.line) : -1;
       if (into && clip && at >= 0) {
         lines[at] = setClipFields(

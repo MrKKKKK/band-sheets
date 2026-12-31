@@ -176,7 +176,7 @@ pub fn merge(
         return Ok(json!({ "waiting": true }));
     };
     let both = old.cut(over.start, over.len).with(&new, at);
-    let len = over.len.max(at.saturating_add(new.end()));
+    let len = over.len.max(both.end());
     let stored = put(&both.to_smf())?;
     Ok(json!({ "blob": stored, "len": len, "added": new.notes().len() }))
 }

@@ -110,8 +110,10 @@ import {
   addTakes,
   isCancelled,
   isStored,
+  intoClip,
   mutedBetween,
   overdubTarget,
+  type OverdubTarget,
   type PlacedMidi,
   type TakeWritten,
   type WantedMidi,
@@ -992,7 +994,8 @@ export function useWorkspaceEngine(
   const takeTracks = useRef<{ id: string | null; name: string }[]>([]);
   // … and the MIDI tracks recorded with them (D11).
   const takeMidi = useRef<(WantedMidi & { name: string })[]>([]);
-  // … which go into the clips they are played over.
+  // … and the clips they are played over, by track: null = no overdub.
+  const takeTargets = useRef<Map<string, OverdubTarget> | null>(null);
   const overdubRef = useRef(false);
   useEffect(() => {
     overdubRef.current = overdub;
@@ -1246,11 +1249,12 @@ export function useWorkspaceEngine(
       const inSong = takeSong.current;
       const tracks = takeTracks.current;
       const played = takeMidi.current;
-      const over = overdubRef.current;
+      const over = takeTargets.current;
       takePlace.current = null;
       takeSong.current = null;
       takeTracks.current = [];
       takeMidi.current = [];
+      takeTargets.current = null;
       // The files are stored: a status that cannot be read loses no take.
       await showStatus(engine.status()).catch(() => {
         // What was asked for while it recorded would show the take again.
@@ -1353,35 +1357,34 @@ export function useWorkspaceEngine(
         say(notStored(firstOf), notStored(allOf));
         return;
       }
-      const placeIn = (engineSong: EngineSong) =>
-        at ?? placeOfTick(engineSong, done.tick);
       // Overdubbed: each into the clip it was played over. One that cannot be
       // merged stays a clip of its own, and nothing played is lost.
       const added = new Map<PlacedMidi, TakeWritten['added'][number]>();
       const alone: { name: string; why: string }[] = [];
-      const now = songText?.get();
-      if (over && now && inSong === songKeyRef.current) {
-        const song = parseSong(now);
-        const engineSong = songToEngine(song);
-        await Promise.all(
-          midiClips.map(async (clip) => {
-            const place = placeIn(engineSong);
-            const target = overdubTarget(song, engineSong, clip.track, place);
-            if (!target) return;
-            try {
-              const { range, line, id } = target;
-              const both = await engine.mergeMidi(range, clip.blob, target.at);
-              if ('waiting' in both)
-                throw new Error(t('workspace.record.notHere'));
-              clip.into = { line, blob: both.blob, len: both.len };
-              added.set(clip, { clip: id, notes: both.added });
-            } catch (e) {
-              const why = e instanceof Error ? e.message : String(e);
-              alone.push({ name: clip.name, why });
-            }
-          }),
-        );
-      }
+      await Promise.all(
+        midiClips.map(async (clip) => {
+          const target = over?.get(clip.track);
+          if (!target) return;
+          const { range, line, id, at: from } = target;
+          clip.into = { line, blob: range.blob, len: range.len };
+          // Changed, or gone, since the recording began.
+          if (!intoClip(parseSong(songText?.get() ?? ''), clip)) {
+            clip.into = undefined;
+            return;
+          }
+          try {
+            const both = await engine.mergeMidi(range, clip.blob, from);
+            if ('waiting' in both)
+              throw new Error(t('workspace.record.notHere'));
+            clip.into = { line, blob: both.blob, len: both.len };
+            added.set(clip, { clip: id, notes: both.added });
+          } catch (e) {
+            clip.into = undefined;
+            const why = e instanceof Error ? e.message : String(e);
+            alone.push({ name: clip.name, why });
+          }
+        }),
+      );
       const sameSong = inSong === songKeyRef.current;
       const wrote: { take?: TakeWritten } = {};
       const written =
@@ -1389,11 +1392,9 @@ export function useWorkspaceEngine(
         songText?.edit((text) => {
           const song = parseSong(text);
           const engineSong = songToEngine(song);
-          const place = placeIn(engineSong);
+          const place = at ?? placeOfTick(engineSong, done.tick);
           // A clip changed while it was merged: what was played is a new one.
-          const lines = new Set(text.split(/\r?\n/));
-          const isIn = (c: PlacedMidi) =>
-            c.into !== undefined && lines.has(c.into.line);
+          const isIn = (c: PlacedMidi) => intoClip(song, c) !== undefined;
           const after = addTakes(
             text,
             song,
@@ -1402,7 +1403,11 @@ export function useWorkspaceEngine(
             placed,
             place,
             t('workspace.record.trackName'),
-            { len: done.midi?.len ?? 0, clips: midiClips, overdub: over },
+            {
+              len: done.midi?.len ?? 0,
+              clips: midiClips,
+              overdub: over !== null,
+            },
           );
           wrote.take = {
             before: text,
@@ -1420,7 +1425,9 @@ export function useWorkspaceEngine(
           };
           return after;
         });
-      if (written && wrote.take) setTaken(wrote.take);
+      const { take } = wrote;
+      // The same notes again leave the text as it was: nothing to undo.
+      if (written && take) setTaken(take.before === take.after ? null : take);
       const outcome = (list: typeof firstOf) =>
         !written
           ? t('workspace.record.notWritten', {
@@ -1558,6 +1565,18 @@ export function useWorkspaceEngine(
       });
       if (songGone()) return;
       const inSong = songKeyRef.current;
+      let over: Map<string, OverdubTarget> | null = null;
+      if (overdubRef.current) {
+        const now = parseSong(songText?.get() ?? '');
+        const targets = wantedMidi.map(
+          ({ track }) =>
+            [
+              track,
+              overdubTarget(now, songToEngine(now), track, place),
+            ] as const,
+        );
+        over = new Map(targets.flatMap(([id, x]) => (x ? [[id, x]] : [])));
+      }
       const started = await engine.recordStart(
         wanted.map(({ channels }) => ({ channels })),
         wantedMidi.map(({ project, track, device, sound, kit }) => ({
@@ -1574,6 +1593,7 @@ export function useWorkspaceEngine(
       takeSong.current = inSong;
       takeTracks.current = wanted;
       takeMidi.current = wantedMidi;
+      takeTargets.current = over;
       await showStatus(engine.status()).catch(() => {});
       setMessage(
         started.channelFallback
