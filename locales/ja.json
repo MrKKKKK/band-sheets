@@ -702,6 +702,7 @@
   "arrange.overlap.many": "3 つ以上が重なっているので、クロスフェードはかかりません",
   "arrange.menu.curves": "フェードの曲線",
   "arrange.menu.curve": "{side}：{curve}",
+  "arrange.menu.back": "戻る",
   "arrange.menu.noFade": "このクリップにはフェードがありません",
   "arrange.menu.overlapOff": "もうフェードなしになっています",
   "arrange.menu.overlapAuto": "もう自動になっています",

@@ -534,7 +534,14 @@ function Arrange({
     tick?: number;
   } | null>(null);
   /** The clip whose loudest sample is being measured. */
-  const [measuring, setMeasuring] = useState<string | null>(null);
+  const [measuringIn, setMeasuring] = useState<{
+    id: string;
+    song: string | null;
+  } | null>(null);
+  const measuring =
+    measuringIn?.song === songId ? (measuringIn?.id ?? null) : null;
+  /** The measurement that is waited for; another song's gives way. */
+  const measure = useRef<{ song: string | null } | null>(null);
   const [fadeDrag, setFadeDrag] = useState<FadeDrag | null>(null);
   const [cut, setCut] = useState<Cut | null>(null);
   const [menu, setMenu] = useState<{
@@ -913,7 +920,7 @@ function Arrange({
     late = false,
   ) => {
     // One is still waiting for the piano roll's notes.
-    if (making.current) return;
+    if (making.current && !late) return;
     setRefused(null);
     if (recording) {
       failed();
@@ -1067,7 +1074,7 @@ function Arrange({
       side,
       length > 0
         ? { frames: length, curve }
-        : overlapAt(c, side, fades)
+        : overlapAt(c, side, fades)?.state === 'cross'
           ? { frames: 0, curve: 'line' }
           : undefined,
     );
@@ -1181,14 +1188,20 @@ function Arrange({
       return;
     }
     if (!engine || noNormalize !== undefined) return;
+    // Pressed twice before it was drawn.
+    if (measure.current && measure.current.song === songId) return;
     const { clip } = c.place;
-    setMeasuring(clip.id);
+    const mine = { song: songId };
+    measure.current = mine;
+    setMeasuring({ id: clip.id, song: songId });
     let level: BlobLevel | { error: string };
     try {
       level = await engine.level(clip.blob, clip.in ?? 0, clip.len ?? 0);
     } catch (e) {
       level = { error: String(e) };
     }
+    if (measure.current !== mine) return;
+    measure.current = null;
     setMeasuring(null);
     // Another song, or the view is gone.
     if (latest.current?.songId !== songId) return;
@@ -1199,6 +1212,10 @@ function Arrange({
     was: TimelineClip,
     level: BlobLevel | { error: string },
   ) => {
+    if (recording) {
+      failed();
+      return;
+    }
     const text = songText?.get();
     const { id } = was;
     const now = text ? clipNow(text, id)?.c.place.clip : undefined;
@@ -2401,18 +2418,26 @@ function Arrange({
   const framesPx = (c: ArrangeClip, frames: number) =>
     xOfTick(framesToTicks(frames, c.rate, read.engine.tempo), zoom);
   /** The end's own fade as it is drawn: the one dragged, else the written one. */
-  const drawnFade = (c: ArrangeClip, side: FadeSide): DrawnFade | null => {
+  const drawnFade = (
+    c: ArrangeClip,
+    side: FadeSide,
+    /** The clip's width: it may be being trimmed. */
+    width = Infinity,
+  ): DrawnFade | null => {
     if (c.midi) return null;
     const { clip } = c.place;
     const edge = edgeAt(clip, side, fades);
     if (fadeDrag?.id === clip.id && fadeDrag.side === side) {
       const { curve } = fadeNow(c, side);
       return fadeDrag.frames > 0
-        ? { px: framesPx(c, fadeDrag.frames), curve }
+        ? { px: Math.min(width, framesPx(c, fadeDrag.frames)), curve }
         : null;
     }
     return edge.kind === 'written' && edge.frames > 0
-      ? { px: framesPx(c, edge.frames), curve: edge.curve }
+      ? {
+          px: Math.min(width, framesPx(c, edge.frames)),
+          curve: edge.curve,
+        }
       : null;
   };
   /** Why an overlap of the clip has no crossfade. */
@@ -2437,7 +2462,7 @@ function Arrange({
     chosen: boolean,
   ) => {
     const { id } = c.place.clip;
-    const drawn = drawnFade(c, side);
+    const drawn = drawnFade(c, side, width);
     const edge = edgeAt(c.place.clip, side, fades);
     const { frames, curve } = fadeNow(c, side);
     const ms = msOf(c, frames);
@@ -2502,8 +2527,8 @@ function Arrange({
       if (!first || !second) return null;
       if (drag?.moved && (drag.id === o.first || drag.id === o.second))
         return null;
-      const from = o.state === 'many' ? Math.max(o.from, hatched) : o.from;
-      if (o.state === 'many') {
+      const from = o.state === 'cross' ? o.from : Math.max(o.from, hatched);
+      if (o.state !== 'cross') {
         if (o.to <= hatched) return null;
         hatched = o.to;
       }
@@ -2558,10 +2583,12 @@ function Arrange({
       (o) => o.state === 'cross' && o.second === clip.id,
     );
     const nameAfter =
-      before && !dragged ? xOfTick(before.to - before.from, zoom) : 0;
+      before && !(drag?.moved && [before.first, clip.id].includes(drag.id))
+        ? xOfTick(before.to - before.from, zoom)
+        : 0;
     const off = offBeat(read.engine, shape.tick) !== undefined;
-    const start = drawnFade(c, 'in');
-    const end = drawnFade(c, 'out');
+    const start = drawnFade(c, 'in', w);
+    const end = drawnFade(c, 'out', w);
     // The name begins after the fade, or what lies over the clip there.
     const nameFrom = Math.max(start ? start.px + 4 : 0, nameAfter);
     const reason = c.midi ? '' : cannotFade(c);
@@ -2876,12 +2903,13 @@ function Arrange({
           onLength={() => {
             const now = fadeNow(c, side);
             // Without one yet: 100 ms to begin with.
-            const frames =
-              now.frames || Math.min(c.rate / 10, (clip.len ?? 0) / 2);
-            writeFade(c, side, {
-              frames: Math.max(1, clampFade(c, side, frames)),
-              curve: now.curve,
-            });
+            const frames = clampFade(
+              c,
+              side,
+              now.frames || Math.min(c.rate / 10, (clip.len ?? 0) / 2),
+            );
+            // No room: the other end's takes all of the clip.
+            if (frames > 0) writeFade(c, side, { frames, curve: now.curve });
           }}
         >
           {o?.state === 'cross' ? (

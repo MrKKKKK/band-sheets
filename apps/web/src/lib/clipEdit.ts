@@ -451,9 +451,13 @@ export function edgeAt(
   side: FadeSide,
   { edges }: SongEdges,
 ): ClipEdge {
-  const at = edges.get(clip.id);
-  if (at) return side === 'in' ? at.start : at.end;
-  return written(side === 'in' ? clip.fadeIn : clip.fadeOut);
+  const { start, end } =
+    edges.get(clip.id) ??
+    fitted(
+      { start: written(clip.fadeIn), end: written(clip.fadeOut) },
+      clip.len ?? 0,
+    );
+  return side === 'in' ? start : end;
 }
 
 /** The overlap a clip's end is in: one that crossfades, else one that cannot. */

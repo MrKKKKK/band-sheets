@@ -121,10 +121,13 @@ function ClipMenu({
   /** `back` = the focus goes back to the clip. */
   onClose(back: boolean): void;
 }) {
+  const t = useT();
   const menu = useRef<HTMLDivElement>(null);
   const [sub, setSub] = useState<string | null>(null);
-  const opened =
-    sub === null ? undefined : all.flat().find((item) => item.key === sub);
+  const opened = all
+    .flat()
+    .find((item) => item.key === sub && !item.disabled && item.sub?.length);
+  const openKey = opened?.key ?? null;
   const groups = opened?.sub ?? all;
   const close = useRef(onClose);
   useEffect(() => {
@@ -139,23 +142,26 @@ function ClipMenu({
       x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
       y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
     });
-  }, [x, y, sub]);
+  }, [x, y, openKey]);
   const items = () => [
     ...(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ??
       []),
   ];
   // The first that can be used; back from a sub-menu, the one it is of.
   const from = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const all = items();
     const back = all.find((i) => i.dataset.item === from.current);
-    from.current = sub;
+    from.current = openKey;
     (
       back ??
-      all.find((i) => i.getAttribute('aria-disabled') !== 'true') ??
+      all.find(
+        (i) =>
+          i.getAttribute('aria-disabled') !== 'true' && !('back' in i.dataset),
+      ) ??
       all[0]
     )?.focus();
-  }, [sub]);
+  }, [openKey]);
   useEffect(() => {
     const away = (e: Event) => {
       if (!menu.current?.contains(e.target as Node)) close.current(false);
@@ -191,7 +197,7 @@ function ClipMenu({
       e.preventDefault();
       // Only the items with a sub-menu do something with it.
       if (all[now]?.getAttribute('aria-haspopup')) all[now].click();
-    } else if (sub !== null && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+    } else if (opened && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
       e.preventDefault();
       setSub(null);
     } else if (e.key === 'Escape' || e.key === 'Tab') {
@@ -205,7 +211,7 @@ function ClipMenu({
       className={styles.menu}
       style={{ left: at.x, top: at.y }}
       role="menu"
-      aria-label={label}
+      aria-label={opened?.label ?? label}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       onContextMenu={(e) => e.preventDefault()}
@@ -216,6 +222,20 @@ function ClipMenu({
           <span aria-hidden="true">● </span>
           {locked}
         </p>
+      ) : null}
+      {opened ? (
+        <button
+          type="button"
+          role="menuitem"
+          tabIndex={-1}
+          data-back=""
+          onClick={() => setSub(null)}
+        >
+          <span className={styles.itemName}>
+            <span aria-hidden="true">◂ </span>
+            {t('arrange.menu.back')}
+          </span>
+        </button>
       ) : null}
       {groups.map((group, i) => (
         <Fragment key={i}>

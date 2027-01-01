@@ -120,6 +120,11 @@ export function FadeHandle({
 }) {
   const t = useT();
   const from = useRef<{ x: number; px: number; moved: boolean } | null>(null);
+  const giveUp = () => {
+    if (!from.current) return;
+    from.current = null;
+    onDrag(null);
+  };
   const pxAt = (e: PointerEvent, d: { x: number; px: number }) =>
     d.px + (side === 'in' ? e.clientX - d.x : d.x - e.clientX);
   return (
@@ -139,7 +144,15 @@ export function FadeHandle({
       data-narrow={width < HANDLES_PX || undefined}
       data-fade={`${clip}:${side}`}
       data-testid={`fade-${side}-${clip}`}
-      onKeyDown={onKey}
+      onKeyDown={(e) => {
+        if (!from.current?.moved) {
+          onKey(e);
+          return;
+        }
+        // Dragged: only given up by a key.
+        e.preventDefault();
+        if (e.key === 'Escape') giveUp();
+      }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         from.current = { x: e.clientX, px, moved: false };
@@ -156,10 +169,8 @@ export function FadeHandle({
         from.current = null;
         if (d?.moved) onDrop(pxAt(e, d));
       }}
-      onPointerCancel={() => {
-        from.current = null;
-        onDrag(null);
-      }}
+      onPointerCancel={giveUp}
+      onLostPointerCapture={giveUp}
       onContextMenu={(e) => {
         e.preventDefault();
         const r = e.currentTarget.getBoundingClientRect();
@@ -395,7 +406,9 @@ function MsField({
           const typed = Number(text);
           const from = text.trim() && Number.isFinite(typed) ? typed : ms;
           onCommit(Math.max(1, Math.round(from + step)));
-        }
+          // What it is now, also where it could not go further.
+          setText(String(ms));
+        } else if (e.key === 'Escape') setText(String(ms));
       }}
     />
   );

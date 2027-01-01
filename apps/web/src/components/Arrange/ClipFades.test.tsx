@@ -134,6 +134,18 @@ describe('a fade by its handle (D14)', () => {
     expect(line('c1')).not.toContain('fadein');
   });
 
+  it('is given up with Esc while dragged', () => {
+    const { store } = setup();
+    fireEvent.pointerDown(fade('in'), { button: 0, clientX: 0 });
+    fireEvent.pointerMove(fade('in'), { clientX: 24 });
+    expect(fade('in')).toHaveStyle({ left: '24px' });
+    fireEvent.keyDown(fade('in'), { key: 'Escape' });
+    expect(fade('in')).toHaveStyle({ left: '0px' });
+    fireEvent.pointerMove(fade('in'), { clientX: 30 });
+    fireEvent.pointerUp(fade('in'), { clientX: 30 });
+    expect(store.get()).toBe(TEXT);
+  });
+
   it('chooses the curve by its menu', async () => {
     const { user, line } = setup();
     clip('c1').focus();
@@ -239,6 +251,9 @@ describe('an overlap (D14)', () => {
     await user.keyboard('{Escape}');
     expect(curves()).toHaveFocus();
     await user.keyboard('{Enter}');
+    await user.click(screen.getByRole('menuitem', { name: '戻る' }));
+    expect(curves()).toHaveFocus();
+    await user.keyboard('{Enter}');
     await user.click(
       screen.getByRole('menuitemcheckbox', {
         name: 'フェードアウト：ゆっくり',
@@ -326,6 +341,27 @@ describe('ノーマライズ (D14)', () => {
     again({ recording: true });
     await act(async () => answer({ peak: -7.3 }));
     expect(store.get()).toBe(cut);
+  });
+
+  it('measures once when pressed twice, and a song again after another', async () => {
+    const { user, engine, line, again } = setup({ songId: 'one' });
+    const answers: ((level: BlobLevel) => void)[] = [];
+    engine.level = () => new Promise((done) => answers.push(done));
+    await user.click(clip('c1'));
+    act(() => {
+      press().click();
+      press().click();
+    });
+    expect(answers).toHaveLength(1);
+    // Another song with the same clip: not held up, and not written by it.
+    again({ songId: 'two' });
+    expect(press()).not.toHaveAttribute('aria-disabled');
+    await user.click(press());
+    await act(async () => answers[0]({ peak: -20 }));
+    expect(line('c1')).not.toContain('gain');
+    expect(press()).toHaveTextContent('測っています…');
+    await act(async () => answers[1]({ peak: -7.3 }));
+    expect(line('c1')).toContain('| gain: 6.3}');
   });
 
   it('is off while the engine does not run', async () => {
