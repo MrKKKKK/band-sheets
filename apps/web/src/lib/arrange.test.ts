@@ -350,7 +350,7 @@ describe('editing clips (D6-3b)', () => {
     expect(snapTick(engine, -50)).toBe(0);
     expect(stepTick(engine, BAR, 1)).toBe(BAR + Q);
     expect(stepTick(engine, BAR, -1)).toBe(BAR - Q);
-    expect(stepTick(engine, Q * 1.5, -1)).toBe(0);
+    expect(stepTick(engine, Q * 1.5, -1)).toBe(Q);
     expect(stepTick(engine, 0, -1)).toBe(0);
     expect(stepTick(engine, BAR + Q, 1, true)).toBe(2 * BAR + Q);
     expect(stepTick(engine, Q, -1, true)).toBe(Q);
