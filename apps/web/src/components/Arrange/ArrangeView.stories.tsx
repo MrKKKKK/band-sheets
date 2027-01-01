@@ -566,6 +566,81 @@ export const ClipContextMenu: Story = {
   },
 };
 
+const audio = (
+  id: string,
+  track: string,
+  bar: number,
+  bars: number,
+  more = '',
+) =>
+  `{x_clip: ${id} | ${track} | ${VOCAL} | bar: ${bar}.1 | in: 0 | len: ${bars * 96000} | rate: 48000${more}}`;
+/** Fades, the kinds of overlaps, and a clip played backwards, a row each. */
+const FADES = `${SONG.slice(0, SONG.indexOf('{x_track'))}${[
+  ['line', 'まっすぐ'],
+  ['fast', 'すばやく'],
+  ['auto', '自動'],
+  ['hand', '手で'],
+  ['none', '切'],
+  ['in', '中に入る'],
+  ['many', '3 つ'],
+]
+  .map(([id, name]) => `{x_track: ${id} | ${name} | audio}`)
+  .join('\n')}
+${[
+  audio('take-1', 'line', 1, 6, ' | fadein: 96000 | fadeout: 120000'),
+  audio('take-2', 'line', 8, 1),
+  audio('take-3', 'fast', 1, 5, ' | fadein: 96000 fast | fadeout: 96000 slow'),
+  audio('turned', 'fast', 7, 4, ' | fadein: 48000 | reverse: 1'),
+  audio('a-1', 'auto', 1, 6),
+  audio('a-2', 'auto', 4, 7),
+  audio('h-1', 'hand', 1, 6),
+  audio('h-2', 'hand', 4, 7, ' | fadein: 192000'),
+  audio('n-1', 'none', 1, 6, ' | fadeout: 0'),
+  audio('n-2', 'none', 4, 7, ' | fadein: 0'),
+  audio('i-1', 'in', 1, 9),
+  audio('punch', 'in', 4, 3),
+  audio('m-1', 'many', 1, 6),
+  audio('m-2', 'many', 3, 6),
+  audio('m-3', 'many', 5, 6),
+].join('\n')}
+`;
+
+/** D14: fades and overlaps in each state; the one behind is chosen by its tag. */
+export const ClipFades: Story = {
+  args: { text: FADES, height: 640 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByTestId('behind-h-1'));
+    await expect(c.getByTestId('clip-h-1')).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    );
+    await userEvent.click(c.getByTestId('behind-h-2'));
+    await expect(c.getByTestId('clip-h-2')).toHaveFocus();
+    await expect(c.getByTestId('overlap-n-1-n-2')).toHaveTextContent(
+      'フェードなし',
+    );
+    await expect(c.getByTestId('fade-field-out')).toBeVisible();
+  },
+};
+
+/** D14: a fade set by the keyboard from its ◆. */
+export const ClipFadeKeys: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByTestId('clip-take-3'));
+    await userEvent.keyboard('f');
+    for (let i = 0; i < 12; i++)
+      await userEvent.keyboard('{Shift>}{ArrowRight}{/Shift}');
+    await userEvent.keyboard('c');
+    await expect(c.getByTestId('fade-in-take-3')).toHaveFocus();
+    await expect(c.getByTestId('fade-in-take-3')).toHaveAttribute(
+      'aria-valuetext',
+      '1200 ms、すばやく',
+    );
+  },
+};
+
 /** D6-3b: a clip dragged onto the other track's row, a bar later. */
 export const DragToAnotherTrack: Story = {
   play: async ({ canvasElement }) => {

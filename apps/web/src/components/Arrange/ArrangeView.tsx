@@ -37,6 +37,7 @@
  */
 import { insertsByChannel } from '../../lib/engine/inserts';
 import {
+  Fragment,
   useEffect,
   useId,
   useMemo,
@@ -49,7 +50,13 @@ import {
   type ReactNode,
 } from 'react';
 import { parseSong } from '../../lib/parseSong';
-import { offBeat, placeText } from '../../lib/clipWords';
+import {
+  CURVE_KEYS,
+  offBeat,
+  placeText,
+  SIDE_KEYS,
+  signedDb,
+} from '../../lib/clipWords';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong } from '../../hooks/useArrangeSong';
 import {
@@ -72,12 +79,30 @@ import {
   MidiInputField,
   TrackIcon,
 } from './MidiParts';
-import { ClipActionsMenu, FineMarks, PlaceMark } from './ClipParts';
+import { ClipActionsMenu, FadeMenu, FineMarks, PlaceMark } from './ClipParts';
+import {
+  FadeField,
+  FadeHandle,
+  FadeShade,
+  OverlapMark,
+  type DrawnFade,
+} from './ClipFades';
 import {
   duplicateClip,
+  edgeAt,
+  FADE_CURVES,
+  fadeLine,
+  longestFade,
+  normalGain,
   onBeatLine,
+  overlapAt,
+  reverseLine,
   seamClips,
+  songOverlaps,
   splitClip,
+  type ClipEdge,
+  type ClipOverlap,
+  type FadeSide,
 } from '../../lib/clipEdit';
 import {
   DEFAULT_ARRANGE_ZOOM,
@@ -101,6 +126,7 @@ import {
   trimmedShape,
   trackKey,
   waveformPath,
+  ticksToFrames,
   xOfTick,
   zoomStep,
   type ArrangeClip,
@@ -109,7 +135,7 @@ import {
   type RowKey,
   type TakeGroup,
 } from '../../lib/arrange';
-import type { EngineCommands } from '../../lib/engine/engine';
+import type { BlobLevel, EngineCommands } from '../../lib/engine/engine';
 import type { TakeWritten } from '../../lib/engine/takes';
 import {
   useTrackInputs,
@@ -160,6 +186,8 @@ import {
   setTrackSoundLine,
   trackLine,
   type MidiSound,
+  type ClipFade,
+  type FadeCurve,
   type TimelineClip,
   type TimelineTrack,
   type TrackRole,
@@ -220,6 +248,7 @@ export type ArrangeViewProps = {
   engine: Pick<
     EngineCommands,
     | 'peaks'
+    | 'level'
     | 'midiNotes'
     | 'audioSettings'
     | 'devices'
@@ -404,6 +433,9 @@ type ClipNow = {
   taken: ReadonlySet<string>;
 };
 
+/** A fade's length being dragged, in the file's frames. */
+type FadeDrag = { id: string; side: FadeSide; frames: number };
+
 /** Alt + ← → moves a clip this much of a beat. */
 const FINE_STEP = 0.05;
 
@@ -498,8 +530,19 @@ function Arrange({
     words: string;
     /** The text and the playhead then: at another one it says nothing. */
     text: string;
-    tick: number;
+    /** None = wherever the playhead is. */
+    tick?: number;
   } | null>(null);
+  /** The clip whose loudest sample is being measured. */
+  const [measuringIn, setMeasuring] = useState<{
+    id: string;
+    song: string | null;
+  } | null>(null);
+  const measuring =
+    measuringIn?.song === songId ? (measuringIn?.id ?? null) : null;
+  /** The measurement that is waited for; another song's gives way. */
+  const measure = useRef<{ song: string | null } | null>(null);
+  const [fadeDrag, setFadeDrag] = useState<FadeDrag | null>(null);
   const [cut, setCut] = useState<Cut | null>(null);
   const [menu, setMenu] = useState<{
     id: string;
@@ -507,6 +550,8 @@ function Arrange({
     y: number;
     /** Where the pointer was on the clip; none by the keyboard. */
     tick?: number;
+    /** The ◆ of this end was clicked, not the clip. */
+    fade?: FadeSide;
   } | null>(null);
   /** Where the pointer is over a clip, for a Ctrl or Alt pressed there. */
   const pointer = useRef<{
@@ -613,14 +658,20 @@ function Arrange({
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
-  const seams = useMemo(
-    () =>
-      seamClips(
-        arrangeModel(read.song, read.engine).tracks.flatMap((tr) => tr.clips),
-        read.engine.tempo,
+  const [seams, fades] = useMemo(() => {
+    const clips = arrangeModel(read.song, read.engine).tracks.flatMap(
+      (tr) => tr.clips,
+    );
+    const { tempo } = read.engine;
+    return [
+      seamClips(clips, tempo),
+      // What the engine is given (`songEdges`).
+      songOverlaps(
+        clips.map((c) => c.place),
+        tempo,
       ),
-    [read],
-  );
+    ];
+  }, [read]);
   // R goes with its track (deleted here or in the editor).
   const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
   const armedGone = armedLeft.length < armed.length;
@@ -856,6 +907,7 @@ function Arrange({
    * done there: `refuse` says why.
    */
   const makeClip = async (
+    /** The clip; `made` may be itself (its own line changed). */
     id: string,
     make: (now: ClipNow) => {
       lines: string[];
@@ -864,9 +916,11 @@ function Arrange({
       undone: string;
     } | null,
     refuse: () => void,
+    /** The person did not wait for it: what is chosen, and the focus, stay. */
+    late = false,
   ) => {
     // One is still waiting for the piano roll's notes.
-    if (making.current) return;
+    if (making.current && !late) return;
     setRefused(null);
     if (recording) {
       failed();
@@ -918,8 +972,10 @@ function Arrange({
       after,
       drawn,
     });
-    setSelected({ kind: 'clip', id: made });
-    focusAfter.current = { clip: made, drawn };
+    if (!late) {
+      setSelected({ kind: 'clip', id: made });
+      focusAfter.current = { clip: made, drawn };
+    }
     say(words);
   };
   const refuseSplit = (clip: string, words: string) => {
@@ -972,6 +1028,242 @@ function Arrange({
       },
       failed,
     );
+
+  // --- Fades, crossfades, direction, level (audio clips, D14) -------------
+
+  const msOf = (c: ArrangeClip, frames: number) =>
+    Math.round((frames / c.rate) * 1000);
+  const writeFade = (
+    c: ArrangeClip,
+    side: FadeSide,
+    fade: ClipFade | undefined,
+  ) => {
+    const { clip } = c.place;
+    const line = fadeLine(clip, side, fade);
+    if (line === clip.line) return;
+    const names = { clip: clip.id, side: t(SIDE_KEYS[side]) };
+    writeClip(
+      clip,
+      line,
+      !fade
+        ? t('arrange.edit.fadeAuto', names)
+        : fade.frames === 0
+          ? t('arrange.edit.fadeOff', names)
+          : t('arrange.edit.fade', {
+              ...names,
+              ms: String(msOf(c, fade.frames)),
+              curve: t(CURVE_KEYS[fade.curve]),
+            }),
+    );
+  };
+  /** The end's fade as it plays, to go on from; a fade of 0 without one. */
+  const fadeNow = (c: ArrangeClip, side: FadeSide): ClipFade => {
+    const edge = edgeAt(c.place.clip, side, fades);
+    return 'frames' in edge
+      ? { frames: edge.frames, curve: edge.curve }
+      : { frames: 0, curve: 'line' };
+  };
+  const clampFade = (c: ArrangeClip, side: FadeSide, frames: number) =>
+    Math.round(Math.max(0, Math.min(longestFade(c.place.clip, side), frames)));
+  /** Its length set by hand; at 0 it is off, or 自動 where nothing overlaps. */
+  const setFadeLength = (c: ArrangeClip, side: FadeSide, frames: number) => {
+    const length = clampFade(c, side, frames);
+    const { curve } = fadeNow(c, side);
+    writeFade(
+      c,
+      side,
+      length > 0
+        ? { frames: length, curve }
+        : overlapAt(c, side, fades)?.state === 'cross'
+          ? { frames: 0, curve: 'line' }
+          : undefined,
+    );
+  };
+  const setFadeCurve = (c: ArrangeClip, side: FadeSide, curve: FadeCurve) => {
+    const { frames } = fadeNow(c, side);
+    if (frames > 0) writeFade(c, side, { frames, curve });
+  };
+  const focusFade = (id: string, side: FadeSide) =>
+    root.current
+      ?.querySelector<HTMLElement>(`[data-fade="${id}:${side}"]`)
+      ?.focus();
+  const onFadeKey = (
+    e: KeyboardEvent<HTMLElement>,
+    c: ArrangeClip,
+    side: FadeSide,
+  ) => {
+    if (e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+    const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    const arrow = key === 'ArrowLeft' || key === 'ArrowRight';
+    if (!arrow && e.altKey) return;
+    if (key === 'Escape') {
+      e.preventDefault();
+      focusAfter.current = null;
+      root.current
+        ?.querySelector<HTMLElement>(`[data-testid="clip-${c.place.clip.id}"]`)
+        ?.focus();
+      return;
+    }
+    if (!arrow && !['c', '0', 'Backspace', 'f'].includes(key)) return;
+    e.preventDefault();
+    if (key === 'f') {
+      focusFade(c.place.clip.id, e.shiftKey ? 'out' : 'in');
+      return;
+    }
+    if (recording) return;
+    const now = fadeNow(c, side);
+    if (arrow) {
+      // → makes a fade in longer, and a fade out shorter: as it is drawn.
+      const longer = (key === 'ArrowRight') === (side === 'in');
+      const step = e.altKey ? 1 : e.shiftKey ? 100 : 10;
+      const ms = msOf(c, now.frames) + (longer ? step : -step);
+      setFadeLength(c, side, (ms * c.rate) / 1000);
+    } else if (key === 'c') {
+      const at = FADE_CURVES.indexOf(now.curve);
+      setFadeCurve(c, side, FADE_CURVES[(at + 1) % FADE_CURVES.length]);
+    } else
+      writeFade(
+        c,
+        side,
+        key === '0' ? { frames: 0, curve: 'line' } : undefined,
+      );
+  };
+  /** Both ends of an overlap in one edit: no fade there, or worked out again. */
+  const setOverlap = (o: ClipOverlap, how: 'auto' | 'off') => {
+    const fade =
+      how === 'off' ? { frames: 0, curve: 'line' as const } : undefined;
+    const done = edit((text) => {
+      const first = clipNow(text, o.first);
+      const second = clipNow(text, o.second);
+      return (
+        first &&
+        second &&
+        replaceLines(text, [
+          [first.c.place.clip.line, fadeLine(first.c.place.clip, 'out', fade)],
+          [second.c.place.clip.line, fadeLine(second.c.place.clip, 'in', fade)],
+        ])
+      );
+    });
+    if (done === null) {
+      failed();
+      return;
+    }
+    setUndo(null);
+    say(
+      t(
+        how === 'off' ? 'arrange.edit.overlapOff' : 'arrange.edit.overlapAuto',
+        {
+          first: o.first,
+          second: o.second,
+        },
+      ),
+    );
+  };
+  const reverse = (id: string) =>
+    void makeClip(
+      id,
+      ({ c }) => ({
+        lines: [reverseLine(c.place.clip)],
+        made: id,
+        words: t(
+          c.place.clip.reverse
+            ? 'arrange.reverse.undone'
+            : 'arrange.reverse.done',
+          { clip: id },
+        ),
+        undone: t('arrange.edit.restored', { clip: id }),
+      }),
+      failed,
+    );
+  /** Why no clip can be measured now. */
+  const noNormalize =
+    !engine || !running
+      ? t('arrange.normalize.noEngine')
+      : measuring !== null
+        ? t('arrange.normalize.measuring')
+        : undefined;
+  const normalize = async (c: ArrangeClip) => {
+    if (recording) {
+      failed();
+      return;
+    }
+    if (!engine || noNormalize !== undefined) return;
+    // Pressed twice before it was drawn.
+    if (measure.current && measure.current.song === songId) return;
+    const { clip } = c.place;
+    const mine = { song: songId };
+    measure.current = mine;
+    setMeasuring({ id: clip.id, song: songId });
+    let level: BlobLevel | { error: string };
+    try {
+      level = await engine.level(clip.blob, clip.in ?? 0, clip.len ?? 0);
+    } catch (e) {
+      level = { error: String(e) };
+    }
+    if (measure.current !== mine) return;
+    measure.current = null;
+    setMeasuring(null);
+    // Another song, or the view is gone.
+    if (latest.current?.songId !== songId) return;
+    latest.current.measured(clip, level);
+  };
+  /** `was` was measured: nothing is done when it is not that any more. */
+  const measured = (
+    was: TimelineClip,
+    level: BlobLevel | { error: string },
+  ) => {
+    if (recording) {
+      failed();
+      return;
+    }
+    const text = songText?.get();
+    const { id } = was;
+    const now = text ? clipNow(text, id)?.c.place.clip : undefined;
+    if (now?.blob !== was.blob || now.in !== was.in || now.len !== was.len)
+      return;
+    const tell = (words: string) => {
+      setRefused({ clip: id, words, text: read.text });
+      say(words);
+    };
+    if ('error' in level) {
+      tell(t('arrange.normalize.failed', { clip: id, error: level.error }));
+      return;
+    }
+    if ('waiting' in level) {
+      tell(t('arrange.normalize.waiting', { clip: id }));
+      return;
+    }
+    if (level.peak === null) {
+      tell(t('arrange.normalize.silent', { clip: id }));
+      return;
+    }
+    const { db, top, capped } = normalGain(level.peak);
+    const gain = gainValue(db);
+    const before = now.gain ?? 0;
+    if (gain === gainValue(before)) {
+      tell(t('arrange.normalize.same', { clip: id }));
+      return;
+    }
+    void makeClip(
+      id,
+      (at) => ({
+        lines: [setClipField(at.c.place.clip, 'gain', gain)],
+        made: id,
+        words: capped
+          ? t('arrange.normalize.capped', { clip: id, top: signedDb(top) })
+          : gainValue(before) === undefined
+            ? t('arrange.normalize.done', { clip: id, db: signedDb(db) })
+            : t('arrange.normalize.changed', {
+                clip: id,
+                before: signedDb(before),
+                db: signedDb(db),
+              }),
+        undone: t('arrange.edit.restored', { clip: id }),
+      }),
+      failed,
+      true,
+    );
+  };
   const toggleMute = (clip: TimelineClip) =>
     writeClip(
       clip,
@@ -1153,9 +1445,16 @@ function Arrange({
     songId: string | null;
     recording: boolean;
     text: string;
+    measured: typeof measured;
   }>(null);
   useEffect(() => {
-    latest.current = { add: addMidiTrack, songId, recording, text: read.text };
+    latest.current = {
+      add: addMidiTrack,
+      songId,
+      recording,
+      text: read.text,
+      measured,
+    };
     return () => {
       latest.current = null;
     };
@@ -1420,6 +1719,13 @@ function Arrange({
     } else if ((e.key === 's' || e.key === 'S') && !e.shiftKey) {
       e.preventDefault();
       if (!e.repeat) split(c.place.clip.id);
+    } else if ((e.key === 'f' || e.key === 'F') && !c.midi) {
+      e.preventDefault();
+      setSelected({ kind: 'clip', id: c.place.clip.id });
+      focusFade(c.place.clip.id, e.shiftKey ? 'out' : 'in');
+    } else if ((e.key === 'r' || e.key === 'R') && e.shiftKey && !c.midi) {
+      e.preventDefault();
+      if (!e.repeat) reverse(c.place.clip.id);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       deleteClip(c.place.clip);
@@ -2108,6 +2414,157 @@ function Arrange({
       />
     );
   };
+  /** How long `frames` of the clip's file are drawn. */
+  const framesPx = (c: ArrangeClip, frames: number) =>
+    xOfTick(framesToTicks(frames, c.rate, read.engine.tempo), zoom);
+  /** The end's own fade as it is drawn: the one dragged, else the written one. */
+  const drawnFade = (
+    c: ArrangeClip,
+    side: FadeSide,
+    /** The clip's width: it may be being trimmed. */
+    width = Infinity,
+  ): DrawnFade | null => {
+    if (c.midi) return null;
+    const { clip } = c.place;
+    const edge = edgeAt(clip, side, fades);
+    if (fadeDrag?.id === clip.id && fadeDrag.side === side) {
+      const { curve } = fadeNow(c, side);
+      return fadeDrag.frames > 0
+        ? { px: Math.min(width, framesPx(c, fadeDrag.frames)), curve }
+        : null;
+    }
+    return edge.kind === 'written' && edge.frames > 0
+      ? {
+          px: Math.min(width, framesPx(c, edge.frames)),
+          curve: edge.curve,
+        }
+      : null;
+  };
+  /** Why an overlap of the clip has no crossfade. */
+  const cannotFade = (c: ArrangeClip): string => {
+    const { id } = c.place.clip;
+    const bad = fades.overlaps.find(
+      (o) => o.state !== 'cross' && (o.first === id || o.second === id),
+    );
+    return bad
+      ? t(
+          bad.state === 'inside'
+            ? 'arrange.overlap.inside'
+            : 'arrange.overlap.many',
+        )
+      : '';
+  };
+  const fadeHandle = (
+    c: ArrangeClip,
+    side: FadeSide,
+    left: number,
+    width: number,
+    chosen: boolean,
+  ) => {
+    const { id } = c.place.clip;
+    const drawn = drawnFade(c, side, width);
+    const edge = edgeAt(c.place.clip, side, fades);
+    const { frames, curve } = fadeNow(c, side);
+    const ms = msOf(c, frames);
+    const toFrames = (px: number) =>
+      clampFade(
+        c,
+        side,
+        ticksToFrames(
+          tickOfX(Math.max(0, px), zoom),
+          c.rate,
+          read.engine.tempo,
+        ),
+      );
+    return (
+      <FadeHandle
+        key={`${id}-${side}`}
+        clip={id}
+        side={side}
+        left={left}
+        width={width}
+        px={drawn?.px ?? 0}
+        set={drawn !== null}
+        chosen={chosen}
+        ms={ms}
+        maxMs={msOf(c, longestFade(c.place.clip, side))}
+        valueText={
+          edge.kind === 'written'
+            ? frames === 0
+              ? t('arrange.fade.off')
+              : t('arrange.fade.value', {
+                  ms: String(ms),
+                  curve: t(CURVE_KEYS[curve]),
+                })
+            : t('arrange.fade.auto')
+        }
+        onDrag={(px) => {
+          if (px === null || recording) setFadeDrag(null);
+          else setFadeDrag({ id, side, frames: toFrames(px) });
+        }}
+        onDrop={(px) => {
+          setFadeDrag(null);
+          if (!recording) setFadeLength(c, side, toFrames(px));
+        }}
+        onKey={(e) => onFadeKey(e, c, side)}
+        onMenu={(at) => {
+          setSelected({ kind: 'clip', id });
+          setMenu({ id, ...at, fade: side });
+        }}
+      />
+    );
+  };
+  /**
+   * `clips` of one track where two sound at once. What cannot fade is drawn
+   * once where several of them lie over each other.
+   */
+  const overlapMarks = (clips: readonly ArrangeClip[]) => {
+    const at = new Map(clips.map((c, i) => [c.place.clip.id, { c, i }]));
+    let hatched = -Infinity;
+    return fades.overlaps.map((o) => {
+      const first = at.get(o.first);
+      const second = at.get(o.second);
+      if (!first || !second) return null;
+      if (drag?.moved && (drag.id === o.first || drag.id === o.second))
+        return null;
+      const from = o.state === 'cross' ? o.from : Math.max(o.from, hatched);
+      if (o.state !== 'cross') {
+        if (o.to <= hatched) return null;
+        hatched = o.to;
+      }
+      const left = xOfTick(from, zoom);
+      const end = (c: ArrangeClip, side: FadeSide) => {
+        const edge: ClipEdge = edgeAt(c.place.clip, side, fades);
+        return {
+          edge,
+          px: 'frames' in edge ? framesPx(c, edge.frames) : 0,
+        };
+      };
+      // The chosen one is in front, else the later line's.
+      const front =
+        selected?.kind === 'clip' &&
+        (selected.id === o.first || selected.id === o.second)
+          ? selected.id
+          : first.i > second.i
+            ? o.first
+            : o.second;
+      return (
+        <OverlapMark
+          key={`${o.first} ${o.second}`}
+          overlap={o}
+          left={left}
+          width={Math.max(2, xOfTick(o.to, zoom) - left)}
+          out={end(first.c, 'out')}
+          into={end(second.c, 'in')}
+          hidden={front === o.first ? o.second : o.first}
+          onChoose={(id) => {
+            setSelected({ kind: 'clip', id });
+            focusAfter.current = { clip: id };
+          }}
+        />
+      );
+    });
+  };
   const clipButton = (c: ArrangeClip, sound?: MidiSound) => {
     const { clip } = c.place;
     const written = c.midi ? notesOf(clip) : undefined;
@@ -2122,14 +2579,28 @@ function Arrange({
     const entry = peaks.get(clip.blob);
     const cols = Math.min(2000, Math.max(1, Math.round(w)));
     const isSelected = selected?.kind === 'clip' && selected.id === clip.id;
+    const before = fades.overlaps.find(
+      (o) => o.state === 'cross' && o.second === clip.id,
+    );
+    const nameAfter =
+      before && !(drag?.moved && [before.first, clip.id].includes(drag.id))
+        ? xOfTick(before.to - before.from, zoom)
+        : 0;
     const off = offBeat(read.engine, shape.tick) !== undefined;
-    return (
+    const start = drawnFade(c, 'in', w);
+    const end = drawnFade(c, 'out', w);
+    // The name begins after the fade, or what lies over the clip there.
+    const nameFrom = Math.max(start ? start.px + 4 : 0, nameAfter);
+    const reason = c.midi ? '' : cannotFade(c);
+    const button = (
       <button
         key={clip.id}
         type="button"
         className={`${styles.clip} ${clip.mute ? styles.clipMuted : ''} ${
           c.place.check ? styles.clipCheck : ''
         } ${off ? styles.clipOff : ''} ${dragged ? styles.clipDragged : ''} ${
+          clip.reverse && !c.midi ? styles.clipReverse : ''
+        } ${
           sound
             ? `${styles.midiClip} ${styles[sound]} ${
                 written?.state === 'failed'
@@ -2146,7 +2617,9 @@ function Arrange({
           ...(dragged?.dy ? { transform: `translateY(${dragged.dy}px)` } : {}),
         }}
         aria-pressed={isSelected}
-        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight S Control+D M Delete"
+        aria-keyshortcuts={`ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight S Control+D M Delete${
+          c.midi ? '' : ' F Shift+F Shift+R'
+        }`}
         aria-haspopup="menu"
         onKeyDown={(e) => onClipKey(e, c)}
         onPointerDown={(e) => onClipPointerDown(e, c)}
@@ -2173,6 +2646,8 @@ function Arrange({
             : t('arrange.takes.pass', { pass: String(clip.pass) }),
           clip.mute ? t('arrange.clip.muted') : '',
           seams.has(clip.id) ? t('arrange.clip.seam') : '',
+          clip.reverse && !c.midi ? t('arrange.clip.reversed') : '',
+          reason,
           midiState,
         ]
           .filter(Boolean)
@@ -2180,15 +2655,29 @@ function Arrange({
         title={
           c.place.check
             ? t('arrange.clip.check')
-            : off
-              ? t('arrange.clip.off')
-              : undefined
+            : reason || (off ? t('arrange.clip.off') : undefined)
         }
         onClick={(e) => onClipClick(e, c)}
         onDoubleClick={c.midi && midiEditor ? () => openRoll(clip) : undefined}
+        data-clip={clip.id}
         data-testid={`clip-${clip.id}`}
       >
-        <span className={styles.clipName}>{clipTitle(c)}</span>
+        <span
+          className={styles.clipName}
+          // Only as far as some of it still shows.
+          style={
+            nameFrom > 0 && nameFrom < w - 24
+              ? { marginLeft: nameFrom }
+              : undefined
+          }
+        >
+          {clipTitle(c)}
+          {clip.reverse && !c.midi ? (
+            <span className={styles.reverseTag}>
+              {t('arrange.clip.reverse')}
+            </span>
+          ) : null}
+        </span>
         {c.midi ? (
           written?.state === 'ready' ? (
             <ClipNotes
@@ -2202,7 +2691,7 @@ function Arrange({
           ) : null
         ) : entry?.state === 'ready' ? (
           <svg
-            className={styles.wave}
+            className={`${styles.wave} ${clip.reverse ? styles.waveReverse : ''}`}
             viewBox={`0 0 ${cols} ${WAVE_H}`}
             preserveAspectRatio="none"
             aria-hidden="true"
@@ -2222,6 +2711,12 @@ function Arrange({
         ) : (
           <span className={styles.clipNote}>{clipNote(entry)}</span>
         )}
+        <FadeShade
+          width={w}
+          start={start}
+          end={end}
+          testId={`fades-${clip.id}`}
+        />
         <span
           className={styles.edgeStart}
           data-edge="start"
@@ -2229,6 +2724,17 @@ function Arrange({
         />
         <span className={styles.edgeEnd} data-edge="end" aria-hidden="true" />
       </button>
+    );
+    if (c.midi) return button;
+    return (
+      <Fragment key={clip.id}>
+        {button}
+        {dragged
+          ? null
+          : (['in', 'out'] as const).map((side) =>
+              fadeHandle(c, side, left, w, isSelected),
+            )}
+      </Fragment>
     );
   };
 
@@ -2272,10 +2778,19 @@ function Arrange({
     refused &&
     refused.clip === chosen?.place.clip.id &&
     refused.text === read.text &&
-    (playing || refused.tick === tick)
+    (playing || refused.tick === undefined || refused.tick === tick)
       ? refused.words
       : null;
   const menuClip = menu && clipOf(menu.id);
+  /** The overlap a clip's menu is about: the one pointed at, else its first. */
+  const overlapOf = (id: string, at?: number) => {
+    const own = fades.overlaps.filter(
+      (o) => o.state === 'cross' && (o.first === id || o.second === id),
+    );
+    return (
+      own.find((o) => at !== undefined && at >= o.from && at <= o.to) ?? own[0]
+    );
+  };
 
   // The clip in the piano roll, as its line says now.
   const rolled = (() => {
@@ -2332,6 +2847,87 @@ function Arrange({
   };
 
   const showEvery = zoom * 4 >= 28 ? 1 : zoom * 16 >= 28 ? 4 : 8;
+  const normalizeButton = (c: ArrangeClip) => {
+    const busy = measuring === c.place.clip.id;
+    return (
+      <button
+        type="button"
+        // Not `disabled`: the focus stays while it measures.
+        aria-disabled={noNormalize !== undefined || undefined}
+        title={noNormalize ?? t('arrange.normalize.hint')}
+        onClick={() => void normalize(c)}
+        data-testid="arrange-normalize"
+      >
+        {busy ? (
+          <>
+            <span aria-hidden="true">◌ </span>
+            {t('arrange.normalize.measuring')}
+          </>
+        ) : (
+          t('arrange.normalize')
+        )}
+      </button>
+    );
+  };
+  /** What 自動 does at this end now. */
+  const fadeState = (c: ArrangeClip, side: FadeSide): string => {
+    const o = overlapAt(c, side, fades);
+    if (o?.state === 'inside') return t('arrange.overlap.inside');
+    if (o?.state === 'many') return t('arrange.overlap.many');
+    if (o)
+      return t('arrange.fade.cross', {
+        clip: o.first === c.place.clip.id ? o.second : o.first,
+        seconds: (
+          ticksToFrames(o.to - o.from, c.rate, read.engine.tempo) / c.rate
+        ).toFixed(1),
+      });
+    const edge = edgeAt(c.place.clip, side, fades);
+    return edge.kind === 'join'
+      ? t('arrange.fade.join', { clip: edge.with })
+      : t('arrange.fade.plain');
+  };
+  const fadeFields = (c: ArrangeClip) =>
+    (['in', 'out'] as const).map((side) => {
+      const { clip } = c.place;
+      const fade = side === 'in' ? clip.fadeIn : clip.fadeOut;
+      const o = overlapAt(c, side, fades);
+      return (
+        <FadeField
+          key={`${clip.id}-${side}`}
+          side={side}
+          fade={fade}
+          rate={c.rate}
+          longest={longestFade(clip, side)}
+          state={fadeState(c, side)}
+          onChange={(next) => writeFade(c, side, next)}
+          onLength={() => {
+            const now = fadeNow(c, side);
+            // Without one yet: 100 ms to begin with.
+            const frames = clampFade(
+              c,
+              side,
+              now.frames || Math.min(c.rate / 10, (clip.len ?? 0) / 2),
+            );
+            // No room: the other end's takes all of the clip.
+            if (frames > 0) writeFade(c, side, { frames, curve: now.curve });
+          }}
+        >
+          {o?.state === 'cross' ? (
+            <div className={styles.controls}>
+              {fade ? (
+                <button type="button" onClick={() => setOverlap(o, 'auto')}>
+                  {t('arrange.overlap.auto')}
+                </button>
+              ) : (
+                <button type="button" onClick={() => setOverlap(o, 'off')}>
+                  {t('arrange.overlap.off')}
+                </button>
+              )}
+            </div>
+          ) : null}
+        </FadeField>
+      );
+    });
   const inspector = (
     <Inspector
       model={model}
@@ -2376,7 +2972,10 @@ function Arrange({
         split: (clip) => split(clip.id),
         duplicate: (clip) => duplicate(clip.id),
         toBeat,
+        reverse: (clip) => reverse(clip.id),
       }}
+      normalizeButton={normalizeButton}
+      fadeFields={fadeFields}
     />
   );
 
@@ -2718,6 +3317,9 @@ function Arrange({
                   >
                     {track.clips.map((c) => clipButton(c, track.sound))}
                     {track.clips.map(seamMark)}
+                    {track.sound === undefined
+                      ? overlapMarks(track.clips)
+                      : null}
                     {placeMark(track.id, track.clips)}
                     {track.sound !== undefined
                       ? takeGroups(track.clips).map(takePicker)
@@ -2924,7 +3526,31 @@ function Arrange({
           refusal={hover.refusal}
         />
       ) : null}
-      {menu && menuClip ? (
+      {menu?.fade && menuClip ? (
+        <FadeMenu
+          key={`${menu.id}-${menu.fade}-${menu.x}-${menu.y}`}
+          clip={menuClip.place.clip}
+          side={menu.fade}
+          edges={fades}
+          at={menu}
+          recording={recording}
+          onCurve={(side, curve) => setFadeCurve(menuClip, side, curve)}
+          onFade={(how) =>
+            writeFade(
+              menuClip,
+              menu.fade!,
+              how === 'off' ? { frames: 0, curve: 'line' } : undefined,
+            )
+          }
+          onClose={(back) => {
+            if (back)
+              focusAfter.current = {
+                find: `[data-fade="${menu.id}:${menu.fade}"]`,
+              };
+            setMenu(null);
+          }}
+        />
+      ) : menu && menuClip ? (
         <ClipActionsMenu
           key={`${menu.id}-${menu.x}-${menu.y}`}
           clip={menuClip}
@@ -2938,6 +3564,12 @@ function Arrange({
           onBeat={toBeat}
           onMute={toggleMute}
           onDelete={deleteClip}
+          edges={fades}
+          overlap={overlapOf(menu.id, menu.tick)}
+          onCurve={(side, curve) => setFadeCurve(menuClip, side, curve)}
+          onOverlap={setOverlap}
+          normalize={{ run: (c) => void normalize(c), not: noNormalize }}
+          onReverse={reverse}
           onClose={(back) => {
             if (back) focusAfter.current = { clip: menu.id };
             setMenu(null);
@@ -2973,6 +3605,7 @@ type ClipActions = {
   split(clip: TimelineClip): void;
   duplicate(clip: TimelineClip): void;
   toBeat(c: ArrangeClip): void;
+  reverse(clip: TimelineClip): void;
   renameTrack(id: string, name: string): void;
   setTrackRole(id: string, role: TrackRole | undefined): void;
   setTrackSound(id: string, sound: MidiSound): void;
@@ -2993,7 +3626,12 @@ function Inspector({
   instrumentField,
   liveField,
   onOpenMix,
+  normalizeButton,
+  fadeFields,
 }: {
+  normalizeButton(c: ArrangeClip): ReactNode;
+  /** An audio clip's two fades. */
+  fadeFields(c: ArrangeClip): ReactNode;
   notesOf(clip: TimelineClip): NotesEntry | undefined;
   onOpenRoll?(clip: TimelineClip): void;
   /** A MIDI track's 「入力の機器」. */
@@ -3319,6 +3957,7 @@ function Inspector({
                     onCommit={(db) => actions.setGain(clip, db)}
                   />
                 )}
+                {arranged && !arranged.midi ? normalizeButton(arranged) : null}
                 <button
                   type="button"
                   aria-pressed={clip.mute}
@@ -3327,6 +3966,21 @@ function Inspector({
                   {t('arrange.clip.mute')}
                 </button>
               </div>
+              {arranged && !arranged.midi ? (
+                <>
+                  <p className={styles.hint}>{t('arrange.normalize.hint')}</p>
+                  {fadeFields(arranged)}
+                  <label className={styles.check}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(clip.reverse)}
+                      onChange={() => actions.reverse(clip)}
+                      data-testid="arrange-reverse"
+                    />
+                    {t('arrange.clip.playReverse')}
+                  </label>
+                </>
+              ) : null}
               {arranged ? (
                 <div className={styles.controls}>
                   <button type="button" onClick={() => actions.split(clip)}>
@@ -3352,7 +4006,13 @@ function Inspector({
                   </p>
                 </>
               ) : null}
-              <p className={styles.hint}>{t('arrange.clip.keys')}</p>
+              <p className={styles.hint}>
+                {t(
+                  arranged?.midi
+                    ? 'arrange.clip.keys'
+                    : 'arrange.clip.keysAudio',
+                )}
+              </p>
             </>
           )}
           <button

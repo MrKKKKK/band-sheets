@@ -1,0 +1,249 @@
+/* Fades and crossfades (D14; canvas 「ICE デスクトップUI案」 › ClipFade,
+   ClipXfade, ClipInspector). Worked out = dotted, written = a line. */
+
+.shade {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.dark {
+  fill: rgb(20 24 32 / 60%);
+}
+
+.curve {
+  fill: none;
+  stroke: var(--frame-text);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.auto {
+  stroke-dasharray: 3 3;
+}
+
+/* Its place is the fade's end; the box around it takes the pointer. */
+.handle {
+  position: absolute;
+  top: 5px;
+  z-index: 4;
+  width: 14px;
+  height: 14px;
+  opacity: 0;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.handle::after {
+  position: absolute;
+  content: '';
+}
+
+/* No fade yet: a corner. */
+.handle.in::after {
+  top: 2px;
+  left: 1px;
+  border-top: 9px solid var(--frame-text);
+  border-right: 9px solid transparent;
+}
+
+.handle.out {
+  margin-left: -14px;
+}
+
+.handle.out::after {
+  top: 2px;
+  right: 1px;
+  border-top: 9px solid var(--frame-text);
+  border-left: 9px solid transparent;
+}
+
+.handle.set {
+  margin-left: -7px;
+  top: 1px;
+  opacity: 1;
+}
+
+.handle.set::after {
+  inset: 2px;
+  box-sizing: border-box;
+  border: 1px solid var(--frame-bg);
+  background: var(--frame-text);
+  transform: rotate(45deg) scale(0.9);
+}
+
+[data-clip]:hover + .handle,
+[data-clip]:hover + .handle + .handle,
+.handle[data-chosen],
+.handle:hover,
+.handle:focus {
+  opacity: 1;
+}
+
+.handle:focus {
+  outline: 2px solid var(--frame-focus);
+  outline-offset: 1px;
+  border-radius: 3px;
+}
+
+.handle[data-narrow] {
+  pointer-events: none;
+}
+
+[data-clip] ~ .handle[data-narrow]:not(:focus) {
+  opacity: 0;
+}
+
+.overlap {
+  position: absolute;
+  top: 7px;
+  bottom: 7px;
+  z-index: 3;
+  box-sizing: border-box;
+  background: rgb(20 24 32 / 35%);
+  pointer-events: none;
+}
+
+.overlap svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.none {
+  border: 1px solid var(--frame-text);
+  border-radius: 2px;
+}
+
+.cannot {
+  border: 1px dashed var(--frame-muted-text);
+  background: repeating-linear-gradient(
+    -45deg,
+    rgb(20 24 32 / 45%) 0 6px,
+    color-mix(in srgb, var(--frame-muted-text) 22%, transparent) 6px 10px
+  );
+}
+
+.overlapWords {
+  position: absolute;
+  bottom: 1px;
+  left: 2px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--frame-text);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.overlapWords button {
+  padding: 0 4px;
+  border: 1px solid var(--arrange-audio-edge);
+  border-radius: 3px;
+  background: var(--frame-bg);
+  color: var(--frame-text);
+  font: inherit;
+  line-height: 15px;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+/* --- The inspector ------------------------------------------------------- */
+
+.field {
+  min-width: 0;
+  margin: 14px 0 0;
+  padding: 0;
+  border: 0;
+}
+
+.field legend {
+  padding: 0;
+  color: var(--frame-text-muted);
+}
+
+.choices {
+  display: flex;
+  margin-top: 4px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--frame-bg);
+}
+
+.choices label,
+.curveChoice {
+  position: relative;
+  cursor: pointer;
+}
+
+.choices input,
+.curveChoice input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.choices span {
+  display: block;
+  padding: 4px 7px;
+  border-radius: 4px;
+  color: var(--frame-text-muted);
+  white-space: nowrap;
+}
+
+.choices input:checked + span {
+  background: var(--frame-active-bg);
+  color: var(--frame-accent);
+}
+
+.choices input:focus-visible + span,
+.curveChoice input:focus-visible + span {
+  outline: 2px solid var(--frame-focus);
+}
+
+.length {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.length > input {
+  box-sizing: border-box;
+  width: 64px;
+}
+
+.curveChoice span {
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 26px;
+  border: 1px solid var(--frame-border);
+  border-radius: 6px;
+  background: var(--frame-raised);
+}
+
+.curveChoice input:checked + span {
+  border-color: var(--frame-accent);
+  background: var(--frame-active-bg);
+}
+
+.icon {
+  fill: none;
+  stroke: currentcolor;
+  stroke-width: 1.5;
+}
+
+.state {
+  margin: 6px 0 0;
+  color: var(--frame-text-muted);
+  font-size: 11px;
+}

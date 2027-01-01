@@ -357,6 +357,12 @@ export function clipEdges(
   return { edges, overlaps };
 }
 
+/** `clipEdges` of several tracks together. */
+export interface SongEdges {
+  edges: ReadonlyMap<string, ClipEdges>;
+  overlaps: readonly ClipOverlap[];
+}
+
 /**
  * `clipEdges` of every audio track of a song, by clip id: only the clips
  * that play (`resolveClips`), not the muted ones. `tempo` = the song's own,
@@ -365,7 +371,15 @@ export function clipEdges(
 export function songEdges(
   places: readonly ClipPlace[],
   tempo: number,
-): Map<string, ClipEdges> {
+): ReadonlyMap<string, ClipEdges> {
+  return songOverlaps(places, tempo).edges;
+}
+
+/** `songEdges`, with where the clips of a track overlap. */
+export function songOverlaps(
+  places: readonly ClipPlace[],
+  tempo: number,
+): SongEdges {
   const tracks = new Map<string, EdgeClip[]>();
   for (const { clip, tick, midi, problem } of places) {
     if (midi || problem || tick === undefined || clip.mute) continue;
@@ -373,9 +387,11 @@ export function songEdges(
     clips.push({ clip, tick, rate: clip.rate });
     tracks.set(clip.track, clips);
   }
-  return new Map(
-    [...tracks.values()].flatMap((clips) => [...clipEdges(clips, tempo).edges]),
-  );
+  const all = [...tracks.values()].map((clips) => clipEdges(clips, tempo));
+  return {
+    edges: new Map(all.flatMap(({ edges }) => [...edges])),
+    overlaps: all.flatMap(({ overlaps }) => overlaps),
+  };
 }
 
 /** The clips (of every track) that go on from the one before them, by id. */
@@ -403,4 +419,112 @@ export function seamClips(
     if (goesOn) out.add(id);
   }
   return out;
+}
+
+// --- Fades, direction and level, as they are edited ----------------------
+
+/** The end a fade is at, as it is heard (a reversed clip's too). */
+export type FadeSide = 'in' | 'out';
+
+export const FADE_CURVES: readonly FadeCurve[] = ['line', 'fast', 'slow'];
+
+/** The clip's line with this fade; undefined = nothing written (自動). */
+export function fadeLine(
+  clip: TimelineClip,
+  side: FadeSide,
+  fade: ClipFade | undefined,
+): string {
+  return setClipFields(clip, {
+    [side === 'in' ? 'fadein' : 'fadeout']: fade && formatFade(fade),
+  });
+}
+
+/** The longest fade at `side`: up to the one written at the other end. */
+export function longestFade(clip: TimelineClip, side: FadeSide): number {
+  const other = side === 'in' ? clip.fadeOut : clip.fadeIn;
+  return Math.max(0, (clip.len ?? 0) - (other?.frames ?? 0));
+}
+
+/** What a clip's end does now; a muted clip's is what its line says. */
+export function edgeAt(
+  clip: TimelineClip,
+  side: FadeSide,
+  { edges }: SongEdges,
+): ClipEdge {
+  const { start, end } =
+    edges.get(clip.id) ??
+    fitted(
+      { start: written(clip.fadeIn), end: written(clip.fadeOut) },
+      clip.len ?? 0,
+    );
+  return side === 'in' ? start : end;
+}
+
+/** The overlap a clip's end is in: one that crossfades, else one that cannot. */
+export function overlapAt(
+  c: ArrangeClip,
+  side: FadeSide,
+  { overlaps }: SongEdges,
+): ClipOverlap | undefined {
+  const { id } = c.place.clip;
+  const cross = overlaps.find(
+    (o) => o.state === 'cross' && id === (side === 'in' ? o.second : o.first),
+  );
+  if (cross) return cross;
+  const end = side === 'in' ? c.tick : c.tick + c.ticks;
+  return overlaps.find(
+    (o) =>
+      o.state !== 'cross' &&
+      (o.first === id || o.second === id) &&
+      end >= o.from - 1 &&
+      end <= o.to + 1,
+  );
+}
+
+/** The clip's line played the other way round; its range stays. */
+export function reverseLine(clip: TimelineClip): string {
+  return setClipFields(clip, { reverse: clip.reverse ? undefined : '1' });
+}
+
+/** Where 「ノーマライズ」 puts a clip's loudest sample (dBFS). */
+const NORMAL_DB = -1;
+/** A clip's gain goes no higher. */
+const MAX_GAIN_DB = 24;
+
+/**
+ * The gain that puts a clip whose loudest sample is `peak` (dBFS) at −1
+ * dBFS, in tenths and never over it; `capped` = the limit came first, and
+ * the loudest sample is then `top`.
+ */
+export function normalGain(peak: number): {
+  db: number;
+  top: number;
+  capped: boolean;
+} {
+  const want = Math.floor((NORMAL_DB - peak) * 10 + 1e-6) / 10;
+  const db = Math.min(MAX_GAIN_DB, Math.max(-60, want));
+  return { db, top: peak + db, capped: want > MAX_GAIN_DB };
+}
+
+/** How loud a fade in is `x` (0–1) of the way, as the engine plays it. */
+export function fadeGain(curve: FadeCurve, x: number): number {
+  if (curve === 'fast') return Math.sin((x * Math.PI) / 2);
+  if (curve === 'slow') return 1 - Math.cos((x * Math.PI) / 2);
+  return x;
+}
+
+/** A fade's curve as an SVG line: `w` wide from `x`, loudest at the top. */
+export function fadePath(
+  curve: FadeCurve,
+  side: FadeSide,
+  x: number,
+  w: number,
+  h: number,
+): string {
+  const steps = curve === 'line' ? 1 : 16;
+  return Array.from({ length: steps + 1 }, (_, i) => {
+    const at = i / steps;
+    const gain = fadeGain(curve, side === 'in' ? at : 1 - at);
+    return `${i === 0 ? 'M' : 'L'}${(x + at * w).toFixed(1)} ${((1 - gain) * h).toFixed(1)}`;
+  }).join('');
 }

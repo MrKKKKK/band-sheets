@@ -419,6 +419,11 @@
   z-index: 2;
 }
 
+/* The chosen one of two that overlap is in front. */
+.clip[aria-pressed='true'] {
+  z-index: 2;
+}
+
 .clipDragged {
   z-index: 3;
   opacity: 0.85;
@@ -460,6 +465,30 @@
   border-right: 9px solid transparent;
   content: '';
   pointer-events: none;
+}
+
+/* Played backwards (D14): a yellow dashed edge, a tag, the wave turned. */
+.clipReverse::before {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 1;
+  border-bottom: 3px dashed var(--frame-muted-text);
+  content: '';
+  pointer-events: none;
+}
+
+.reverseTag {
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  background: var(--frame-bg);
+  color: var(--frame-muted-text);
+}
+
+.waveReverse {
+  transform: scaleX(-1);
 }
 
 .offBeat {
@@ -852,6 +881,22 @@
   align-items: center;
   gap: 8px;
   margin-top: 12px;
+}
+
+.inspector .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.inspector .check input {
+  min-height: 0;
+}
+
+.inspector button[aria-disabled='true'] {
+  color: var(--frame-text-muted);
+  cursor: default;
 }
 
 .controls + .fields {
