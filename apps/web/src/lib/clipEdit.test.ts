@@ -11,9 +11,18 @@ import {
 import {
   clipEdges,
   duplicateClip,
+  edgeAt,
+  fadeGain,
+  fadeLine,
+  fadePath,
+  longestFade,
   madeId,
+  normalGain,
   onBeatLine,
+  overlapAt,
+  reverseLine,
   seamClips,
+  songOverlaps,
   splitClip,
   type EdgeClip,
 } from './clipEdit';
@@ -537,5 +546,63 @@ describe('seamClips (D14)', () => {
       `{x_clip: m | m1 | ${MID} | bar: 3.1 | in: 0 | len: ${BAR}}`,
     ]);
     expect([...seamClips(clips, 120)]).toEqual(['b', 'l']);
+  });
+});
+
+describe('fades, direction and level as they are edited (D14)', () => {
+  it('writes and takes away a fade, and the direction', () => {
+    const { c } = one(line('a', 'bar: 1.1 | in: 0 | len: 96000 | fadeout: 50'));
+    const { clip } = c.place;
+    const faded = fadeLine(clip, 'in', { frames: 480, curve: 'fast' });
+    expect(faded).toBe(
+      `{x_clip: a | t1 | ${BLOB} | bar: 1.1 | in: 0 | len: 96000 | fadeout: 50 | rate: 48000 | fadein: 480 fast}`,
+    );
+    expect(longestFade(clip, 'in')).toBe(96000 - 50);
+    expect(fadeLine(again(faded).place.clip, 'in', undefined)).toBe(clip.line);
+    const turned = reverseLine(clip);
+    expect(turned).toContain('| reverse: 1}');
+    expect(reverseLine(again(turned).place.clip)).toBe(clip.line);
+  });
+
+  it('finds the overlap an end is in', () => {
+    const { clips, engine } = read([
+      line('a', 'bar: 1.1 | in: 0 | len: 192000'),
+      line('b', 'bar: 2.1 | in: 0 | len: 288000'),
+      line('c', 'bar: 3.1 | in: 0 | len: 48000'),
+    ]);
+    const all = songOverlaps(
+      clips.map((c) => c.place),
+      engine.tempo,
+    );
+    const [a, b, c] = clips;
+    expect(overlapAt(a, 'in', all)).toBeUndefined();
+    expect(overlapAt(a, 'out', all)).toMatchObject({ second: 'b' });
+    expect(edgeAt(a.place.clip, 'out', all)).toMatchObject({ kind: 'cross' });
+    expect(overlapAt(b, 'in', all)).toMatchObject({ state: 'cross' });
+    // c is inside b: both its ends, none of b's.
+    expect(overlapAt(c, 'in', all)).toMatchObject({ state: 'inside' });
+    expect(overlapAt(c, 'out', all)).toMatchObject({ state: 'inside' });
+    expect(overlapAt(b, 'out', all)).toBeUndefined();
+  });
+
+  it('puts the loudest sample at −1 dBFS, never over it', () => {
+    expect(normalGain(-7.3)).toMatchObject({ db: 6.3, capped: false });
+    expect(normalGain(-7.34).db).toBe(6.3);
+    expect(normalGain(-7.26).db).toBe(6.2);
+    expect(normalGain(0).db).toBe(-1);
+    const quiet = normalGain(-33.4);
+    expect(quiet).toMatchObject({ db: 24, capped: true });
+    expect(quiet.top).toBeCloseTo(-9.4);
+  });
+
+  it('draws the curves as they play', () => {
+    for (const curve of ['line', 'fast', 'slow'] as const) {
+      expect(fadeGain(curve, 0)).toBeCloseTo(0);
+      expect(fadeGain(curve, 1)).toBeCloseTo(1);
+    }
+    expect(fadeGain('fast', 0.5)).toBeGreaterThan(0.7);
+    expect(fadeGain('slow', 0.5)).toBeLessThan(0.3);
+    expect(fadePath('line', 'in', 10, 20, 100)).toBe('M10.0 100.0L30.0 0.0');
+    expect(fadePath('line', 'out', 10, 20, 100)).toBe('M10.0 0.0L30.0 100.0');
   });
 });

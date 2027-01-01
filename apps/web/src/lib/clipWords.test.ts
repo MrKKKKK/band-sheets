@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { offBeat, placeText } from './clipWords';
+import { offBeat, placeText, signedDb } from './clipWords';
 import { songToEngine } from './engine/songParts';
 import { createTranslate } from './i18n/i18n';
 import { parseSong } from './parseSong';
@@ -22,5 +22,11 @@ describe('clipWords (D14)', () => {
     expect(placeText(song, 2880 + 120, t)).toBe(
       '2 小節 1 拍目から 0.25 拍後ろ',
     );
+  });
+
+  it('writes decibels with their sign', () => {
+    expect(signedDb(6.3)).toBe('+6.3');
+    expect(signedDb(-2)).toBe('−2.0');
+    expect(signedDb(-0.04)).toBe('0.0');
   });
 });

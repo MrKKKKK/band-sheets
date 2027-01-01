@@ -15,10 +15,17 @@ import {
 } from 'react';
 import { useT } from '../../hooks/useT';
 import { xOfTick, type ArrangeBar, type ArrangeClip } from '../../lib/arrange';
-import { splitClip } from '../../lib/clipEdit';
-import { offBeat } from '../../lib/clipWords';
+import {
+  edgeAt,
+  FADE_CURVES,
+  splitClip,
+  type ClipOverlap,
+  type FadeSide,
+  type SongEdges,
+} from '../../lib/clipEdit';
+import { CURVE_KEYS, offBeat, SIDE_KEYS } from '../../lib/clipWords';
 import type { EngineSong } from '../../lib/engine/songParts';
-import type { TimelineClip } from '../../lib/timeline';
+import type { FadeCurve, TimelineClip } from '../../lib/timeline';
 import styles from './ClipParts.module.css';
 
 /** Where the clip under the pointer would be cut, or a fine drag puts it. */
@@ -88,7 +95,9 @@ interface ClipMenuItem {
   checked?: boolean;
   /** Edits nothing: can be used while the menu is `locked`. */
   always?: boolean;
-  onChoose(): void;
+  /** Opens these in place of the menu. */
+  sub?: readonly (readonly ClipMenuItem[])[];
+  onChoose?(): void;
 }
 
 /**
@@ -100,7 +109,7 @@ function ClipMenu({
   y,
   label,
   locked,
-  groups,
+  groups: all,
   onClose,
 }: {
   x: number;
@@ -113,6 +122,10 @@ function ClipMenu({
   onClose(back: boolean): void;
 }) {
   const menu = useRef<HTMLDivElement>(null);
+  const [sub, setSub] = useState<string | null>(null);
+  const opened =
+    sub === null ? undefined : all.flat().find((item) => item.key === sub);
+  const groups = opened?.sub ?? all;
   const close = useRef(onClose);
   useEffect(() => {
     close.current = onClose;
@@ -126,16 +139,24 @@ function ClipMenu({
       x: Math.max(4, Math.min(x, window.innerWidth - r.width - 4)),
       y: Math.max(4, Math.min(y, window.innerHeight - r.height - 4)),
     });
-  }, [x, y]);
+  }, [x, y, sub]);
   const items = () => [
     ...(menu.current?.querySelectorAll<HTMLElement>('[role^="menuitem"]') ??
       []),
   ];
+  // The first that can be used; back from a sub-menu, the one it is of.
+  const from = useRef<string | null>(null);
   useEffect(() => {
     const all = items();
+    const back = all.find((i) => i.dataset.item === from.current);
+    from.current = sub;
     (
-      all.find((i) => i.getAttribute('aria-disabled') !== 'true') ?? all[0]
+      back ??
+      all.find((i) => i.getAttribute('aria-disabled') !== 'true') ??
+      all[0]
     )?.focus();
+  }, [sub]);
+  useEffect(() => {
     const away = (e: Event) => {
       if (!menu.current?.contains(e.target as Node)) close.current(false);
     };
@@ -166,6 +187,13 @@ function ClipMenu({
     if (to !== undefined) {
       e.preventDefault();
       all[to]?.focus();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      // Only the items with a sub-menu do something with it.
+      if (all[now]?.getAttribute('aria-haspopup')) all[now].click();
+    } else if (sub !== null && (e.key === 'ArrowLeft' || e.key === 'Escape')) {
+      e.preventDefault();
+      setSub(null);
     } else if (e.key === 'Escape' || e.key === 'Tab') {
       e.preventDefault();
       onClose(true);
@@ -203,17 +231,24 @@ function ClipMenu({
                 }
                 aria-checked={item.checked}
                 aria-disabled={off ? true : undefined}
+                aria-haspopup={item.sub ? 'menu' : undefined}
+                data-item={item.key}
                 tabIndex={-1}
                 onClick={() => {
                   if (off) return;
+                  if (item.sub) {
+                    setSub(item.key);
+                    return;
+                  }
                   // What it does may put the focus elsewhere.
                   onClose(true);
-                  item.onChoose();
+                  item.onChoose?.();
                 }}
               >
                 <span className={styles.itemName}>
                   {item.checked ? <span aria-hidden="true">✓ </span> : null}
                   {item.label}
+                  {item.sub ? <span aria-hidden="true"> ▸</span> : null}
                   {item.disabled && item.reason && !locked ? (
                     <small>{item.reason}</small>
                   ) : null}
@@ -225,6 +260,86 @@ function ClipMenu({
         </Fragment>
       ))}
     </div>
+  );
+}
+
+/** A fade's curves, as items; none of them without a fade there. */
+function curveItems(
+  clip: TimelineClip,
+  side: FadeSide,
+  edges: SongEdges,
+  label: (curve: FadeCurve) => string,
+  onCurve: (side: FadeSide, curve: FadeCurve) => void,
+): ClipMenuItem[] {
+  const edge = edgeAt(clip, side, edges);
+  if (!('frames' in edge) || edge.frames === 0) return [];
+  return FADE_CURVES.map((curve) => ({
+    key: `${side}-${curve}`,
+    label: label(curve),
+    checked: edge.curve === curve,
+    onChoose: () => onCurve(side, curve),
+  }));
+}
+
+/** The ◆'s own menu: its curve, and no length of its own. */
+export function FadeMenu({
+  clip,
+  side,
+  edges,
+  at,
+  recording,
+  onCurve,
+  onFade,
+  onClose,
+}: {
+  clip: TimelineClip;
+  side: FadeSide;
+  edges: SongEdges;
+  at: { x: number; y: number };
+  recording: boolean;
+  onCurve(side: FadeSide, curve: FadeCurve): void;
+  onFade(how: 'auto' | 'off'): void;
+  onClose(back: boolean): void;
+}) {
+  const t = useT();
+  const written = side === 'in' ? clip.fadeIn : clip.fadeOut;
+  const curves = curveItems(
+    clip,
+    side,
+    edges,
+    (curve) => t(CURVE_KEYS[curve]),
+    onCurve,
+  );
+  return (
+    <ClipMenu
+      x={at.x}
+      y={at.y}
+      label={t('arrange.fade.handle', {
+        clip: clip.id,
+        side: t(SIDE_KEYS[side]),
+      })}
+      locked={recording ? t('arrange.edit.recording') : undefined}
+      groups={[
+        ...(curves.length > 0 ? [curves] : []),
+        [
+          {
+            key: 'off',
+            label: t('arrange.fade.off'),
+            keys: '0',
+            checked: written?.frames === 0,
+            onChoose: () => onFade('off'),
+          },
+          {
+            key: 'auto',
+            label: t('arrange.fade.auto'),
+            keys: 'Backspace',
+            checked: !written,
+            onChoose: () => onFade('auto'),
+          },
+        ],
+      ]}
+      onClose={onClose}
+    />
   );
 }
 
@@ -244,7 +359,21 @@ export function ClipActionsMenu({
   onMute,
   onDelete,
   onClose,
+  edges,
+  overlap,
+  onCurve,
+  onOverlap,
+  normalize,
+  onReverse,
 }: {
+  edges: SongEdges;
+  /** The crossfade's overlap the menu is about. */
+  overlap?: ClipOverlap;
+  onCurve(side: FadeSide, curve: FadeCurve): void;
+  onOverlap(overlap: ClipOverlap, how: 'auto' | 'off'): void;
+  /** `not` = why it cannot be done now. */
+  normalize: { run(c: ArrangeClip): void; not?: string };
+  onReverse(id: string): void;
   clip: ArrangeClip;
   song: EngineSong;
   /** In the window; `tick` = where on the clip (none by the keyboard). */
@@ -264,6 +393,32 @@ export function ClipActionsMenu({
   const { clip } = c.place;
   const cuts = (tick: number) => splitClip(c, song, tick, NO_IDS) !== undefined;
   const here = at.tick;
+  const beat: ClipMenuItem = {
+    key: 'beat',
+    label: t('arrange.clip.toBeat'),
+    disabled: offBeat(song, c.tick) === undefined,
+    reason: t('arrange.menu.onBeat'),
+    onChoose: () => onBeat(c),
+  };
+  const curves = (['in', 'out'] as const)
+    .map((side) =>
+      curveItems(
+        clip,
+        side,
+        edges,
+        (curve) =>
+          t('arrange.menu.curve', {
+            side: t(SIDE_KEYS[side]),
+            curve: t(CURVE_KEYS[curve]),
+          }),
+        onCurve,
+      ),
+    )
+    .filter((group) => group.length > 0);
+  const ends = overlap && [
+    edges.edges.get(overlap.first)?.end,
+    edges.edges.get(overlap.second)?.start,
+  ];
   const groups: ClipMenuItem[][] = [
     c.midi && onOpenRoll
       ? [
@@ -304,15 +459,57 @@ export function ClipActionsMenu({
         onChoose: () => onDuplicate(clip.id),
       },
     ],
-    [
-      {
-        key: 'beat',
-        label: t('arrange.clip.toBeat'),
-        disabled: offBeat(song, c.tick) === undefined,
-        reason: t('arrange.menu.onBeat'),
-        onChoose: () => onBeat(c),
-      },
-    ],
+    c.midi
+      ? []
+      : [
+          {
+            key: 'curves',
+            label: t('arrange.menu.curves'),
+            disabled: curves.length === 0,
+            reason: t('arrange.menu.noFade'),
+            sub: curves,
+          },
+          ...(overlap && ends
+            ? [
+                {
+                  key: 'overlap-off',
+                  label: t('arrange.overlap.off'),
+                  disabled: ends.every(
+                    (e) => e?.kind === 'written' && e.frames === 0,
+                  ),
+                  reason: t('arrange.menu.overlapOff'),
+                  onChoose: () => onOverlap(overlap, 'off'),
+                },
+                {
+                  key: 'overlap-auto',
+                  label: t('arrange.overlap.auto'),
+                  disabled: ends.every((e) => e?.kind !== 'written'),
+                  reason: t('arrange.menu.overlapAuto'),
+                  onChoose: () => onOverlap(overlap, 'auto'),
+                },
+              ]
+            : []),
+        ],
+    c.midi
+      ? [beat]
+      : [
+          {
+            key: 'normalize',
+            label: t('arrange.menu.normalize'),
+            disabled: normalize.not !== undefined,
+            reason: normalize.not,
+            onChoose: () => normalize.run(c),
+          },
+          {
+            key: 'reverse',
+            label: t(
+              clip.reverse ? 'arrange.menu.forward' : 'arrange.menu.reverse',
+            ),
+            keys: 'Shift+R',
+            onChoose: () => onReverse(clip.id),
+          },
+          beat,
+        ],
     [
       {
         key: 'mute',
