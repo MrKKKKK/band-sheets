@@ -18,6 +18,7 @@ describe('clipWords (D14)', () => {
     expect(offBeat(song, 481)).toBe('0.01');
     expect(offBeat(song, 479)).toBe('0.99');
     expect(placeText(song, 480, t)).toBe('1 小節 2 拍目');
+    expect(placeText(song, 479.6, t)).toBe('1 小節 2 拍目');
     expect(placeText(song, 2880 + 120, t)).toBe(
       '2 小節 1 拍目から 0.25 拍後ろ',
     );

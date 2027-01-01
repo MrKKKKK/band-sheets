@@ -79,6 +79,7 @@ function setup(over: Partial<ArrangeViewProps> = {}, text = TEXT) {
   return {
     user: userEvent.setup(),
     store,
+    edits,
     again: (now: Partial<ArrangeViewProps>) => view.rerender(<View {...now} />),
   };
 }
@@ -210,6 +211,67 @@ describe('splitting a clip (D14)', () => {
     );
     expect(lineOf(store, 'k1-s2')).toBeUndefined();
     expect(blob('k1')).not.toBe(MID);
+  });
+
+  it('writes nothing once a recording began while the notes were saved', async () => {
+    const { user, store, edits, again } = setup({ tick: BAR });
+    await user.dblClick(clip('k1'));
+    const roll = await screen.findByTestId('piano-roll');
+    await within(roll).findByTestId('note-0');
+    const notes = within(roll).getByTestId('piano-roll-notes');
+    await act(async () => void fireEvent.keyDown(notes, { key: 'Tab' }));
+    await act(async () => void fireEvent.keyDown(notes, { key: 'Delete' }));
+    const save = edits.save;
+    let go = () => {};
+    const gate = new Promise<void>((done) => (go = done));
+    edits.save = async (edit) => {
+      await gate;
+      return save(edit);
+    };
+    clip('k1').focus();
+    await user.keyboard('s');
+    again({ recording: true });
+    await act(async () => go());
+    await waitFor(() => expect(live()).toHaveTextContent('録音'));
+    expect(lineOf(store, 'k1-s2')).toBeUndefined();
+  });
+
+  it('lets 「元に戻す」 go once the editor took the split back', async () => {
+    const { user, store } = setup({ tick: 2 * BAR });
+    clip('c1').focus();
+    await user.keyboard('s');
+    await screen.findByTestId('arrange-undo');
+    await waitFor(() => expect(clip('c1-s2')).toHaveFocus());
+    act(() => store.set(TEXT));
+    expect(screen.queryByTestId('arrange-undo')).toBeNull();
+  });
+
+  it('only moves when Ctrl is pressed during a drag', async () => {
+    const { store } = setup();
+    fireEvent.pointerDown(clip('c1'), { button: 0, clientX: 60 });
+    fireEvent.pointerMove(clip('c1'), { clientX: 84, ctrlKey: true });
+    fireEvent.pointerUp(clip('c1'), { clientX: 84, ctrlKey: true });
+    fireEvent.click(clip('c1'), { clientX: 84, ctrlKey: true, detail: 1 });
+    await act(async () => {});
+    expect(lineOf(store, 'c1')).toContain('at: A#1 2.3');
+    expect(lineOf(store, 'c1-s2')).toBeUndefined();
+  });
+
+  it('keeps an Alt used for a drag from the window menu', () => {
+    setup();
+    const alt = (type: 'keyDown' | 'keyUp') =>
+      fireEvent[type](document.body, {
+        key: 'Alt',
+        altKey: type === 'keyDown',
+      });
+    // Not used: the window's.
+    expect(alt('keyDown')).toBe(true);
+    fireEvent.pointerDown(clip('c1'), { button: 0, clientX: 60 });
+    fireEvent.pointerMove(clip('c1'), { clientX: 75, altKey: true });
+    fireEvent.pointerUp(clip('c1'), { clientX: 75, altKey: true });
+    expect(alt('keyUp')).toBe(false);
+    expect(alt('keyDown')).toBe(true);
+    expect(alt('keyUp')).toBe(true);
   });
 });
 

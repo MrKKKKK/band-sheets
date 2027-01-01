@@ -5,9 +5,10 @@ import { placeOfTick, tickOf } from './engine/timeline';
 
 /** How far after its beat `tick` is, in beats (「0.5」); undefined on a beat. */
 export function offBeat(song: EngineSong, tick: number): string | undefined {
-  const place = placeOfTick(song, tick);
+  const whole = Math.round(tick);
+  const place = placeOfTick(song, whole);
   const start = tickOf(song, place);
-  const off = Math.round(tick) - start;
+  const off = whole - start;
   if (off === 0) return undefined;
   const beat = tickOf(song, { ...place, beat: place.beat + 1 }) - start;
   const shown = Math.round((off / beat) * 100) / 100;
@@ -20,7 +21,7 @@ export function placeText(
   tick: number,
   t: Translate,
 ): string {
-  const { bar, beat } = placeOfTick(song, tick);
+  const { bar, beat } = placeOfTick(song, Math.round(tick));
   const at = { bar: String(bar), beat: String(beat) };
   const beats = offBeat(song, tick);
   return beats

@@ -133,18 +133,21 @@ function ClipMenu({
   ];
   useEffect(() => {
     const all = items();
-    (all.find((i) => i.ariaDisabled !== 'true') ?? all[0])?.focus();
+    (
+      all.find((i) => i.getAttribute('aria-disabled') !== 'true') ?? all[0]
+    )?.focus();
     const away = (e: Event) => {
       if (!menu.current?.contains(e.target as Node)) close.current(false);
     };
     const gone = () => close.current(false);
-    document.addEventListener('pointerdown', away);
-    document.addEventListener('wheel', away, { passive: true });
+    // Before anything there can keep the event to itself.
+    document.addEventListener('pointerdown', away, true);
+    document.addEventListener('wheel', away, { passive: true, capture: true });
     window.addEventListener('blur', gone);
     window.addEventListener('resize', gone);
     return () => {
-      document.removeEventListener('pointerdown', away);
-      document.removeEventListener('wheel', away);
+      document.removeEventListener('pointerdown', away, true);
+      document.removeEventListener('wheel', away, true);
       window.removeEventListener('blur', gone);
       window.removeEventListener('resize', gone);
     };
@@ -156,7 +159,7 @@ function ClipMenu({
     const now = all.indexOf(document.activeElement as HTMLElement);
     const to = {
       ArrowDown: (now + 1) % all.length,
-      ArrowUp: (now - 1 + all.length) % all.length,
+      ArrowUp: now <= 0 ? all.length - 1 : now - 1,
       Home: 0,
       End: all.length - 1,
     }[e.key];

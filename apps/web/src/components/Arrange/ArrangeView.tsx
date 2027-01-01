@@ -389,6 +389,8 @@ type Undo = {
   after: string;
   /** The text drawn when it was made: may still be for a moment. */
   drawn: string;
+  /** `after` was drawn. */
+  seen?: true;
 };
 
 /** Where Ctrl + click would cut the clip under the pointer. */
@@ -481,7 +483,13 @@ function Arrange({
   const say = (message: string) =>
     setSaid((prev) => (prev === message ? `${message}\u00a0` : message));
   const [undo, setUndo] = useState<Undo | null>(null);
-  if (undo && ![undo.before, undo.after, undo.drawn].includes(read.text)) {
+  if (undo && read.text === undo.after) {
+    if (!undo.seen) setUndo({ ...undo, seen: true });
+  } else if (
+    undo &&
+    // Also the text before, once the edit was drawn: taken back elsewhere.
+    (undo.seen || ![undo.before, undo.drawn].includes(read.text))
+  ) {
     setUndo(null);
   }
   /** Why the last split did nothing, while its clip stays chosen. */
@@ -513,7 +521,8 @@ function Arrange({
   // (a move may put it in another row; a clip of 「その他」 by its id
   // there), or 「元に戻す」 when the clip went.
   const focusAfter = useRef<
-    | { clip: string; other?: boolean; again?: true }
+    // `drawn` = the text drawn before the edit that makes the clip.
+    | { clip: string; other?: boolean; again?: true; drawn?: string }
     | { track: string }
     | { find: string; or?: string }
     | 'undo'
@@ -546,7 +555,8 @@ function Arrange({
       ? (find(other) ?? find(playing))
       : (find(playing) ?? find(other));
     // Not drawn yet: this may be the draw before the edit's.
-    if (!el && !want.again) focusAfter.current = { ...want, again: true };
+    if (!el && want.drawn === read.text) focusAfter.current = want;
+    else if (!el && !want.again) focusAfter.current = { ...want, again: true };
     el?.focus();
   });
   // Only the clips that play have their waveform asked for.
@@ -841,6 +851,7 @@ function Arrange({
    * takes back; the new clip is chosen. `make` gives null when it cannot be
    * done there: `refuse` says why.
    */
+  const making = useRef(false);
   const makeClip = async (
     id: string,
     make: (now: ClipNow) => {
@@ -857,13 +868,22 @@ function Arrange({
       return;
     }
     // Open in the piano roll: both clips get what was changed there.
-    if (
-      openMidi?.clip === id &&
-      openMidi.view?.unsaved &&
-      !(await midiEditor?.editor.save())
-    ) {
-      failed();
-      return;
+    if (openMidi?.clip === id && openMidi.view?.unsaved) {
+      if (making.current) return;
+      making.current = true;
+      const saved = await midiEditor?.editor
+        .save()
+        .finally(() => (making.current = false));
+      // Another song, or the view is gone.
+      if (latest.current?.songId !== songId) return;
+      if (latest.current.recording) {
+        say(t('arrange.edit.recording'));
+        return;
+      }
+      if (!saved) {
+        failed();
+        return;
+      }
     }
     const done: {
       before: string;
@@ -894,7 +914,7 @@ function Arrange({
       drawn: read.text,
     });
     setSelected({ kind: 'clip', id: made });
-    focusAfter.current = { clip: made };
+    focusAfter.current = { clip: made, drawn: read.text };
     say(words);
   };
   const refuseSplit = (clip: string, words: string) => {
@@ -1015,11 +1035,12 @@ function Arrange({
     // Only onto the text the edit left: anything else changed meanwhile.
     const done = edit((text) => (text === undo.after ? undo.before : null));
     setUndo(null);
+    // Its button goes either way.
+    focusAfter.current = { clip: undo.id, other: undo.other };
     if (done === null) {
       failed();
       return;
     }
-    focusAfter.current = { clip: undo.id, other: undo.other };
     if (selected?.kind === 'clip') setSelected({ kind: 'clip', id: undo.id });
     say(undo.undone);
   };
@@ -1122,11 +1143,13 @@ function Arrange({
     }
   };
   // Written as the view is once the ports were read (a take may have begun).
-  const latest = useRef<{ add: typeof addMidiTrack; songId: string | null }>(
-    null,
-  );
+  const latest = useRef<{
+    add: typeof addMidiTrack;
+    songId: string | null;
+    recording: boolean;
+  }>(null);
   useEffect(() => {
-    latest.current = { add: addMidiTrack, songId };
+    latest.current = { add: addMidiTrack, songId, recording };
     return () => {
       latest.current = null;
     };
@@ -1399,11 +1422,14 @@ function Arrange({
 
   // Dragging: the body moves the clip (to another track's row too), the
   // ends trim it. Nothing is written until the pointer is let go.
+  /** The button went down without Ctrl: letting go with it cuts nothing. */
+  const pressedPlain = useRef(false);
   const onClipPointerDown = (
     e: PointerEvent<HTMLButtonElement>,
     c: ArrangeClip,
   ) => {
     // Ctrl + click cuts (`onClipClick`).
+    pressedPlain.current = !e.ctrlKey;
     if (e.button !== 0 || recording || e.ctrlKey) return;
     setCut(null);
     const edge = (e.target as Element)
@@ -1421,6 +1447,8 @@ function Arrange({
     };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
+  /** Alt was held for a drag or a cut. */
+  const altUsed = useRef(false);
   /** Where a cut goes with the pointer at `x` (in the window) over the clip. */
   const cutTick = (el: HTMLElement, x: number, fine: boolean) => {
     const lane = el.parentElement?.getBoundingClientRect().left ?? 0;
@@ -1435,6 +1463,7 @@ function Arrange({
     alt: boolean,
   ) => {
     const d = dragRef.current;
+    if (alt && (d || ctrl)) altUsed.current = true;
     if (!d) {
       const at = ctrl && !recording ? cutTick(p.el, p.x, alt) : null;
       const next =
@@ -1509,9 +1538,14 @@ function Arrange({
   useEffect(() => {
     keysHeld.current = (e) => {
       const p = pointer.current;
+      // Alt alone goes to a window's menu, also when it is let go of after
+      // the drag or the cut it was held for.
+      if (e.key === 'Alt') {
+        if (p && (dragRef.current || e.ctrlKey)) altUsed.current = true;
+        if (altUsed.current) e.preventDefault();
+        if (e.type === 'keyup') altUsed.current = false;
+      }
       if (!p || (e.key !== 'Alt' && e.key !== 'Control')) return;
-      // Alt alone goes to a window's menu.
-      if (e.key === 'Alt' && (dragRef.current || e.ctrlKey)) e.preventDefault();
       const c = model.tracks
         .flatMap((tr) => tr.clips)
         .find((x) => x.place.clip.id === p.id);
@@ -1520,7 +1554,11 @@ function Arrange({
   });
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => keysHeld.current(e);
-    const away = () => setCut(null);
+    const away = () => {
+      pointer.current = null;
+      altUsed.current = false;
+      setCut(null);
+    };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKey);
     window.addEventListener('blur', away);
@@ -1533,7 +1571,7 @@ function Arrange({
   const onClipClick = (e: MouseEvent<HTMLButtonElement>, c: ArrangeClip) => {
     const { id } = c.place.clip;
     // By the pointer only: Ctrl + Enter points nowhere.
-    if (e.ctrlKey && e.detail > 0) {
+    if (e.ctrlKey && e.detail > 0 && !pressedPlain.current) {
       setCut(null);
       split(id, cutTick(e.currentTarget, e.clientX, e.altKey));
       return;
@@ -1567,6 +1605,7 @@ function Arrange({
     }
   };
   const onClipPointerCancel = () => {
+    pointer.current = null;
     dragRef.current = null;
     setDrag(null);
   };
