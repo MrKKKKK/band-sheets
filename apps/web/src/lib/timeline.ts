@@ -143,6 +143,8 @@ export interface TimelineClip {
   reverse?: true;
   /** Recorded over a loop: which pass it was, from 1 (D11). */
   pass?: number;
+  /** The takes recorded at once say the same (D17, `recOf`). */
+  rec?: string;
   /** `[key, value]` after the third field, as written (keys lowercased). */
   fields: [string, string][];
   line: string;
@@ -370,6 +372,7 @@ function settings(fields: string[]): [string, string][] {
 }
 
 const INTEGER = /^\d{1,12}$/;
+const REC = /^[0-9a-f]{8}$/;
 const DECIBELS = /^[+-]?\d{1,3}(?:\.\d+)?$/;
 
 /** A track from its directive's value (`line` = the whole line). */
@@ -435,6 +438,7 @@ export function readClip(
     else if (key === 'mute') clip.mute = v === '1';
     else if (key === 'pass' && INTEGER.test(v) && Number(v) > 0)
       clip.pass = Number(v);
+    else if (key === 'rec' && REC.test(v)) clip.rec = v;
   }
   return clip;
 }
@@ -605,6 +609,15 @@ export function blobNameOk(blob: string): boolean {
   return BLOB_NAME.test(blob);
 }
 
+/**
+ * What the clips of one recording say they are (`rec`, D17): the beginning
+ * of its first file's name. Never a number counted up: two devices recording
+ * at once would take the same.
+ */
+export function recOf(firstBlob: string): string {
+  return firstBlob.slice(0, 8);
+}
+
 /** A new track line. */
 export function trackLine(track: {
   id: string;
@@ -723,6 +736,24 @@ export function replaceWithLines(
   if (at < 0) return null;
   lines.splice(at, 1, ...next);
   return lines.join(eol);
+}
+
+/**
+ * `text` with each of the lines replaced by others (none = it goes); null
+ * when one is not there.
+ */
+export function replaceLineGroups(
+  text: string,
+  groups: readonly (readonly [line: string, next: readonly string[]])[],
+): string | null {
+  const { lines, eol } = linesOf(text);
+  const next = new Map<number, readonly string[]>();
+  for (const [line, group] of groups) {
+    const at = lines.findIndex((l, i) => l === line && !next.has(i));
+    if (at < 0) return null;
+    next.set(at, group);
+  }
+  return lines.flatMap((l, i) => next.get(i) ?? [l]).join(eol);
 }
 
 /** `text` without its first line equal to `line`, and where it was; null when it is not there. */

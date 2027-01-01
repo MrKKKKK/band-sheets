@@ -105,6 +105,14 @@
       "line": "{x_clip: c1-c2 | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav | bar: 37.1 | tick: x | in: 0 | len: 96000 | fadein: 480 wavy | fadeout: -1}"
     },
     {
+      "id": "c1-p7680",
+      "line": "{x_clip: c1-p7680 | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav | bar: 35.1 | in: 192000 | len: 96000 | rate: 48000}"
+    },
+    {
+      "id": "take-9",
+      "line": "{x_clip: take-9 | t1 | 2f6c0000000000000000000000000000000000000000000000000000000000e0.wav | bar: 33.1 | in: 0 | len: 384000 | rate: 48000 | pass: 2 | rec: 2f6c0000 | mute: 1}"
+    },
+    {
       "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
       "line": "{x_clip: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb | t1}"
     },

@@ -192,6 +192,81 @@ fn a_repeated_clip_id_gives_two_blocks() {
     assert_eq!(song.text(), text);
 }
 
+/// What is heard of a take from `bar`, `len` bars long (D17).
+fn part(id: &str, bar: u32, len: u32) -> String {
+    format!(
+        "{{x_clip: {id} | t1 | {}.wav | bar: {bar}.1 | in: {} | len: {}}}\n",
+        "ab".repeat(32),
+        (bar - 1) * 96_000,
+        len * 96_000
+    )
+}
+
+#[test]
+fn choices_of_takes_at_once_meet_on_their_lines() {
+    // D17, docs/punch-comping-design.md §6: the ids of what is cut from a
+    // take say where it begins, so they are the same on every device.
+    let comp = |parts: &[String]| format!("{SONG}{}{}", clip("one", "1.1"), parts.concat());
+    let whole = comp(&[part("two", 1, 16)]);
+    let start = |name: &str, text: &str| {
+        let (f, mut a, mut b) = shared(name, true);
+        set_text(&mut a, text);
+        adopt_all(&mut a, "pc-a");
+        exchange(&mut a, &mut b);
+        (f, a, b)
+    };
+    let both = |a: &mut P, b: &mut P, first: &str, second: &str| {
+        set_text(a, first);
+        adopt_all(a, "pc-a");
+        set_text(b, second);
+        adopt_all(b, "tab-b");
+        exchange(a, b);
+        assert_eq!(a.mainline().text(), b.mainline().text());
+    };
+
+    // The same range at once: as if one had chosen it.
+    let (_f, mut a, mut b) = start("comp-same", &whole);
+    let chosen = comp(&[
+        part("two-p0", 1, 4),
+        part("one-p15360", 5, 2),
+        part("two-p23040", 7, 10),
+    ]);
+    both(&mut a, &mut b, &chosen, &chosen);
+    assert!(a.mainline().conflicts().is_empty());
+    assert_eq!(a.mainline().text().matches("{x_clip:").count(), 4);
+
+    // One part changed by both: 案A / 案B on its line only.
+    both(
+        &mut a,
+        &mut b,
+        &chosen.replace(&part("two-p0", 1, 4), &part("two-p0", 1, 3)),
+        &chosen.replace(&part("two-p0", 1, 4), &part("two-p0", 1, 2)),
+    );
+    let conflicts = a.mainline().conflicts();
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    assert!(conflicts[0].id.starts_with("clip \"two-p0\""));
+
+    // Ranges in parts of their own: both stay.
+    let (_f, mut a, mut b) = start("comp-apart", &chosen);
+    let first = comp(&[
+        part("two-p0", 1, 2),
+        part("one-p7680", 3, 4),
+        part("two-p23040", 7, 10),
+    ]);
+    let second = comp(&[
+        part("two-p0", 1, 4),
+        part("one-p15360", 5, 2),
+        part("two-p23040", 7, 4),
+        part("one-p38400", 11, 6),
+    ]);
+    both(&mut a, &mut b, &first, &second);
+    let text = a.mainline().text();
+    assert!(a.mainline().conflicts().is_empty());
+    for line in [part("one-p7680", 3, 4), part("one-p38400", 11, 6)] {
+        assert!(text.contains(&line), "{text}");
+    }
+}
+
 fn mix(channel: &str, gain: &str) -> String {
     format!("{{x_mix: {channel} | gain: {gain}}}\n")
 }
