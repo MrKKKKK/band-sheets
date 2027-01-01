@@ -356,7 +356,8 @@ export function chooseRange(
     const first = r.from;
     const stop = Math.round(r.from + toTicks(r.take, r.b - r.a, tempo));
     if (stop <= wantedStart || wantedEnd <= first) continue;
-    const short = toTicks(r.take, shortestOf(r.take), tempo) + 1;
+    const short =
+      toTicks(r.take, shortestOf(r.take), tempo) + (r.take.midi ? 0 : 1);
     if (first < wantedStart && wantedStart < first + short)
       start = Math.min(start, inTake(first));
     if (stop - short < wantedEnd && wantedEnd < stop)
