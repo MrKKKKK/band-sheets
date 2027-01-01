@@ -13,6 +13,7 @@ import {
   duplicateClip,
   madeId,
   onBeatLine,
+  seamClips,
   splitClip,
   type EdgeClip,
 } from './clipEdit';
@@ -522,5 +523,19 @@ describe('the ends of clips that play', () => {
     expect(overlaps[0].to - overlaps[0].from).toBeCloseTo(
       framesToTicks(100, 48000, 120),
     );
+  });
+});
+
+describe('seamClips (D14)', () => {
+  it('finds the clips that go on from the one before, MIDI too', () => {
+    const { clips } = read([
+      line('a', 'bar: 1.1 | in: 0 | len: 48000'),
+      line('b', 'bar: 1.3 | in: 48000 | len: 48000'),
+      line('c', 'bar: 2.1 | in: 0 | len: 48000', OTHER),
+      `{x_clip: k | m1 | ${MID} | bar: 1.1 | in: 0 | len: ${BAR}}`,
+      `{x_clip: l | m1 | ${MID} | bar: 2.1 | in: ${BAR} | len: ${BAR}}`,
+      `{x_clip: m | m1 | ${MID} | bar: 3.1 | in: 0 | len: ${BAR}}`,
+    ]);
+    expect([...seamClips(clips, 120)]).toEqual(['b', 'l']);
   });
 });

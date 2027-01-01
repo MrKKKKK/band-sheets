@@ -19,6 +19,12 @@
  * 「元に戻す」 puts it back), the inspector sets the gain and settles
  * 「要確認」. Recording on a track comes with D6-3c.
  *
+ * Further edits (D14, #335; canvas › Clip…, `ClipParts`): S splits the clip
+ * at the playhead and Ctrl + click where it points, Ctrl+D puts a copy
+ * behind it; Alt held puts a drag, a trim or a cut off the beat (Alt + ← →
+ * in small steps). The toolbar, the inspector and the clip's own menu
+ * (right click, Shift+F10) do the same.
+ *
  * Audio files (D12, #334, docs/import-design.md §3): dropped from the
  * system (`import_drops`; onto an audio track's row, else a new track each)
  * or picked (「音声ファイルを読み込む…」, Ctrl+Shift+I: at the playhead's beat).
@@ -38,9 +44,12 @@ import {
   useRef,
   useState,
   type KeyboardEvent,
+  type MouseEvent,
   type PointerEvent,
   type ReactNode,
 } from 'react';
+import { parseSong } from '../../lib/parseSong';
+import { offBeat, placeText } from '../../lib/clipWords';
 import { useT } from '../../hooks/useT';
 import { useArrangeSong } from '../../hooks/useArrangeSong';
 import {
@@ -63,6 +72,13 @@ import {
   MidiInputField,
   TrackIcon,
 } from './MidiParts';
+import { ClipActionsMenu, FineMarks, PlaceMark } from './ClipParts';
+import {
+  duplicateClip,
+  onBeatLine,
+  seamClips,
+  splitClip,
+} from '../../lib/clipEdit';
 import {
   DEFAULT_ARRANGE_ZOOM,
   arrangeModel,
@@ -106,6 +122,7 @@ import {
 } from '../../lib/engine/trackInputs';
 import {
   TICKS_PER_QUARTER,
+  songToEngine,
   type EnginePart,
   type EngineSong,
 } from '../../lib/engine/songParts';
@@ -128,7 +145,6 @@ import {
   formatBarBeat,
   MIDI_KIND,
   MIDI_SOUNDS,
-  insertLine,
   isClipTrack,
   moveTrackLine,
   newTrackNumber,
@@ -137,6 +153,7 @@ import {
   removeTrackLines,
   renameTrackLine,
   replaceLines,
+  replaceWithLines,
   setClipField,
   setTrackKitLine,
   setTrackRoleLine,
@@ -153,7 +170,6 @@ import {
   guessRole,
   partRole,
 } from '../../lib/engine/roles';
-import { parseSong } from '../../lib/parseSong';
 import { ConfirmDialog } from '../ConfirmDialog/ConfirmDialog';
 import type { MessageKey, Translate } from '../../lib/i18n/i18n';
 import type { AudioImports } from '../../hooks/useAudioImport';
@@ -306,6 +322,7 @@ const PROBLEM_KEYS: Record<ClipProblem, MessageKey> = {
 };
 
 const NO_CLIPS: readonly ArrangeClip[] = [];
+const NO_IDS: ReadonlySet<string> = new Set();
 
 /** 「aD5 に録りました · 前の midi-1 は消音にしました」. */
 function takenWords(taken: TakeWritten, t: Translate): string {
@@ -355,19 +372,38 @@ type Drag = {
   shape: ClipShape;
   /** How far the row it would go to is below its own (px). */
   dy: number;
+  /** Alt is held: off the beat too. */
+  fine: boolean;
 };
 
-/** A deleted clip line, until the next edit or another change of the text. */
+/** An edit 「元に戻す」 takes back, until the next one or another change of the text. */
 type Undo = {
+  /** What was done, and what is said once it is taken back. */
+  words: string;
+  undone: string;
+  /** The clip the focus goes back to; `other` = in 「その他」. */
   id: string;
-  /** It was in 「その他」 (focus goes back there). */
   other: boolean;
-  line: string;
-  index: number;
   /** The text before and after (any other text = changed elsewhere). */
   before: string;
   after: string;
+  /** The text drawn when it was made: may still be for a moment. */
+  drawn: string;
 };
+
+/** Where Ctrl + click would cut the clip under the pointer. */
+type Cut = { id: string; tick: number; fine: boolean };
+
+/** A clip as a text has it now, to make others from it. */
+type ClipNow = {
+  c: ArrangeClip;
+  song: EngineSong;
+  /** Every clip's id. */
+  taken: ReadonlySet<string>;
+};
+
+/** Alt + ← → moves a clip this much of a beat. */
+const FINE_STEP = 0.05;
 
 /** A pointer moves this far before a press becomes a drag. */
 const DRAG_PX = 4;
@@ -445,16 +481,39 @@ function Arrange({
   const say = (message: string) =>
     setSaid((prev) => (prev === message ? `${message}\u00a0` : message));
   const [undo, setUndo] = useState<Undo | null>(null);
-  if (undo && read.text !== undo.before && read.text !== undo.after) {
+  if (undo && ![undo.before, undo.after, undo.drawn].includes(read.text)) {
     setUndo(null);
   }
+  /** Why the last split did nothing, while its clip stays chosen. */
+  const [refused, setRefused] = useState<{
+    clip: string;
+    words: string;
+    /** The text and the playhead then: at another one it says nothing. */
+    text: string;
+    tick: number;
+  } | null>(null);
+  const [cut, setCut] = useState<Cut | null>(null);
+  const [menu, setMenu] = useState<{
+    id: string;
+    x: number;
+    y: number;
+    /** Where the pointer was on the clip; none by the keyboard. */
+    tick?: number;
+  } | null>(null);
+  /** Where the pointer is over a clip, for a Ctrl or Alt pressed there. */
+  const pointer = useRef<{
+    id: string;
+    el: HTMLElement;
+    x: number;
+    y: number;
+  } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   const dragRef = useRef<Drag | null>(null);
   // Where focus goes after an edit, so it never falls to the page: the clip
   // (a move may put it in another row; a clip of 「その他」 by its id
   // there), or 「元に戻す」 when the clip went.
   const focusAfter = useRef<
-    | { clip: string; other?: boolean }
+    | { clip: string; other?: boolean; again?: true }
     | { track: string }
     | { find: string; or?: string }
     | 'undo'
@@ -483,10 +542,12 @@ function Arrange({
     }
     const playing = `[data-testid="clip-${want.clip}"]`;
     const other = `[data-other-id="${want.clip}"]`;
-    (want.other
+    const el = want.other
       ? (find(other) ?? find(playing))
-      : (find(playing) ?? find(other))
-    )?.focus();
+      : (find(playing) ?? find(other));
+    // Not drawn yet: this may be the draw before the edit's.
+    if (!el && !want.again) focusAfter.current = { ...want, again: true };
+    el?.focus();
   });
   // Only the clips that play have their waveform asked for.
   const [blobs, midiBlobs] = useMemo(() => {
@@ -542,6 +603,14 @@ function Arrange({
     const p = peaks.get(blob);
     return p?.state === 'ready' ? p.rate : undefined;
   });
+  const seams = useMemo(
+    () =>
+      seamClips(
+        arrangeModel(read.song, read.engine).tracks.flatMap((tr) => tr.clips),
+        read.engine.tempo,
+      ),
+    [read],
+  );
   // R goes with its track (deleted here or in the editor).
   const armedLeft = armed.filter((id) => model.tracks.some((x) => x.id === id));
   const armedGone = armedLeft.length < armed.length;
@@ -698,6 +767,11 @@ function Arrange({
     const p = placeOfTick(read.engine, tick);
     return { bar: String(p.bar), beat: String(p.beat) };
   };
+  /** 「（＋ 0.5 拍）」 off the beat, else nothing. */
+  const offWords = (tick: number) => {
+    const beats = offBeat(read.engine, tick);
+    return beats ? t('arrange.edit.off', { beats }) : '';
+  };
   const trackName = (id: string) => {
     const track = model.tracks.find((x) => x.id === id);
     return track ? track.name || track.id : id;
@@ -710,7 +784,7 @@ function Arrange({
     writeClip(
       c.place.clip,
       line,
-      trimmed
+      (trimmed
         ? c.midi
           ? t('arrange.edit.trimmedMidi', {
               clip,
@@ -728,9 +802,151 @@ function Arrange({
               track: trackName(shape.track),
               ...placeWords(shape.tick),
             })
-          : t('arrange.edit.moved', { clip, ...placeWords(shape.tick) }),
+          : t('arrange.edit.moved', { clip, ...placeWords(shape.tick) })) +
+        offWords(shape.tick),
     );
   };
+  const toBeat = (c: ArrangeClip) => {
+    const line = onBeatLine(c, read.engine);
+    if (!line) return;
+    const clip = c.place.clip.id;
+    // Its button may go with the mark.
+    focusAfter.current = { clip };
+    writeClip(
+      c.place.clip,
+      line,
+      t('arrange.edit.onBeat', {
+        clip,
+        ...placeWords(snapTick(read.engine, c.tick)),
+      }),
+    );
+  };
+
+  /** The clip in `text`, read again: a save may have come between. */
+  const clipNow = (text: string, id: string): ClipNow | null => {
+    const song = parseSong(text);
+    const engineSong = songToEngine(song);
+    const c = arrangeModel(song, engineSong, (blob) => {
+      const p = peaks.get(blob);
+      return p?.state === 'ready' ? p.rate : undefined;
+    })
+      .tracks.flatMap((tr) => tr.clips)
+      .find((x) => x.place.clip.id === id);
+    if (!c) return null;
+    const taken = new Set((song.timeline?.clips ?? []).map((x) => x.id));
+    return { c, song: engineSong, taken };
+  };
+  /**
+   * One clip's line becomes `make`'s lines, in one edit that 「元に戻す」
+   * takes back; the new clip is chosen. `make` gives null when it cannot be
+   * done there: `refuse` says why.
+   */
+  const makeClip = async (
+    id: string,
+    make: (now: ClipNow) => {
+      lines: string[];
+      made: string;
+      words: string;
+      undone: string;
+    } | null,
+    refuse: () => void,
+  ) => {
+    setRefused(null);
+    if (recording) {
+      failed();
+      return;
+    }
+    // Open in the piano roll: both clips get what was changed there.
+    if (
+      openMidi?.clip === id &&
+      openMidi.view?.unsaved &&
+      !(await midiEditor?.editor.save())
+    ) {
+      failed();
+      return;
+    }
+    const done: {
+      before: string;
+      now?: ClipNow;
+      of?: ReturnType<typeof make>;
+    } = { before: '' };
+    const after = edit((text) => {
+      const now = clipNow(text, id);
+      const of = now && make(now);
+      Object.assign(done, { before: text, now: now ?? undefined, of });
+      return (
+        now && of && replaceWithLines(text, now.c.place.clip.line, of.lines)
+      );
+    });
+    if (after === null || !done.of) {
+      if (done.now && !done.of) refuse();
+      else failed();
+      return;
+    }
+    const { made, words, undone } = done.of;
+    setUndo({
+      words,
+      undone,
+      id,
+      other: false,
+      before: done.before,
+      after,
+      drawn: read.text,
+    });
+    setSelected({ kind: 'clip', id: made });
+    focusAfter.current = { clip: made };
+    say(words);
+  };
+  const refuseSplit = (clip: string, words: string) => {
+    setSelected({ kind: 'clip', id: clip });
+    setRefused({ clip, words, text: read.text, tick });
+    say(words);
+  };
+  /** Cuts the clip at `at`; without it at the playhead. */
+  const split = (id: string, at?: number) =>
+    void makeClip(
+      id,
+      ({ c, song, taken }) => {
+        const cutAt = at ?? tick;
+        const two = splitClip(c, song, cutAt, taken);
+        if (!two) return null;
+        const whole = Math.round(cutAt);
+        const { bar, beat } = placeOfTick(song, whole);
+        return {
+          lines: [two.left, two.right],
+          made: two.rightId,
+          words: t('arrange.split.done', {
+            clip: id,
+            place:
+              beat === 1 && !offBeat(song, whole)
+                ? t('arrange.place.bar', { bar: String(bar) })
+                : placeText(song, whole, t),
+          }),
+          undone: t('arrange.edit.restored', { clip: id }),
+        };
+      },
+      () =>
+        refuseSplit(
+          id,
+          at === undefined
+            ? t('arrange.split.outside', { clip: id })
+            : t('arrange.split.noBeat'),
+        ),
+    );
+  const duplicate = (id: string) =>
+    void makeClip(
+      id,
+      ({ c, song, taken }) => {
+        const copy = duplicateClip(c, song, taken);
+        return {
+          lines: [c.place.clip.line, copy.line],
+          made: copy.id,
+          words: t('arrange.duplicate.done', { clip: id, copy: copy.id }),
+          undone: t('arrange.edit.deleted', { clip: copy.id }),
+        };
+      },
+      failed,
+    );
   const toggleMute = (clip: TimelineClip) =>
     writeClip(
       clip,
@@ -770,47 +986,42 @@ function Arrange({
     );
   };
   const deleteClip = (clip: TimelineClip, other = false) => {
-    const removed: { index?: number } = {};
-    const before = read.text;
+    const was = { text: read.text };
     const after = edit((text) => {
-      const r = removeLine(text, clip.line);
-      removed.index = r?.index;
-      return r?.text ?? null;
+      was.text = text;
+      return removeLine(text, clip.line)?.text ?? null;
     });
-    if (after === null || removed.index === undefined) {
+    if (after === null) {
       failed();
       return;
     }
-    const name = clip.id || t('arrange.others.noId');
+    const name = { clip: clip.id || t('arrange.others.noId') };
+    const words = t('arrange.edit.deleted', name);
     setUndo({
+      words,
+      undone: t('arrange.edit.restored', name),
       id: clip.id,
       other,
-      line: clip.line,
-      index: removed.index,
-      before,
+      before: was.text,
       after,
+      drawn: read.text,
     });
     setSelected(null);
     focusAfter.current = 'undo';
-    say(t('arrange.edit.deleted', { clip: name }));
+    say(words);
   };
   const restore = () => {
     if (!undo) return;
-    // Only onto the text the delete left: anything else changed meanwhile.
-    const done = edit((text) =>
-      text === undo.after ? insertLine(text, undo.index, undo.line) : null,
-    );
+    // Only onto the text the edit left: anything else changed meanwhile.
+    const done = edit((text) => (text === undo.after ? undo.before : null));
     setUndo(null);
     if (done === null) {
       failed();
       return;
     }
     focusAfter.current = { clip: undo.id, other: undo.other };
-    say(
-      t('arrange.edit.restored', {
-        clip: undo.id || t('arrange.others.noId'),
-      }),
-    );
+    if (selected?.kind === 'clip') setSelected({ kind: 'clip', id: undo.id });
+    say(undo.undone);
   };
   const undoTake = () => {
     focusAfter.current = {
@@ -1137,9 +1348,35 @@ function Arrange({
   };
 
   const onClipKey = (e: KeyboardEvent<HTMLButtonElement>, c: ArrangeClip) => {
+    if (e.metaKey || e.nativeEvent.isComposing) return;
+    const arrow = e.key === 'ArrowLeft' || e.key === 'ArrowRight';
+    if (e.altKey) {
+      if (!arrow || e.ctrlKey || e.shiftKey) return;
+      // Alt + ← is 「戻る」 in a browser, while recording too.
+      e.preventDefault();
+      if (recording) return;
+      const place = placeOfTick(read.engine, c.tick);
+      const beat =
+        tickOf(read.engine, { ...place, beat: place.beat + 1 }) -
+        tickOf(read.engine, place);
+      const by = Math.max(1, Math.round(beat * FINE_STEP));
+      const to = c.tick + (e.key === 'ArrowLeft' ? -by : by);
+      writeShape(
+        c,
+        movedShape(c, read.engine, to, c.place.clip.track, true),
+        false,
+      );
+      return;
+    }
+    if (e.ctrlKey) {
+      if ((e.key !== 'd' && e.key !== 'D') || e.shiftKey) return;
+      // A browser's bookmark.
+      e.preventDefault();
+      if (!recording && !e.repeat) duplicate(c.place.clip.id);
+      return;
+    }
     if (recording) return;
-    if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
-    if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+    if (arrow) {
       e.preventDefault();
       const tick = stepTick(
         read.engine,
@@ -1151,6 +1388,9 @@ function Arrange({
     } else if ((e.key === 'm' || e.key === 'M') && !e.shiftKey) {
       e.preventDefault();
       toggleMute(c.place.clip);
+    } else if ((e.key === 's' || e.key === 'S') && !e.shiftKey) {
+      e.preventDefault();
+      if (!e.repeat) split(c.place.clip.id);
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       e.preventDefault();
       deleteClip(c.place.clip);
@@ -1163,7 +1403,9 @@ function Arrange({
     e: PointerEvent<HTMLButtonElement>,
     c: ArrangeClip,
   ) => {
-    if (e.button !== 0 || recording) return;
+    // Ctrl + click cuts (`onClipClick`).
+    if (e.button !== 0 || recording || e.ctrlKey) return;
+    setCut(null);
     const edge = (e.target as Element)
       .closest('[data-edge]')
       ?.getAttribute('data-edge');
@@ -1175,21 +1417,41 @@ function Arrange({
       moved: false,
       shape: shapeOf(c),
       dy: 0,
+      fine: false,
     };
     e.currentTarget.setPointerCapture?.(e.pointerId);
   };
-  const onClipPointerMove = (
-    e: PointerEvent<HTMLButtonElement>,
+  /** Where a cut goes with the pointer at `x` (in the window) over the clip. */
+  const cutTick = (el: HTMLElement, x: number, fine: boolean) => {
+    const lane = el.parentElement?.getBoundingClientRect().left ?? 0;
+    const at = tickOfX(x - lane, zoom);
+    return fine ? Math.round(at) : snapTick(read.engine, at);
+  };
+  /** The pointer is at `p` over the clip, with these keys held. */
+  const pointAt = (
     c: ArrangeClip,
+    p: { el: HTMLElement; x: number; y: number },
+    ctrl: boolean,
+    alt: boolean,
   ) => {
     const d = dragRef.current;
-    if (!d || d.id !== c.place.clip.id) return;
-    const dx = e.clientX - d.x0;
-    if (
-      !d.moved &&
-      Math.abs(dx) < DRAG_PX &&
-      Math.abs(e.clientY - d.y0) < DRAG_PX
-    ) {
+    if (!d) {
+      const at = ctrl && !recording ? cutTick(p.el, p.x, alt) : null;
+      const next =
+        at !== null && splitClip(c, read.engine, at, NO_IDS)
+          ? { id: c.place.clip.id, tick: at, fine: alt }
+          : null;
+      if (
+        next?.id !== cut?.id ||
+        next?.tick !== cut?.tick ||
+        next?.fine !== cut?.fine
+      )
+        setCut(next);
+      return;
+    }
+    if (d.id !== c.place.clip.id) return;
+    const dx = p.x - d.x0;
+    if (!d.moved && Math.abs(dx) < DRAG_PX && Math.abs(p.y - d.y0) < DRAG_PX) {
       return;
     }
     const ticks = (dx / zoom) * TICKS_PER_QUARTER;
@@ -1197,9 +1459,9 @@ function Arrange({
     if (d.mode === 'move') {
       // The row under the pointer, not the dragged clip itself (drawn
       // over that row once it is there).
-      const self = e.currentTarget;
+      const self = p.el;
       const under = document
-        .elementsFromPoint?.(e.clientX, e.clientY)
+        .elementsFromPoint?.(p.x, p.y)
         .find((el) => !self.contains(el))
         ?.closest<HTMLElement>('[data-track-id]');
       // Only onto a track of its kind: else it stays where it was last.
@@ -1212,7 +1474,7 @@ function Arrange({
       if (lane && own) {
         dy = lane.getBoundingClientRect().top - own.getBoundingClientRect().top;
       }
-      shape = movedShape(c, read.engine, c.tick + ticks, track);
+      shape = movedShape(c, read.engine, c.tick + ticks, track, alt);
     } else {
       const entry = peaks.get(c.place.clip.blob);
       shape = trimmedShape(
@@ -1222,11 +1484,79 @@ function Arrange({
         (d.mode === 'start' ? c.tick : c.tick + c.ticks) + ticks,
         // A MIDI clip may be longer than its notes: silence.
         c.midi ? Infinity : entry?.state === 'ready' ? entry.frames : undefined,
+        alt,
       );
     }
-    const next = { ...d, moved: true, shape, dy };
+    const next = { ...d, moved: true, shape, dy, fine: alt };
     dragRef.current = next;
     setDrag(next);
+  };
+  const onClipPointerMove = (
+    e: PointerEvent<HTMLButtonElement>,
+    c: ArrangeClip,
+  ) => {
+    const p = { el: e.currentTarget, x: e.clientX, y: e.clientY };
+    pointer.current = { ...p, id: c.place.clip.id };
+    pointAt(c, p, e.ctrlKey, e.altKey);
+  };
+  const onClipPointerLeave = () => {
+    if (dragRef.current) return;
+    pointer.current = null;
+    setCut(null);
+  };
+  // Ctrl or Alt pressed or let go of with the pointer still.
+  const keysHeld = useRef<(e: globalThis.KeyboardEvent) => void>(() => {});
+  useEffect(() => {
+    keysHeld.current = (e) => {
+      const p = pointer.current;
+      if (!p || (e.key !== 'Alt' && e.key !== 'Control')) return;
+      // Alt alone goes to a window's menu.
+      if (e.key === 'Alt' && (dragRef.current || e.ctrlKey)) e.preventDefault();
+      const c = model.tracks
+        .flatMap((tr) => tr.clips)
+        .find((x) => x.place.clip.id === p.id);
+      if (c && p.el.isConnected) pointAt(c, p, e.ctrlKey, e.altKey);
+    };
+  });
+  useEffect(() => {
+    const onKey = (e: globalThis.KeyboardEvent) => keysHeld.current(e);
+    const away = () => setCut(null);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKey);
+    window.addEventListener('blur', away);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('blur', away);
+    };
+  }, []);
+  const onClipClick = (e: MouseEvent<HTMLButtonElement>, c: ArrangeClip) => {
+    const { id } = c.place.clip;
+    // By the pointer only: Ctrl + Enter points nowhere.
+    if (e.ctrlKey && e.detail > 0) {
+      setCut(null);
+      split(id, cutTick(e.currentTarget, e.clientX, e.altKey));
+      return;
+    }
+    setSelected({ kind: 'clip', id });
+  };
+  const onClipMenu = (e: MouseEvent<HTMLButtonElement>, c: ArrangeClip) => {
+    e.preventDefault();
+    const { id } = c.place.clip;
+    const r = e.currentTarget.getBoundingClientRect();
+    setSelected({ kind: 'clip', id });
+    setCut(null);
+    setMenu(
+      e.button === 2
+        ? {
+            id,
+            x: e.clientX,
+            y: e.clientY,
+            tick: cutTick(e.currentTarget, e.clientX, e.altKey),
+          }
+        : // Shift+F10 or the menu key.
+          { id, x: r.left, y: r.bottom + 2 },
+    );
   };
   const onClipPointerUp = (c: ArrangeClip) => {
     const d = dragRef.current;
@@ -1737,9 +2067,9 @@ function Arrange({
     const { clip } = c.place;
     const written = c.midi ? notesOf(clip) : undefined;
     const midiState = c.midi ? notesNote(written) : '';
-    const place = formatBarBeat(
-      clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 },
-    );
+    const place =
+      formatBarBeat(clip.bar ?? c.place.atBar ?? { bar: 1, beat: 1 }) +
+      offWords(c.tick);
     const dragged = drag?.id === clip.id && drag.moved ? drag : null;
     const shape = dragged?.shape ?? shapeOf(c);
     const left = xOfTick(shape.tick, zoom);
@@ -1747,13 +2077,14 @@ function Arrange({
     const entry = peaks.get(clip.blob);
     const cols = Math.min(2000, Math.max(1, Math.round(w)));
     const isSelected = selected?.kind === 'clip' && selected.id === clip.id;
+    const off = offBeat(read.engine, shape.tick) !== undefined;
     return (
       <button
         key={clip.id}
         type="button"
         className={`${styles.clip} ${clip.mute ? styles.clipMuted : ''} ${
           c.place.check ? styles.clipCheck : ''
-        } ${dragged ? styles.clipDragged : ''} ${
+        } ${off ? styles.clipOff : ''} ${dragged ? styles.clipDragged : ''} ${
           sound
             ? `${styles.midiClip} ${styles[sound]} ${
                 written?.state === 'failed'
@@ -1770,12 +2101,15 @@ function Arrange({
           ...(dragged?.dy ? { transform: `translateY(${dragged.dy}px)` } : {}),
         }}
         aria-pressed={isSelected}
-        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight M Delete"
+        aria-keyshortcuts="ArrowLeft ArrowRight Shift+ArrowLeft Shift+ArrowRight Alt+ArrowLeft Alt+ArrowRight S Control+D M Delete"
+        aria-haspopup="menu"
         onKeyDown={(e) => onClipKey(e, c)}
         onPointerDown={(e) => onClipPointerDown(e, c)}
         onPointerMove={(e) => onClipPointerMove(e, c)}
         onPointerUp={() => onClipPointerUp(c)}
         onPointerCancel={onClipPointerCancel}
+        onPointerLeave={onClipPointerLeave}
+        onContextMenu={(e) => onClipMenu(e, c)}
         aria-label={[
           c.midi
             ? t('arrange.clip.midiLabel', {
@@ -1793,12 +2127,19 @@ function Arrange({
             ? ''
             : t('arrange.takes.pass', { pass: String(clip.pass) }),
           clip.mute ? t('arrange.clip.muted') : '',
+          seams.has(clip.id) ? t('arrange.clip.seam') : '',
           midiState,
         ]
           .filter(Boolean)
           .join('、')}
-        title={c.place.check ? t('arrange.clip.check') : undefined}
-        onClick={() => setSelected({ kind: 'clip', id: clip.id })}
+        title={
+          c.place.check
+            ? t('arrange.clip.check')
+            : off
+              ? t('arrange.clip.off')
+              : undefined
+        }
+        onClick={(e) => onClipClick(e, c)}
         onDoubleClick={c.midi && midiEditor ? () => openRoll(clip) : undefined}
         data-testid={`clip-${clip.id}`}
       >
@@ -1845,6 +2186,51 @@ function Arrange({
       </button>
     );
   };
+
+  /** The thin double line where a clip goes on from the one before it. */
+  const seamMark = (c: ArrangeClip) =>
+    seams.has(c.place.clip.id) && !drag?.moved ? (
+      <span
+        key={`seam-${c.place.clip.id}`}
+        className={styles.seam}
+        style={{ left: xOfTick(c.tick, zoom) }}
+        aria-hidden="true"
+        data-testid={`seam-${c.place.clip.id}`}
+      />
+    ) : null;
+  /** Where a fine drag puts the end that is held. */
+  const fineTick =
+    drag?.moved && drag.fine
+      ? drag.shape.tick + (drag.mode === 'end' ? drag.shape.ticks : 0)
+      : null;
+  /** On the track's row: the place of a cut, or of a fine drag. */
+  const placeMark = (track: string, clips: readonly ArrangeClip[]) => {
+    if (cut && clips.some((c) => c.place.clip.id === cut.id))
+      return (
+        <PlaceMark x={xOfTick(cut.tick, zoom)} cut fine={cut.fine}>
+          {t('arrange.split.tag', {
+            place: placeText(read.engine, cut.tick, t),
+          })}
+        </PlaceMark>
+      );
+    if (fineTick === null || drag?.shape.track !== track) return null;
+    return (
+      <PlaceMark x={xOfTick(fineTick, zoom)} fine>
+        {t('arrange.fine.tag', { place: placeText(read.engine, fineTick, t) })}
+      </PlaceMark>
+    );
+  };
+  const clipOf = (id: string) =>
+    model.tracks.flatMap((tr) => tr.clips).find((c) => c.place.clip.id === id);
+  const chosen = selected?.kind === 'clip' ? clipOf(selected.id) : undefined;
+  const refusedShown =
+    refused &&
+    refused.clip === chosen?.place.clip.id &&
+    refused.text === read.text &&
+    (playing || refused.tick === tick)
+      ? refused.words
+      : null;
+  const menuClip = menu && clipOf(menu.id);
 
   // The clip in the piano roll, as its line says now.
   const rolled = (() => {
@@ -1942,6 +2328,9 @@ function Arrange({
         setTrackSound,
         stepTrack,
         deleteTrack,
+        split: (clip) => split(clip.id),
+        duplicate: (clip) => duplicate(clip.id),
+        toBeat,
       }}
     />
   );
@@ -2008,6 +2397,27 @@ function Arrange({
             {t('arrange.overdub')}
           </button>
         ) : null}
+        <span className={styles.toolSplit} aria-hidden="true" />
+        <button
+          type="button"
+          disabled={recording || !chosen}
+          title={t('arrange.tool.splitHint')}
+          onClick={() => chosen && split(chosen.place.clip.id)}
+          data-testid="arrange-split"
+        >
+          <span aria-hidden="true">✂ </span>
+          {t('arrange.tool.split')}
+        </button>
+        <button
+          type="button"
+          disabled={recording || !chosen}
+          title={t('arrange.tool.duplicateHint')}
+          onClick={() => chosen && duplicate(chosen.place.clip.id)}
+          data-testid="arrange-duplicate"
+        >
+          <span aria-hidden="true">⧉ </span>
+          {t('arrange.tool.duplicate')}
+        </button>
         <button
           type="button"
           className={styles.toggle}
@@ -2048,11 +2458,7 @@ function Arrange({
         ) : null}
         {undo ? (
           <div className={styles.undoBand} data-testid="arrange-undo">
-            <span>
-              {t('arrange.edit.deleted', {
-                clip: undo.id || t('arrange.others.noId'),
-              })}
-            </span>
+            <span>{undo.words}</span>
             <button
               type="button"
               className={styles.toggle}
@@ -2061,6 +2467,14 @@ function Arrange({
             >
               {t('arrange.undo')}
             </button>
+          </div>
+        ) : null}
+        {refusedShown ? (
+          <div
+            className={`${styles.undoBand} ${styles.refusedBand}`}
+            data-testid="arrange-refused"
+          >
+            {refusedShown}
           </div>
         ) : null}
         {recording && loopPass !== null ? <LoopMark pass={loopPass} /> : null}
@@ -2154,6 +2568,13 @@ function Arrange({
                       {(b.bar - 1) % showEvery === 0 ? b.bar : ''}
                     </span>
                   ))}
+                  {cut?.fine || fineTick !== null ? (
+                    <FineMarks
+                      bars={model.bars}
+                      tick={fineTick ?? cut!.tick}
+                      zoom={zoom}
+                    />
+                  ) : null}
                 </div>
               </div>
             </div>
@@ -2251,6 +2672,8 @@ function Arrange({
                     data-track-id={track.id}
                   >
                     {track.clips.map((c) => clipButton(c, track.sound))}
+                    {track.clips.map(seamMark)}
+                    {placeMark(track.id, track.clips)}
                     {track.sound !== undefined
                       ? takeGroups(track.clips).map(takePicker)
                       : null}
@@ -2456,6 +2879,26 @@ function Arrange({
           refusal={hover.refusal}
         />
       ) : null}
+      {menu && menuClip ? (
+        <ClipActionsMenu
+          key={`${menu.id}-${menu.x}-${menu.y}`}
+          clip={menuClip}
+          song={read.engine}
+          at={menu}
+          playhead={tick}
+          recording={recording}
+          onOpenRoll={midiEditor ? openRoll : undefined}
+          onSplit={split}
+          onDuplicate={duplicate}
+          onBeat={toBeat}
+          onMute={toggleMute}
+          onDelete={deleteClip}
+          onClose={(back) => {
+            if (back) focusAfter.current = { clip: menu.id };
+            setMenu(null);
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={confirmTrack !== null}
         title={t('arrange.track.confirmTitle', {
@@ -2481,6 +2924,10 @@ type ClipActions = {
   setGain(clip: TimelineClip, db: number): void;
   deleteClip(clip: TimelineClip, other: boolean): void;
   settle(place: ClipPlace, how: 'follow' | 'keep'): void;
+  /** At the playhead. */
+  split(clip: TimelineClip): void;
+  duplicate(clip: TimelineClip): void;
+  toBeat(c: ArrangeClip): void;
   renameTrack(id: string, name: string): void;
   setTrackRole(id: string, role: TrackRole | undefined): void;
   setTrackSound(id: string, sound: MidiSound): void;
@@ -2544,7 +2991,7 @@ function Inspector({
         {t('arrange.inspector.openMix')}
       </button>
     ) : null;
-  const rows = (pairs: [string, string][]) => (
+  const rows = (pairs: [string, ReactNode][]) => (
     <dl className={styles.fields}>
       {pairs.map(([k, v]) => (
         <div key={k}>
@@ -2721,6 +3168,13 @@ function Inspector({
     if (place) {
       const { clip } = place;
       const track = read.song.timeline?.tracks.find((x) => x.id === clip.track);
+      const beats = arranged && offBeat(read.engine, arranged.tick);
+      const off = beats ? (
+        <span className={styles.offBeat}>
+          {' '}
+          {t('arrange.inspector.off', { beats })}
+        </span>
+      ) : null;
       const entry = peaks.get(clip.blob);
       const rate =
         arranged?.rate ?? (entry?.state === 'ready' ? entry.rate : undefined);
@@ -2738,22 +3192,32 @@ function Inspector({
             ],
             [
               t('arrange.inspector.place'),
-              clip.bar
-                ? t('arrange.inspector.bar', {
+              clip.bar ? (
+                <>
+                  {t('arrange.inspector.bar', {
                     bar: String(clip.bar.bar),
                     beat: String(clip.bar.beat),
-                  })
-                : '—',
+                  })}
+                  {off}
+                </>
+              ) : (
+                '—'
+              ),
             ],
             [
               t('arrange.inspector.section'),
-              clip.at
-                ? t('arrange.inspector.at', {
+              clip.at ? (
+                <>
+                  {t('arrange.inspector.at', {
                     label: clip.at.label || t('session.section.unnamed'),
                     bar: String(clip.at.bar),
                     beat: String(clip.at.beat),
-                  })
-                : '—',
+                  })}
+                  {off}
+                </>
+              ) : (
+                '—'
+              ),
             ],
             [
               t('arrange.inspector.length'),
@@ -2791,6 +3255,17 @@ function Inspector({
                   </button>
                 </div>
               ) : null}
+              {beats ? (
+                <div className={styles.controls}>
+                  <button
+                    type="button"
+                    onClick={() => actions.toBeat(arranged)}
+                    data-testid="arrange-to-beat"
+                  >
+                    {t('arrange.clip.toBeat')}
+                  </button>
+                </div>
+              ) : null}
               <div className={styles.controls}>
                 {arranged?.midi ? null : (
                   <GainField
@@ -2807,6 +3282,16 @@ function Inspector({
                   {t('arrange.clip.mute')}
                 </button>
               </div>
+              {arranged ? (
+                <div className={styles.controls}>
+                  <button type="button" onClick={() => actions.split(clip)}>
+                    {t('arrange.menu.split')}
+                  </button>
+                  <button type="button" onClick={() => actions.duplicate(clip)}>
+                    {t('arrange.tool.duplicate')}
+                  </button>
+                </div>
+              ) : null}
               {arranged?.midi && onOpenRoll ? (
                 <>
                   <button
