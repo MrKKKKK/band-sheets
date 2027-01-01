@@ -846,12 +846,15 @@ function Arrange({
     const taken = new Set((song.timeline?.clips ?? []).map((x) => x.id));
     return { c, song: engineSong, taken };
   };
+  /** An edit waits for the piano roll's notes to be saved. */
+  const making = useRef(false);
+  /** The text drawn now: it may have changed since a save was waited for. */
+  const drawnText = () => latest.current?.text ?? read.text;
   /**
    * One clip's line becomes `make`'s lines, in one edit that 「元に戻す」
    * takes back; the new clip is chosen. `make` gives null when it cannot be
    * done there: `refuse` says why.
    */
-  const making = useRef(false);
   const makeClip = async (
     id: string,
     make: (now: ClipNow) => {
@@ -862,6 +865,8 @@ function Arrange({
     } | null,
     refuse: () => void,
   ) => {
+    // One is still waiting for the piano roll's notes.
+    if (making.current) return;
     setRefused(null);
     if (recording) {
       failed();
@@ -869,7 +874,6 @@ function Arrange({
     }
     // Open in the piano roll: both clips get what was changed there.
     if (openMidi?.clip === id && openMidi.view?.unsaved) {
-      if (making.current) return;
       making.current = true;
       const saved = await midiEditor?.editor
         .save()
@@ -904,6 +908,7 @@ function Arrange({
       return;
     }
     const { made, words, undone } = done.of;
+    const drawn = drawnText();
     setUndo({
       words,
       undone,
@@ -911,15 +916,15 @@ function Arrange({
       other: false,
       before: done.before,
       after,
-      drawn: read.text,
+      drawn,
     });
     setSelected({ kind: 'clip', id: made });
-    focusAfter.current = { clip: made, drawn: read.text };
+    focusAfter.current = { clip: made, drawn };
     say(words);
   };
   const refuseSplit = (clip: string, words: string) => {
     setSelected({ kind: 'clip', id: clip });
-    setRefused({ clip, words, text: read.text, tick });
+    setRefused({ clip, words, text: drawnText(), tick });
     say(words);
   };
   /** Cuts the clip at `at`; without it at the playhead. */
@@ -1147,9 +1152,10 @@ function Arrange({
     add: typeof addMidiTrack;
     songId: string | null;
     recording: boolean;
+    text: string;
   }>(null);
   useEffect(() => {
-    latest.current = { add: addMidiTrack, songId, recording };
+    latest.current = { add: addMidiTrack, songId, recording, text: read.text };
     return () => {
       latest.current = null;
     };
@@ -1429,7 +1435,7 @@ function Arrange({
     c: ArrangeClip,
   ) => {
     // Ctrl + click cuts (`onClipClick`).
-    pressedPlain.current = !e.ctrlKey;
+    if (e.button === 0) pressedPlain.current = !e.ctrlKey;
     if (e.button !== 0 || recording || e.ctrlKey) return;
     setCut(null);
     const edge = (e.target as Element)
