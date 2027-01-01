@@ -304,17 +304,10 @@ export function clipEdges(
       const both = together(a, b);
       if (!both) continue;
       const inside = b.to <= a.to + slack || b.from <= a.from + slack;
-      // Each side by itself: an overlap shorter than `c`'s own rounding is
-      // still under `c`.
-      const many = spans.some((c) => {
-        const least = Math.max(slack, c.slack);
-        return (
-          c !== a &&
-          c !== b &&
-          c.to - both.from > least &&
-          both.to - c.from > least
-        );
-      });
+      // Three that overlap two by two all sound at one time.
+      const many = spans.some(
+        (c) => c !== a && c !== b && together(a, c) && together(b, c),
+      );
       const state = inside ? 'inside' : many ? 'many' : 'cross';
       overlaps.push({
         first: a.clip.id,

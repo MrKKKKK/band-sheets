@@ -493,6 +493,27 @@ describe('the ends of clips that play', () => {
     expect(ab?.state).toBe('many');
   });
 
+  it('counts a third clip by what it shares with each, whatever the rates', () => {
+    const clip = (id: string, blob: string, len: number, rate: number) =>
+      again(
+        `{x_clip: ${id} | t1 | ${blob} | bar: 1.1 | in: 0 | len: ${len} | rate: ${rate}}`,
+      ).place.clip;
+    const state = (c: { from: number; len: number }) =>
+      clipEdges(
+        [
+          // a is 8 kHz (2 frames of rounding = 0.48 ticks), up to tick 1000.08.
+          { clip: clip('a', BLOB, 4167, 8000), tick: 0, rate: 8000 },
+          { clip: clip('b', OTHER, 48000, 48000), tick: 950, rate: 48000 },
+          { clip: clip('c', OTHER, c.len, 48000), tick: c.from, rate: 48000 },
+        ],
+        120,
+      ).overlaps.find((o) => o.first === 'a' && o.second === 'b')?.state;
+    // It ends 0.2 ticks (5 frames) after b begins.
+    expect(state({ from: 900, len: 1255 })).toBe('many');
+    // No sound of its own.
+    expect(state({ from: 970, len: 1 })).toBe('cross');
+  });
+
   it('is exact about how long both sound', () => {
     const { overlaps } = edgesOf([
       line('a', 'bar: 1.1 | in: 0 | len: 96100'),
