@@ -304,13 +304,17 @@ export function clipEdges(
       const both = together(a, b);
       if (!both) continue;
       const inside = b.to <= a.to + slack || b.from <= a.from + slack;
-      const many = spans.some(
-        (c) =>
+      // Each side by itself: an overlap shorter than `c`'s own rounding is
+      // still under `c`.
+      const many = spans.some((c) => {
+        const least = Math.max(slack, c.slack);
+        return (
           c !== a &&
           c !== b &&
-          Math.min(c.to, both.to) - Math.max(c.from, both.from) >
-            Math.max(slack, c.slack),
-      );
+          c.to - both.from > least &&
+          both.to - c.from > least
+        );
+      });
       const state = inside ? 'inside' : many ? 'many' : 'cross';
       overlaps.push({
         first: a.clip.id,

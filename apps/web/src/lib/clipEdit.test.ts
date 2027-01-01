@@ -471,6 +471,28 @@ describe('the ends of clips that play', () => {
     expect(overlaps.find((o) => o.second === 'b')?.state).toBe('cross');
   });
 
+  it('sees a third clip over an overlap shorter than its own rounding', () => {
+    // a and b share 3 frames of 96 kHz; c (44.1 kHz) lies over all of it.
+    const clip = (id: string, blob: string, len: number, rate: number) =>
+      again(
+        `{x_clip: ${id} | t1 | ${blob} | bar: 1.1 | in: 0 | len: ${len} | rate: ${rate}}`,
+      ).place.clip;
+    const { overlaps } = clipEdges(
+      [
+        { clip: clip('a', BLOB, 96000, 96000), tick: 0, rate: 96000 },
+        {
+          clip: clip('b', OTHER, 96000, 96000),
+          tick: 2 * Q - framesToTicks(3, 96000, 120),
+          rate: 96000,
+        },
+        { clip: clip('c', OTHER, 88200, 44100), tick: Q, rate: 44100 },
+      ],
+      120,
+    );
+    const ab = overlaps.find((o) => o.first === 'a' && o.second === 'b');
+    expect(ab?.state).toBe('many');
+  });
+
   it('is exact about how long both sound', () => {
     const { overlaps } = edgesOf([
       line('a', 'bar: 1.1 | in: 0 | len: 96100'),
