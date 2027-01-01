@@ -50,15 +50,16 @@ export function ClipVersions({
   const [picked, setPicked] = useState(0);
   // A failure is asked again like a file that has not come: the engine may
   // not run until a version is listened to.
-  const reader = useMemo(() => {
-    const peaks = engine?.peaks;
-    return peaks
-      ? {
-          peaks: (blob: string) =>
-            peaks(blob).catch(() => ({ waiting: true as const })),
-        }
-      : null;
-  }, [engine]);
+  const reader = useMemo(
+    () =>
+      engine?.peaks
+        ? {
+            peaks: (blob: string) =>
+              engine.peaks!(blob).catch(() => ({ waiting: true as const })),
+          }
+        : null,
+    [engine],
+  );
   const files = useBlobPeaks(
     reader,
     true,
@@ -176,23 +177,32 @@ export function ClipVersions({
               {state === 'waiting' ? (
                 <span className={cards.muted}>{t('versions.clip.noWave')}</span>
               ) : null}
-              <dl className={styles.rows} id={id}>
-                {rows.map(({ label, value, changed }) => (
-                  <div
-                    key={label}
-                    className={changed ? styles.changed : undefined}
-                    data-changed={changed || undefined}
-                  >
-                    <dt>{label}</dt>
-                    <dd>{value}</dd>
-                  </div>
+              <div className={styles.about} id={id}>
+                <dl className={styles.rows}>
+                  {rows.map(({ label, value, changed }) => (
+                    <div
+                      key={label}
+                      className={changed ? styles.changed : undefined}
+                      data-changed={changed || undefined}
+                    >
+                      <dt>{label}</dt>
+                      <dd>
+                        {value}
+                        {changed && (
+                          <span className={styles.srOnly}>
+                            {t('versions.clip.differs')}
+                          </span>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+                {notes.map((note) => (
+                  <p key={note} className={styles.note}>
+                    {note}
+                  </p>
                 ))}
-              </dl>
-              {notes.map((note) => (
-                <p key={note} className={styles.note}>
-                  {note}
-                </p>
-              ))}
+              </div>
               {on && done && chosen >= 0 && (
                 <span className={cards.chosen}>
                   {t('versions.midi.chosen')}

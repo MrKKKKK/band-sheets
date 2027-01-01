@@ -98,3 +98,17 @@
   color: var(--text);
   font-size: var(--font-size-sm);
 }
+
+.about {
+  display: grid;
+  gap: var(--space-2);
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

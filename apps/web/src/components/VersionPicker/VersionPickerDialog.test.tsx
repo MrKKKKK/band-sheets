@@ -62,9 +62,12 @@ describe('an audio clip (D14)', () => {
       />,
     );
     const second = screen.getByTestId('clip-version-1');
-    expect(within(second).getByText('+3.0 dB').parentElement).toHaveAttribute(
-      'data-changed',
-    );
+    expect(
+      within(second).getByText('+3.0 dB', { exact: false }).parentElement,
+    ).toHaveAttribute('data-changed');
+    expect(
+      screen.getByRole('radio', { name: /案B/ }),
+    ).toHaveAccessibleDescription(/\+3\.0 dB（違うところ）/);
     expect(screen.queryByRole('button', { name: '両方残す' })).toBeNull();
     expect(screen.queryByRole('button', { name: /聞く/ })).toBeNull();
     await userEvent.click(screen.getByRole('radio', { name: /案B/ }));

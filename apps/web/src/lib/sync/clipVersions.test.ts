@@ -110,7 +110,7 @@ describe('clipVersions', () => {
   });
 
   it('says what a version makes of the clips beside it', () => {
-    const rest = line('bar: 7.1 | in: 192000 | len: 96000', A, 'take-3-s1');
+    const rest = line('bar: 7.1 | in: 192000 | len: 96000', A, 'take-3-s2');
     const v = read(
       [
         line(PLAIN),
@@ -121,9 +121,50 @@ describe('clipVersions', () => {
     );
     expect(v.versions.map((x) => x.notes)).toEqual([
       [],
-      ['これを選ぶと、take-3-s1 との間が 1.0 秒空きます。'],
-      ['これを選ぶと、take-3-s1 と 0.5 秒重なります。'],
+      ['これを選ぶと、take-3-s2 との間が 1.0 秒空きます。'],
+      ['これを選ぶと、take-3-s2 と 0.5 秒重なります。'],
     ]);
+  });
+
+  it('tells a gap only to the part next to it', () => {
+    // take-3 | -s2 | -s3, each a bar long; the middle one differs.
+    const first = line('bar: 5.1 | in: 0 | len: 96000', A, 'take-3');
+    const last = line('bar: 7.1 | in: 192000 | len: 96000', A, 'take-3-s3');
+    const mid = (len: number) =>
+      line(`bar: 6.1 | in: 96000 | len: ${len}`, A, 'take-3-s2');
+    expect(
+      read([mid(96000), mid(93600)], [first, last]).versions.map(
+        (x) => x.notes,
+      ),
+    ).toEqual([[], ['これを選ぶと、take-3-s3 との間が 0.05 秒空きます。']]);
+    const whole = (len: number) => line(`bar: 5.1 | in: 0 | len: ${len}`);
+    expect(
+      read([whole(96000), whole(48000)], [mid(96000), last]).versions[1].notes,
+    ).toEqual(['これを選ぶと、take-3-s2 との間が 1.0 秒空きます。']);
+    // Another clip that only begins with the same letters.
+    const solo = line('bar: 6.1 | in: 0 | len: 96000', B, 'take-3-solo');
+    expect(
+      read([whole(96000), whole(48000)], [solo]).versions[1].notes,
+    ).toEqual([]);
+  });
+
+  it('compares what is heard, not how it is written', () => {
+    const slow = line(PLAIN).replace('48000', '44100');
+    const rates = read([line(PLAIN), slow]);
+    expect(changed(rates, 0)).toEqual({ 長さ: '4.0 秒' });
+    expect(changed(rates, 1)).toEqual({ 長さ: '4.4 秒' });
+    const off = read([
+      line(`${PLAIN} | fadein: 0`),
+      line(`${PLAIN} | fadein: 0 fast | gain: 1`),
+    ]);
+    expect(changed(off, 1)).toEqual({ 音量: '+1.0 dB' });
+    const near = read([
+      line(PLAIN),
+      line('bar: 5.1 | tick: 2 | in: 0 | len: 192960'),
+    ]);
+    expect(changed(near, 0).長さ).toBe('4.00 秒');
+    expect(changed(near, 1)).toMatchObject({ 長さ: '4.02 秒' });
+    expect(changed(near, 1).位置).toContain('（+0.01 拍）');
   });
 
   it('does not say what every version does', () => {

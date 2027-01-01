@@ -30,7 +30,9 @@ export function useListening(
       ? ''
       : error === 'cannot'
         ? t('versions.midi.listenCannot')
-        : t('versions.midi.listenFailed', { error: error.message });
+        : error === 'waiting'
+          ? t('versions.midi.listenWaiting')
+          : t('versions.midi.listenFailed', { error: error.message });
   const sayRef = useRef(onSay);
   useEffect(() => {
     sayRef.current = onSay;

@@ -195,7 +195,7 @@ describe('createVersionPlayer', () => {
     await pass();
     expect(player.get()).toMatchObject({
       playing: null,
-      error: { message: expect.stringContaining('not come') },
+      error: 'waiting',
     });
   });
 

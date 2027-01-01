@@ -201,7 +201,7 @@ const AUDIO_SONG = `{title: 曲}
 
 ${'[C]あ [G]い [Am]う [F]え\n'.repeat(8)}
 {x_track: v1 | ボーカル | audio}
-${AUDIO.candidates[0]}${take('bar: 24.1 | in: 672000 | len: 96000', 'take-3-s1')}`;
+${AUDIO.candidates[0]}${take('bar: 24.1 | in: 672000 | len: 96000', 'take-3-s2')}`;
 const WAVE = Array.from({ length: 1600 }, (_, i) =>
   Math.round(
     40 + 180 * Math.abs(Math.sin(i / 47) * Math.sin(i / 9)) * (1 - i / 2000),
@@ -226,9 +226,9 @@ export const AudioClip: Story = {
   },
   play: async ({ canvasElement }) => {
     const d = await open(canvasElement);
-    expect(d.getByText('17 小節 2 拍目（+1 拍）')).toBeVisible();
+    expect(d.getByText(/17 小節 2 拍目（\+1 拍）/)).toBeVisible();
     expect(
-      d.getByText('これを選ぶと、take-3-s1 と 0.5 秒重なります。'),
+      d.getByText('これを選ぶと、take-3-s2 と 0.5 秒重なります。'),
     ).toBeVisible();
     await userEvent.click(d.getByRole('radio', { name: /案B/ }));
     expect(d.getByRole('button', { name: '案B を残す' })).toBeVisible();

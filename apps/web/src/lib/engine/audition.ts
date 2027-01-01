@@ -22,6 +22,9 @@ import {
   type EngineClip,
 } from './timeline';
 
+/** The sync folder does not have the version's file yet. */
+class NotCome extends Error {}
+
 export const AUDITION_PROJECT = 'version';
 const EVERY_MS = 50;
 /** The last notes ring out. */
@@ -53,8 +56,8 @@ export interface AuditionState {
   ready: boolean;
   /** The clip line that plays. */
   playing: string | null;
-  /** Why the last one did not: its track or place is not in the song, or what failed. */
-  error: 'cannot' | { message: string } | null;
+  /** Why the last one did not: its track or place is not in the song, its file has not come, or what failed. */
+  error: 'cannot' | 'waiting' | { message: string } | null;
 }
 
 export interface VersionPlayer {
@@ -256,7 +259,7 @@ export function createVersionPlayer(
       )) as { waiting?: boolean } | null;
       waiting = Boolean(answer?.waiting);
     }
-    if (waiting) throw new Error('the file has not come yet');
+    if (waiting) throw new NotCome();
     if (loop) await engine.call('transport.loop', { on: false });
     await engine.call('transport.seek', {
       seconds: secondsAt(found.start, bpm),
@@ -283,7 +286,11 @@ export function createVersionPlayer(
         await start(line, mine);
       } catch (e) {
         await putBack();
-        if (mine()) set({ playing: null, error: { message: String(e) } });
+        if (mine())
+          set({
+            playing: null,
+            error: e instanceof NotCome ? 'waiting' : { message: String(e) },
+          });
       }
     });
   };

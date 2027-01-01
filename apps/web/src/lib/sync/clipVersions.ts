@@ -65,10 +65,8 @@ const MAX_BARS = 8;
 /** A gap shorter than this is not one that is heard (s). */
 const GAP_SEC = 0.01;
 
-/** One of two is a part split off the other, or both of one clip. */
-function splitApart(a: string, b: string): boolean {
-  return a.startsWith(`${b}-s`) || b.startsWith(`${a}-s`);
-}
+/** The clip a part was split off, however often (`madeId`: `<id>-s2`). */
+const wholeOf = (id: string) => id.replace(/(-s\d+)+$/, '');
 
 /** With `clip` in place of the song's: what it meets on its track. */
 function besides(
@@ -88,8 +86,10 @@ function besides(
   const own = places.at(-1)!;
   if (own.tick === undefined || own.problem || clip.mute)
     return { tick: own.tick, notes: [] };
-  const seconds = (ticks: number) =>
-    (ticks / framesToTicks(1000, 1000, engine.tempo)).toFixed(1);
+  const seconds = (ticks: number) => {
+    const s = ticks / framesToTicks(1000, 1000, engine.tempo);
+    return s < 0.1 ? Math.max(0.01, s).toFixed(2) : s.toFixed(1);
+  };
   const mine = (o: ClipOverlap) => o.first === clip.id || o.second === clip.id;
   const notes = songOverlaps(places, engine.tempo)
     .overlaps.filter(mine)
@@ -101,24 +101,30 @@ function besides(
     );
   const endOf = (c: TimelineClip, tick: number) =>
     tick + framesToTicks(c.len ?? 0, rateOf(c), engine.tempo);
+  // A gap is told only to the clip next to it, and only between parts of one.
   const from = own.tick;
-  for (const p of places.slice(0, -1)) {
-    const { clip: other, tick } = p;
-    if (
-      tick === undefined ||
-      p.problem ||
-      other.mute ||
-      other.track !== clip.track ||
-      !splitApart(other.id, clip.id)
-    )
-      continue;
-    const gap =
-      tick >= from ? tick - endOf(clip, from) : from - endOf(other, tick);
-    if (gap > framesToTicks(GAP_SEC * 1000, 1000, engine.tempo))
-      notes.push(
-        t('versions.clip.gap', { clip: other.id, seconds: seconds(gap) }),
-      );
+  let before: { id: string; gap: number } | null = null;
+  let after: { id: string; gap: number } | null = null;
+  for (const { clip: other, tick, midi, problem } of places.slice(0, -1)) {
+    if (tick === undefined || midi || problem || other.mute) continue;
+    if (other.track !== clip.track) continue;
+    if (tick >= from) {
+      const gap = tick - endOf(clip, from);
+      if (!after || gap < after.gap) after = { id: other.id, gap };
+    } else {
+      const gap = from - endOf(other, tick);
+      if (!before || gap < before.gap) before = { id: other.id, gap };
+    }
   }
+  for (const next of [before, after])
+    if (
+      next &&
+      wholeOf(next.id) === wholeOf(clip.id) &&
+      next.gap > framesToTicks(GAP_SEC * 1000, 1000, engine.tempo)
+    )
+      notes.push(
+        t('versions.clip.gap', { clip: next.id, seconds: seconds(next.gap) }),
+      );
   return { tick: own.tick, notes };
 }
 
@@ -155,8 +161,22 @@ export function clipVersions(
       : f.frames === 0
         ? t('arrange.fade.off')
         : `${Math.round((f.frames / rate(c)) * 1000)} ms ${t(CURVE_KEYS[f.curve])}`;
-  const sec = (c: TimelineClip, frames = 0) =>
-    t('arrange.inspector.seconds', { seconds: (frames / rate(c)).toFixed(1) });
+  const secondsOf = (c: TimelineClip, frames = 0) => frames / rate(c);
+  /** With as many digits as tell the versions apart. */
+  const sec = (of: (c: TimelineClip) => number) => {
+    const all = new Set(clips.map(of));
+    const digits =
+      [1, 2].find(
+        (n) => new Set([...all].map((s) => s.toFixed(n))).size === all.size,
+      ) ?? 3;
+    return (c: TimelineClip) =>
+      t('arrange.inspector.seconds', { seconds: of(c).toFixed(digits) });
+  };
+  const from = (c: TimelineClip) => secondsOf(c, c.in);
+  const length = (c: TimelineClip) => secondsOf(c, c.len);
+  /** 「フェードなし」 has no curve. */
+  const fadeKey = (c: TimelineClip, f: ClipFade | undefined) =>
+    f && (f.frames === 0 ? '0' : `${secondsOf(c, f.frames)} ${f.curve}`);
   const place = (i: number) => {
     const tick = beside[i].tick;
     if (tick === undefined) return '—';
@@ -166,10 +186,13 @@ export function clipVersions(
     const at = placeOfTick(engine, first);
     const beat =
       tickOf(engine, { ...at, beat: at.beat + 1 }) - tickOf(engine, at);
-    const by = Math.round(((tick - first) / beat) * 100) / 100;
+    const by = Math.max(
+      0.01,
+      Math.round((Math.abs(tick - first) / beat) * 100) / 100,
+    );
     return t('versions.clip.moved', {
       place: words,
-      beats: `${by < 0 ? '−' : '+'}${Math.abs(by)}`,
+      beats: `${tick < first ? '−' : '+'}${by}`,
     });
   };
   /** `raw` tells versions apart; `always` = listed also when they agree. */
@@ -198,31 +221,31 @@ export function clipVersions(
     },
     {
       label: t('arrange.inspector.place'),
-      raw: (c, i) => beside[i].tick ?? `${c.bar?.bar}.${c.bar?.beat}`,
+      raw: (_, i) => beside[i].tick,
       value: (_, i) => place(i),
       always: true,
     },
     {
       label: t('versions.clip.from'),
-      raw: (c) => c.in ?? 0,
-      value: (c) => sec(c, c.in),
+      raw: from,
+      value: sec(from),
       always: false,
     },
     {
       label: t('arrange.inspector.length'),
-      raw: (c) => c.len,
-      value: (c) => sec(c, c.len),
+      raw: length,
+      value: sec(length),
       always: true,
     },
     {
       label: t('arrange.fade.in'),
-      raw: (c) => c.fadeIn && `${c.fadeIn.frames} ${c.fadeIn.curve}`,
+      raw: (c) => fadeKey(c, c.fadeIn),
       value: (c) => fade(c, c.fadeIn),
       always: true,
     },
     {
       label: t('arrange.fade.out'),
-      raw: (c) => c.fadeOut && `${c.fadeOut.frames} ${c.fadeOut.curve}`,
+      raw: (c) => fadeKey(c, c.fadeOut),
       value: (c) => fade(c, c.fadeOut),
       always: true,
     },
