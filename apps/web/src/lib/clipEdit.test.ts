@@ -126,7 +126,9 @@ describe('moving and trimming off the beat', () => {
     );
     const moved = again(fine!);
     expect(moved.tick).toBe(1300);
-    expect(onBeatLine(moved, engine, Q)).not.toContain('tick');
+    expect(onBeatLine(moved, engine)).toContain('bar: 1.2 |');
+    expect(onBeatLine(moved, engine)).not.toContain('tick');
+    expect(onBeatLine(c, engine)).toBeUndefined();
     expect(stepTick(engine, 1300, -1)).toBe(Q);
     expect(stepTick(engine, 1300, 1)).toBe(2 * Q);
   });
@@ -155,6 +157,13 @@ describe('moving and trimming off the beat', () => {
       in: 100,
     });
     expect(trimmedShape(c, engine, 'start', Q)).toMatchObject({ tick: 480 });
+  });
+
+  it('leaves a beat at least of a clip just before one', () => {
+    const { c, engine } = one(
+      line('a', 'bar: 1.1 | tick: 959 | in: 0 | len: 96000'),
+    );
+    expect(trimmedShape(c, engine, 'end', 0).len).toBe(24025);
   });
 
   it('trims a clip played backwards at the other end of its range', () => {
@@ -439,6 +448,27 @@ describe('the ends of clips that play', () => {
     ]);
     expect(overlaps).toEqual([]);
     expect(edges.get('b')!.start).toMatchObject({ kind: 'written', frames: 9 });
+  });
+
+  it('allows a third clip of another rate as much rounding', () => {
+    // c begins 1.5 frames (48 kHz) before a ends: 3 of its own.
+    const clip = (id: string, blob: string, len: number, rate: number) =>
+      again(
+        `{x_clip: ${id} | t1 | ${blob} | bar: 1.1 | in: 0 | len: ${len} | rate: ${rate}}`,
+      ).place.clip;
+    const { overlaps } = clipEdges(
+      [
+        { clip: clip('a', BLOB, 96000, 48000), tick: 0, rate: 48000 },
+        { clip: clip('b', OTHER, 96000, 48000), tick: 2 * Q, rate: 48000 },
+        {
+          clip: clip('c', OTHER, 192000, 96000),
+          tick: BAR - framesToTicks(1.5, 48000, 120),
+          rate: 96000,
+        },
+      ],
+      120,
+    );
+    expect(overlaps.find((o) => o.second === 'b')?.state).toBe('cross');
   });
 
   it('is exact about how long both sound', () => {

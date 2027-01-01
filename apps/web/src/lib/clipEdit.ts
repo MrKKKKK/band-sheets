@@ -8,6 +8,7 @@
  */
 import {
   framesToTicks,
+  movedShape,
   shapeLine,
   ticksToFrames,
   type ArrangeClip,
@@ -102,11 +103,21 @@ export function splitClip(
   const [leftIn, rightIn] =
     clip.reverse && !c.midi ? [start + rest, start] : [start, start + first];
   const rightId = madeId(clip.id, 's', taken);
+  // Fades are an audio clip's; a MIDI line keeps what it says.
+  const fades = (own: 'in' | 'out', frames: number) =>
+    c.midi
+      ? {}
+      : {
+          fadein: undefined,
+          fadeout: undefined,
+          ...(own === 'in'
+            ? { fadein: fadeWithin(clip.fadeIn, frames) }
+            : { fadeout: fadeWithin(clip.fadeOut, frames) }),
+        };
   const left = setClipFields(clip, {
     ...(leftIn === start ? {} : { in: String(leftIn) }),
     len: String(first),
-    ...(clip.fadeIn ? { fadein: fadeWithin(clip.fadeIn, first) } : {}),
-    fadeout: undefined,
+    ...fades('in', first),
   });
   const right = setClipFields(
     { ...clip, id: rightId },
@@ -114,8 +125,7 @@ export function splitClip(
       ...placeAt(song, at),
       in: String(rightIn),
       len: String(rest),
-      fadein: undefined,
-      ...(clip.fadeOut ? { fadeout: fadeWithin(clip.fadeOut, rest) } : {}),
+      ...fades('out', rest),
     },
   );
   return { left, right, rightId };
@@ -154,16 +164,8 @@ export function duplicateClip(
 export function onBeatLine(
   c: ArrangeClip,
   song: EngineSong,
-  tick: number,
 ): string | undefined {
-  const { clip } = c.place;
-  return shapeLine(c, song, {
-    tick,
-    ticks: c.ticks,
-    in: clip.in ?? 0,
-    len: clip.len ?? 0,
-    track: clip.track,
-  });
+  return shapeLine(c, song, movedShape(c, song, c.tick, c.place.clip.track));
 }
 
 /** What happens at one end of a clip when it plays. */
@@ -232,7 +234,7 @@ function seam(a: Span, b: Span): boolean {
   return (
     a.clip.blob === b.clip.blob &&
     Boolean(a.clip.reverse) === Boolean(b.clip.reverse) &&
-    near(a.to, b.from, a.slack) &&
+    near(a.to, b.from, Math.max(a.slack, b.slack)) &&
     near(heardAt(a, a.len), heardAt(b, 0), SLACK) &&
     !a.clip.fadeOut &&
     !b.clip.fadeIn &&
@@ -285,6 +287,7 @@ export function clipEdges(
     });
   }
   spans.sort((a, b) => a.from - b.from);
+  const widest = Math.max(0, ...spans.map((s) => s.slack));
   /** How long both sound, more than a rounding's worth. */
   const together = (a: Span, b: Span) => {
     const from = Math.max(a.from, b.from);
@@ -295,16 +298,18 @@ export function clipEdges(
   const pairs: [Span, Span][] = [];
   spans.forEach((a, i) => {
     for (const b of spans.slice(i + 1)) {
-      if (b.from > a.to + a.slack) break;
+      const slack = Math.max(a.slack, b.slack);
+      if (b.from > a.to + widest) break;
       pairs.push([a, b]);
       const both = together(a, b);
       if (!both) continue;
-      const inside = b.to <= a.to + a.slack || b.from <= a.from + a.slack;
+      const inside = b.to <= a.to + slack || b.from <= a.from + slack;
       const many = spans.some(
         (c) =>
           c !== a &&
           c !== b &&
-          Math.min(c.to, both.to) - Math.max(c.from, both.from) > c.slack,
+          Math.min(c.to, both.to) - Math.max(c.from, both.from) >
+            Math.max(slack, c.slack),
       );
       const state = inside ? 'inside' : many ? 'many' : 'cross';
       overlaps.push({

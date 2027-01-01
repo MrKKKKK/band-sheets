@@ -534,9 +534,12 @@ export function trimmedShape(
       : Math.max(0, blobFrames - shape.in - shape.len);
   const [room, roomAtEnd] = reverse ? [after, shape.in] : [shape.in, after];
   if (edge === 'end') {
+    // The first beat a whole beat after its start, also off the beat.
+    let first = nextBeat(song, c.tick);
+    if (beatStart(song, c.tick) < c.tick) first = nextBeat(song, first);
     const least = fine
       ? shortest
-      : Math.min(shape.len, toFrames(nextBeat(song, c.tick) - c.tick));
+      : Math.min(shape.len, toFrames(first - c.tick));
     const to = fine ? Math.round(tick) : snapTick(song, tick);
     const len = Math.min(
       shape.len + roomAtEnd,
