@@ -227,7 +227,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-log",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1730,7 +1730,7 @@ dependencies = [
  "symphonia",
  "vst3",
  "windows 0.62.2",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1739,7 +1739,7 @@ version = "0.1.0"
 dependencies = [
  "clack-extensions",
  "clack-plugin",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -1747,7 +1747,7 @@ name = "ice-test-vst3"
 version = "0.1.0"
 dependencies = [
  "vst3",
- "windows-sys 0.61.2",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
