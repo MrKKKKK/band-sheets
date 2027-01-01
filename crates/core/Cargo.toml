@@ -14,7 +14,7 @@ name = "band_sheets_core"
 wasm = ["automerge/wasm"]
 
 [dependencies]
-automerge = "0.12"
+automerge = "0.13"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl", "perf"] }
 # project.json
 serde = { version = "1", features = ["derive"] }
