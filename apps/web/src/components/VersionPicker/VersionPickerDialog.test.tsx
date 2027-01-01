@@ -41,6 +41,53 @@ function setup(
   return { onChoose, onClose, dialog: screen.getByRole('dialog') };
 }
 
+describe('an audio clip (D14)', () => {
+  const line = (rest: string) =>
+    `{x_clip: take-3 | v1 | ${'a'.repeat(64)}.wav | rate: 48000 | bar: 1.1 | in: 0 | len: 96000${rest}}\n`;
+  const candidates = [line(''), line(' | gain: 3')];
+  const conflict: SyncConflict = {
+    id: 'clip',
+    place: 'clip',
+    label: 'take-3',
+    candidates,
+  };
+
+  it('keeps the version picked; there is no 「両方残す」', async () => {
+    const onChoose = vi.fn().mockResolvedValue('chosen');
+    render(
+      <VersionPickerDialog
+        conflicts={[conflict]}
+        onChoose={onChoose}
+        onClose={vi.fn()}
+      />,
+    );
+    const second = screen.getByTestId('clip-version-1');
+    expect(within(second).getByText('+3.0 dB').parentElement).toHaveAttribute(
+      'data-changed',
+    );
+    expect(screen.queryByRole('button', { name: '両方残す' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /聞く/ })).toBeNull();
+    await userEvent.click(screen.getByRole('radio', { name: /案B/ }));
+    await userEvent.click(screen.getByRole('button', { name: '案B を残す' }));
+    expect(onChoose).toHaveBeenCalledWith('clip', candidates[1]);
+    expect(await screen.findByText('すべて選びました')).toBeInTheDocument();
+  });
+
+  it('can be chosen while the engine does not run', async () => {
+    const peaks = vi.fn().mockRejectedValue(new Error('not running'));
+    render(
+      <VersionPickerDialog
+        conflicts={[conflict]}
+        onChoose={vi.fn()}
+        onClose={vi.fn()}
+        engine={{ midiNotes: vi.fn(), peaks }}
+      />,
+    );
+    expect(await screen.findAllByText(/波形はまだ出せません/)).toHaveLength(2);
+    expect(screen.getByRole('button', { name: '案A を残す' })).toBeEnabled();
+  });
+});
+
 describe('a MIDI clip (D11)', () => {
   const line = (file: string) =>
     `{x_clip: midi-3 | m1 | ${file.repeat(64)}.mid | bar: 1.1 | in: 0 | len: 960}\n`;

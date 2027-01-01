@@ -180,3 +180,57 @@ export const MidiKept: Story = {
     expect(d.getByText('すべて選びました')).toBeVisible();
   },
 };
+
+const TAKE = `${'c'.repeat(64)}.wav`;
+const take = (rest: string, id = 'take-3') =>
+  `{x_clip: ${id} | v1 | ${TAKE} | rate: 48000 | ${rest}}\n`;
+const AUDIO: SyncConflict = {
+  id: 'clip "take-3"#1',
+  place: 'clip',
+  label: 'take-3',
+  candidates: [
+    take('bar: 17.1 | in: 0 | len: 672000 | fadein: 48000 | gain: 6.3'),
+    take(
+      'bar: 17.2 | in: 0 | len: 672000 | fadein: 48000 | fadeout: 96000 slow | reverse: 1',
+    ),
+  ],
+};
+const AUDIO_SONG = `{title: 曲}
+{tempo: 120}
+{time: 4/4}
+
+${'[C]あ [G]い [Am]う [F]え\n'.repeat(8)}
+{x_track: v1 | ボーカル | audio}
+${AUDIO.candidates[0]}${take('bar: 24.1 | in: 672000 | len: 96000', 'take-3-s1')}`;
+const WAVE = Array.from({ length: 1600 }, (_, i) =>
+  Math.round(
+    40 + 180 * Math.abs(Math.sin(i / 47) * Math.sin(i / 9)) * (1 - i / 2000),
+  ),
+);
+
+/** D14: an audio clip, the settings that differ marked. */
+export const AudioClip: Story = {
+  args: {
+    conflicts: [AUDIO, META],
+    songText: AUDIO_SONG,
+    player,
+    engine: {
+      midiNotes: async () => ({ waiting: true }),
+      peaks: async () => ({
+        rate: 48000,
+        frames: 768000,
+        every: 480,
+        peaks: btoa(String.fromCharCode(...WAVE)),
+      }),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const d = await open(canvasElement);
+    expect(d.getByText('17 小節 2 拍目（+1 拍）')).toBeVisible();
+    expect(
+      d.getByText('これを選ぶと、take-3-s1 と 0.5 秒重なります。'),
+    ).toBeVisible();
+    await userEvent.click(d.getByRole('radio', { name: /案B/ }));
+    expect(d.getByRole('button', { name: '案B を残す' })).toBeVisible();
+  },
+};

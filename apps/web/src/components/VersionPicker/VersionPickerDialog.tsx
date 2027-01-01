@@ -9,6 +9,7 @@ import type { ChooseResult } from '../../lib/sync/deviceSync';
 import type { SyncConflict } from '../../lib/sync/syncTypes';
 import type { VersionPlayer } from '../../lib/engine/audition';
 import type { EngineCommands } from '../../lib/engine/engine';
+import { audioVersions } from '../../lib/sync/clipVersions';
 import {
   keptWith,
   midiVersions,
@@ -17,6 +18,7 @@ import {
 import { useT } from '../../hooks/useT';
 import { Button } from '../Button/Button';
 import { Dialog } from '../Dialog/Dialog';
+import { ClipVersions } from './ClipVersions';
 import { MidiVersions } from './MidiVersions';
 import styles from './VersionPickerDialog.module.css';
 
@@ -36,9 +38,12 @@ export type VersionPickerDialogProps = {
   ): Promise<ChooseResult>;
   /** The open song, for a MIDI clip's track and bars. */
   songText?: string;
-  /** Reads a MIDI clip's notes (the desktop app). */
-  engine?: Pick<EngineCommands, 'midiNotes'> | null;
-  /** Plays a version of a MIDI clip (the desktop app). */
+  /** Reads a clip's notes or its waveform (the desktop app). */
+  engine?:
+    | (Pick<EngineCommands, 'midiNotes'> &
+        Partial<Pick<EngineCommands, 'peaks'>>)
+    | null;
+  /** Plays a version of a clip (the desktop app). */
   player?: VersionPlayer | null;
   /** 「あとで決める」 / Esc / 「閉じる」 (not while a choice is running). */
   onClose(): void;
@@ -144,9 +149,10 @@ export function VersionPickerDialog({
   const left = places.filter((p) => chosen[p.id] === undefined).length;
   const place = conflictPlace(c);
   const midi = midiVersions(c);
+  const audio = audioVersions(c);
   /** What a version of `p` is called. */
   const nameOf = (p: SyncConflict, index: number) =>
-    midiVersions(p)
+    midiVersions(p) || audioVersions(p)
       ? t('versions.midi.name', { letter: versionLetter(index) })
       : cardTitle(index, p.candidates.length);
 
@@ -213,7 +219,7 @@ export function VersionPickerDialog({
         <span id={counterId} className={styles.muted}>
           {at + 1} / {places.length} か所
         </span>
-        {!midi && (
+        {!midi && !audio && (
           <span className={styles.muted}>
             違うところに<mark className={styles.legend}>色</mark>を付けています
           </span>
@@ -234,6 +240,18 @@ export function VersionPickerDialog({
           onChoose={(i, keepOthers) =>
             void choose(i, keepOthers ? keptWith(c, i) : [])
           }
+        />
+      ) : audio ? (
+        <ClipVersions
+          key={c.id}
+          clips={audio}
+          songText={songText}
+          engine={engine}
+          player={player}
+          onSay={say}
+          chosen={chosen[c.id] ?? null}
+          busy={busy}
+          onChoose={(i) => void choose(i)}
         />
       ) : (
         <>

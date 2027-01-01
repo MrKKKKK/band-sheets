@@ -124,7 +124,10 @@ export type EditorScreenProps = {
    */
   onSongEditor?: (editor: SongEditor | null) => void;
   /** Reads a MIDI clip's notes for 「見比べて選ぶ」 (D11). Stable. */
-  engine?: Pick<EngineCommands, 'midiNotes'> | null;
+  engine?:
+    | (Pick<EngineCommands, 'midiNotes'> &
+        Partial<Pick<EngineCommands, 'peaks'>>)
+    | null;
   /** Plays a version of a MIDI clip there. Stable. */
   versionPlayer?: VersionPlayer | null;
   /** Proposals waiting for this device to decide (#216: the 受信箱 badge). */
