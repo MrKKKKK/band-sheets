@@ -15,8 +15,7 @@ import {
   type ClipPlace,
 } from './engine/timeline';
 import {
-  formatAt,
-  formatBarBeat,
+  clipPlaceFields,
   MIDI_KIND,
   RETURN_KIND,
   isClipTrack,
@@ -426,7 +425,8 @@ export function snapTick(song: EngineSong, tick: number): number {
 
 /**
  * The beat start one beat (or, with `bar`, one bar: the same beat, or the
- * bar's last when it has fewer) before / after the beat `tick` is in.
+ * bar's last when it has fewer) before / after `tick`; off the beat, the
+ * beat it is in is the one before.
  */
 export function stepTick(
   song: EngineSong,
@@ -446,7 +446,9 @@ export function stepTick(
   }
   if (dir > 0) return nextBeat(song, tick);
   const start = tickOf(song, p);
-  return start === 0 ? 0 : beatStart(song, start - 1);
+  // Off the beat: the beat it is in comes first.
+  if (start < tick || start === 0) return start;
+  return beatStart(song, start - 1);
 }
 
 /** Ticks → frames at the song's tempo (rounded). */
@@ -478,21 +480,31 @@ export function shapeOf(c: ArrangeClip): ClipShape {
   };
 }
 
-/** The clip moved to the beat nearest `tick` (not before 1.1), on `track`. */
+/**
+ * The clip moved to the beat nearest `tick` (not before 1.1), on `track`;
+ * `fine` (D14) = to `tick` itself, off the beat too.
+ */
 export function movedShape(
   c: ArrangeClip,
   song: EngineSong,
   tick: number,
   track: string,
+  fine = false,
 ): ClipShape {
-  return { ...shapeOf(c), tick: snapTick(song, tick), track };
+  const to = fine ? Math.max(0, Math.round(tick)) : snapTick(song, tick);
+  return { ...shapeOf(c), tick: to, track };
 }
+
+/** The shortest a fine trim leaves a clip. */
+const SHORTEST_SEC = 0.01;
 
 /**
  * The clip with its start or end moved to the beat nearest `tick`: never
  * shorter than a beat (of the bar it starts in), its start never before
  * the blob's first frame (nor 1.1), its end never past the blob's last
- * (`blobFrames`; unknown = it can only get shorter).
+ * (`blobFrames`; unknown = it can only get shorter). `fine` (D14) = to
+ * `tick` itself, 10 ms long at least. A clip played backwards begins with
+ * the end of its range, so its start moves that end and its end `in`.
  */
 export function trimmedShape(
   c: ArrangeClip,
@@ -500,52 +512,78 @@ export function trimmedShape(
   edge: 'start' | 'end',
   tick: number,
   blobFrames?: number,
+  fine = false,
 ): ClipShape {
   const shape = shapeOf(c);
   const { rate } = c;
+  const reverse = Boolean(c.place.clip.reverse) && !c.midi;
   // A MIDI clip is kept in ticks: exact.
   const toTicks = (frames: number) =>
     c.midi ? frames : framesToTicks(frames, rate, song.tempo);
   const toFrames = (ticks: number) =>
     c.midi ? ticks : ticksToFrames(ticks, rate, song.tempo);
   const slack = c.midi ? 0 : SLACK;
+  const shortest = Math.min(
+    shape.len,
+    Math.max(1, Math.ceil(rate * SHORTEST_SEC)),
+  );
+  // How much more of the blob there is before and after the range.
+  const after =
+    blobFrames === undefined
+      ? 0
+      : Math.max(0, blobFrames - shape.in - shape.len);
+  const [room, roomAtEnd] = reverse ? [after, shape.in] : [shape.in, after];
   if (edge === 'end') {
-    const most =
-      blobFrames === undefined
-        ? shape.len
-        : Math.max(shape.len, blobFrames - shape.in);
-    const least = Math.min(
-      shape.len,
-      toFrames(nextBeat(song, c.tick) - c.tick),
-    );
+    const least = fine
+      ? shortest
+      : Math.min(shape.len, toFrames(nextBeat(song, c.tick) - c.tick));
+    const to = fine ? Math.round(tick) : snapTick(song, tick);
     const len = Math.min(
-      most,
-      Math.max(least, toFrames(snapTick(song, tick) - c.tick)),
+      shape.len + roomAtEnd,
+      Math.max(least, toFrames(to - c.tick)),
     );
-    return { ...shape, len, ticks: toTicks(len) };
+    return {
+      ...shape,
+      in: reverse ? shape.in + shape.len - len : shape.in,
+      len,
+      ticks: toTicks(len),
+    };
   }
-  // The start: on a beat, within the blob, a beat before the end at least.
-  // Checked in whole frames (as the line keeps them), a frame or two of
-  // rounding allowed: a beat is rarely a whole number of frames.
-  const fits = (start: number) => {
-    const moved = toFrames(start - c.tick);
-    const beat = toFrames(nextBeat(song, start) - start);
-    return (
-      shape.in + moved >= -slack &&
-      shape.len - moved >= Math.min(shape.len, beat) - slack
-    );
-  };
-  let start = snapTick(song, tick);
-  while (start < c.tick && !fits(start)) start = nextBeat(song, start);
-  while (start > c.tick && !fits(start)) start = stepTick(song, start, -1);
+  let start: number;
+  if (fine) {
+    const first = Math.max(0, Math.ceil(c.tick - toTicks(room)));
+    const last = Math.floor(c.tick + toTicks(shape.len - shortest));
+    start = Math.max(first, Math.min(last, Math.round(tick)));
+  } else {
+    // On a beat, within the blob, a beat before the end at least. Checked in
+    // whole frames (as the line keeps them), a frame or two of rounding
+    // allowed: a beat is rarely a whole number of frames.
+    const fits = (at: number) => {
+      const moved = toFrames(at - c.tick);
+      const beat = toFrames(nextBeat(song, at) - at);
+      return (
+        room + moved >= -slack &&
+        shape.len - moved >= Math.min(shape.len, beat) - slack
+      );
+    };
+    start = snapTick(song, tick);
+    // A clip off the beat may have no beat to go to on that side.
+    if (start < c.tick) {
+      while (start < c.tick && !fits(start)) start = nextBeat(song, start);
+      if (start > c.tick) return shape;
+    } else {
+      while (start > c.tick && !fits(start)) start = stepTick(song, start, -1);
+      if (start < c.tick) return shape;
+    }
+  }
   if (start === c.tick) return shape;
-  const inFrames = Math.max(0, shape.in + toFrames(start - c.tick));
-  const len = shape.len - (inFrames - shape.in);
+  const moved = Math.max(-room, toFrames(start - c.tick));
+  const len = shape.len - moved;
   if (len < 1) return shape;
   return {
     ...shape,
     tick: start,
-    in: inFrames,
+    in: reverse ? shape.in : shape.in + moved,
     len,
     ticks: toTicks(len),
   };
@@ -565,9 +603,8 @@ export function shapeLine(
   const changes: Record<string, string | undefined> = {};
   if (shape.tick !== c.tick) {
     const place = placeOfTick(song, shape.tick);
-    const at = atOfPlace(song, place);
-    changes.bar = formatBarBeat(place);
-    changes.at = at && formatAt(at);
+    const off = shape.tick - tickOf(song, place);
+    Object.assign(changes, clipPlaceFields(atOfPlace(song, place), place, off));
   }
   if (shape.in !== clip.in) changes.in = String(shape.in);
   if (shape.len !== clip.len) changes.len = String(shape.len);

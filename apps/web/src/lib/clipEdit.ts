@@ -1,0 +1,351 @@
+/**
+ * Editing a clip beyond moving and trimming it (D14, #335; docs/
+ * clip-edit-design.md): split, duplicate, and what happens at a clip's two
+ * ends when it plays (written fades, crossfades, seams). Pure; each edit
+ * gives the lines of ONE text edit. Crossfades and seams are never written:
+ * they are worked out from the lines each time (`clipEdges`), so every
+ * device gets the same ones and they follow a clip that moves.
+ */
+import {
+  framesToTicks,
+  shapeLine,
+  ticksToFrames,
+  type ArrangeClip,
+} from './arrange';
+import { textHash } from './drive/songSync';
+import { atOfPlace, placeOfTick, tickOf } from './engine/timeline';
+import type { EngineSong } from './engine/songParts';
+import {
+  clipPlaceFields,
+  formatFade,
+  setClipFields,
+  TIMELINE_ID,
+  type ClipFade,
+  type FadeCurve,
+  type TimelineClip,
+} from './timeline';
+
+/** Frames of rounding between places that are meant to be the same. */
+const SLACK = 2;
+/** Neither side of a split may be shorter. */
+const SHORTEST_SEC = 0.01;
+/** How long the engine swaps the two sides of a seam. */
+const SEAM_SEC = 0.005;
+
+/**
+ * The id of a clip made from `id`: `<id>-s2` (split) / `<id>-c2` (copy), the
+ * first number not taken. Never random: two people who split one clip at
+ * once then meet on one id, and get one right side to choose instead of two
+ * that both sound. Named after the clip it came from, so that two people
+ * who split different clips never meet.
+ */
+export function madeId(
+  id: string,
+  how: 's' | 'c',
+  taken: ReadonlySet<string>,
+): string {
+  for (let n = 2; ; n++) {
+    const made = `${id}-${how}${n}`;
+    // Cut short it could be another clip's: its hash stands for it.
+    const fits = TIMELINE_ID.test(made)
+      ? made
+      : `x${textHash(id)}${textHash(`${id}#`)}-${how}${n}`;
+    if (!taken.has(fits)) return fits;
+  }
+}
+
+/** `at` / `bar` / `tick` of a clip that starts at `tick`. */
+function placeAt(song: EngineSong, tick: number) {
+  const place = placeOfTick(song, tick);
+  return clipPlaceFields(
+    atOfPlace(song, place),
+    place,
+    tick - tickOf(song, place),
+  );
+}
+
+/** A fade of a clip that is now `len` long: no longer than it. */
+function fadeWithin(fade: ClipFade | undefined, len: number) {
+  return fade && formatFade({ ...fade, frames: Math.min(fade.frames, len) });
+}
+
+export interface SplitClip {
+  /** The clip's own line, now only its first part. */
+  left: string;
+  /** The new line of the rest. */
+  right: string;
+  rightId: string;
+}
+
+/**
+ * The clip cut in two at `tick` (a whole tick: both sides are counted from
+ * it, so they meet); undefined when it is not inside the clip. The fade in
+ * stays on the left, the fade out on the right; everything else is on both.
+ */
+export function splitClip(
+  c: ArrangeClip,
+  song: EngineSong,
+  tick: number,
+  taken: ReadonlySet<string>,
+): SplitClip | undefined {
+  const { clip } = c.place;
+  const at = Math.round(tick);
+  const start = clip.in ?? 0;
+  const len = clip.len ?? 0;
+  const first = c.midi
+    ? at - c.tick
+    : ticksToFrames(at - c.tick, c.rate, song.tempo);
+  const shortest = Math.max(1, Math.ceil(c.rate * SHORTEST_SEC));
+  if (first < shortest || len - first < shortest) return undefined;
+  const rest = len - first;
+  // Played backwards, what is heard first is the end of the range.
+  const [leftIn, rightIn] =
+    clip.reverse && !c.midi ? [start + rest, start] : [start, start + first];
+  const rightId = madeId(clip.id, 's', taken);
+  const left = setClipFields(clip, {
+    ...(leftIn === start ? {} : { in: String(leftIn) }),
+    len: String(first),
+    ...(clip.fadeIn ? { fadein: fadeWithin(clip.fadeIn, first) } : {}),
+    fadeout: undefined,
+  });
+  const right = setClipFields(
+    { ...clip, id: rightId },
+    {
+      ...placeAt(song, at),
+      in: String(rightIn),
+      len: String(rest),
+      fadein: undefined,
+      ...(clip.fadeOut ? { fadeout: fadeWithin(clip.fadeOut, rest) } : {}),
+    },
+  );
+  return { left, right, rightId };
+}
+
+/**
+ * A copy of the clip right behind it: as many whole beats later as it is
+ * long (a beat at least), as far off the beat as the clip itself.
+ */
+export function duplicateClip(
+  c: ArrangeClip,
+  song: EngineSong,
+  taken: ReadonlySet<string>,
+): { line: string; id: string; tick: number } {
+  const { clip } = c.place;
+  const place = placeOfTick(song, c.tick);
+  const beat = tickOf(song, place);
+  const slack = c.midi ? 0 : framesToTicks(SLACK, c.rate, song.tempo);
+  const end = beat + c.ticks - slack;
+  let to = tickOf(song, { bar: place.bar, beat: place.beat + 1 });
+  if (end > to) {
+    const last = placeOfTick(song, end);
+    to = tickOf(song, last);
+    if (to < end) to = tickOf(song, { bar: last.bar, beat: last.beat + 1 });
+  }
+  const tick = to + (c.tick - beat);
+  const id = madeId(clip.id, 'c', taken);
+  return {
+    line: setClipFields({ ...clip, id }, placeAt(song, tick)),
+    id,
+    tick,
+  };
+}
+
+/** The clip's line put onto the nearest beat; undefined when it is on one. */
+export function onBeatLine(
+  c: ArrangeClip,
+  song: EngineSong,
+  tick: number,
+): string | undefined {
+  const { clip } = c.place;
+  return shapeLine(c, song, {
+    tick,
+    ticks: c.ticks,
+    in: clip.in ?? 0,
+    len: clip.len ?? 0,
+    track: clip.track,
+  });
+}
+
+/** What happens at one end of a clip when it plays. */
+export type ClipEdge =
+  /** Nothing: the engine keeps the cut from clicking by itself. */
+  | { kind: 'plain' }
+  /** A fade its line writes (`frames` 0 = 「フェードなし」). */
+  | { kind: 'written'; frames: number; curve: FadeCurve }
+  /** Crossfaded with the clip `with`, which it overlaps. */
+  | { kind: 'cross'; frames: number; curve: FadeCurve; with: string }
+  /** It goes on in the clip `with`: one sound that was split. */
+  | { kind: 'join'; with: string };
+
+export interface ClipEdges {
+  start: ClipEdge;
+  end: ClipEdge;
+}
+
+/** Where two clips of a track sound at once. */
+export interface ClipOverlap {
+  /** The one that begins first, and the other. */
+  first: string;
+  second: string;
+  /** Ticks. */
+  from: number;
+  to: number;
+  /**
+   * `cross` = the ends there fade unless their lines say otherwise;
+   * `inside` = one lies within the other, `many` = a third clip sounds
+   * there too: both as they are.
+   */
+  state: 'cross' | 'inside' | 'many';
+}
+
+/** An audio clip that sounds, as `clipEdges` reads it. */
+export interface EdgeClip {
+  clip: TimelineClip;
+  tick: number;
+  /** Its file's rate; unknown = only its written fades count. */
+  rate?: number;
+}
+
+interface Span {
+  clip: TimelineClip;
+  in: number;
+  len: number;
+  rate: number;
+  from: number;
+  to: number;
+  slack: number;
+}
+
+const written = (fade: ClipFade | undefined): ClipEdge =>
+  fade ? { kind: 'written', ...fade } : { kind: 'plain' };
+
+/** The file's frame heard `frames` after the clip's start. */
+function heardAt(s: Span, frames: number): number {
+  return s.clip.reverse ? s.in + s.len - frames : s.in + frames;
+}
+
+const near = (a: number, b: number, slack: number) => Math.abs(a - b) <= slack;
+
+/** They play one sound on, side by side: `b` begins where `a` stops. */
+function seam(a: Span, b: Span): boolean {
+  const shortest = a.rate * SEAM_SEC;
+  return (
+    a.clip.blob === b.clip.blob &&
+    Boolean(a.clip.reverse) === Boolean(b.clip.reverse) &&
+    near(a.to, b.from, a.slack) &&
+    near(heardAt(a, a.len), heardAt(b, 0), SLACK) &&
+    !a.clip.fadeOut &&
+    !b.clip.fadeIn &&
+    a.len >= shortest &&
+    b.len >= shortest
+  );
+}
+
+/** Two fades no longer together than the clip (`len` frames). */
+function fitted({ start, end }: ClipEdges, len: number): ClipEdges {
+  const framesOf = (e: ClipEdge) => ('frames' in e ? e.frames : 0);
+  const sum = framesOf(start) + framesOf(end);
+  if (sum <= len) return { start, end };
+  const fit = (e: ClipEdge): ClipEdge =>
+    'frames' in e ? { ...e, frames: Math.floor((e.frames * len) / sum) } : e;
+  return { start: fit(start), end: fit(end) };
+}
+
+/**
+ * What happens at the ends of the clips that sound on ONE track (audio, not
+ * muted), and where they overlap (docs/clip-edit-design.md §3):
+ *
+ * - Two that overlap with one's end and the other's beginning crossfade over
+ *   all of it, unless a third sounds there too. The same place of one file
+ *   fades straight (its sum stays level), other sounds `fast`.
+ * - What a line writes wins at that end; 0 = no fade there.
+ * - Two sides of a split are a seam, as long as nothing else is at it.
+ */
+export function clipEdges(
+  clips: readonly EdgeClip[],
+  tempo: number,
+): { edges: Map<string, ClipEdges>; overlaps: ClipOverlap[] } {
+  const edges = new Map<string, ClipEdges>();
+  const spans: Span[] = [];
+  for (const { clip, tick, rate } of clips) {
+    edges.set(clip.id, {
+      start: written(clip.fadeIn),
+      end: written(clip.fadeOut),
+    });
+    if (rate === undefined) continue;
+    const len = clip.len ?? 0;
+    spans.push({
+      clip,
+      in: clip.in ?? 0,
+      len,
+      rate,
+      from: tick,
+      to: tick + framesToTicks(len, rate, tempo),
+      slack: framesToTicks(SLACK, rate, tempo),
+    });
+  }
+  spans.sort((a, b) => a.from - b.from);
+  /** How long both sound, more than a rounding's worth. */
+  const together = (a: Span, b: Span) => {
+    const from = Math.max(a.from, b.from);
+    const to = Math.min(a.to, b.to);
+    return to - from > Math.max(a.slack, b.slack) ? { from, to } : undefined;
+  };
+  const overlaps: ClipOverlap[] = [];
+  const pairs: [Span, Span][] = [];
+  spans.forEach((a, i) => {
+    for (const b of spans.slice(i + 1)) {
+      if (b.from > a.to + a.slack) break;
+      pairs.push([a, b]);
+      const both = together(a, b);
+      if (!both) continue;
+      const inside = b.to <= a.to + a.slack || b.from <= a.from + a.slack;
+      const many = spans.some(
+        (c) =>
+          c !== a &&
+          c !== b &&
+          Math.min(c.to, both.to) - Math.max(c.from, both.from) > c.slack,
+      );
+      const state = inside ? 'inside' : many ? 'many' : 'cross';
+      overlaps.push({
+        first: a.clip.id,
+        second: b.clip.id,
+        ...both,
+        state,
+      });
+      if (state !== 'cross') continue;
+      const framesIn = (s: Span) =>
+        Math.min(s.len, ticksToFrames(both.to - both.from, s.rate, tempo));
+      const same =
+        a.clip.blob === b.clip.blob &&
+        Boolean(a.clip.reverse) === Boolean(b.clip.reverse) &&
+        near(heardAt(a, a.len - framesIn(a)), heardAt(b, 0), SLACK);
+      const curve: FadeCurve = same ? 'line' : 'fast';
+      if (!a.clip.fadeOut)
+        edges.get(a.clip.id)!.end = {
+          kind: 'cross',
+          frames: framesIn(a),
+          curve,
+          with: b.clip.id,
+        };
+      if (!b.clip.fadeIn)
+        edges.get(b.clip.id)!.start = {
+          kind: 'cross',
+          frames: framesIn(b),
+          curve,
+          with: a.clip.id,
+        };
+    }
+  });
+  for (const [a, b] of pairs) {
+    const end = edges.get(a.clip.id)!;
+    const start = edges.get(b.clip.id)!;
+    if (end.end.kind !== 'plain' || start.start.kind !== 'plain') continue;
+    if (!seam(a, b)) continue;
+    end.end = { kind: 'join', with: b.clip.id };
+    start.start = { kind: 'join', with: a.clip.id };
+  }
+  for (const { clip } of clips)
+    edges.set(clip.id, fitted(edges.get(clip.id)!, clip.len ?? 0));
+  return { edges, overlaps };
+}

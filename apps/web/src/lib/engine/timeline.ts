@@ -166,7 +166,7 @@ export function resolveClips(song: Song, engine: EngineSong): ClipPlace[] {
               : undefined;
     return {
       clip,
-      ...(place ? { tick: tickOf(engine, place) } : {}),
+      ...(place ? { tick: tickOf(engine, place) + (clip.tick ?? 0) } : {}),
       ...(atBar ? { atBar } : {}),
       check,
       canFollow: atBar !== undefined,

@@ -22,6 +22,9 @@
  *   kept, values that do not read count as absent.
  * - A `midi` track's clips (D11, #340, docs/midi-design.md §2) hold a
  *   `<sha256>.mid`; their `in` / `len` are ticks (960 a quarter), not frames.
+ * - `tick: 480` puts a clip that much behind the beat of `at` / `bar`;
+ *   `fadein: 4800` / `fadeout: 24000 fast` (frames, a curve) and
+ *   `reverse: 1` are an audio clip's (D14, docs/clip-edit-design.md §2).
  * - A repeated id is read too, marked `duplicate` (not played).
  * - `{x_mix: <channel> | gain: -3.5 | pan: L20 | send: rv -12, dl -18}`
  *   (D7-1) is one channel's mix; its channel (`isMixChannel`) is its id.
@@ -99,6 +102,19 @@ export interface TimelineTrack {
   duplicate?: true;
 }
 
+/**
+ * How a fade rises: `line` evenly, `fast` most of it first, `slow` most of it
+ * last (a fade out falls the mirrored way: `fast` stays up long).
+ */
+export type FadeCurve = 'line' | 'fast' | 'slow';
+export const FADE_CURVES: readonly FadeCurve[] = ['line', 'fast', 'slow'];
+
+export interface ClipFade {
+  /** Frames of the blob; 0 = no fade, also where clips overlap. */
+  frames: number;
+  curve: FadeCurve;
+}
+
 export interface TimelineClip {
   id: string;
   /** The id of its track ('' when not written). */
@@ -109,6 +125,8 @@ export interface TimelineClip {
   at?: ClipAt;
   /** `bar`: where it was put, from the song's start. */
   bar?: BarBeat;
+  /** Ticks (960 a quarter) behind that beat (D14). */
+  tick?: number;
   /** Start inside the blob, in sample frames (a `.mid`: ticks). */
   in?: number;
   /** Length in sample frames (a `.mid`: ticks). */
@@ -118,6 +136,11 @@ export interface TimelineClip {
   /** dB. */
   gain?: number;
   mute: boolean;
+  /** Fades at the ends as heard (D14; absent = none written). */
+  fadeIn?: ClipFade;
+  fadeOut?: ClipFade;
+  /** Its range is played backwards (D14). */
+  reverse?: true;
   /** Recorded over a loop: which pass it was, from 1 (D11). */
   pass?: number;
   /** `[key, value]` after the third field, as written (keys lowercased). */
@@ -301,6 +324,33 @@ export function formatAt(at: ClipAt): string {
   return `${at.label}#${at.n} ${formatBarBeat(at)}`;
 }
 
+/** "4800" → an even fade, "4800 fast" → with that curve. */
+export function parseFade(text: string): ClipFade | undefined {
+  const m = /^(\d{1,12})(?:\s+(fast|slow))?$/i.exec(text);
+  if (!m) return undefined;
+  const curve = (m[2]?.toLowerCase() ?? 'line') as FadeCurve;
+  return { frames: Number(m[1]), curve };
+}
+
+export function formatFade({ frames, curve }: ClipFade): string {
+  return curve === 'line' || frames === 0
+    ? String(frames)
+    : `${frames} ${curve}`;
+}
+
+/** A clip's place as its line writes it, for `setClipFields`. */
+export function clipPlaceFields(
+  at: ClipAt | undefined,
+  bar: BarBeat,
+  tick: number,
+): { at?: string; bar: string; tick?: string } {
+  return {
+    at: at && formatAt(at),
+    bar: formatBarBeat(bar),
+    tick: tick > 0 ? String(tick) : undefined,
+  };
+}
+
 /** Characters a field may not hold (they would break the line). */
 function cleanField(text: string): string {
   return text.replace(/[|{}\r\n]/g, '').trim();
@@ -370,7 +420,14 @@ export function readClip(
     seen.add(key);
     if (key === 'at') clip.at = parseAt(v);
     else if (key === 'bar') clip.bar = parseBarBeat(v);
-    else if (key === 'in' && INTEGER.test(v)) clip.in = Number(v);
+    else if (key === 'tick' && INTEGER.test(v) && Number(v) > 0)
+      clip.tick = Number(v);
+    else if (key === 'fadein' || key === 'fadeout') {
+      const fade = parseFade(v);
+      if (fade) clip[key === 'fadein' ? 'fadeIn' : 'fadeOut'] = fade;
+    } else if (key === 'reverse') {
+      if (v === '1') clip.reverse = true;
+    } else if (key === 'in' && INTEGER.test(v)) clip.in = Number(v);
     else if (key === 'len' && INTEGER.test(v)) clip.len = Number(v);
     else if (key === 'rate' && INTEGER.test(v) && Number(v) > 0)
       clip.rate = Number(v);
@@ -649,6 +706,22 @@ export function replaceLines(
     taken.add(at);
     lines[at] = next;
   }
+  return lines.join(eol);
+}
+
+/**
+ * `text` with its first line equal to `line` replaced by `next`, one line
+ * each; null when it is not there.
+ */
+export function replaceWithLines(
+  text: string,
+  line: string,
+  next: readonly string[],
+): string | null {
+  const { lines, eol } = linesOf(text);
+  const at = lines.indexOf(line);
+  if (at < 0) return null;
+  lines.splice(at, 1, ...next);
   return lines.join(eol);
 }
 
