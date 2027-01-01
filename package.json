@@ -23,8 +23,8 @@
     "tauri": "npm run tauri -w apps/desktop --"
   },
   "devDependencies": {
-    "oxlint": "^1.96.0",
-    "prettier": "^3.10.1"
+    "oxlint": "^1.100.0",
+    "prettier": "^3.10.3"
   },
   "overrides": {
     "minimatch": "^11.0.1"
