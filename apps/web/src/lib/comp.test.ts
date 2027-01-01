@@ -141,6 +141,45 @@ describe('chooseRange', () => {
     expect(find(s, 'one-p7680').place.clip.gain).toBe(3);
   });
 
+  it('keeps the level on both sides of a piece that is cut', () => {
+    let s = choose(song(TWO), 'one', 2, 8);
+    s = read(s.text.replace(/(one-p3840.*)}/, '$1 | gain: 3}'));
+    s = choose(s, 'two', 4, 5);
+    expect(
+      s.clips
+        .filter((c) => c.place.clip.id.startsWith('one-p'))
+        .map((c) => c.place.clip.gain),
+    ).toEqual([3, 3]);
+  });
+
+  it('meets what goes on behind a take that ends within a tick', () => {
+    const s = choose(
+      song([
+        TWO[1],
+        `{x_clip: in | t1 | ${C} | bar: 3.1 | in: 0 | len: 192014 | rate: 48000 | mute: 1}`,
+      ]),
+      'in',
+    );
+    const on = s.clips
+      .filter((c) => !c.place.clip.mute)
+      .sort((x, y) => x.tick - y.tick);
+    expect(on.map((c) => [c.tick, c.tick + c.ticks])).toEqual([
+      [0, 2 * BAR],
+      [2 * BAR, 4 * BAR],
+      [4 * BAR, 8 * BAR],
+    ]);
+  });
+
+  it('leaves a short clip beside the range alone', () => {
+    const short = `{x_clip: s | t1 | ${C} | bar: 2.1 | in: 0 | len: 500 | rate: 48000}`;
+    const s = song([TWO[0], short]);
+    const next = done(
+      s,
+      chooseRange(s.clips, find(s, 'one'), s.engine, s.ids, BAR + 20, 2 * BAR),
+    );
+    expect(find(next, 's').place.clip.mute).toBe(false);
+  });
+
   it('gives a fade to the piece that has that end', () => {
     const faded = [
       TWO[0].replace(' | mute', ' | fadein: 4800 | fadeout: 9600 slow | mute'),
@@ -194,6 +233,12 @@ describe('chooseRange', () => {
 });
 
 describe('clearRange', () => {
+  it('does nothing for an empty range', () => {
+    const s = song(TWO);
+    expect(clearRange(s.clips, s.engine, BAR, BAR, s.ids)).toEqual([]);
+    expect(clearRange(s.clips, s.engine, 2 * BAR, BAR, s.ids)).toEqual([]);
+  });
+
   it('leaves what lies outside of a new take heard', () => {
     const s = song([TWO[1]]);
     const next = done(
@@ -278,6 +323,42 @@ describe('moveBoundary', () => {
     expect(heard(move(cleared(), 'in', 'two-p15360', 7, 480000))[1]).toBe(
       'in@3-6',
     );
+  });
+
+  it('is exact to a tick on MIDI clips', () => {
+    const midi = (id: string, bar: number) =>
+      `{x_clip: ${id} | m1 | ${MID} | bar: ${bar}.1 | in: 0 | len: 3840}`;
+    const s = song([midi('x', 1), midi('y', 2)]);
+    const next = done(
+      s,
+      moveBoundary(
+        s.on('m1'),
+        find(s, 'x', 'm1'),
+        find(s, 'y', 'm1'),
+        BAR - 1,
+        s.engine,
+        s.ids,
+      ),
+    );
+    // `y` begins with its file: it cannot go further to the left.
+    expect(heard(next, 'm1')).toEqual(['x@1-2', 'y@2-3']);
+    const later = read(s.text.replace('bar: 2.1 | in: 0', 'bar: 2.1 | in: 9'));
+    const moved = done(
+      later,
+      moveBoundary(
+        later.on('m1'),
+        find(later, 'x', 'm1'),
+        find(later, 'y', 'm1'),
+        BAR - 1,
+        later.engine,
+        later.ids,
+      ),
+    );
+    const on = moved.on('m1').filter((c) => !c.place.clip.mute);
+    expect(on.map((c) => [c.tick, c.ticks])).toEqual([
+      [0, BAR - 1],
+      [BAR - 1, BAR + 1],
+    ]);
   });
 
   it('never takes a pass of a loop past its line', () => {

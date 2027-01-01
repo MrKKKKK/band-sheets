@@ -14,15 +14,15 @@ import { formatFade, setClipFields, type ClipFade } from './timeline';
 /** What becomes of a line: these in its place (none = it goes). */
 export type LineGroup = readonly [line: string, next: readonly string[]];
 
-/** Frames of rounding between places that are meant to be the same. */
-const SLACK = 2;
+/** Frames of rounding between places that are meant to be the same; ticks (MIDI) are exact. */
+const slackOf = (c: ArrangeClip) => (c.midi ? 0 : 2);
 /** What a cut leaves that is shorter goes too. */
 const SHORTEST_SEC = 0.01;
 
 /** Part of a take that is heard. `a` / `b` count frames from where the take begins to sound. */
 interface Region {
   take: ArrangeClip;
-  /** The line it is written from: its own, or its take's for a new one. */
+  /** The line it is written from: its own, or for a new one the one it is like. */
   clip: ArrangeClip;
   /** It is a line already (not the take itself, heard whole). */
   piece: boolean;
@@ -67,9 +67,10 @@ function within(c: ArrangeClip, take: ArrangeClip, tempo: number): boolean {
   )
     return false;
   const a = offsetIn(c, take);
-  if (a < -SLACK || a + lenOf(c) > lenOf(take) + SLACK) return false;
+  const slack = slackOf(c);
+  if (a < -slack || a + lenOf(c) > lenOf(take) + slack) return false;
   const off = take.tick + toTicks(take, a, tempo) - c.tick;
-  return Math.abs(off) <= (c.midi ? 0 : toTicks(c, SLACK, tempo) + 1);
+  return Math.abs(off) <= (c.midi ? 0 : toTicks(c, slack, tempo) + 1);
 }
 
 /** The takes of a track, and which one each piece is cut from. */
@@ -147,8 +148,8 @@ function regionsOf(clips: readonly ArrangeClip[], takes: Takes): Region[] {
 function cut(r: Region, from: number, to: number, tempo: number): Region[] {
   const { take } = r;
   const end = r.from + toTicks(take, r.b - r.a, tempo);
-  const slack = take.midi ? 0 : toTicks(take, SLACK, tempo);
-  if (end <= from + slack || r.from >= to - slack) return [r];
+  const slack = toTicks(take, slackOf(take), tempo);
+  if (to <= from || end <= from + slack || r.from >= to - slack) return [r];
   const at = (tick: number) => toFrames(take, tick - take.tick, tempo);
   const left = { ...r, b: Math.min(r.b, at(from)), fadeOut: undefined };
   const right = {
@@ -158,8 +159,8 @@ function cut(r: Region, from: number, to: number, tempo: number): Region[] {
     fadeIn: undefined,
   };
   const keep = [left, right].filter((x) => x.b - x.a >= shortestOf(take));
-  // One line goes on as one of the two; the other is a new one.
-  return keep.map((x, i) => (i > 0 ? { ...x, clip: take, piece: false } : x));
+  // One line goes on as one of the two; the other is a new one like it.
+  return keep.map((x, i) => (i > 0 ? { ...x, piece: false } : x));
 }
 
 const sameFade = (x: ClipFade | undefined, y: ClipFade | undefined) =>
@@ -173,7 +174,7 @@ function joined(regions: readonly Region[]): Region[] {
     const x = out.at(-1);
     const one =
       x &&
-      Math.abs(x.b - y.a) <= SLACK &&
+      Math.abs(x.b - y.a) <= slackOf(y.take) &&
       !x.fadeOut &&
       !y.fadeIn &&
       gainOf(x) === gainOf(y);
@@ -253,8 +254,8 @@ function write(
     const [only] = own;
     const whole =
       own.length === 1 &&
-      only.a <= a + SLACK &&
-      only.b >= b - SLACK &&
+      only.a <= a + slackOf(take) &&
+      only.b >= b - slackOf(take) &&
       gainOf(only) === (clip.gain ?? 0) &&
       sameFade(only.fadeIn, clip.fadeIn) &&
       sameFade(only.fadeOut, clip.fadeOut);
@@ -337,13 +338,13 @@ export function chooseRange(
   song: EngineSong,
   ids: ReadonlySet<string>,
   from = take.tick,
-  to = Math.ceil(endOf(take)),
+  to = Math.floor(endOf(take)),
 ): LineGroup[] {
   const { tempo } = song;
   const before = regionsOf(clips, takesOf(clips, tempo));
   const len = lenOf(take);
   const at = (tick: number) => toFrames(take, tick - take.tick, tempo);
-  const last = Math.ceil(endOf(take));
+  const last = Math.floor(endOf(take));
   const inTake = (tick: number) => Math.min(last, Math.max(take.tick, tick));
   let [start, end] = [inTake(from), inTake(to)];
   if (at(end) - at(start) < shortestOf(take)) return [];
@@ -354,6 +355,7 @@ export function chooseRange(
     if (r.take === take) continue;
     const first = r.from;
     const stop = Math.round(r.from + toTicks(r.take, r.b - r.a, tempo));
+    if (stop <= wantedStart || wantedEnd <= first) continue;
     const short = toTicks(r.take, shortestOf(r.take), tempo) + 1;
     if (first < wantedStart && wantedStart < first + short)
       start = Math.min(start, inTake(first));
@@ -361,16 +363,19 @@ export function chooseRange(
       end = Math.max(end, inTake(stop));
   }
   const a = start === take.tick ? 0 : at(start);
-  const b = end === last ? len : Math.min(len, at(end));
   const others = before
     .filter((r) => r.take !== take)
     .flatMap((r) => cut(r, start, end, tempo));
+  // All of it to its last frame, unless another one goes on right behind: that
+  // one begins on a whole tick, where this one has to stop.
+  const goesOn = others.some((r) => r.from === end);
+  const b = end === last && !goesOn ? len : Math.min(len, at(end));
   const own = before.filter((r) => r.take === take).sort((x, y) => x.a - y.a);
   const fresh: Region[] = [];
   const { fadeIn, fadeOut } = take.place.clip;
   /** The part `x`…`y`, which nothing of the take is heard of yet. */
   const fill = (x: number, y: number) => {
-    if (y - x <= SLACK) return;
+    if (y - x <= slackOf(take)) return;
     const tick =
       x === 0
         ? take.tick
