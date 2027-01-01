@@ -21,7 +21,7 @@
     "perf:mic": "playwright test -c playwright.perf.config.ts"
   },
   "dependencies": {
-    "@coderline/alphatab": "1.9.0",
+    "@coderline/alphatab": "1.10.0",
     "@fontsource/jetbrains-mono": "^5.3.0",
     "@fontsource/noto-sans-jp": "^5.3.1",
     "fft.js": "4.0.4",
