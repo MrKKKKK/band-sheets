@@ -39,6 +39,17 @@ const SHORTEST_SEC = 0.01;
 const SEAM_SEC = 0.005;
 
 /**
+ * `id` with `tail` behind it, or, when that is too long for an id, its hash
+ * with it: cut short it could be another clip's.
+ */
+export function clipIdOrHash(id: string, tail: string): string {
+  const made = `${id}${tail}`;
+  return TIMELINE_ID.test(made)
+    ? made
+    : `x${textHash(id)}${textHash(`${id}#`)}${tail}`;
+}
+
+/**
  * The id of a clip made from `id`: `<id>-s2` (split) / `<id>-c2` (copy), the
  * first number not taken. Never random: two people who split one clip at
  * once then meet on one id, and get one right side to choose instead of two
@@ -51,17 +62,13 @@ export function madeId(
   taken: ReadonlySet<string>,
 ): string {
   for (let n = 2; ; n++) {
-    const made = `${id}-${how}${n}`;
-    // Cut short it could be another clip's: its hash stands for it.
-    const fits = TIMELINE_ID.test(made)
-      ? made
-      : `x${textHash(id)}${textHash(`${id}#`)}-${how}${n}`;
-    if (!taken.has(fits)) return fits;
+    const made = clipIdOrHash(id, `-${how}${n}`);
+    if (!taken.has(made)) return made;
   }
 }
 
 /** `at` / `bar` / `tick` of a clip that starts at `tick`. */
-function placeAt(song: EngineSong, tick: number) {
+export function placeFieldsAt(song: EngineSong, tick: number) {
   const place = placeOfTick(song, tick);
   return clipPlaceFields(
     atOfPlace(song, place),
@@ -127,7 +134,7 @@ export function splitClip(
   const right = setClipFields(
     { ...clip, id: rightId },
     {
-      ...placeAt(song, at),
+      ...placeFieldsAt(song, at),
       in: String(rightIn),
       len: String(rest),
       ...fades('out', rest),
@@ -159,7 +166,11 @@ export function duplicateClip(
   const tick = to + (c.tick - beat);
   const id = madeId(clip.id, 'c', taken);
   return {
-    line: setClipFields({ ...clip, id }, placeAt(song, tick)),
+    // The copy was not recorded with the others (`rec`, D17).
+    line: setClipFields(
+      { ...clip, id },
+      { ...placeFieldsAt(song, tick), rec: undefined },
+    ),
     id,
     tick,
   };
