@@ -1,19 +1,29 @@
 /**
  * 「▶ これを聞く」 of the version picker (D11, #340, docs/midi-design.md §7):
- * one version of a MIDI clip alone, in the place it has in the song. It
- * plays in an engine project of its own, on its track's sound and channel
- * (without the inserts), while the song is silent; then the transport is put
- * back where it was. No React: Root makes one player, the workspace's frame
+ * one version of a MIDI or an audio clip (D14) alone, in the place it has in
+ * the song. It plays in an engine project of its own, on its track's sound
+ * and channel (without the inserts), while the song is silent; then the
+ * transport is put back where it was. No React: Root makes one player, the workspace's frame
  * attaches the song that is open, the picker plays.
  */
 import { parseSong } from '../parseSong';
+import { songEdges } from '../clipEdit';
+import { audioClip } from '../sync/clipVersions';
 import { midiClip } from '../sync/midiVersions';
 import type { EngineCommands, EngineStatus } from './engine';
 import { engineMidi, type EngineMidiTrack } from './midiTracks';
 import { channelParams, masterGain } from './mix';
 import { secondsAt } from './session';
 import type { EngineSong } from './songParts';
-import { resolveClips } from './timeline';
+import {
+  clipParams,
+  engineClips,
+  resolveClips,
+  type EngineClip,
+} from './timeline';
+
+/** The sync folder does not have the version's file yet. */
+class NotCome extends Error {}
 
 export const AUDITION_PROJECT = 'version';
 const EVERY_MS = 50;
@@ -46,8 +56,8 @@ export interface AuditionState {
   ready: boolean;
   /** The clip line that plays. */
   playing: string | null;
-  /** Why the last one did not: its track or place is not in the song, or what failed. */
-  error: 'cannot' | { message: string } | null;
+  /** Why the last one did not: its track or place is not in the song, its file has not come, or what failed. */
+  error: 'cannot' | 'waiting' | { message: string } | null;
 }
 
 export interface VersionPlayer {
@@ -63,22 +73,36 @@ export interface VersionPlayer {
   setReady(ready: boolean): void;
 }
 
+/** What plays for a version: a MIDI track, or an audio clip. */
+export type Audition = { start: number } & (
+  | { track: EngineMidiTrack; end: number }
+  /** `seconds` = its length (audio is not stretched), rather too long than too short. */
+  | { clip: EngineClip; seconds: number }
+);
+
 /** The version `line` of a clip as the only clip of its track; null = it has no place in the song. */
 export function auditionOf(
   text: string,
   line: string,
   song: EngineSong,
-): { track: EngineMidiTrack; start: number; end: number } | null {
-  const clip = midiClip(line);
+): Audition | null {
+  const clip = midiClip(line) ?? audioClip(line);
   const parsed = parseSong(text);
   if (!clip || !parsed.timeline) return null;
   const alone = {
     ...parsed,
     timeline: { ...parsed.timeline, clips: [{ ...clip, mute: false }] },
   };
-  const track = engineMidi(alone, resolveClips(alone, song)).find(
-    (t) => t.clips.length > 0,
-  );
+  const places = resolveClips(alone, song);
+  // Its written fades only: the clips it would crossfade with are silent.
+  const [audio] = engineClips(places, songEdges(places, song.tempo));
+  if (audio)
+    return {
+      clip: audio,
+      start: audio.tick,
+      seconds: audio.len / (clip.rate ?? 44100),
+    };
+  const track = engineMidi(alone, places).find((t) => t.clips.length > 0);
   if (!track) return null;
   const [{ tick, len }] = track.clips;
   return { track, start: tick, end: tick + len };
@@ -208,7 +232,7 @@ export function createVersionPlayer(
       id: AUDITION_PROJECT,
       gain: masterGain(song.mix?.masterDb ?? 0),
     });
-    const { id, ...rest } = found.track;
+    const id = 'track' in found ? found.track.id : found.clip.track;
     const channel = song.mix?.channels.find(
       (c) => c.kind === 'track' && c.id === id,
     );
@@ -217,14 +241,25 @@ export function createVersionPlayer(
         'channel.set',
         channelParams(AUDITION_PROJECT, { ...channel, sends: {} }),
       );
-    const answer = (await engine.call('midi.set', {
-      project: AUDITION_PROJECT,
-      track: id,
-      ...rest,
-      mute: false,
-    })) as { waiting?: string[]; failed?: { error: string }[] } | null;
-    if (answer?.waiting?.length) throw new Error('the file has not come yet');
-    if (answer?.failed?.length) throw new Error(answer.failed[0].error);
+    let waiting: boolean;
+    if ('track' in found) {
+      const { id: track, ...rest } = found.track;
+      const answer = (await engine.call('midi.set', {
+        project: AUDITION_PROJECT,
+        track,
+        ...rest,
+        mute: false,
+      })) as { waiting?: string[]; failed?: { error: string }[] } | null;
+      waiting = Boolean(answer?.waiting?.length);
+      if (answer?.failed?.length) throw new Error(answer.failed[0].error);
+    } else {
+      const answer = (await engine.call(
+        'clip.set',
+        clipParams(AUDITION_PROJECT, found.clip, false),
+      )) as { waiting?: boolean } | null;
+      waiting = Boolean(answer?.waiting);
+    }
+    if (waiting) throw new NotCome();
     if (loop) await engine.call('transport.loop', { on: false });
     await engine.call('transport.seek', {
       seconds: secondsAt(found.start, bpm),
@@ -233,7 +268,11 @@ export function createVersionPlayer(
     await engine.call('transport.play');
     await h.refresh().catch(() => {});
     // Not in the queue: a stop must not wait for the end.
-    void watch(mine, secondsAt(found.end, bpm) + TAIL_S);
+    const end =
+      'track' in found
+        ? secondsAt(found.end, bpm)
+        : secondsAt(found.start, bpm) + found.seconds;
+    void watch(mine, end + TAIL_S);
   };
 
   const play = (line: string) => {
@@ -247,7 +286,11 @@ export function createVersionPlayer(
         await start(line, mine);
       } catch (e) {
         await putBack();
-        if (mine()) set({ playing: null, error: { message: String(e) } });
+        if (mine())
+          set({
+            playing: null,
+            error: e instanceof NotCome ? 'waiting' : { message: String(e) },
+          });
       }
     });
   };

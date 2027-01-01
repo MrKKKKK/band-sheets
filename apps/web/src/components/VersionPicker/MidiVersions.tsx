@@ -4,17 +4,10 @@
  * notes side by side over the same bars, what the other version lacks framed
  * in yellow; one of them is kept, or both.
  */
-import {
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from 'react';
+import { useId, useMemo, useState } from 'react';
 import { useBlobNotes } from '../../hooks/useBlobPeaks';
 import { useT } from '../../hooks/useT';
-import type { AuditionState, VersionPlayer } from '../../lib/engine/audition';
+import type { VersionPlayer } from '../../lib/engine/audition';
 import type { EngineCommands } from '../../lib/engine/engine';
 import { parseSong } from '../../lib/parseSong';
 import {
@@ -26,6 +19,8 @@ import {
 } from '../../lib/sync/midiVersions';
 import type { TimelineClip } from '../../lib/timeline';
 import { Button } from '../Button/Button';
+import { ListenButton } from './ListenButton';
+import { useListening } from './useListening';
 import styles from './MidiVersions.module.css';
 
 const HEIGHT = 96;
@@ -79,9 +74,6 @@ function Picture({
   );
 }
 
-const SILENT: AuditionState = { ready: false, playing: null, error: null };
-const NOBODY = () => () => {};
-
 export function MidiVersions({
   clips,
   songText,
@@ -130,29 +122,7 @@ export function MidiVersions({
   const name = (i: number) =>
     t('versions.midi.name', { letter: versionLetter(i) });
   const done = chosen !== null;
-  const heard = useSyncExternalStore(
-    player?.subscribe ?? NOBODY,
-    player?.get ?? (() => SILENT),
-  );
-  // Another place, a choice made, the dialog closed: the song is put back.
-  useEffect(() => {
-    if (!player || done) return;
-    return () => player.stop();
-  }, [player, done]);
-  const { error } = heard;
-  const trouble =
-    error === null
-      ? ''
-      : error === 'cannot'
-        ? t('versions.midi.listenCannot')
-        : t('versions.midi.listenFailed', { error: error.message });
-  const sayRef = useRef(onSay);
-  useEffect(() => {
-    sayRef.current = onSay;
-  });
-  useEffect(() => {
-    if (trouble) sayRef.current(trouble);
-  }, [trouble]);
+  const { heard, trouble } = useListening(player, done, onSay);
   return (
     <>
       <div
@@ -176,7 +146,6 @@ export function MidiVersions({
                     }),
                   ]),
             ].join(' · ');
-          const plays = heard.playing === clip.line;
           const on = done ? chosen === i : picked === i;
           return (
             <div
@@ -237,18 +206,13 @@ export function MidiVersions({
                 )}
               </label>
               {player && !done && (
-                <Button
-                  className={styles.listen}
-                  disabled={!heard.ready || state !== 'ready'}
-                  aria-label={`${name(i)}: ${t(plays ? 'versions.midi.listenStop' : 'versions.midi.listen')}`}
-                  onClick={() =>
-                    plays ? player.stop() : player.play(clip.line)
-                  }
-                >
-                  {t(
-                    plays ? 'versions.midi.listenStop' : 'versions.midi.listen',
-                  )}
-                </Button>
+                <ListenButton
+                  player={player}
+                  heard={heard}
+                  line={clip.line}
+                  name={name(i)}
+                  disabled={state !== 'ready'}
+                />
               )}
             </div>
           );

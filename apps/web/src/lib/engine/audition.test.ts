@@ -49,6 +49,36 @@ describe('auditionOf', () => {
     });
   });
 
+  it('is an audio clip with its written fades (D14)', () => {
+    const audio = (id: string, rest: string) =>
+      `{x_clip: ${id} | v1 | ${'c'.repeat(64)}.wav | rate: 48000 | ${rest}}`;
+    const text = `${SONG}{x_track: v1 | 歌 | audio}
+${audio('a', 'bar: 1.1 | in: 0 | len: 96000')}
+${audio('b', 'bar: 1.3 | in: 0 | len: 96000')}
+`;
+    const version = audio(
+      'b',
+      'bar: 3.1 | in: 0 | len: 96000 | fadeout: 4800 slow | reverse: 1 | mute: 1',
+    );
+    expect(auditionOf(text, version, readEngineSong(text, null)!)).toEqual({
+      clip: {
+        id: 'b',
+        track: 'v1',
+        blob: `${'c'.repeat(64)}.wav`,
+        in: 0,
+        len: 96000,
+        tick: 7680,
+        gain: 0,
+        mute: false,
+        reverse: true,
+        start: null,
+        end: { fade: 4800, curve: 'slow' },
+      },
+      start: 7680,
+      seconds: 2,
+    });
+  });
+
   it('has no place without its track', () => {
     expect(auditionOf(SONG, line('b').replace('m1', 'gone'), song)).toBeNull();
   });
@@ -120,6 +150,52 @@ describe('createVersionPlayer', () => {
       playing: false,
       seconds: 1.5,
       loop: { startBar: 1, endBar: 3 },
+    });
+  });
+
+  it('plays a version of an audio clip (D14)', async () => {
+    const { engine, player, methods } = await setup();
+    const text = `${SONG}{x_track: v1 | 歌 | audio}\n`;
+    const version = `{x_clip: a | v1 | ${'c'.repeat(64)}.wav | rate: 48000 | bar: 3.1 | in: 0 | len: 48000}`;
+    player.attach({
+      prepare: async () => {},
+      silence: async () => {},
+      refresh: async () => {},
+      song: () => ({ text, song: readEngineSong(text, null), bpm: 120 }),
+    });
+    player.setReady(true);
+    player.play(version);
+    await pass();
+    expect(player.get().playing).toBe(version);
+    expect(methods()).not.toContain('midi.set');
+    expect(
+      engine.calls.find((c) => c.method === 'clip.set')!.params,
+    ).toMatchObject({ project: AUDITION_PROJECT, id: 'a', mute: false });
+    engine.advance(2);
+    await pass();
+    expect(player.get().playing).toBeNull();
+  });
+
+  it('says that the file of an audio clip has not come', async () => {
+    const { engine, player } = await setup();
+    const text = `${SONG}{x_track: v1 | 歌 | audio}\n`;
+    player.attach({
+      prepare: async () => {},
+      silence: async () => {},
+      refresh: async () => {},
+      song: () => ({ text, song: readEngineSong(text, null), bpm: 120 }),
+    });
+    player.setReady(true);
+    const call = engine.call;
+    engine.call = async (method, params) =>
+      method === 'clip.set' ? { waiting: true } : call(method, params);
+    player.play(
+      `{x_clip: a | v1 | ${'c'.repeat(64)}.wav | bar: 3.1 | in: 0 | len: 48000}`,
+    );
+    await pass();
+    expect(player.get()).toMatchObject({
+      playing: null,
+      error: 'waiting',
     });
   });
 
