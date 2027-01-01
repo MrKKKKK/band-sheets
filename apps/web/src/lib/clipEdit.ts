@@ -377,3 +377,30 @@ export function songEdges(
     [...tracks.values()].flatMap((clips) => [...clipEdges(clips, tempo).edges]),
   );
 }
+
+/** The clips (of every track) that go on from the one before them, by id. */
+export function seamClips(
+  clips: readonly ArrangeClip[],
+  tempo: number,
+): Set<string> {
+  const out = new Set<string>();
+  const edges = songEdges(
+    clips.map((c) => c.place),
+    tempo,
+  );
+  for (const [id, { start }] of edges) if (start.kind === 'join') out.add(id);
+  // A MIDI clip is in ticks: exact.
+  const midi = clips.filter((c) => c.midi && !c.place.clip.mute);
+  for (const b of midi) {
+    const { id, track, blob, in: start } = b.place.clip;
+    const goesOn = midi.some(
+      ({ tick, ticks, place: { clip } }) =>
+        clip.track === track &&
+        clip.blob === blob &&
+        tick + ticks === b.tick &&
+        (clip.in ?? 0) + (clip.len ?? 0) === (start ?? 0),
+    );
+    if (goesOn) out.add(id);
+  }
+  return out;
+}

@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite';
 import { useState } from 'react';
-import { expect, userEvent, waitFor, within } from 'storybook/test';
+import { expect, fireEvent, userEvent, waitFor, within } from 'storybook/test';
 import { ArrangeView, type ArrangeViewProps } from './ArrangeView';
 import { createSongTextStore } from '../../lib/engine/songText';
 import { createFakeEngine } from '../../lib/engine/fakeEngine';
@@ -493,6 +493,76 @@ export const DrumGridAssign: Story = {
     await expect(
       panel.getByRole('button', { name: 'チャイナ' }),
     ).toHaveAttribute('aria-pressed', 'true');
+  },
+};
+
+/** D14: split at the playhead; the right side is chosen. */
+export const ClipSplit: Story = {
+  args: { tick: 4 * 3840 },
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    await userEvent.click(c.getByTestId('clip-take-3'));
+    await userEvent.keyboard('s');
+    await expect(await c.findByTestId('clip-take-3-s2')).toHaveFocus();
+    await expect(c.getByTestId('arrange-undo')).toHaveTextContent(
+      'take-3 を 5 小節目で 2 つに分けました',
+    );
+    await expect(c.getByTestId('seam-take-3-s2')).toBeVisible();
+  },
+};
+
+/** D14: Ctrl held over a clip, with Alt between the beats. */
+export const ClipCutMark: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const clip = c.getByTestId('clip-stem');
+    const r = clip.getBoundingClientRect();
+    fireEvent.pointerMove(clip, {
+      clientX: r.left + 127,
+      clientY: r.top + 10,
+      ctrlKey: true,
+      altKey: true,
+    });
+    await expect(await c.findByTestId('clip-cut')).toHaveTextContent('拍後ろ');
+  },
+};
+
+/** D14: a clip off the beat, and another dragged with Alt held. */
+export const ClipOffBeat: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const clip = c.getByTestId('clip-take-3');
+    await userEvent.click(clip);
+    for (let i = 0; i < 10; i++)
+      await userEvent.keyboard('{Alt>}{ArrowRight}{/Alt}');
+    await expect(c.getByRole('complementary')).toHaveTextContent('＋ 0.5 拍');
+    const other = c.getByTestId('clip-stem');
+    const r = other.getBoundingClientRect();
+    const at = { clientX: r.left + 30, clientY: r.top + 20 };
+    const user = userEvent.setup();
+    await user.keyboard('{Alt>}');
+    await user.pointer([
+      { keys: '[MouseLeft>]', target: other, coords: at },
+      { target: other, coords: { ...at, clientX: at.clientX + 100 } },
+    ]);
+    await expect(await c.findByTestId('clip-place')).toBeVisible();
+  },
+};
+
+/** D14: the clip's own menu. */
+export const ClipContextMenu: Story = {
+  play: async ({ canvasElement }) => {
+    const c = within(canvasElement);
+    const clip = c.getByTestId('clip-take-3');
+    const r = clip.getBoundingClientRect();
+    fireEvent.contextMenu(clip, {
+      button: 2,
+      clientX: r.left + 100,
+      clientY: r.top + 20,
+    });
+    await expect(
+      await c.findByRole('menu', { name: 'take-3 のメニュー' }),
+    ).toBeVisible();
   },
 };
 

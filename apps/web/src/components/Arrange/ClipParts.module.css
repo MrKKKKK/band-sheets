@@ -1,0 +1,108 @@
+/* Editing a clip (D14; canvas 「ICE デスクトップUI案」 › ClipSplit,
+   ClipDupFine, ClipEntry). What is off the beat is yellow. */
+
+.mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  border-left: 2px solid var(--frame-muted-text);
+  pointer-events: none;
+}
+
+.cut {
+  border-left-style: dashed;
+}
+
+.markLabel {
+  position: absolute;
+  top: calc(100% - 4px);
+  left: 8px;
+  padding: 3px 8px;
+  border: 1px solid var(--frame-muted-text);
+  border-radius: 6px;
+  background: var(--frame-bg);
+  color: var(--frame-muted-text);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.fine i {
+  position: absolute;
+  bottom: 0;
+  height: 4px;
+  border-left: 1px solid var(--frame-muted-text);
+}
+
+.menu {
+  position: fixed;
+  z-index: 30;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  min-width: 260px;
+  max-width: calc(100vw - 8px);
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  padding: 6px;
+  border: 1px solid var(--frame-border);
+  border-radius: 10px;
+  background: var(--frame-raised);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 45%);
+}
+
+.menuNote {
+  margin: 0;
+  padding: 6px 10px;
+  color: var(--frame-error);
+  font-size: 12px;
+}
+
+.menu button {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 30px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--frame-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu button:hover,
+.menu button:focus-visible {
+  background: var(--frame-active-bg);
+}
+
+.menu button[aria-disabled='true'] {
+  color: var(--frame-text-muted);
+  cursor: default;
+}
+
+.menu button[aria-disabled='true'] .itemName {
+  opacity: 0.75;
+}
+
+.itemName small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+}
+
+.menu kbd {
+  color: var(--frame-text-muted);
+  font-family: var(--font-mono, monospace);
+  font-size: 11px;
+}
+
+.line {
+  width: 100%;
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--frame-border);
+}

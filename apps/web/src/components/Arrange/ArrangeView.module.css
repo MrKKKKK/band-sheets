@@ -451,6 +451,41 @@
   background: var(--arrange-audio-edge);
 }
 
+/* Off the beat (D14): a yellow corner at its lower left. */
+.clipOff::after {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  border-bottom: 9px solid var(--frame-muted-text);
+  border-right: 9px solid transparent;
+  content: '';
+  pointer-events: none;
+}
+
+.offBeat {
+  color: var(--frame-muted-text);
+}
+
+/* Where a clip goes on from the one before it. */
+.seam {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  z-index: 2;
+  box-sizing: border-box;
+  width: 5px;
+  margin-left: -2px;
+  border: solid var(--frame-text);
+  border-width: 0 1px;
+  background: var(--frame-bg);
+  pointer-events: none;
+}
+
+.toolSplit {
+  align-self: stretch;
+  border-left: 1px solid var(--frame-border);
+}
+
 .clipCheck {
   border-style: dashed;
   border-color: var(--frame-muted-text);
@@ -748,6 +783,13 @@
   padding: 0 0 0 10px;
   border-radius: 6px;
   background: var(--frame-raised);
+}
+
+.refusedBand {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--frame-muted-text);
+  color: var(--frame-muted-text);
 }
 
 /* The view's live region: read, not shown. */
