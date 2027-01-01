@@ -360,6 +360,11 @@ export function createFakeEngine(over: Partial<EngineStatus> = {}): FakeEngine {
       if (missingBlobs.has(blob)) return { waiting: true };
       return fakeBlobPeaks(blob);
     },
+    level: async (blob) => {
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      return missingBlobs.has(blob) ? { waiting: true } : { peak: -7.3 };
+    },
     mergeMidi: async (over, _add, at) => ({
       blob: `${'e'.repeat(64)}.mid`,
       len: Math.max(over.len, at + 960),

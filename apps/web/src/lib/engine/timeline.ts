@@ -12,6 +12,7 @@
  * 「セクションに合わせてずらす」 (`followSection`: `bar` from `at`) or
  * 「この位置のままにする」 (`keepPlace`: `at` from `bar`), each one line edit.
  */
+import type { ClipEdge, ClipEdges } from '../clipEdit';
 import type { Song } from '../song';
 import {
   blobNameOk,
@@ -23,6 +24,7 @@ import {
   setClipField,
   type BarBeat,
   type ClipAt,
+  type FadeCurve,
   type TimelineClip,
 } from '../timeline';
 import type { BarInfo } from '../viewerSections';
@@ -196,6 +198,12 @@ export function keepPlace(
   return setClipField(place.clip, 'at', at && formatAt(at));
 }
 
+/**
+ * What the engine does at one end of a clip (D14): a fade (frames of the
+ * file), `join` = the clip goes on in the next one, null = a cut.
+ */
+export type EngineEdge = { fade: number; curve: FadeCurve } | 'join' | null;
+
 /** A clip as the engine plays it (`clip.set`, D6-2; docs/recording-design.md §2). */
 export interface EngineClip {
   id: string;
@@ -210,6 +218,18 @@ export interface EngineClip {
   /** dB (the clip line's; 0 when it has none). */
   gain: number;
   mute: boolean;
+  /** Played backwards (D14). */
+  reverse?: true;
+  /** What happens where it is heard to begin and to end (absent = a cut). */
+  start?: EngineEdge;
+  end?: EngineEdge;
+}
+
+/** 「フェードなし」 is a cut too: the engine keeps it from clicking. */
+function engineEdge(edge: ClipEdge | undefined): EngineEdge {
+  if (!edge || edge.kind === 'plain') return null;
+  if (edge.kind === 'join') return 'join';
+  return edge.frames > 0 ? { fade: edge.frames, curve: edge.curve } : null;
 }
 
 /**
@@ -217,9 +237,13 @@ export interface EngineClip {
  * MIDI ones are in `engineMidi`). One its line
  * mutes (an older take) stays out, so it takes none of the engine's room
  * for clips, and is loaded when it is turned on (#303, §2); a track's M / S
- * mutes a loaded clip (`loadClips`).
+ * mutes a loaded clip (`loadClips`). `edges` = what happens at their ends
+ * (`songEdges`, by clip id).
  */
-export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
+export function engineClips(
+  places: readonly ClipPlace[],
+  edges: ReadonlyMap<string, ClipEdges> = new Map(),
+): EngineClip[] {
   const out: EngineClip[] = [];
   for (const p of places) {
     const { clip, tick } = p;
@@ -234,6 +258,9 @@ export function engineClips(places: readonly ClipPlace[]): EngineClip[] {
       tick,
       gain: clip.gain ?? 0,
       mute: false,
+      ...(clip.reverse ? { reverse: true as const } : {}),
+      start: engineEdge(edges.get(clip.id)?.start),
+      end: engineEdge(edges.get(clip.id)?.end),
     });
   }
   return out;
@@ -274,6 +301,10 @@ export function clipParams(
     tick: clip.tick,
     gain: clip.gain,
     mute: clip.mute || silent,
+    ...(clip.reverse ? { reverse: true } : {}),
+    // Always said: what is not given stays in the engine.
+    start: clip.start ?? null,
+    end: clip.end ?? null,
     // Its track's channel (D7-1: the track's fader, pan and sends).
     track: clip.track,
   };

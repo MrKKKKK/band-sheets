@@ -1732,6 +1732,19 @@ impl Engine {
         self.request("clip.peaks", json!({ "path": path }), CLIP_TIMEOUT)
     }
 
+    /// The loudest sample of `len` frames from `start` of the file at `path`
+    /// (`clip.level`, D14): `{peak}` in dBFS, null for silence.
+    pub fn clip_level(
+        &self,
+        path: &std::path::Path,
+        start: u64,
+        len: u64,
+    ) -> Result<Value, String> {
+        let path = path.to_str().ok_or("the blob's path is not UTF-8")?;
+        let params = json!({ "path": path, "in": start, "len": len });
+        self.request("clip.level", params, CLIP_TIMEOUT)
+    }
+
     /// What is left for more clips (`clip.room`, D12), once the clips being
     /// read are counted, at the output's rate.
     /// Starts the engine when it does not run.
@@ -2047,6 +2060,22 @@ pub fn engine_peaks(
 ) -> Result<Value, String> {
     match sync.blob_path(&blob)? {
         Some(path) => engine.peaks(&path),
+        None => Ok(json!({ "waiting": true })),
+    }
+}
+
+/// The loudest sample of a clip's range of a blob (「ノーマライズ」, D14):
+/// `{peak}` from the engine, or `{waiting: true}` like [`engine_peaks`].
+#[tauri::command(async)]
+pub fn engine_clip_level(
+    engine: State<'_, Engine>,
+    sync: State<'_, crate::sync::Sync>,
+    blob: String,
+    start: u64,
+    len: u64,
+) -> Result<Value, String> {
+    match sync.blob_path(&blob)? {
+        Some(path) => engine.clip_level(&path, start, len),
         None => Ok(json!({ "waiting": true })),
     }
 }
@@ -3416,6 +3445,11 @@ pub mod tests {
         assert_eq!(answer["every"], 480);
         assert_eq!(answer["peaks"], "Pj4+Pj4+Pj4+Pg==");
         assert!(engine.peaks(&path.with_extension("none")).is_err());
+        // 20 log10(8000 / 32768), of the clip's own range (D14).
+        let level = engine.clip_level(&path, 100, 200).unwrap();
+        assert_eq!(level, json!({ "peak": -12.25 }));
+        let past = engine.clip_level(&path, 4_800, 10).unwrap();
+        assert_eq!(past, json!({ "peak": null }));
         engine.shutdown();
         wait_for(&engine, EngineState::Stopped);
         std::fs::remove_file(path).unwrap();
@@ -3429,7 +3463,8 @@ pub mod tests {
         engine.call("project.set", json!({ "id": "song" })).unwrap();
         let clip = json!({
             "project": "song", "id": "c1", "path": path.to_str().unwrap(),
-            "in": 0, "len": 4_800, "tick": 0, "gain": -6,
+            "in": 0, "len": 4_800, "tick": 0, "gain": -6, "reverse": true,
+            "start": { "fade": 480, "curve": "fast" }, "end": "join",
         });
         let first = engine.call("clip.set", clip.clone()).unwrap();
         // 0.1 s at the output's rate (the default output's, whatever it is).

@@ -14,7 +14,12 @@ import {
   type ArrangeClip,
 } from './arrange';
 import { textHash } from './drive/songSync';
-import { atOfPlace, placeOfTick, tickOf } from './engine/timeline';
+import {
+  atOfPlace,
+  placeOfTick,
+  tickOf,
+  type ClipPlace,
+} from './engine/timeline';
 import type { EngineSong } from './engine/songParts';
 import {
   clipPlaceFields,
@@ -350,4 +355,25 @@ export function clipEdges(
   for (const { clip } of clips)
     edges.set(clip.id, fitted(edges.get(clip.id)!, clip.len ?? 0));
   return { edges, overlaps };
+}
+
+/**
+ * `clipEdges` of every audio track of a song, by clip id: only the clips
+ * that play (`resolveClips`), not the muted ones. `tempo` = the song's own,
+ * the only one clips sound at.
+ */
+export function songEdges(
+  places: readonly ClipPlace[],
+  tempo: number,
+): Map<string, ClipEdges> {
+  const tracks = new Map<string, EdgeClip[]>();
+  for (const { clip, tick, midi, problem } of places) {
+    if (midi || problem || tick === undefined || clip.mute) continue;
+    const clips = tracks.get(clip.track) ?? [];
+    clips.push({ clip, tick, rate: clip.rate });
+    tracks.set(clip.track, clips);
+  }
+  return new Map(
+    [...tracks.values()].flatMap((clips) => [...clipEdges(clips, tempo).edges]),
+  );
 }

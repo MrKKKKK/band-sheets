@@ -15,10 +15,10 @@
 //! track overlapping add their powers (as if unrelated). The gating blocks
 //! are 400 ms, every 100 ms (75 % overlap).
 
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crate::audio;
+use crate::clip::{Edge, Envelope, Range};
 use crate::loudness::{KWeighting, SILENCE_LUFS, lufs};
 use crate::mix::{MAX_PROJECTS, PartData, SOURCES, TICKS_PER_QUARTER};
 use crate::synth::Synth;
@@ -194,43 +194,62 @@ pub fn render_part(part: &PartData, bpm: f64, cells: &mut Cells) {
 /// A clip as `loudness.measure` reads it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClipSource {
-    pub path: PathBuf,
-    /// Its frames in the file.
-    pub start: u64,
-    pub len: u64,
+    pub range: Range,
     /// Where it sounds, in ticks from bar 1.
     pub tick: u64,
     /// Linear.
     pub gain: f32,
+    /// What happens at its ends, as `clip.set` said.
+    pub edges: (Edge, Edge),
 }
 
 /// Reads a clip's frames (the first two channels; mono on both sides) into
 /// `cells`, at `bpm`.
 pub fn read_clip(clip: &ClipSource, bpm: f64, cells: &mut Cells) -> Result<(), String> {
-    let fail = |e: std::io::Error| format!("{}: {e}", clip.path.display());
-    let mut file = audio::open(&clip.path).map_err(fail)?;
+    let range = &clip.range;
+    let fail = |e: std::io::Error| format!("{}: {e}", range.path.display());
+    let mut file = audio::open(&range.path).map_err(fail)?;
     let info = file.info;
     let channels = usize::from(info.channels);
+    let rate = f64::from(info.sample_rate);
     let start = clip.tick as f64 * 60.0 / (bpm * f64::from(TICKS_PER_QUARTER));
     if start >= MAX_SECONDS {
         return Ok(());
     }
-    let mut feed = cells.feed(start, f64::from(info.sample_rate), clip.gain);
-    let end = clip.start.saturating_add(clip.len).min(info.frames);
-    let mut at = clip.start.min(end);
-    while at < end {
-        let frames = file.read(at, PIECE.min(end - at)).map_err(fail)?;
+    let mut feed = cells.feed(start, rate, clip.gain);
+    let end = range.start.saturating_add(range.len).min(info.frames);
+    let first = range.start.min(end);
+    let envelope = Envelope::inside((end - first) as usize, rate, clip.edges);
+    let mut heard = 0;
+    let mut push = |f: &[f32]| {
+        let gain = envelope.gain(heard).unwrap_or(0.0);
+        heard += 1;
+        if channels == 1 {
+            feed.push_both(f[0] * gain);
+        } else {
+            feed.push(f[0] * gain, f[1] * gain);
+        }
+    };
+    // In the order it is heard: backwards from the end when it is reversed.
+    let mut done = 0;
+    while done < end - first {
+        let piece = PIECE.min(end - first - done);
+        let at = if range.reverse {
+            end - done - piece
+        } else {
+            first + done
+        };
+        let frames = file.read(at, piece).map_err(fail)?;
         if frames.is_empty() {
             break;
         }
-        if channels == 1 {
-            frames.iter().for_each(|v| feed.push_both(*v));
+        let frames = frames.chunks_exact(channels);
+        done += frames.len() as u64;
+        if range.reverse {
+            frames.rev().for_each(&mut push);
         } else {
-            for f in frames.chunks_exact(channels) {
-                feed.push(f[0], f[1]);
-            }
+            frames.for_each(&mut push);
         }
-        at += (frames.len() / channels) as u64;
     }
     Ok(())
 }
@@ -349,10 +368,12 @@ pub type ClipError = (String, String, String);
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clip::Curve;
     use crate::mix::Note;
     use crate::synth::Instrument;
     use crate::wav;
     use std::f64::consts::TAU;
+    use std::path::PathBuf;
 
     fn sine(cells: &mut Cells, start: f64, seconds: f64, amplitude: f64, both: bool) {
         let rate = 48_000.0;
@@ -544,11 +565,15 @@ mod tests {
         let mut file = std::fs::File::create(&path).unwrap();
         wav::write_f32(&mut file, rate, 1, &samples).unwrap();
         let clip = |start: u64, gain: f32| ClipSource {
-            path: path.clone(),
-            start,
-            len: u64::from(rate) * 2,
+            range: Range {
+                path: path.clone(),
+                start,
+                len: u64::from(rate) * 2,
+                reverse: false,
+            },
             tick: 0,
             gain,
+            edges: (Edge::Plain, Edge::Plain),
         };
         let measure = |c: ClipSource| {
             let mut cells = Cells::default();
@@ -561,8 +586,27 @@ mod tests {
         close(measure(clip(0, 0.5)), -12.04, 0.1);
         // Past the file's end: what it has.
         let mut long = clip(u64::from(rate) * 3, 1.0);
-        long.len = u64::from(rate) * 10;
+        long.range.len = u64::from(rate) * 10;
         close(measure(long), 0.0, 0.2);
+        // Backwards the quiet half comes last, and a fade counts.
+        let mut whole = clip(0, 1.0);
+        whole.range.len = u64::from(rate) * 4;
+        let powers = |c: &ClipSource| {
+            let mut cells = Cells::default();
+            read_clip(c, 120.0, &mut cells).unwrap();
+            (cells.0[5], cells.0[35])
+        };
+        let (first, last) = powers(&whole);
+        whole.range.reverse = true;
+        let (first_back, last_back) = powers(&whole);
+        close(first_back / last, 1.0, 0.01);
+        close(last_back / first, 1.0, 0.01);
+        whole.edges.0 = Edge::Fade {
+            frames: u64::from(rate) * 2,
+            curve: Curve::Line,
+        };
+        let (faded, _) = powers(&whole);
+        close((faded / first_back).sqrt(), 0.55 / 2.0, 0.02);
         // A job says which clips it could not read, and measures the rest.
         let job = Job {
             bpm: 120.0,
@@ -575,7 +619,10 @@ mod tests {
                         (
                             "c2".into(),
                             ClipSource {
-                                path: dir.join("missing.wav"),
+                                range: Range {
+                                    path: dir.join("missing.wav"),
+                                    ..clip(0, 1.0).range
+                                },
                                 ..clip(0, 1.0)
                             },
                         ),
