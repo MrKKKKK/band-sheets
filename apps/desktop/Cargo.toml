@@ -36,4 +36,4 @@ ice-engine = { path = "../../engine", default-features = false, features = ["cru
 # Alt while files are dragged over the window (D12), and the room on a disk
 # before a song is written to it (#328).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse"] }
+windows-sys = { version = "0.101", features = ["Win32_Storage_FileSystem", "Win32_UI_Input_KeyboardAndMouse"] }
