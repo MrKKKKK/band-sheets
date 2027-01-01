@@ -960,6 +960,8 @@ describe("WorkspaceFrame and the song's audio clips (#242 D6-2)", () => {
           tick: 3840,
           gain: -3,
           mute: false,
+          start: null,
+          end: null,
           track: 't1',
         },
         expect.objectContaining({ id: 'c2', blob: COMING }),

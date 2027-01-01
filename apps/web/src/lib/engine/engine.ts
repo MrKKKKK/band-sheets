@@ -479,6 +479,11 @@ export interface EngineCommands {
    */
   peaks(blob: string): Promise<BlobPeaks>;
   /**
+   * The loudest sample of `len` frames of a blob from `start` on, in dBFS
+   * (D14, for 「ノーマライズ」); null = silence. Works like `peaks`.
+   */
+  level(blob: string, start: number, len: number): Promise<BlobLevel>;
+  /**
    * The notes in a MIDI clip's file (D11). Works while the engine is not
    * running.
    */
@@ -507,6 +512,9 @@ export type BlobPeaks =
       peaks: string;
     }
   | { waiting: true };
+
+/** `engine_clip_level`'s answer (the engine's `clip.level`). */
+export type BlobLevel = { peak: number | null } | { waiting: true };
 
 /** A note of a MIDI clip's file: `[at, len, key, velocity]` in its ticks. */
 export type BlobNote = readonly [number, number, number, number];
@@ -572,6 +580,8 @@ export function desktopEngine(invoke: DesktopInvoke): EngineCommands {
       invoke('engine_measure_latency') as Promise<LatencyMeasured>,
     monitorInput: (on) => invoke('engine_monitor_input', { on }),
     peaks: (blob) => invoke('engine_peaks', { blob }) as Promise<BlobPeaks>,
+    level: (blob, start, len) =>
+      invoke('engine_clip_level', { blob, start, len }) as Promise<BlobLevel>,
     mergeMidi: (over, add, at) =>
       invoke('engine_midi_merge', { over, add, at }) as Promise<MergedMidi>,
     midiNotes: (blob) =>

@@ -328,6 +328,11 @@ export function createFakeAudioEngine(
         throw new Error('the engine is not running');
       return fakeBlobPeaks(blob);
     },
+    level: async () => {
+      if (state.state !== 'running')
+        throw new Error('the engine is not running');
+      return { peak: -7.3 };
+    },
     mergeMidi: async (over, _add, at) => ({
       blob: `${'e'.repeat(64)}.mid`,
       len: Math.max(over.len, at + 960),

@@ -4,6 +4,7 @@ import { songToEngine } from './songParts';
 import { createFakeEngine } from './fakeEngine';
 import {
   atOfPlace,
+  clipParams,
   engineClips,
   followSection,
   keepPlace,
@@ -13,6 +14,7 @@ import {
   resolveClips,
   tickOf,
 } from './timeline';
+import { readEngineSong } from './readSong';
 
 const Q = 960;
 const BAR = 4 * Q;
@@ -232,7 +234,48 @@ describe('the clips the engine plays (D6-2)', () => {
         tick: BAR,
         gain: -3,
         mute: false,
+        start: null,
+        end: null,
       },
+    ]);
+  });
+
+  it('says what happens at their ends, and which way they play (D14)', () => {
+    const at = (id: string, fields: string, blob = BLOB, track = 't1') =>
+      `{x_clip: ${id} | ${track} | ${blob} | ${fields} | rate: 48000}`;
+    const read = readEngineSong(
+      [
+        '{tempo: 120}',
+        '{start_of_verse: A}',
+        '[C]a [G]b',
+        '{end_of_verse}',
+        '{x_track: t1 | 歌 | audio}',
+        '{x_track: t2 | ギター | audio}',
+        // One sound split at 1.3; the second half and `c` overlap a beat.
+        at('a', 'bar: 1.1 | in: 0 | len: 48000 | fadein: 480 slow'),
+        at('a-s2', 'bar: 1.3 | in: 48000 | len: 72000'),
+        at(
+          'c',
+          'bar: 2.1 | in: 0 | len: 48000 | fadeout: 0',
+          `${'cd'.repeat(32)}.wav`,
+        ),
+        // Neither another track's nor a muted one is a neighbour.
+        at('d', 'bar: 1.2 | in: 0 | len: 48000 | reverse: 1', BLOB, 't2'),
+        at('e', 'bar: 1.3 | in: 0 | len: 48000 | mute: 1', BLOB, 't2'),
+      ].join('\n'),
+      null,
+    )!;
+    const cross = { fade: 24000, curve: 'fast' };
+    expect(
+      read.clips!.map((c) => {
+        const p = clipParams('p', c, false);
+        return [p.id, p.reverse, p.start, p.end];
+      }),
+    ).toEqual([
+      ['a', undefined, { fade: 480, curve: 'slow' }, 'join'],
+      ['a-s2', undefined, 'join', cross],
+      ['c', undefined, cross, null],
+      ['d', true, null, null],
     ]);
   });
 

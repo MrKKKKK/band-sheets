@@ -982,7 +982,7 @@ mod tests {
             let Reply::Load(load) = self.reply("clip.set", params) else {
                 panic!("a load")
             };
-            let audio = load.run(u64::MAX);
+            let audio = load.run(crate::server::Source::File(u64::MAX));
             let answer = self.server.loaded(load, Some(audio)).unwrap();
             assert!(answer.get("error").is_none(), "{answer}");
             self.renderer.take_commands();

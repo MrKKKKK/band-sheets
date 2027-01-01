@@ -3,6 +3,7 @@
  * MIDI tracks, mix and inserts, as a setlist plays it (`playAs`). Reading it imports
  * every part, so callers do it once per change. Null when it cannot be read.
  */
+import { songEdges } from '../clipEdit';
 import { parseSong } from '../parseSong';
 import { isClipTrack } from '../timeline';
 import { engineInserts } from './inserts';
@@ -23,7 +24,7 @@ export function readEngineSong(
     return playAs(
       {
         ...song,
-        clips: engineClips(places),
+        clips: engineClips(places, songEdges(places, song.tempo)),
         midi: engineMidi(parsed, places),
         mix: engineMix(parsed, song),
         inserts: engineInserts(parsed, song),

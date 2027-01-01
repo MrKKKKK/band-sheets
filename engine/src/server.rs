@@ -133,16 +133,27 @@
 //!   (protocol 25, for a file written of the song) a state not saved yet
 //!   stays so; `of: {path, plugin?}` refuses (-32602) an insert that runs
 //!   another plugin by now.
-//! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?}`
+//! - `clip.set {project, id, path, in, len, tick, gain?, mute?, track?,
+//!   reverse?, start?, end?}`
 //!   (D6-2, docs/recording-design.md §2): frames `in..in + len` of the WAV
 //!   at `path` (what the file has of them), sounding from `tick`, `gain` in
 //!   dB (−60…+24, 0 at first), on the channel of `track` (protocol 7; at
 //!   first none = straight into the project's bus; like `gain` and `mute`
 //!   it stays when not given, null takes it off). It is read on the loader thread
 //!   ([`Reply::Load`], answered by [`Server::loaded`] with `{slot, frames}`);
-//!   setting an id again with the same `path`, `in` and `len` only moves it
-//!   and answers at once with `{slot}`. At most `maxClips` a project and
+//!   setting an id again with the same `path`, `in`, `len` and `reverse`
+//!   only moves it and answers at once with `{slot}`. Protocol 32 (D14,
+//!   docs/clip-edit-design.md §5): `reverse: true` plays the range
+//!   backwards; `start` / `end` say what happens at the ends as heard:
+//!   `{fade: <frames of the file>, curve?: "line" | "fast" | "slow"}`,
+//!   `"join"` (it goes on in the next clip / is the one it goes on in), null
+//!   = a cut (2 ms outside the clip, so that it does not click; at first);
+//!   like `gain` they stay when not given. Clips of one range share its
+//!   samples. At most `maxClips` a project and
 //!   [`Server::set_clip_bytes`] of samples in all. `clip.remove {project, id}`.
+//! - `clip.level {path, in, len}` (protocol 32): the loudest sample of that
+//!   range of the file, `{peak}` in dBFS (null for silence), read on the
+//!   peaks thread ([`Reply::Level`]). Needs no output.
 //! - `clip.room` (protocol 24, D12): what is left for more clips, `{limit,
 //!   left, rate, reading}` (bytes at the output's `rate`, null without an
 //!   output; `reading` = clips still being read, not in `left` yet).
@@ -288,13 +299,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
-use crate::clip::{ClipAudio, MAX_CLIP_BYTES, MAX_CLIPS};
+use crate::clip::{ClipAudio, Curve, Edge, MAX_CLIP_BYTES, MAX_CLIPS, Range};
 use crate::compensate::{self, ProjectLatency};
 use crate::export::{Done, Fault, Format, Job, Spec, Stem, StemsSpec, Watch, Written};
 use crate::mix::{
@@ -311,7 +322,7 @@ use crate::send::{
 use crate::synth::{Instrument, MAX_PARTS};
 use crate::take_clock::TakeClock;
 
-pub const PROTOCOL: u32 = 31;
+pub const PROTOCOL: u32 = 32;
 
 /// The longest fade before a stop.
 const MAX_FADE_MS: f64 = 5_000.0;
@@ -486,6 +497,14 @@ pub enum Reply {
     /// ([`crate::peaks::compute`]; [`Server::kept_peaks`] first, a read
     /// asked twice is done once), then [`Server::peaks_read`] answers.
     Peaks(Value, PathBuf),
+    /// Find the loudest sample of `len` frames from `start` on the peaks
+    /// thread ([`crate::clip::level`]), then answer with [`level_answer`].
+    Level {
+        id: Value,
+        path: PathBuf,
+        start: u64,
+        len: u64,
+    },
     /// Measure a project's channels on the measuring thread
     /// ([`crate::measure::Job::run`]), answer with [`loudness_answer`],
     /// then [`Server::loudness_done`].
@@ -503,17 +522,26 @@ pub struct Load {
     project: usize,
     clip: usize,
     serial: u64,
-    path: PathBuf,
-    start: u64,
-    len: u64,
+    range: Range,
     rate: u32,
 }
 
+/// Where a clip's samples come from ([`Server::source`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Source {
+    /// Another clip plays the same range: its samples.
+    Kept(Arc<ClipAudio>),
+    /// The file, as long as they take no more than these bytes.
+    File(u64),
+}
+
 impl Load {
-    /// Reads the clip (slow: hold no lock). `budget` from
-    /// [`Server::budget`].
-    pub fn run(&self, budget: u64) -> Result<ClipAudio, String> {
-        crate::clip::load(&self.path, self.start, self.len, self.rate, budget)
+    /// Reads the clip (slow: hold no lock).
+    pub fn run(&self, source: Source) -> Result<Arc<ClipAudio>, String> {
+        match source {
+            Source::Kept(audio) => Ok(audio),
+            Source::File(budget) => crate::clip::load(&self.range, self.rate, budget).map(Arc::new),
+        }
     }
 }
 
@@ -522,14 +550,13 @@ impl Load {
 #[derive(Debug, Clone)]
 struct StoredClip {
     id: String,
-    path: PathBuf,
-    start: u64,
-    len: u64,
+    range: Range,
     place: ClipPlace,
     /// Counts reads, so an older read that ends later is dropped.
     serial: u64,
-    /// The bytes the samples it plays take (None before the first read).
-    bytes: Option<u64>,
+    /// The samples it plays (None before the first read): what they are of
+    /// (not `range` while that is being read) and the bytes they take.
+    held: Option<(Range, u64)>,
     /// New samples are being read.
     reading: bool,
 }
@@ -760,6 +787,9 @@ pub struct Server {
     clips: Vec<Vec<Option<StoredClip>>>,
     /// What the clips' samples may take in all.
     clip_bytes: u64,
+    /// The samples read, by range and output rate, while a clip plays them
+    /// (never the last to let go of them but on this thread).
+    samples: Vec<(Range, u32, Weak<ClipAudio>)>,
     /// `channel.set` by project and (kind, id), also for a part not set yet.
     channel_wants: [BTreeMap<(ChannelKind, String), ChannelWant>; MAX_PROJECTS],
     /// The track and return id of each slot.
@@ -908,6 +938,7 @@ impl Server {
             parts: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             clips: vec![vec![None; MAX_CLIPS]; MAX_PROJECTS],
             clip_bytes: MAX_CLIP_BYTES,
+            samples: Vec::new(),
             channel_wants: std::array::from_fn(|_| BTreeMap::new()),
             tracks: std::array::from_fn(|_| std::array::from_fn(|_| None)),
             returns: std::array::from_fn(|_| std::array::from_fn(|_| None)),
@@ -1113,17 +1144,15 @@ impl Server {
                     // A read for the old output is dropped when it ends.
                     self.serial += 1;
                     c.serial = self.serial;
-                    c.bytes = None;
-                    c.reading = true;
+                    c.held = None;
+                    c.reading = has_output;
                     if has_output {
                         loads.push(Load {
                             id: None,
                             project,
                             clip,
                             serial: c.serial,
-                            path: c.path.clone(),
-                            start: c.start,
-                            len: c.len,
+                            range: c.range.clone(),
                             rate,
                         });
                     }
@@ -1154,25 +1183,44 @@ impl Server {
             .position(|c| c.as_ref().is_some_and(|c| c.id == id))
     }
 
-    /// The bytes `load`'s clip may take: what the other clips leave. None
-    /// when the read is no longer wanted (its clip was set again, removed,
-    /// or the output changed).
-    pub fn budget(&self, load: &Load) -> Option<u64> {
-        let current = self.clips[load.project][load.clip]
+    /// Where `load`'s samples come from: another clip's that play the same
+    /// range, else the file, with the bytes the other clips leave. None when
+    /// the read is no longer wanted (its clip was set again, removed, or the
+    /// output changed).
+    pub fn source(&self, load: &Load) -> Option<Source> {
+        self.clips[load.project][load.clip]
             .as_ref()
-            .is_some_and(|c| c.serial == load.serial);
-        if !current {
-            return None;
-        }
-        let used: u64 = self
-            .clips
+            .filter(|c| c.serial == load.serial)?;
+        let kept = self
+            .samples
+            .iter()
+            .find(|(range, rate, _)| *range == load.range && *rate == load.rate)
+            .and_then(|(.., audio)| audio.upgrade());
+        let budget = self.clip_bytes.saturating_sub(self.held(Some(load.serial)));
+        // Samples only the audio thread still has (their clip just went)
+        // count anew.
+        let counted = (self.clips.iter().flatten().flatten())
+            .filter(|c| c.serial != load.serial)
+            .any(|c| c.held.as_ref().is_some_and(|(r, _)| *r == load.range));
+        Some(match kept {
+            Some(audio) if counted || audio.bytes() <= budget => Source::Kept(audio),
+            _ => Source::File(budget),
+        })
+    }
+
+    /// The bytes the clips' samples take, shared ones once, without the
+    /// clip with the serial `but`.
+    fn held(&self, but: Option<u64>) -> u64 {
+        let mut counted = std::collections::HashSet::new();
+        self.clips
             .iter()
             .flatten()
             .flatten()
-            .filter(|c| c.serial != load.serial)
-            .filter_map(|c| c.bytes)
-            .sum();
-        Some(self.clip_bytes.saturating_sub(used))
+            .filter(|c| Some(c.serial) != but)
+            .filter_map(|c| c.held.as_ref())
+            .filter(|(range, _)| counted.insert(range))
+            .map(|(_, bytes)| bytes)
+            .sum()
     }
 
     /// What the clips' samples may take in all on this PC
@@ -1187,7 +1235,7 @@ impl Server {
     pub fn loaded(
         &mut self,
         load: Load,
-        audio: Option<Result<ClipAudio, String>>,
+        audio: Option<Result<Arc<ClipAudio>, String>>,
     ) -> Option<Value> {
         let answer = self.finish_load(&load, audio);
         if load.id.is_none()
@@ -1206,10 +1254,10 @@ impl Server {
     fn finish_load(
         &mut self,
         load: &Load,
-        audio: Option<Result<ClipAudio, String>>,
+        audio: Option<Result<Arc<ClipAudio>, String>>,
     ) -> Result<Value, (i64, String)> {
         let replaced = || (-32003, "replaced by a later clip.set".to_string());
-        let budget = self.budget(load).ok_or_else(replaced)?;
+        let source = self.source(load).ok_or_else(replaced)?;
         let audio = match audio.ok_or_else(replaced)? {
             Ok(audio) => audio,
             Err(why) => {
@@ -1217,12 +1265,20 @@ impl Server {
                 return Err((-32004, why));
             }
         };
-        if audio.bytes() > budget {
+        if let Source::File(budget) = source
+            && audio.bytes() > budget
+        {
             self.forget_clip(load);
-            return Err((-32004, crate::clip::too_long(&load.path, budget)));
+            return Err((-32004, crate::clip::too_long(&load.range.path, budget)));
         }
         let bytes = audio.bytes();
-        let frames = audio.frames();
+        let frames = audio.body;
+        // Before they go to the audio thread, which may let go of others.
+        self.samples.retain(|(.., audio)| audio.strong_count() > 0);
+        if matches!(source, Source::File(_)) {
+            let kept = (load.range.clone(), load.rate, Arc::downgrade(&audio));
+            self.samples.push(kept);
+        }
         let place = self.clips[load.project][load.clip]
             .as_ref()
             .map(|c| c.place)
@@ -1230,7 +1286,7 @@ impl Server {
         self.send(Command::Clip {
             project: load.project,
             clip: load.clip,
-            audio: Some(Box::new(audio)),
+            audio: Some(audio),
             place,
         })
         .inspect_err(|_| {
@@ -1238,7 +1294,7 @@ impl Server {
             self.free_tracks(load.project);
         })?;
         if let Some(c) = self.clips[load.project][load.clip].as_mut() {
-            c.bytes = Some(bytes);
+            c.held = Some((load.range.clone(), bytes));
             c.reading = false;
         }
         Ok(json!({ "slot": load.clip, "frames": frames }))
@@ -1562,11 +1618,10 @@ impl Server {
                     (
                         c.id.clone(),
                         crate::measure::ClipSource {
-                            path: c.path.clone(),
-                            start: c.start,
-                            len: c.len,
+                            range: c.range.clone(),
                             tick: c.place.tick,
                             gain: c.place.gain,
+                            edges: (c.place.start, c.place.end),
                         },
                     )
                 })
@@ -1900,6 +1955,20 @@ impl Server {
                 match self.kept_peaks(&id, &path) {
                     Some(answer) => Reply::Answer(answer),
                     None => Reply::Peaks(id, path),
+                }
+            }
+            "clip.level" => {
+                let path = params.get("path").and_then(Value::as_str);
+                let frames =
+                    |key: &str| (params.get(key).and_then(Value::as_u64)).filter(|n| *n <= 1 << 40);
+                match (path.filter(|s| !s.is_empty()), frames("in"), frames("len")) {
+                    (Some(path), Some(start), Some(len)) => Reply::Level {
+                        id,
+                        path: path.into(),
+                        start,
+                        len,
+                    },
+                    _ => Reply::Answer(error(&id, -32602, "path, in and len are required")),
                 }
             }
             "insert.set" => match self.set_inserts(params) {
@@ -2284,7 +2353,7 @@ impl Server {
             }
             "clip.room" => {
                 let clips = || self.clips.iter().flatten().flatten();
-                let used: u64 = clips().filter_map(|c| c.bytes).sum();
+                let used = self.held(None);
                 let rate = self.info.sample_rate;
                 Ok(json!({
                     "limit": self.clip_bytes,
@@ -2917,6 +2986,40 @@ impl Server {
     }
 }
 
+/// What `clip.set` says of one end of a clip; None when it does not read.
+fn edge_of(v: &Value) -> Option<Edge> {
+    match v {
+        Value::Null => Some(Edge::Plain),
+        Value::String(s) if s == "join" => Some(Edge::Join),
+        Value::Object(o) => {
+            let frames = o.get("fade")?.as_u64().filter(|n| *n <= 1 << 40)?;
+            let curve = match o.get("curve").map(Value::as_str) {
+                None | Some(Some("line")) => Curve::Line,
+                Some(Some("fast")) => Curve::Fast,
+                Some(Some("slow")) => Curve::Slow,
+                Some(_) => return None,
+            };
+            Some(Edge::Fade { frames, curve })
+        }
+        _ => None,
+    }
+}
+
+/// Under this a clip counts as silent: below what 16 bits hold.
+const SILENT_DB: f64 = -96.0;
+
+/// `clip.level`'s answer.
+pub fn level_answer(id: &Value, level: Result<f32, String>) -> Value {
+    match level {
+        Ok(top) => {
+            let db = 20.0 * f64::from(top).log10();
+            let peak = (db > SILENT_DB).then(|| (db * 100.0).round() / 100.0);
+            result(id, json!({ "peak": peak }))
+        }
+        Err(why) => error(id, -32004, why),
+    }
+}
+
 impl Server {
     /// `clip.set`: `Ok(Err(load))` = read it first, `Ok(Ok(answer))` =
     /// moved only.
@@ -2944,6 +3047,18 @@ impl Server {
         if len == 0 {
             return Err(invalid("len must be 1 or more"));
         }
+        let reverse = match p.get("reverse") {
+            None | Some(Value::Null) => false,
+            Some(v) => v
+                .as_bool()
+                .ok_or_else(|| invalid("reverse is true or false"))?,
+        };
+        let range = Range {
+            path,
+            start,
+            len,
+            reverse,
+        };
         let tick = p
             .get("tick")
             .and_then(Value::as_u64)
@@ -2962,6 +3077,13 @@ impl Server {
             place.mute = m
                 .as_bool()
                 .ok_or_else(|| invalid("mute is true or false"))?;
+        }
+        for (key, edge) in [("start", &mut place.start), ("end", &mut place.end)] {
+            if let Some(v) = p.get(key) {
+                *edge = edge_of(v).ok_or_else(|| {
+                    invalid(&format!("{key} is {{fade, curve?}}, \"join\" or null"))
+                })?;
+            }
         }
         // Like gain and mute, a track not given stays; null takes it off.
         let track = match p.get("track") {
@@ -2985,14 +3107,18 @@ impl Server {
         }
         if let Some(slot) = slot {
             let c = self.clips[project][slot].as_ref().expect("found");
-            if c.path == path && c.start == start && c.len == len {
-                // A track taken for it is given back if this fails.
-                self.send(Command::ClipPlace {
-                    project,
-                    clip: slot,
-                    place,
-                })
-                .inspect_err(|_| self.free_tracks(project))?;
+            if c.range == range {
+                // While it is being read the old range sounds, where it was:
+                // the place goes with the new samples.
+                if !c.reading {
+                    // A track taken for it is given back if this fails.
+                    self.send(Command::ClipPlace {
+                        project,
+                        clip: slot,
+                        place,
+                    })
+                    .inspect_err(|_| self.free_tracks(project))?;
+                }
                 self.clips[project][slot].as_mut().expect("found").place = place;
                 self.free_tracks(project);
                 return Ok(Ok(json!({ "slot": slot })));
@@ -3011,15 +3137,15 @@ impl Server {
         self.serial += 1;
         // Until the new samples come, the old ones (if any) keep playing at
         // their old place.
-        let bytes = self.clips[project][slot].as_ref().and_then(|c| c.bytes);
+        let held = self.clips[project][slot]
+            .as_ref()
+            .and_then(|c| c.held.clone());
         self.clips[project][slot] = Some(StoredClip {
             id: id.to_string(),
-            path: path.clone(),
-            start,
-            len,
+            range: range.clone(),
             place,
             serial: self.serial,
-            bytes,
+            held,
             reading: true,
         });
         self.free_tracks(project);
@@ -3028,9 +3154,7 @@ impl Server {
             project,
             clip: slot,
             serial: self.serial,
-            path,
-            start,
-            len,
+            range,
             rate: self.info.sample_rate,
         }))
     }
@@ -4848,7 +4972,7 @@ mod tests {
         let Reply::Load(load) = reply else {
             panic!("{reply:?}")
         };
-        let audio = s.budget(&load).map(|b| load.run(b));
+        let audio = s.source(&load).map(|source| load.run(source));
         s.loaded(load, audio)
     }
 
@@ -4976,7 +5100,11 @@ mod tests {
 
         // What is left for more clips (D12).
         let room = call(&mut s, "clip.room", json!({}))["result"].clone();
-        let bytes: u64 = s.clips[0].iter().flatten().filter_map(|c| c.bytes).sum();
+        let bytes: u64 = s.clips[0]
+            .iter()
+            .flatten()
+            .filter_map(|c| c.held.as_ref().map(|h| h.1))
+            .sum();
         assert!(bytes > 0);
         assert_eq!(room["left"], s.clip_bytes - bytes);
         assert_eq!(
@@ -4997,6 +5125,201 @@ mod tests {
     }
 
     #[test]
+    fn clips_of_one_range_share_their_samples() {
+        let (mut s, mut r) = engine();
+        let path = wav_file("share", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let clip = |id: &str, reverse: bool| {
+            json!({ "project": "song", "id": id, "path": path.to_str().unwrap(),
+                    "in": 100, "len": 1_000, "tick": 0, "reverse": reverse })
+        };
+        let left = |s: &mut Server| call(s, "clip.room", json!({}))["result"]["left"].clone();
+        set_and_run(&mut s, clip("a", false)).unwrap();
+        let one = left(&mut s);
+        assert_eq!(s.samples.len(), 1);
+
+        // The file is gone: the copy can only come from the first clip.
+        std::fs::remove_file(&path).unwrap();
+        let v = set_and_run(&mut s, clip("b", false)).unwrap();
+        assert_eq!(v["result"], json!({ "slot": 1, "frames": 1_000 }));
+        assert_eq!(left(&mut s), one, "counted once");
+        r.take_commands();
+        // The other direction is another range, which needs the file.
+        assert_eq!(
+            set_and_run(&mut s, clip("c", true)).unwrap()["error"]["code"],
+            -32004
+        );
+
+        // The copy keeps them when the first goes; nobody keeps them after.
+        let gone = |s: &mut Server, r: &mut Renderer, id: &str| {
+            call(s, "clip.remove", json!({ "project": "song", "id": id }));
+            r.take_commands();
+            s.meters(Instant::now());
+        };
+        gone(&mut s, &mut r, "a");
+        assert_eq!(left(&mut s), one);
+        assert!(set_and_run(&mut s, clip("a", false)).unwrap()["result"].is_object());
+        gone(&mut s, &mut r, "a");
+        gone(&mut s, &mut r, "b");
+        assert_eq!(left(&mut s), json!(s.clip_bytes));
+        let again = set_and_run(&mut s, clip("a", false)).unwrap();
+        assert_eq!(again["error"]["code"], -32004, "read from the file again");
+
+        // Samples the audio thread has not let go of yet are no way round
+        // the limit.
+        let path = wav_file("share", 48_000, 4_800);
+        set_and_run(&mut s, clip("a", false)).unwrap();
+        r.take_commands();
+        call(
+            &mut s,
+            "clip.remove",
+            json!({ "project": "song", "id": "a" }),
+        );
+        s.clip_bytes = 100;
+        assert_eq!(s.samples[0].2.strong_count(), 1);
+        let over = set_and_run(&mut s, clip("a", false)).unwrap();
+        assert_eq!(over["error"]["code"], -32004);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_clips_ends_change_without_reading_it_again() {
+        let (mut s, mut r) = engine();
+        let path = wav_file("ends", 48_000, 4_800);
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut clip = json!({
+            "project": "song", "id": "c1", "path": path.to_str().unwrap(),
+            "in": 0, "len": 4_800, "tick": 0,
+            "start": { "fade": 480, "curve": "slow" }, "end": "join",
+        });
+        set_and_run(&mut s, clip.clone()).unwrap();
+        let ends = |s: &Server| {
+            let place = s.clips[0][0].as_ref().unwrap().place;
+            (place.start, place.end)
+        };
+        let fade = |frames, curve| Edge::Fade { frames, curve };
+        assert_eq!(ends(&s), (fade(480, Curve::Slow), Edge::Join));
+        call(&mut s, "transport.play", json!({}));
+        assert!(peak(&mut r, &s, 48)[0] < 0.01);
+
+        // What is not given stays; null is a cut; a curve not given is even.
+        clip.as_object_mut().unwrap().remove("end");
+        clip["start"] = json!(null);
+        assert!(matches!(set_clip(&mut s, clip.clone()), Reply::Answer(_)));
+        assert_eq!(ends(&s), (Edge::Plain, Edge::Join));
+        clip["end"] = json!({ "fade": 10 });
+        assert!(matches!(set_clip(&mut s, clip.clone()), Reply::Answer(_)));
+        assert_eq!(ends(&s), (Edge::Plain, fade(10, Curve::Line)));
+        // Another range is read again; meanwhile the old one sounds as it
+        // was, and a place set by then goes with the new samples.
+        clip["len"] = json!(2_400);
+        let read = set_clip(&mut s, clip.clone());
+        assert!(matches!(read, Reply::Load(_)));
+        clip["tick"] = json!(960);
+        assert!(matches!(set_clip(&mut s, clip.clone()), Reply::Answer(_)));
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        assert_eq!(peak(&mut r, &s, 100), [0.5, 0.5]);
+        run(&mut s, read).unwrap();
+        call(&mut s, "transport.seek", json!({ "seconds": 0 }));
+        assert_eq!(peak(&mut r, &s, 23_000), [0.0, 0.0]);
+        assert_eq!(peak(&mut r, &s, 2_000), [0.5, 0.5]);
+        // So is the other direction.
+        clip["reverse"] = json!(true);
+        assert!(matches!(set_clip(&mut s, clip), Reply::Load(_)));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn a_split_clip_of_another_rate_sounds_like_the_whole() {
+        // 44.1 kHz on a 48 kHz output: 1 s of a 440 Hz sine.
+        let (mut s, mut r) = engine();
+        let path = wav_file("seam", 44_100, 1);
+        let wave: Vec<f32> = (0..44_100)
+            .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5)
+            .collect();
+        let mut bytes = Vec::new();
+        crate::wav::write_f32(&mut bytes, 44_100, 1, &wave).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        call(&mut s, "project.set", json!({ "id": "song" }));
+        let mut play = |s: &mut Server| {
+            r.take_commands();
+            call(s, "transport.seek", json!({ "seconds": 0 }));
+            call(s, "transport.play", json!({}));
+            let mut out = vec![0.0; 2 * 40_000];
+            r.render(&mut out);
+            call(s, "transport.stop", json!({}));
+            r.render(&mut [0.0; 2]);
+            out.iter().step_by(2).copied().collect::<Vec<f32>>()
+        };
+        for reverse in [false, true] {
+            let clip = |id: &str, start: u64, len: u64, tick: u64, join: &str| {
+                let mut p = json!({ "project": "song", "id": id,
+                    "path": path.to_str().unwrap(), "in": start, "len": len,
+                    "tick": tick, "reverse": reverse, "start": null, "end": null });
+                if !join.is_empty() {
+                    p[join] = json!("join");
+                }
+                p
+            };
+            set_and_run(&mut s, clip("a", 1_000, 30_000, 0, "")).unwrap();
+            let whole = play(&mut s);
+            // At tick 501 (120 bpm): 11 507.3 frames in.
+            let (left, right) = if reverse {
+                ((1_000 + 30_000 - 11_507, 11_507), (1_000, 18_493))
+            } else {
+                ((1_000, 11_507), (12_507, 18_493))
+            };
+            set_and_run(&mut s, clip("a", left.0, left.1, 0, "end")).unwrap();
+            set_and_run(&mut s, clip("b", right.0, right.1, 501, "start")).unwrap();
+            let halves = play(&mut s);
+            // Half a frame of the output apart at most, plus the tick's own
+            // rounding: 0.5 × 2π × 440 / 48 000 a frame.
+            let off = whole
+                .iter()
+                .zip(&halves)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
+            assert!(off < 0.03, "reverse {reverse}: {off}");
+            call(
+                &mut s,
+                "clip.remove",
+                json!({ "project": "song", "id": "b" }),
+            );
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn says_how_loud_a_range_is() {
+        let (mut s, _) = engine();
+        let line = |p: Value| {
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "clip.level", "params": p }).to_string()
+        };
+        match s.handle(&line(json!({ "path": "C:/a.wav", "in": 5, "len": 10 }))) {
+            Reply::Level {
+                id,
+                path,
+                start,
+                len,
+            } => assert_eq!(
+                (id, path, start, len),
+                (json!(3), PathBuf::from("C:/a.wav"), 5, 10)
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(
+            answer(&mut s, &line(json!({ "path": "C:/a.wav" })))["error"]["code"],
+            -32602
+        );
+        let level = |top| level_answer(&json!(3), Ok(top))["result"]["peak"].clone();
+        assert_eq!(level(0.5), json!(-6.02));
+        assert_eq!(level(2.0), json!(6.02));
+        assert_eq!((level(0.0), level(1e-5)), (json!(null), json!(null)));
+        let failed = level_answer(&json!(3), Err("gone".into()));
+        assert_eq!(failed["error"]["code"], -32004);
+    }
+
+    #[test]
     fn clip_set_checks_its_params_and_what_it_reads() {
         let (mut s, _) = engine();
         call(&mut s, "project.set", json!({ "id": "song" }));
@@ -5014,6 +5337,11 @@ mod tests {
             ("tick", json!(1.5)),
             ("gain", json!("loud")),
             ("mute", json!(1)),
+            ("reverse", json!(1)),
+            ("start", json!("fade")),
+            ("start", json!({ "fade": -1 })),
+            ("end", json!({ "fade": 1, "curve": "round" })),
+            ("end", json!({ "curve": "fast" })),
         ] {
             let mut p = good.clone();
             p[key] = bad;
@@ -5933,7 +6261,10 @@ mod tests {
         assert_eq!(job.tracks[0].clips.len(), 1, "the muted clip is left out");
         let (c1, source) = &job.tracks[0].clips[0];
         assert_eq!(c1, "c1");
-        assert_eq!((source.start, source.len, source.tick), (0, 48_000, 1920));
+        assert_eq!(
+            (source.range.start, source.range.len, source.tick),
+            (0, 48_000, 1920)
+        );
         assert!((source.gain - 0.5).abs() < 1e-4);
         assert_eq!(job.tracks[1].id, "gt");
         assert!(job.tracks[1].clips.is_empty() && job.tracks[1].notes.is_none());

@@ -146,6 +146,7 @@ pub fn run() {
             engine::engine_measure_latency,
             engine::engine_monitor_input,
             engine::engine_peaks,
+            engine::engine_clip_level,
             engine::engine_midi_notes,
             engine::engine_recorded_midi,
             engine::engine_midi_merge,

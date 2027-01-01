@@ -87,7 +87,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Instant;
 
-use crate::clip::{ClipAudio, MAX_CLIPS};
+use crate::clip::{ClipAudio, Edge, Envelope, MAX_CLIPS};
 use crate::detect::CLICKS;
 use crate::live::LiveReader;
 use crate::loudness::{ShortTerm, TruePeak};
@@ -283,6 +283,9 @@ pub struct ClipPlace {
     /// Its track's channel (0 … [`TRACK_CHANNELS`]), None = straight into
     /// the project's bus.
     pub channel: Option<u8>,
+    /// What happens at its two ends (D14).
+    pub start: Edge,
+    pub end: Edge,
 }
 
 impl Default for ClipPlace {
@@ -292,6 +295,8 @@ impl Default for ClipPlace {
             gain: 1.0,
             mute: false,
             channel: None,
+            start: Edge::Plain,
+            end: Edge::Plain,
         }
     }
 }
@@ -433,7 +438,7 @@ pub enum Command {
     Clip {
         project: usize,
         clip: usize,
-        audio: Option<Box<ClipAudio>>,
+        audio: Option<Arc<ClipAudio>>,
         place: ClipPlace,
     },
     /// A channel's fader (`channel` < [`MAX_CHANNELS`]).
@@ -498,7 +503,7 @@ pub enum Command {
 /// What the audio thread gives back to free.
 pub enum Trash {
     Part(Box<PartData>),
-    Clip(Box<ClipAudio>),
+    Clip(Arc<ClipAudio>),
     /// An insert taken out (its plugin is closed once this is dropped).
     Effect(Box<dyn Effect>),
     /// The insert with this serial gave NaN or infinity and was stopped.
@@ -936,9 +941,20 @@ pub struct Cut {
 /// tempo (found again after a tempo change).
 #[derive(Debug, Default)]
 struct Clip {
-    audio: Option<Box<ClipAudio>>,
+    audio: Option<Arc<ClipAudio>>,
     place: ClipPlace,
     start: u64,
+    envelope: Envelope,
+}
+
+impl Clip {
+    /// Finds its first frame again.
+    fn find(&mut self, tick_frames: f64) {
+        self.start = (self.place.tick as f64 * tick_frames).round() as u64;
+        if let Some(audio) = &self.audio {
+            self.envelope = Envelope::new(audio, self.place.start, self.place.end, self.start);
+        }
+    }
 }
 
 /// A channel's settings and the gains it last mixed with (the next block
@@ -1326,14 +1342,16 @@ impl Renderer {
             let at = |tick: u64| (tick as f64 * tick_frames).round() as u64;
             end = end.max(at(end_tick));
             for clip in &self.clips[project] {
-                let Some(audio) = &clip.audio else { continue };
+                if clip.audio.is_none() {
+                    continue;
+                }
                 let silent = clip.place.channel.is_some_and(|t| {
                     self.strips[project][FIRST_TRACK + usize::from(t)]
                         .settings
                         .mute
                 });
                 if !clip.place.mute && !silent {
-                    end = end.max(at(clip.place.tick) + audio.frames() as u64);
+                    end = end.max(at(clip.place.tick) + clip.envelope.to().max(0) as u64);
                 }
             }
             for (source, part) in self.parts[project].iter().enumerate().skip(FIRST_TRACK) {
@@ -1527,7 +1545,7 @@ impl Renderer {
             part.find(tick);
         }
         for clip in &mut self.clips[project] {
-            clip.start = (clip.place.tick as f64 * tick_frames).round() as u64;
+            clip.find(tick_frames);
         }
         self.synth.release_project(project);
     }
@@ -1855,7 +1873,7 @@ impl Renderer {
                     let slot = &mut self.clips[project][clip];
                     slot.audio = audio;
                     slot.place = place;
-                    slot.start = (place.tick as f64 * tick_frames).round() as u64;
+                    slot.find(tick_frames);
                 } else if let Some(audio) = audio {
                     self.discard(Trash::Clip(audio));
                 }
@@ -1866,12 +1884,10 @@ impl Renderer {
                 place,
             } => {
                 if project < MAX_PROJECTS && clip < MAX_CLIPS {
-                    let start = (place.tick as f64
-                        * self.deck(project).tick_frames(self.sample_rate))
-                    .round() as u64;
+                    let tick_frames = self.deck(project).tick_frames(self.sample_rate);
                     let slot = &mut self.clips[project][clip];
                     slot.place = place;
-                    slot.start = start;
+                    slot.find(tick_frames);
                 }
             }
             Command::Channel {
@@ -2063,15 +2079,17 @@ impl Renderer {
         let Some(audio) = clip.audio.as_ref() else {
             return;
         };
-        if clip.place.mute || frame < clip.start {
+        if clip.place.mute {
             return;
         }
-        let at = (frame - clip.start) as usize;
-        if at >= audio.frames() {
+        let at = frame as i64 - clip.start as i64;
+        let Some(shape) = clip.envelope.gain(at) else {
             return;
-        }
-        let [l, r] = audio.frame(at);
-        let gain = clip.place.gain * gain;
+        };
+        // Never outside its samples: the envelope goes no further than the
+        // lead and the tail.
+        let [l, r] = audio.frame((at + audio.lead as i64) as usize);
+        let gain = clip.place.gain * gain * shape;
         let v = [l * gain, r * gain];
         match clip.place.channel.map(usize::from) {
             Some(track) if track < TRACK_CHANNELS => {
@@ -3171,11 +3189,12 @@ mod tests {
     }
 
     /// A clip of `frames` frames: left = 0.5, right = −0.25.
-    fn clip_of(frames: usize) -> Option<Box<ClipAudio>> {
-        Some(Box::new(ClipAudio {
-            channels: 2,
-            samples: [0.5, -0.25].repeat(frames),
-        }))
+    fn clip_of(frames: usize) -> Option<Arc<ClipAudio>> {
+        Some(Arc::new(ClipAudio::whole(
+            2,
+            [0.5, -0.25].repeat(frames),
+            48_000.0,
+        )))
     }
 
     /// The project's left and right peaks over `frames`.
@@ -3277,6 +3296,86 @@ mod tests {
         }
         assert_eq!(freed, 2);
         assert_eq!(r.clips_in[0], [0; CLIP_WORDS]);
+    }
+
+    #[test]
+    fn a_clip_fades_and_its_two_halves_sound_like_one() {
+        let (mut r, mut tx, _) = renderer(2);
+        tx.push(Command::Project {
+            slot: 0,
+            bus: BusSettings::default(),
+        })
+        .unwrap();
+        let wave: Vec<f32> = (0..9_600).map(|i| (i as f32 * 0.05).sin() * 0.5).collect();
+        // Frames `from..from + body` of it, with up to 240 around.
+        let part = |from: usize, body: usize| {
+            let (a, b) = (from.saturating_sub(240), (from + body + 240).min(9_600));
+            Some(Arc::new(ClipAudio {
+                lead: from - a,
+                body,
+                ..ClipAudio::whole(1, wave[a..b].to_vec(), 48_000.0)
+            }))
+        };
+        let play = |r: &mut Renderer, tx: &mut Controls| {
+            tx.push(Command::Seek(0)).unwrap();
+            tx.push(Command::Play).unwrap();
+            let mut out = vec![0.0; 2 * 9_600];
+            r.render(&mut out);
+            tx.push(Command::Stop).unwrap();
+            out.iter().step_by(2).copied().collect::<Vec<f32>>()
+        };
+        let set = |clip, audio, place| Command::Clip {
+            project: 0,
+            clip,
+            audio,
+            place,
+        };
+        // 120 bpm: 25 frames a tick. Frames 2 400 … 7 200 of the wave.
+        let at = |tick, start, end| ClipPlace {
+            tick,
+            start,
+            end,
+            ..ClipPlace::default()
+        };
+        tx.push(set(0, part(2_400, 4_800), at(96, Edge::Plain, Edge::Plain)))
+            .unwrap();
+        let whole = play(&mut r, &mut tx);
+        assert_eq!(whole[2_400..7_200], wave[2_400..7_200]);
+        assert!(whole[..2_304].iter().all(|v| *v == 0.0));
+
+        tx.push(set(0, part(2_400, 1_600), at(96, Edge::Plain, Edge::Join)))
+            .unwrap();
+        tx.push(set(1, part(4_000, 3_200), at(160, Edge::Join, Edge::Plain)))
+            .unwrap();
+        let halves = play(&mut r, &mut tx);
+        for (i, (a, b)) in whole.iter().zip(&halves).enumerate() {
+            assert!((a - b).abs() < 1e-5, "frame {i}: {a} {b}");
+        }
+
+        // A fade changes without the samples being sent again.
+        tx.push(Command::ClipPlace {
+            project: 0,
+            clip: 1,
+            place: ClipPlace {
+                mute: true,
+                ..ClipPlace::default()
+            },
+        })
+        .unwrap();
+        let fade = Edge::Fade {
+            frames: 800,
+            curve: crate::clip::Curve::Line,
+        };
+        tx.push(Command::ClipPlace {
+            project: 0,
+            clip: 0,
+            place: at(96, fade, fade),
+        })
+        .unwrap();
+        let faded = play(&mut r, &mut tx);
+        assert!(faded[2_399] == 0.0 && faded[4_000] == 0.0);
+        assert!((faded[2_800] / wave[2_800] - 0.5).abs() < 0.01);
+        assert!((faded[3_600] / wave[3_600] - 0.5).abs() < 0.01);
     }
 
     /// A song in `slot` on `deck` at `bpm`: notes, a clip, its test tone.

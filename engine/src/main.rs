@@ -132,16 +132,37 @@ fn write_line(out: &Mutex<std::io::Stdout>, value: &serde_json::Value) {
     }
 }
 
-/// Reads `clip.peaks` files as they come (`Reply::Peaks`), on a thread of
+/// What the peaks thread is asked.
+enum Look {
+    Peaks(serde_json::Value, PathBuf),
+    Level {
+        id: serde_json::Value,
+        path: PathBuf,
+        start: u64,
+        len: u64,
+    },
+}
+
+/// Reads `clip.peaks` and `clip.level` files as they come (`Reply::Peaks`), on a thread of
 /// their own so a long take never delays a clip. A file read for an
 /// earlier request is answered from what the server kept.
-fn spawn_peaks(
-    server: Arc<Mutex<Server>>,
-    out: Arc<Mutex<std::io::Stdout>>,
-) -> mpsc::Sender<(serde_json::Value, PathBuf)> {
-    let (tx, rx) = mpsc::channel::<(serde_json::Value, PathBuf)>();
+fn spawn_peaks(server: Arc<Mutex<Server>>, out: Arc<Mutex<std::io::Stdout>>) -> mpsc::Sender<Look> {
+    let (tx, rx) = mpsc::channel::<Look>();
     std::thread::spawn(move || {
-        for (id, path) in rx {
+        for look in rx {
+            let (id, path) = match look {
+                Look::Peaks(id, path) => (id, path),
+                Look::Level {
+                    id,
+                    path,
+                    start,
+                    len,
+                } => {
+                    let level = ice_engine::clip::level(&path, start, len);
+                    write_line(&out, &ice_engine::server::level_answer(&id, level));
+                    continue;
+                }
+            };
             let kept = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -188,11 +209,11 @@ fn spawn_loader(
     let (tx, rx) = mpsc::channel::<Load>();
     std::thread::spawn(move || {
         for load in rx {
-            let budget = server
+            let source = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .budget(&load);
-            let audio = budget.map(|budget| load.run(budget));
+                .source(&load);
+            let audio = source.map(|source| load.run(source));
             let answer = server
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -1038,7 +1059,20 @@ fn main() {
                     write_line(&out, &answer);
                 }
                 Reply::Peaks(id, path) => {
-                    let _ = peaks.send((id, path));
+                    let _ = peaks.send(Look::Peaks(id, path));
+                }
+                Reply::Level {
+                    id,
+                    path,
+                    start,
+                    len,
+                } => {
+                    let _ = peaks.send(Look::Level {
+                        id,
+                        path,
+                        start,
+                        len,
+                    });
                 }
                 Reply::Loudness(id, job) => {
                     let _ = loudness.send((id, job));
